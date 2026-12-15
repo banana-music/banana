@@ -35,6 +35,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "banana-host"
+version = "0.0.0"
+dependencies = [
+ "banana-core",
+ "banana-ipc",
+ "serde_json",
+]
+
+[[package]]
 name = "banana-ipc"
 version = "0.0.0"
 dependencies = [

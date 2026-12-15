@@ -8,6 +8,7 @@ members = [
     "crates/banana-auth",
     "crates/banana-store",
     "crates/banana-os",
+    "crates/banana-host",
 ]
 
 [workspace.package]
