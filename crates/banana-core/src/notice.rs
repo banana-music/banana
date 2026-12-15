@@ -1,0 +1,122 @@
+use crate::account::WipeReason;
+use crate::track::PlainText;
+use crate::undo::{UndoLabel, UndoToken, UndoUnavailable};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum NoticeKind {
+    Added {
+        title: PlainText,
+        then: Option<PlainText>,
+    },
+    AddedToEnd {
+        added: u32,
+    },
+    NothingNew,
+    Removed {
+        title: PlainText,
+    },
+    Moved {
+        title: PlainText,
+        position: u32,
+    },
+    Jumped {
+        title: PlainText,
+    },
+    Started {
+        source_title: PlainText,
+    },
+    UndoApplied {
+        label: UndoLabel,
+        current_title: Option<PlainText>,
+        position: Option<u32>,
+    },
+    UndoUnavailable {
+        why: UndoUnavailable,
+        title: Option<PlainText>,
+    },
+    NothingToUndo,
+    EndOfQueue,
+    PlaybackCorrected {
+        now_title: PlainText,
+    },
+    PlayerRestarted,
+    AccountSuspended,
+    AccountCleared {
+        reason: WipeReason,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub undo: Option<UndoToken>,
+}
+
+impl NoticeKind {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Added { title, then: Some(then) } => format!("Added {title} · Then {then}"),
+            Self::Added { title, then: None } => format!("Added {title} · Next in queue"),
+            Self::AddedToEnd { added } => format!("{added} added to the end"),
+            Self::NothingNew => "All songs already queued".into(),
+            Self::Removed { title } => format!("{title} removed"),
+            Self::Moved { title, position } => format!("{title} moved to {position}"),
+            Self::Jumped { title } => format!("Jumped to {title}"),
+            Self::Started { source_title } => format!("Started {source_title}"),
+            Self::UndoApplied { label, current_title, position } => match label {
+                UndoLabel::PlayNext { title } => format!("{title} is out of Up next."),
+                UndoLabel::Removal { title } | UndoLabel::SkipUnavailable { title } =>
+                    format!("{title} is back in Up next."),
+                UndoLabel::Move { title } =>
+                    format!("{title} is back at position {}.", position.unwrap_or_default()),
+                UndoLabel::Jump { skipped: 1, first_title } =>
+                    format!("{first_title} is back in Up next."),
+                UndoLabel::Jump { skipped, .. } =>
+                    format!("{skipped} skipped songs are back in Up next."),
+                UndoLabel::PlaylistAddition { source_title, added } =>
+                    format!("Removed {added} songs added from {source_title}."),
+                UndoLabel::PlaylistChange { previous_source_title, .. } => {
+                    let mut text = match previous_source_title {
+                        Some(source) => format!("{source} is back."),
+                        None => "Upcoming songs restored.".to_owned(),
+                    };
+                    if let Some(current) = current_title {
+                        text.push_str(&format!(" {current} stays current."));
+                    }
+                    text
+                }
+            },
+            Self::UndoUnavailable { why, title } => {
+                let reason = match why {
+                    UndoUnavailable::AlreadyPlayed => match title {
+                        Some(title) => format!("{title} already played."),
+                        None => "The song already played.".into(),
+                    },
+                    UndoUnavailable::Superseded => "A newer edit came after it.".into(),
+                    UndoUnavailable::Evicted => "Only the last five edits can be undone.".into(),
+                    UndoUnavailable::NoEffect => "Nothing upcoming would change.".into(),
+                    UndoUnavailable::SourceChanged => "Its playlist was replaced.".into(),
+                };
+                format!("That edit is no longer available. {reason}")
+            }
+            Self::NothingToUndo => "No upcoming edits left to undo.".into(),
+            Self::EndOfQueue => "End of queue".into(),
+            Self::PlaybackCorrected { now_title } =>
+                format!("Now playing {now_title}. The queue was updated to match."),
+            Self::PlayerRestarted =>
+                "The player restarted. Your queue is intact. Press Play to continue.".into(),
+            Self::AccountSuspended =>
+                "Sign in again to keep listening. Your queue is paused.".into(),
+            Self::AccountCleared { reason } => match reason {
+                WipeReason::SignOut => "Signed out. This session was cleared.",
+                WipeReason::AccountChanged =>
+                    "A different account signed in. The previous queue was cleared.",
+                WipeReason::AccountUnmatched =>
+                    "We could not confirm this is the same account, so the previous queue was cleared.",
+            }.into(),
+        }
+    }
+}

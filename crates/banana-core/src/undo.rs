@@ -1,0 +1,262 @@
+use crate::ids::EntryId;
+use crate::queue::{Entry, Group, QueueState};
+use crate::track::{PlainText, SourceRef};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UndoToken(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    rename_all = "camelCase",
+    tag = "kind",
+    content = "token"
+)]
+pub enum UndoScope {
+    Global,
+    Notice(UndoToken),
+}
+
+/// What the step undoes, with names for copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum UndoLabel {
+    PlayNext {
+        title: PlainText,
+    },
+    Removal {
+        title: PlainText,
+    },
+    Move {
+        title: PlainText,
+    },
+    Jump {
+        skipped: u32,
+        first_title: PlainText,
+    },
+    PlaylistAddition {
+        source_title: PlainText,
+        added: u32,
+    },
+    PlaylistChange {
+        new_source_title: PlainText,
+        previous_source_title: Option<PlainText>,
+    },
+    SkipUnavailable {
+        title: PlainText,
+    },
+}
+
+/// Inverse actions keyed by EntryId. Never by title or index.
+#[derive(Clone, Debug)]
+pub enum UndoAction {
+    /// Undo PlayNext / AddToEnd: remove these occurrences if still upcoming.
+    RemoveInserted { entries: Vec<EntryId> },
+    /// Undo Remove / SkipUnavailable.
+    Reinsert {
+        entry: Entry,
+        group: Group,
+        prev_neighbor: Option<EntryId>,
+        next_neighbor: Option<EntryId>,
+        was_last: bool,
+    },
+    /// Undo Move: swap back if both are still upcoming in the same group.
+    Swap { a: EntryId, b: EntryId },
+    /// Undo Jump: put skipped occurrences back at the front of their groups.
+    RestoreSkipped { picks: Vec<Entry>, lane: Vec<Entry> },
+    /// Undo StartInstead: remove every added entry still ahead (including one
+    /// returned to the queue by Previous) and restore the old lane and source.
+    RestoreSource {
+        added: Vec<EntryId>,
+        previous_lane: Vec<Entry>,
+        previous_source: Option<SourceRef>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UndoUnavailable {
+    /// A newer edit is on top of the stack.
+    Superseded,
+    /// Pushed out by a sixth edit.
+    Evicted,
+    /// Its occurrence already played or is now current.
+    AlreadyPlayed,
+    /// Applying it would change nothing upcoming.
+    NoEffect,
+    /// The lane it belonged to was replaced.
+    SourceChanged,
+}
+
+pub const UNDO_DEPTH: usize = 5;
+
+impl UndoAction {
+    fn can_restore(entry: &Entry, state: &QueueState) -> bool {
+        !state.played.contains(&entry.id) && state.find(entry.id).is_none()
+    }
+
+    pub fn would_change(&self, state: &QueueState) -> Option<UndoUnavailable> {
+        use UndoUnavailable::{AlreadyPlayed, NoEffect, SourceChanged};
+        match self {
+            Self::RemoveInserted { entries } => {
+                if entries.iter().any(|id| state.find(*id).is_some()) {
+                    None
+                } else if entries.iter().any(|id| state.played.contains(id)) {
+                    Some(AlreadyPlayed)
+                } else {
+                    Some(NoEffect)
+                }
+            }
+            Self::Reinsert { entry, .. } => {
+                if state.played.contains(&entry.id) {
+                    Some(AlreadyPlayed)
+                } else if entry
+                    .source()
+                    .is_some_and(|source| !state.contains_source(source))
+                {
+                    Some(SourceChanged)
+                } else if state.find(entry.id).is_some() {
+                    Some(NoEffect)
+                } else {
+                    None
+                }
+            }
+            Self::Swap { a, b } => {
+                if state.played.contains(a) || state.played.contains(b) {
+                    return Some(AlreadyPlayed);
+                }
+                match (state.find(*a), state.find(*b)) {
+                    (Some((group_a, a)), Some((group_b, b)))
+                        if group_a == group_b
+                            && a != b
+                            && state.group(group_a)[a].source()
+                                == state.group(group_b)[b].source() =>
+                    {
+                        None
+                    }
+                    _ => Some(NoEffect),
+                }
+            }
+            Self::RestoreSkipped { picks, lane } => {
+                if picks
+                    .iter()
+                    .chain(lane)
+                    .any(|entry| Self::can_restore(entry, state))
+                {
+                    None
+                } else if picks
+                    .iter()
+                    .chain(lane)
+                    .any(|entry| state.played.contains(&entry.id))
+                {
+                    Some(AlreadyPlayed)
+                } else {
+                    Some(NoEffect)
+                }
+            }
+            Self::RestoreSource {
+                added,
+                previous_lane,
+                previous_source,
+            } => {
+                if previous_source != &state.lane_source
+                    || added.iter().any(|id| state.find(*id).is_some())
+                    || previous_lane
+                        .iter()
+                        .filter(|entry| !state.played.contains(&entry.id))
+                        .enumerate()
+                        .any(|(index, entry)| {
+                            state
+                                .lane
+                                .get(index)
+                                .is_none_or(|current| current.id != entry.id)
+                        })
+                {
+                    None
+                } else {
+                    Some(NoEffect)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply(self, state: &mut QueueState) -> Option<u32> {
+        match self {
+            Self::RemoveInserted { entries } => {
+                for id in entries {
+                    state.remove(id);
+                }
+            }
+            Self::Reinsert {
+                entry,
+                group,
+                next_neighbor,
+                was_last,
+                ..
+            } => {
+                let entries = state.group_mut(group);
+                let index = next_neighbor
+                    .and_then(|id| entries.iter().position(|item| item.id == id))
+                    .unwrap_or(if was_last { entries.len() } else { 0 });
+                entries.insert(index, entry);
+            }
+            Self::Swap { a, b } => {
+                if let (Some((group, first)), Some((_, second))) = (state.find(a), state.find(b)) {
+                    state.group_mut(group).swap(first, second);
+                    let offset = if group == Group::Lane {
+                        state.picks.len()
+                    } else {
+                        0
+                    };
+                    return Some((offset + second + 1) as u32);
+                }
+            }
+            Self::RestoreSkipped {
+                mut picks,
+                mut lane,
+            } => {
+                picks.retain(|entry| Self::can_restore(entry, state));
+                lane.retain(|entry| Self::can_restore(entry, state));
+                state.picks.splice(..0, picks);
+                state.lane.splice(..0, lane);
+            }
+            Self::RestoreSource {
+                added,
+                mut previous_lane,
+                previous_source,
+            } => {
+                for id in added {
+                    state.remove(id);
+                }
+                previous_lane.retain(|entry| !state.played.contains(&entry.id));
+                let previous_ids: BTreeSet<_> =
+                    previous_lane.iter().map(|entry| entry.id).collect();
+                state.lane.retain(|entry| !previous_ids.contains(&entry.id));
+                previous_lane.append(&mut state.lane);
+                state.lane = previous_lane;
+                state.lane_source = previous_source;
+            }
+        }
+        None
+    }
+}
+
+impl UndoLabel {
+    pub(crate) fn title(&self) -> PlainText {
+        let title = match self {
+            Self::PlayNext { title }
+            | Self::Removal { title }
+            | Self::Move { title }
+            | Self::SkipUnavailable { title } => title,
+            Self::Jump { first_title, .. } => first_title,
+            Self::PlaylistAddition { source_title, .. } => source_title,
+            Self::PlaylistChange {
+                new_source_title, ..
+            } => new_source_title,
+        };
+        title.clone()
+    }
+}

@@ -1,7 +1,13 @@
-//! banana-core: single ordered event loop, queue, history, Undo, shuffle and repeat.
-//! No network dependency. Lane: Sol.
+//! Banana's synchronous session, queue, and player protocol.
 
 pub mod account;
+pub mod history;
 pub mod ids;
+pub mod notice;
+pub mod player;
+pub mod queue;
 pub mod secret;
+pub mod session;
+pub mod shuffle;
 pub mod track;
+pub mod undo;

@@ -1,0 +1,145 @@
+use crate::ids::EntryId;
+use crate::track::{SourceRef, TrackMeta};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Group {
+    Picks,
+    Lane,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub enum Origin {
+    /// Play next, or a one-off from Home, search or library.
+    Pick,
+    /// Came from a collection. `position` is the index in that collection.
+    /// `lane_seq` is a monotonic counter assigned when it entered the lane.
+    Source {
+        source: SourceRef,
+        position: u32,
+        lane_seq: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: EntryId,
+    pub track: TrackMeta,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveDirection {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepQueueChoice {
+    AddOnlyNew,
+    AddAll,
+    StartInstead,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PromptId(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepQueuePrompt {
+    pub id: PromptId,
+    pub source: SourceRef,
+    pub total: u32,
+    /// Batch positions whose identity is current or upcoming.
+    pub already_queued: u32,
+    pub surviving_picks: u32,
+    pub only_new_enabled: bool,
+}
+
+/// Personal picks always precede the collection lane.
+#[derive(Debug, Default)]
+pub struct QueueState {
+    pub(crate) current: Option<Entry>,
+    pub(crate) picks: Vec<Entry>,
+    pub(crate) lane: Vec<Entry>,
+    pub(crate) lane_source: Option<SourceRef>,
+    pub(crate) played: std::collections::BTreeSet<EntryId>,
+}
+
+impl Entry {
+    pub(crate) fn group(&self) -> Group {
+        match self.origin {
+            Origin::Pick => Group::Picks,
+            Origin::Source { .. } => Group::Lane,
+        }
+    }
+
+    pub(crate) fn source(&self) -> Option<&SourceRef> {
+        match &self.origin {
+            Origin::Pick => None,
+            Origin::Source { source, .. } => Some(source),
+        }
+    }
+
+    pub(crate) fn lane_seq(&self) -> u64 {
+        match self.origin {
+            Origin::Pick => 0,
+            Origin::Source { lane_seq, .. } => lane_seq,
+        }
+    }
+}
+
+impl QueueState {
+    pub(crate) fn upcoming(&self) -> impl Iterator<Item = &Entry> {
+        self.picks.iter().chain(&self.lane)
+    }
+
+    pub(crate) fn find(&self, id: EntryId) -> Option<(Group, usize)> {
+        [Group::Picks, Group::Lane].into_iter().find_map(|group| {
+            self.group(group)
+                .iter()
+                .position(|entry| entry.id == id)
+                .map(|index| (group, index))
+        })
+    }
+
+    pub(crate) fn group(&self, group: Group) -> &[Entry] {
+        match group {
+            Group::Picks => &self.picks,
+            Group::Lane => &self.lane,
+        }
+    }
+
+    pub(crate) fn group_mut(&mut self, group: Group) -> &mut Vec<Entry> {
+        match group {
+            Group::Picks => &mut self.picks,
+            Group::Lane => &mut self.lane,
+        }
+    }
+
+    pub(crate) fn contains_source(&self, source: &SourceRef) -> bool {
+        self.lane_source.as_ref() == Some(source)
+            || self.lane.iter().any(|entry| entry.source() == Some(source))
+    }
+
+    pub(crate) fn remove(&mut self, id: EntryId) -> Option<Entry> {
+        let (group, index) = self.find(id)?;
+        Some(self.group_mut(group).remove(index))
+    }
+}

@@ -1,0 +1,108 @@
+use crate::ids::EntryId;
+use crate::track::TrackMeta;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WindowRev(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSlot {
+    pub entry: EntryId,
+    pub track: TrackMeta,
+}
+
+/// Current plus the next two entries in actual order. Sent after every change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerWindow {
+    pub rev: WindowRev,
+    pub current: Option<WindowSlot>,
+    pub next: [Option<WindowSlot>; 2],
+    pub playing: bool,
+    pub position_ms: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the public contract carries these values inline"
+)]
+pub enum PlayerCommand {
+    LoadWindow(PlayerWindow),
+    Play,
+    Pause,
+    Seek {
+        position_ms: u32,
+    },
+    SetVolume {
+        percent: u8,
+        muted: bool,
+    },
+    /// Drops all account media session data in the player.
+    ResetSession,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnavailableReason {
+    NotInStorefront,
+    UploadUnavailable,
+    Restricted,
+    SubscriptionInactive,
+    AuthorizationExpired,
+    Connection,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
+pub enum PlayerReport {
+    Ready,
+    Accepted {
+        rev: WindowRev,
+        entry: EntryId,
+    },
+    Rejected {
+        rev: WindowRev,
+        entry: EntryId,
+        reason: UnavailableReason,
+    },
+    Started {
+        entry: EntryId,
+    },
+    Position {
+        entry: EntryId,
+        position_ms: u32,
+    },
+    Paused {
+        entry: EntryId,
+        position_ms: u32,
+    },
+    Ended {
+        entry: EntryId,
+    },
+    Failed {
+        entry: EntryId,
+        reason: UnavailableReason,
+    },
+    /// The engine process or window was recreated and lost its state.
+    EngineRestarted,
+}
+
+/// What the UI shows per row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Availability {
+    /// Outside the 3-slot window. Placement acknowledged only.
+    Queued,
+    /// Inside the window, waiting for the engine ("Checking queue...").
+    Checking,
+    Confirmed,
+    /// Row stays visible with reason, Skip and Retry.
+    Unavailable {
+        reason: UnavailableReason,
+    },
+}
