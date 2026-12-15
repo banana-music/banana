@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/banana-core",
+    "crates/banana-playback",
+    "crates/banana-ipc",
+    "crates/banana-api",
+    "crates/banana-auth",
+    "crates/banana-store",
+    "crates/banana-os",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zeroize = "1"
+base64 = "0.22"
+banana-core = { path = "crates/banana-core" }
+banana-playback = { path = "crates/banana-playback" }
+banana-ipc = { path = "crates/banana-ipc" }
+banana-api = { path = "crates/banana-api" }
+banana-auth = { path = "crates/banana-auth" }
+banana-store = { path = "crates/banana-store" }
+banana-os = { path = "crates/banana-os" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.release]
+debug = false

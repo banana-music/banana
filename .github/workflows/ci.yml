@@ -20,16 +20,20 @@ jobs:
           $changes = git status --porcelain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($changes) { throw 'The checkout has uncommitted changes.' }
+      - name: Set up Rust toolchain
+        if: ${{ hashFiles('rust-toolchain.toml') != '' }}
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+        with:
+          cache: false
+          build-warnings: ''
       - name: Test Rust workspace
         if: ${{ hashFiles('Cargo.toml') != '' }}
         run: |
-          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-            rustup toolchain install stable --profile minimal
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            rustup default stable
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          cargo test --workspace
+          cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace --locked
       - name: Install Node dependencies and run tests
         if: ${{ hashFiles('package.json') != '' }}
         run: |
