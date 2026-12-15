@@ -1,0 +1,977 @@
+use super::*;
+use crate::ids::{CatalogId, LibraryId, SourceId};
+use crate::track::{PlainText, SourceKind};
+
+fn session() -> Session {
+    let mut session = Session::new(SessionConfig {
+        shuffle_seed: 42,
+        ..SessionConfig::default()
+    });
+    session.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    session
+}
+
+fn track(name: &str) -> TrackMeta {
+    TrackMeta {
+        identity: TrackIdentity::Catalog(CatalogId::new(name).unwrap()),
+        library_id: None,
+        title: PlainText::sanitize(name),
+        artist: PlainText::sanitize("Artist"),
+        album: None,
+        duration_ms: Some(10_000),
+    }
+}
+
+fn source(name: &str) -> SourceRef {
+    SourceRef {
+        kind: SourceKind::Playlist,
+        id: SourceId::new(name).unwrap(),
+        title: PlainText::sanitize(name),
+    }
+}
+
+fn command(session: &mut Session, command: Command) -> Vec<Effect> {
+    session.handle(Input::Command(command))
+}
+
+fn pick(session: &mut Session, name: &str) -> Vec<Effect> {
+    command(session, Command::PlayNext { track: track(name) })
+}
+
+fn start(session: &mut Session, name: &str, titles: &[&str], start_at: u32) -> Vec<Effect> {
+    command(
+        session,
+        Command::StartCollection {
+            source: source(name),
+            tracks: titles.iter().map(|title| track(title)).collect(),
+            start_at,
+        },
+    )
+}
+
+fn prompt(effects: &[Effect]) -> &KeepQueuePrompt {
+    effects
+        .iter()
+        .find_map(|effect| {
+            if let Effect::Prompt(prompt) = effect {
+                Some(prompt)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+fn notice(effects: &[Effect]) -> &Notice {
+    let Some(Effect::Notice(notice)) = effects.last() else {
+        panic!("notice missing")
+    };
+    notice
+}
+
+fn window(effects: &[Effect]) -> &PlayerWindow {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Player(PlayerCommand::LoadWindow(window)) => Some(window),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn titles(entries: &[Entry]) -> Vec<&str> {
+    entries
+        .iter()
+        .map(|entry| entry.track.title.as_str())
+        .collect()
+}
+
+fn undo(session: &mut Session, scope: UndoScope) -> Vec<Effect> {
+    command(session, Command::Undo { scope })
+}
+
+fn assert_undo_preserves_playback(effects: &[Effect]) {
+    assert!(matches!(
+        effects,
+        [
+            Effect::State(_),
+            Effect::Player(PlayerCommand::LoadWindow(_)),
+            Effect::Notice(_)
+        ]
+    ));
+}
+
+#[test]
+fn picks_are_newest_first_and_play_now_only_consumes_first_match() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let old_current = s.queue.current.as_ref().unwrap().id;
+    let b = s.queue.lane[0].id;
+    pick(&mut s, "P");
+    let effects = pick(&mut s, "Q");
+    let q = s.queue.picks[0].id;
+    assert_eq!(titles(&s.queue.picks), ["Q", "P"]);
+    assert_eq!(
+        window(&effects).current.as_ref().unwrap().entry,
+        old_current
+    );
+    assert_eq!(window(&effects).next[0].as_ref().unwrap().entry, q);
+    assert_eq!(notice(&effects).kind.text(), "Added Q · Then P");
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: track("Q"),
+            origin: Origin::Pick,
+        },
+    );
+    assert_eq!(s.queue.current.as_ref().unwrap().id, q);
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: track("B"),
+            origin: Origin::Pick,
+        },
+    );
+    assert_ne!(s.queue.current.as_ref().unwrap().id, b);
+    assert_eq!(s.queue.lane[0].id, b);
+}
+
+#[test]
+fn keep_queue_replaces_stale_prompt_and_recomputes_after_playback_changes() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B"], 0);
+    pick(&mut s, "P");
+    let first = start(&mut s, "first", &["A", "C"], 0);
+    let offer = start(&mut s, "second", &["A", "A", "B", "D"], 1);
+    let offer = prompt(&offer);
+    assert_eq!(
+        (offer.total, offer.already_queued, offer.surviving_picks),
+        (4, 3, 1)
+    );
+    let stale = Command::ResolveKeepQueue {
+        prompt: prompt(&first).id,
+        choice: KeepQueueChoice::StartInstead,
+    };
+    assert_eq!(s.validate(&stale), Err(CoreError::StalePrompt));
+    assert!(command(&mut s, stale).is_empty());
+    command(&mut s, Command::Next);
+    let effects = command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: offer.id,
+            choice: KeepQueueChoice::AddOnlyNew,
+        },
+    );
+    assert_eq!(titles(&s.queue.lane), ["B", "A", "D"]);
+    assert_eq!(notice(&effects).kind, NoticeKind::AddedToEnd { added: 2 });
+}
+
+#[test]
+fn collection_empty_out_of_range_cancel_and_nothing_new_leave_queue_unchanged() {
+    let mut s = session();
+    assert!(start(&mut s, "empty", &[], 0).is_empty());
+    assert!(start(&mut s, "invalid", &["A"], 1).is_empty());
+    start(&mut s, "base", &["A", "B"], 0);
+    let snapshot = s.snapshot();
+    let offer = start(&mut s, "another", &["B"], 0);
+    assert!(!prompt(&offer).only_new_enabled);
+    assert!(
+        command(
+            &mut s,
+            Command::ResolveKeepQueue {
+                prompt: prompt(&offer).id,
+                choice: KeepQueueChoice::Cancel,
+            }
+        )
+        .is_empty()
+    );
+    let offer = start(&mut s, "another", &["A", "B"], 0);
+    let effects = command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddOnlyNew,
+        },
+    );
+    assert_eq!(notice(&effects).kind, NoticeKind::NothingNew);
+    assert_eq!(s.snapshot(), snapshot);
+}
+
+#[test]
+fn uploads_dedup_by_library_identity_and_add_all_keeps_deliberate_repeats() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B"], 0);
+    let mut upload = track("A");
+    upload.identity = TrackIdentity::LibraryUpload(LibraryId::new("i.A").unwrap());
+    let request = Command::StartCollection {
+        source: source("upload"),
+        tracks: vec![track("A"), upload.clone(), upload.clone()],
+        start_at: 0,
+    };
+    let offer = command(&mut s, request.clone());
+    assert_eq!(prompt(&offer).already_queued, 1);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddOnlyNew,
+        },
+    );
+    assert_eq!(s.queue.lane[1].track.identity, upload.identity);
+    let offer = command(&mut s, request);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddAll,
+        },
+    );
+    assert_eq!(titles(&s.queue.lane), ["B", "A", "A", "A", "A"]);
+}
+
+#[test]
+fn swaps_stay_within_group_and_source_and_undo_preserves_current() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C"], 0);
+    pick(&mut s, "P");
+    let next = s.queue.lane[0].id;
+    let current = s.queue.current.clone();
+    assert_eq!(
+        s.validate(&Command::Move {
+            entry: next,
+            direction: MoveDirection::Up
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    let offer = start(&mut s, "addition", &["D"], 0);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddAll,
+        },
+    );
+    assert_eq!(
+        s.validate(&Command::Move {
+            entry: s.queue.lane[2].id,
+            direction: MoveDirection::Up,
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    let effects = command(
+        &mut s,
+        Command::Move {
+            entry: next,
+            direction: MoveDirection::Down,
+        },
+    );
+    assert_eq!(notice(&effects).kind.text(), "B moved to 3");
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(notice(&effects).kind.text(), "B is back at position 2.");
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D"]);
+    assert_eq!(s.queue.current, current);
+}
+
+#[test]
+fn undo_jump_restores_two_groups_without_promoting_skips_to_current() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C", "D"], 0);
+    pick(&mut s, "P");
+    let target = s.queue.lane[2].id;
+    command(&mut s, Command::Jump { entry: target });
+    assert_eq!(s.history.len(), 4);
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, target);
+    assert_eq!(s.history.len(), 4);
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "3 skipped songs are back in Up next."
+    );
+}
+
+#[test]
+fn undo_source_change_removes_opening_entry_returned_by_previous() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C"], 0);
+    pick(&mut s, "P");
+    let offer = start(&mut s, "other", &["D", "E", "F"], 1);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::StartInstead,
+        },
+    );
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "E");
+    command(&mut s, Command::Previous);
+    assert_eq!(titles(&s.queue.lane), ["E", "F"]);
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "base is back. A stays current."
+    );
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+}
+
+#[test]
+fn notice_token_is_lifo_global_skips_played_edits_and_sixth_evicts() {
+    let mut s = session();
+    let first = notice(&pick(&mut s, "A")).undo.unwrap();
+    let second = notice(&pick(&mut s, "B")).undo.unwrap();
+    let effects = undo(&mut s, UndoScope::Notice(first));
+    assert!(matches!(
+        notice(&effects).kind,
+        NoticeKind::UndoUnavailable {
+            why: UndoUnavailable::Superseded,
+            ..
+        }
+    ));
+    command(&mut s, Command::Next);
+    let effects = undo(&mut s, UndoScope::Notice(second));
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "That edit is no longer available. B already played."
+    );
+    assert_eq!(s.undo.len(), 2);
+    assert_undo_preserves_playback(&undo(&mut s, UndoScope::Global));
+    assert!(s.queue.picks.is_empty());
+    assert_eq!(
+        notice(&undo(&mut s, UndoScope::Global)).kind,
+        NoticeKind::NothingToUndo
+    );
+    let first = notice(&pick(&mut s, "A")).undo.unwrap();
+    for name in ["B", "C", "D", "E", "F"] {
+        pick(&mut s, name);
+    }
+    assert_eq!(s.undo.len(), UNDO_DEPTH);
+    let effects = undo(&mut s, UndoScope::Notice(first));
+    assert!(matches!(
+        notice(&effects).kind,
+        NoticeKind::UndoUnavailable {
+            why: UndoUnavailable::Evicted,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reinsert_resolves_next_neighbor_then_front_or_end() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C", "D"], 0);
+    let c = s.queue.lane[1].id;
+    command(&mut s, Command::Remove { entry: c });
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D"]);
+    command(&mut s, Command::Remove { entry: c });
+    let d = s.queue.lane[1].id;
+    command(&mut s, Command::Jump { entry: d });
+    // Jump's skipped B is restored to the lane first.
+    undo(&mut s, UndoScope::Global);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.lane), ["C", "B"]);
+    let last = s.queue.lane[1].id;
+    command(&mut s, Command::Remove { entry: last });
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.lane), ["C", "B"]);
+}
+
+#[test]
+fn would_change_is_pure_for_unavailable_reinsert_and_noop_source_restore() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B"], 0);
+    let original = s.snapshot();
+    let action = UndoAction::RestoreSource {
+        added: Vec::new(),
+        previous_lane: s.queue.lane.clone(),
+        previous_source: s.queue.lane_source.clone(),
+    };
+    assert_eq!(
+        action.would_change(&s.queue),
+        Some(UndoUnavailable::NoEffect)
+    );
+    let mut entry = s.queue.lane[0].clone();
+    entry.id = EntryId::from_raw(1000);
+    entry.origin = Origin::Source {
+        source: source("other"),
+        position: 0,
+        lane_seq: 3,
+    };
+    let action = UndoAction::Reinsert {
+        entry,
+        group: Group::Lane,
+        prev_neighbor: None,
+        next_neighbor: None,
+        was_last: true,
+    };
+    assert_eq!(
+        action.would_change(&s.queue),
+        Some(UndoUnavailable::SourceChanged)
+    );
+    assert_eq!(s.snapshot(), original);
+}
+
+#[test]
+fn previous_reuses_occurrence_preserves_pause_and_restarts_after_threshold() {
+    let mut s = session();
+    start(&mut s, "base", &["A", "B", "C"], 0);
+    let first = s.queue.current.as_ref().unwrap().id;
+    command(&mut s, Command::Next);
+    let second = s.queue.current.as_ref().unwrap().id;
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::SeekCommit { position_ms: 3001 });
+    let effects = command(&mut s, Command::Previous);
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(_),
+            Effect::Player(PlayerCommand::Seek { position_ms: 0 })
+        ]
+    ));
+    assert_eq!(s.queue.current.as_ref().unwrap().id, second);
+    command(&mut s, Command::SeekCommit { position_ms: 3000 });
+    let effects = command(&mut s, Command::Previous);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, first);
+    assert_eq!(s.queue.lane[0].id, second);
+    assert!(!window(&effects).playing);
+    assert!(s.history.is_empty());
+}
+
+#[test]
+fn history_caps_at_one_hundred_entries() {
+    let mut s = session();
+    for index in 0..103 {
+        command(
+            &mut s,
+            Command::PlayNow {
+                track: track(&format!("song{index}")),
+                origin: Origin::Pick,
+            },
+        );
+    }
+    assert_eq!(s.history.len(), HISTORY_CAP);
+    for _ in 0..HISTORY_CAP {
+        command(&mut s, Command::Previous);
+    }
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().track.title.as_str(),
+        "song2"
+    );
+}
+
+#[test]
+fn seek_preview_and_cancel_are_display_only_and_switching_track_clears_preview() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Position {
+        entry: current,
+        position_ms: 800,
+    }));
+    for position_ms in [1000, 1100, 1200] {
+        assert!(matches!(
+            command(&mut s, Command::SeekPreview { position_ms }).as_slice(),
+            [Effect::State(_)]
+        ));
+    }
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            position_ms: 1200,
+            ..
+        }
+    ));
+    assert!(
+        s.handle(Input::Player(PlayerReport::Position {
+            entry: current,
+            position_ms: 850
+        }))
+        .is_empty()
+    );
+    assert!(matches!(
+        command(&mut s, Command::SeekCancel).as_slice(),
+        [Effect::State(_)]
+    ));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            position_ms: 800,
+            ..
+        }
+    ));
+    let effects = command(&mut s, Command::SeekCommit { position_ms: 900 });
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(_),
+            Effect::Player(PlayerCommand::Seek { position_ms: 900 })
+        ]
+    ));
+    command(&mut s, Command::SeekPreview { position_ms: 5000 });
+    command(&mut s, Command::Next);
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open { position_ms: 0, .. }
+    ));
+}
+
+#[test]
+fn shuffle_is_deterministic_and_an_appended_batch_stays_at_end() {
+    fn scenario() -> Vec<String> {
+        let mut s = session();
+        start(&mut s, "list", &["A", "B", "C", "D", "E", "F"], 0);
+        pick(&mut s, "P");
+        pick(&mut s, "Q");
+        command(&mut s, Command::SetShuffle { on: true });
+        let ordered = s.queue.lane.clone();
+        let offer = start(&mut s, "batch", &["G", "H", "I", "J"], 0);
+        command(
+            &mut s,
+            Command::ResolveKeepQueue {
+                prompt: prompt(&offer).id,
+                choice: KeepQueueChoice::AddAll,
+            },
+        );
+        assert_eq!(&s.queue.lane[..ordered.len()], ordered);
+        assert_eq!(titles(&s.queue.picks), ["Q", "P"]);
+        let order = titles(&s.queue.lane)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        command(&mut s, Command::SetShuffle { on: false });
+        assert_eq!(
+            titles(&s.queue.lane),
+            ["B", "C", "D", "E", "F", "G", "H", "I", "J"]
+        );
+        order
+    }
+    let order = scenario();
+    assert_eq!(order, scenario());
+    assert_ne!(&order[..5], ["B", "C", "D", "E", "F"]);
+}
+
+#[test]
+fn repeat_all_refills_in_advance_with_fresh_ids_and_never_repeats_picks() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let ids: Vec<_> = s
+        .queue
+        .current
+        .iter()
+        .chain(&s.queue.lane)
+        .map(|entry| entry.id)
+        .collect();
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+    );
+    pick(&mut s, "P");
+    for _ in 0..3 {
+        command(&mut s, Command::Next);
+    }
+    assert_eq!(titles(&s.queue.lane), ["A", "B", "C"]);
+    assert!(s.queue.lane.iter().all(|entry| !ids.contains(&entry.id)));
+    command(&mut s, Command::Next);
+    let current = s.queue.current.clone();
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::Off,
+        },
+    );
+    assert!(s.queue.lane.is_empty());
+    assert_eq!(s.queue.current, current);
+}
+
+#[test]
+fn repeat_one_uses_same_occurrence_and_explicit_next_still_advances() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::One,
+        },
+    );
+    let current = s.queue.current.as_ref().unwrap().id;
+    let effects = s.handle(Input::Player(PlayerReport::Ended { entry: current }));
+    assert!(effects.contains(&Effect::Player(PlayerCommand::Seek { position_ms: 0 })));
+    assert!(s.history.is_empty());
+    assert_eq!(s.queue.current.as_ref().unwrap().id, current);
+    command(&mut s, Command::Next);
+    assert_ne!(s.queue.current.as_ref().unwrap().id, current);
+}
+
+#[test]
+fn natural_end_stays_at_end_and_play_restarts_only_when_requested() {
+    let mut s = session();
+    start(&mut s, "list", &["A"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let effects = s.handle(Input::Player(PlayerReport::Ended { entry: current }));
+    assert_eq!(notice(&effects).kind, NoticeKind::EndOfQueue);
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            position_ms: 10_000,
+            can_next: false,
+            can_edit: false,
+            ..
+        }
+    ));
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(_),
+            Effect::Player(PlayerCommand::Seek { position_ms: 0 }),
+            Effect::Player(PlayerCommand::Play)
+        ]
+    ));
+    assert_eq!(s.queue.current.as_ref().unwrap().id, current);
+}
+
+#[test]
+fn window_revisions_retry_identity_cache_and_skip_are_occurrence_safe() {
+    let mut s = session();
+    let effects = start(&mut s, "list", &["A", "B", "C", "B"], 0);
+    let rev = window(&effects).rev;
+    let b = s.queue.lane[0].id;
+    let c = s.queue.lane[1].id;
+    assert_eq!(s.availability(&s.queue.lane[2]), Availability::Queued);
+    s.handle(Input::Player(PlayerReport::Accepted { rev, entry: b }));
+    s.handle(Input::Player(PlayerReport::Accepted { rev, entry: c }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            next_two_confirmed: true,
+            ..
+        }
+    ));
+    let reason = UnavailableReason::NotInStorefront;
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev,
+        entry: b,
+        reason,
+    }));
+    assert_eq!(
+        s.availability(&s.queue.lane[2]),
+        Availability::Unavailable { reason }
+    );
+    let retry = command(&mut s, Command::RetryEntry { entry: b });
+    assert_eq!(window(&retry).next[0].as_ref().unwrap().entry, b);
+    assert_eq!(s.availability(&s.queue.lane[0]), Availability::Checking);
+    assert!(
+        s.handle(Input::Player(PlayerReport::Rejected {
+            rev,
+            entry: b,
+            reason
+        }))
+        .is_empty()
+    );
+    s.handle(Input::Player(PlayerReport::Rejected {
+        rev: window(&retry).rev,
+        entry: b,
+        reason,
+    }));
+    command(&mut s, Command::SkipUnavailable { entry: b });
+    assert!(s.entry(b).is_none());
+    assert_undo_preserves_playback(&undo(&mut s, UndoScope::Global));
+    assert_eq!(s.queue.lane[0].id, b);
+    assert_eq!(
+        s.availability(&s.queue.lane[0]),
+        Availability::Unavailable { reason }
+    );
+}
+
+#[test]
+fn a_buffered_song_removed_by_listener_is_reconstructed_from_previous_window() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    let b = s.queue.lane[0].id;
+    command(&mut s, Command::Remove { entry: b });
+    s.handle(Input::Player(PlayerReport::Ended { entry: a }));
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(_),
+            Effect::Player(PlayerCommand::LoadWindow(_)),
+            Effect::Notice(_)
+        ]
+    ));
+    assert_eq!(s.queue.current.as_ref().unwrap().id, b);
+    assert_eq!(titles(&s.queue.lane), ["C"]);
+    assert_eq!(s.queue.lane_source, Some(source("list")));
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "Now playing B. The queue was updated to match."
+    );
+    assert!(
+        s.handle(Input::Player(PlayerReport::Ended { entry: a }))
+            .is_empty()
+    );
+    assert!(
+        s.handle(Input::Player(PlayerReport::Position {
+            entry: a,
+            position_ms: 800
+        }))
+        .is_empty()
+    );
+    assert_eq!(
+        notice(&undo(&mut s, UndoScope::Global)).kind,
+        NoticeKind::NothingToUndo
+    );
+}
+
+#[test]
+fn unexpected_started_leaves_entries_ahead_of_it_in_their_groups() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    pick(&mut s, "P");
+    let c = s.queue.lane[1].id;
+    s.handle(Input::Player(PlayerReport::Started { entry: c }));
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B"]);
+}
+
+#[test]
+fn engine_restart_loads_a_paused_window_with_history_undo_and_position() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    command(&mut s, Command::Next);
+    pick(&mut s, "P");
+    command(&mut s, Command::SeekCommit { position_ms: 2100 });
+    let effects = s.handle(Input::Player(PlayerReport::EngineRestarted));
+    assert!(!window(&effects).playing);
+    assert_eq!(window(&effects).position_ms, 2100);
+    assert_eq!(notice(&effects).kind, NoticeKind::PlayerRestarted);
+    assert_eq!(s.history.len(), 1);
+    assert_eq!(s.undo.len(), 1);
+}
+
+#[test]
+fn suspended_restart_rechecks_next_slots_and_notifies_on_reauthorization() {
+    let mut s = session();
+    let effects = start(&mut s, "list", &["A", "B", "C"], 0);
+    let rev = window(&effects).rev;
+    for entry in [s.queue.lane[0].id, s.queue.lane[1].id] {
+        s.handle(Input::Player(PlayerReport::Accepted { rev, entry }));
+    }
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            next_two_confirmed: true,
+            ..
+        }
+    ));
+
+    s.handle(Input::Account(AccountEvent::Suspended));
+    let locked = s.snapshot();
+    assert!(matches!(locked, QueueSnapshot::Locked { .. }));
+    assert!(
+        s.handle(Input::Player(PlayerReport::EngineRestarted))
+            .is_empty()
+    );
+    assert_eq!(s.snapshot(), locked);
+
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    assert!(!window(&effects).playing);
+    assert_eq!(notice(&effects).kind, NoticeKind::PlayerRestarted);
+    let [
+        Effect::State(QueueSnapshot::Open {
+            playing: false,
+            next_two_confirmed: false,
+            lane,
+            ..
+        }),
+        ..,
+    ] = effects.as_slice()
+    else {
+        panic!("expected an open, paused queue awaiting confirmation");
+    };
+    assert_eq!(
+        lane.iter()
+            .map(|slot| slot.availability)
+            .collect::<Vec<_>>(),
+        [Availability::Checking, Availability::Checking]
+    );
+    let entry = lane[0].entry.id;
+    assert!(
+        s.handle(Input::Player(PlayerReport::Accepted { rev, entry }))
+            .is_empty()
+    );
+}
+
+#[test]
+fn confirmed_reauthorization_does_not_interrupt_active_playback() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let before = s.snapshot();
+    assert!(matches!(before, QueueSnapshot::Open { playing: true, .. }));
+    assert!(
+        s.handle(Input::Account(AccountEvent::Reauthorized {
+            result: AccountMatch::Confirmed,
+        }))
+        .is_empty()
+    );
+    assert_eq!(s.snapshot(), before);
+}
+
+#[test]
+fn sign_out_discards_a_pending_restart_notice() {
+    let mut s = session();
+    start(&mut s, "list", &["A"], 0);
+    s.handle(Input::Account(AccountEvent::Suspended));
+    s.handle(Input::Player(PlayerReport::EngineRestarted));
+    s.handle(Input::Account(AccountEvent::SignedOut));
+    let locked = s.snapshot();
+    assert!(matches!(locked, QueueSnapshot::Locked { .. }));
+    assert!(
+        s.handle(Input::Player(PlayerReport::EngineRestarted))
+            .is_empty()
+    );
+    assert_eq!(s.snapshot(), locked);
+
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(QueueSnapshot::Open { current: None, .. }),
+            Effect::Player(PlayerCommand::LoadWindow(_))
+        ]
+    ));
+}
+
+#[test]
+fn account_suspend_confirm_and_unknown_wipe_preserve_privacy_and_identity_boundaries() {
+    let mut s = session();
+    start(&mut s, "list", &["private-title", "B"], 0);
+    let old = s.queue.current.as_ref().unwrap().id;
+    let pending = start(&mut s, "other", &["C"], 0);
+    let effects = s.handle(Input::Account(AccountEvent::Suspended));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(QueueSnapshot::Locked { .. }),
+            Effect::Player(PlayerCommand::Pause),
+            Effect::Notice(_)
+        ]
+    ));
+    assert!(!format!("{effects:?}").contains("private-title"));
+    assert_eq!(s.validate(&Command::Next), Err(CoreError::AccountLocked));
+    assert!(
+        s.handle(Input::Player(PlayerReport::Started { entry: old }))
+            .is_empty()
+    );
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    assert!(!window(&effects).playing);
+    assert_eq!(s.queue.current.as_ref().unwrap().id, old);
+    s.handle(Input::Account(AccountEvent::Suspended));
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Unknown,
+    }));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(QueueSnapshot::Open { current: None, .. }),
+            Effect::Player(PlayerCommand::Pause),
+            Effect::Player(PlayerCommand::ResetSession),
+            Effect::Wiped(WipeReason::AccountUnmatched),
+            Effect::Notice(_)
+        ]
+    ));
+    assert_eq!(
+        s.validate(&Command::ResolveKeepQueue {
+            prompt: prompt(&pending).id,
+            choice: KeepQueueChoice::StartInstead
+        }),
+        Err(CoreError::StalePrompt)
+    );
+    assert!(s.history.is_empty() && s.undo.is_empty() && s.unavailable.is_empty());
+    start(&mut s, "new", &["new"], 0);
+    assert!(s.queue.current.as_ref().unwrap().id > old);
+    s.handle(Input::Account(AccountEvent::SignedOut));
+    assert!(matches!(s.snapshot(), QueueSnapshot::Locked { .. }));
+}
+
+#[test]
+fn run_loop_applies_inputs_in_arrival_order() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Input::Command(Command::PlayNext {
+        track: track("blocked"),
+    }))
+    .unwrap();
+    tx.send(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }))
+    .unwrap();
+    tx.send(Input::Command(Command::PlayNext {
+        track: track("first"),
+    }))
+    .unwrap();
+    tx.send(Input::Command(Command::PlayNext {
+        track: track("second"),
+    }))
+    .unwrap();
+    drop(tx);
+    let mut effects = Vec::new();
+    run_loop(Session::new(SessionConfig::default()), rx, |effect| {
+        effects.push(effect)
+    });
+    let notices: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Notice(notice) => Some(notice.kind.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        ["Added first · Next in queue", "Added second · Then first"]
+    );
+}
+
+#[test]
+fn last_removed_buffered_occurrence_can_start_before_end_of_queue_is_announced() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    let b = s.queue.lane[0].id;
+    command(&mut s, Command::Remove { entry: b });
+    let ended = s.handle(Input::Player(PlayerReport::Ended { entry: a }));
+    assert!(matches!(ended.as_slice(), [Effect::State(_)]));
+    let started = s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(matches!(
+        notice(&started).kind,
+        NoticeKind::PlaybackCorrected { .. }
+    ));
+    assert_eq!(s.queue.current.as_ref().unwrap().id, b);
+}
+
+#[test]
+fn tick_advances_the_planned_entry_if_the_player_does_not_handoff() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    let b = s.queue.lane[0].id;
+    s.handle(Input::Player(PlayerReport::Ended { entry: a }));
+    let effects = s.handle(Input::Tick { now_ms: 10_000 });
+    assert_eq!(window(&effects).current.as_ref().unwrap().entry, b);
+}

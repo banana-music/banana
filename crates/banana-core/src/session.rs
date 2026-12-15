@@ -1,0 +1,1292 @@
+use crate::account::{AccountMatch, AccountScoped, WipeReason};
+use crate::history::{HISTORY_CAP, History};
+use crate::ids::{EntryId, EntryIdAllocator, TrackIdentity};
+use crate::notice::{Notice, NoticeKind};
+use crate::player::{
+    Availability, PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
+    WindowSlot,
+};
+use crate::queue::{
+    Entry, Group, KeepQueueChoice, KeepQueuePrompt, MoveDirection, Origin, PromptId, QueueState,
+    RepeatMode,
+};
+use crate::shuffle::shuffle;
+use crate::track::{SourceRef, TrackMeta};
+use crate::undo::{UNDO_DEPTH, UndoAction, UndoLabel, UndoScope, UndoToken, UndoUnavailable};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Clone, Debug)]
+pub struct SessionConfig {
+    pub undo_depth: usize,         // UNDO_DEPTH (5)
+    pub history_cap: usize,        // HISTORY_CAP (100)
+    pub restart_threshold_ms: u32, // 3000: Previous restarts the song after this
+    pub shuffle_seed: u64,         // injected; tests use a constant
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
+pub enum Command {
+    PlayNext {
+        track: TrackMeta,
+    },
+    PlayNow {
+        track: TrackMeta,
+        origin: Origin,
+    },
+    StartCollection {
+        source: SourceRef,
+        tracks: Vec<TrackMeta>,
+        start_at: u32,
+    },
+    ResolveKeepQueue {
+        prompt: PromptId,
+        choice: KeepQueueChoice,
+    },
+    Move {
+        entry: EntryId,
+        direction: MoveDirection,
+    },
+    Remove {
+        entry: EntryId,
+    },
+    Jump {
+        entry: EntryId,
+    },
+    Next,
+    Previous,
+    TogglePlay,
+    SeekPreview {
+        position_ms: u32,
+    },
+    SeekCommit {
+        position_ms: u32,
+    },
+    SeekCancel,
+    SetShuffle {
+        on: bool,
+    },
+    SetRepeat {
+        mode: RepeatMode,
+    },
+    Undo {
+        scope: UndoScope,
+    },
+    RetryEntry {
+        entry: EntryId,
+    },
+    SkipUnavailable {
+        entry: EntryId,
+    },
+    SetVolume {
+        percent: u8,
+        muted: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountEvent {
+    /// Authorization expired or was revoked. Pause and lock.
+    Suspended,
+    /// New authorization finished; evidence compared by the caller.
+    Reauthorized {
+        result: AccountMatch,
+    },
+    SignedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Command(Command),
+    Player(PlayerReport),
+    Account(AccountEvent),
+    Tick { now_ms: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    State(QueueSnapshot),
+    Player(PlayerCommand),
+    Prompt(KeepQueuePrompt),
+    Notice(Notice),
+    /// The app coordinates the remaining account-scoped components and publishes
+    /// this completion only after their wipe has finished.
+    Wiped(WipeReason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryView {
+    pub entry: Entry,
+    pub availability: Availability,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the public contract carries these values inline"
+)]
+pub enum QueueSnapshot {
+    /// Account suspended or signed out: no queue contents leave the core.
+    Locked { rev: u64 },
+    Open {
+        rev: u64,
+        current: Option<EntryView>,
+        playing: bool,
+        position_ms: u32,
+        picks: Vec<EntryView>,
+        lane: Vec<EntryView>,
+        lane_source: Option<SourceRef>,
+        upcoming_count: u32,
+        next_two_confirmed: bool,
+        shuffle: bool,
+        repeat: RepeatMode,
+        /// Label of the newest effective step, for the global Undo button.
+        undo: Option<UndoLabel>,
+        can_next: bool,
+        can_edit: bool,
+        /// Previous can go back a song (history non-empty). Can become false again.
+        has_history: bool,
+        /// True after the first advance in this session; never reverts until a wipe.
+        /// Drives the Home heading "Start here" vs "In rotation".
+        ever_advanced: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CoreError {
+    #[error("entry is not upcoming")]
+    UnknownEntry,
+    #[error("move would leave its group or source")]
+    CrossGroupMove,
+    #[error("the prompt is no longer current")]
+    StalePrompt,
+    #[error("the account is locked")]
+    AccountLocked,
+    #[error("collection is empty")]
+    EmptyCollection,
+    #[error("start position is out of range")]
+    StartOutOfRange,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            undo_depth: UNDO_DEPTH,
+            history_cap: HISTORY_CAP,
+            restart_threshold_ms: 3000,
+            shuffle_seed: 0,
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum AccountState {
+    #[default]
+    SignedOut,
+    Active,
+    Suspended,
+}
+
+#[derive(Debug)]
+struct PendingCollection {
+    id: PromptId,
+    source: SourceRef,
+    tracks: Vec<TrackMeta>,
+    start_at: u32,
+}
+
+#[derive(Debug)]
+struct UndoStep {
+    token: UndoToken,
+    label: UndoLabel,
+    action: UndoAction,
+}
+
+#[derive(Debug)]
+struct SlotStatus {
+    entered_at: WindowRev,
+    confirmed: bool,
+}
+
+#[derive(Debug)]
+struct SeekPreview {
+    position_ms: u32,
+    original_ms: u32,
+}
+
+#[derive(Debug, Default)]
+struct Changes {
+    state: bool,
+    window: bool,
+    players: Vec<PlayerCommand>,
+    prompt: Option<KeepQueuePrompt>,
+    notice: Option<Notice>,
+    wiped: Option<WipeReason>,
+}
+
+impl Changes {
+    fn load(&mut self) {
+        self.state = true;
+        self.window = true;
+    }
+
+    fn say(&mut self, kind: NoticeKind, undo: Option<UndoToken>) {
+        self.notice = Some(Notice { kind, undo });
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    config: SessionConfig,
+    account: AccountState,
+    pending_restart_notice: bool,
+    queue: QueueState,
+    ids: EntryIdAllocator,
+    id_base: u64,
+    last_id: u64,
+    history: History,
+    undo: Vec<UndoStep>,
+    last_undo: u64,
+    evicted_through: u64,
+    pending: Option<PendingCollection>,
+    last_prompt: u64,
+    lane_seq: u64,
+    shuffle: bool,
+    shuffle_generation: u64,
+    repeat: RepeatMode,
+    cycle_log: Vec<Entry>,
+    refilled: BTreeSet<EntryId>,
+    playing: bool,
+    position_ms: u32,
+    seek_preview: Option<SeekPreview>,
+    ended: bool,
+    awaiting_handoff: bool,
+    replaying_current: bool,
+    ever_advanced: bool,
+    rev: u64,
+    window_rev: u64,
+    slot_status: BTreeMap<EntryId, SlotStatus>,
+    unavailable: BTreeMap<TrackIdentity, UnavailableReason>,
+    windows: VecDeque<Vec<Entry>>,
+}
+
+impl Session {
+    pub fn new(config: SessionConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        let mut changes = Changes::default();
+        match input {
+            Input::Command(command) => match self.validate(&command) {
+                Ok(()) => self.command(command, &mut changes),
+                Err(CoreError::UnknownEntry) if command == Command::Next => {
+                    changes.say(NoticeKind::EndOfQueue, None)
+                }
+                Err(_) => {}
+            },
+            Input::Account(event) => self.account(event, &mut changes),
+            Input::Player(PlayerReport::EngineRestarted) => self.engine_restarted(&mut changes),
+            Input::Player(report) if self.account == AccountState::Active => {
+                self.player(report, &mut changes)
+            }
+            Input::Tick { .. } if self.account == AccountState::Active && self.awaiting_handoff => {
+                self.advance(&mut changes)
+            }
+            Input::Tick { .. } => self.replaying_current = false,
+            Input::Player(_) => {}
+        }
+        let window = changes.window.then(|| self.build_window());
+        let mut effects = Vec::new();
+        if changes.state {
+            self.rev += 1;
+            effects.push(Effect::State(self.snapshot()));
+        }
+        effects.extend(window.map(|window| Effect::Player(PlayerCommand::LoadWindow(window))));
+        effects.extend(changes.players.into_iter().map(Effect::Player));
+        effects.extend(changes.prompt.map(Effect::Prompt));
+        effects.extend(changes.wiped.map(Effect::Wiped));
+        effects.extend(changes.notice.map(Effect::Notice));
+        effects
+    }
+
+    /// The caller can report the redacted error for a rejected command.
+    pub fn validate(&self, command: &Command) -> Result<(), CoreError> {
+        if self.account != AccountState::Active {
+            return Err(CoreError::AccountLocked);
+        }
+        use Command::*;
+        match command {
+            StartCollection {
+                tracks, start_at, ..
+            } => {
+                if tracks.is_empty() {
+                    return Err(CoreError::EmptyCollection);
+                }
+                if *start_at as usize >= tracks.len() {
+                    return Err(CoreError::StartOutOfRange);
+                }
+            }
+            ResolveKeepQueue { prompt, .. }
+                if self
+                    .pending
+                    .as_ref()
+                    .is_none_or(|pending| pending.id != *prompt) =>
+            {
+                return Err(CoreError::StalePrompt);
+            }
+            Move { entry, direction } => {
+                let (group, index) = self.queue.find(*entry).ok_or(CoreError::UnknownEntry)?;
+                let items = self.queue.group(group);
+                let other = match direction {
+                    MoveDirection::Up => index.checked_sub(1),
+                    MoveDirection::Down => index.checked_add(1),
+                }
+                .and_then(|index| items.get(index));
+                if other.is_none_or(|other| other.source() != items[index].source()) {
+                    return Err(CoreError::CrossGroupMove);
+                }
+            }
+            Remove { entry } | Jump { entry } | SkipUnavailable { entry }
+                if self.queue.find(*entry).is_none() =>
+            {
+                return Err(CoreError::UnknownEntry);
+            }
+            RetryEntry { entry } if self.entry(*entry).is_none() => {
+                return Err(CoreError::UnknownEntry);
+            }
+            Next if self.queue.upcoming().next().is_none() => return Err(CoreError::UnknownEntry),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> QueueSnapshot {
+        if self.account != AccountState::Active {
+            return QueueSnapshot::Locked { rev: self.rev };
+        }
+        let view = |entry: &Entry| EntryView {
+            entry: entry.clone(),
+            availability: self.availability(entry),
+        };
+        let upcoming_count = (self.queue.picks.len() + self.queue.lane.len()) as u32;
+        let next_two_confirmed = self
+            .queue
+            .upcoming()
+            .take(2)
+            .filter(|entry| self.availability(entry) == Availability::Confirmed)
+            .count()
+            == 2;
+        QueueSnapshot::Open {
+            rev: self.rev,
+            current: self.queue.current.as_ref().map(view),
+            playing: self.playing,
+            position_ms: self
+                .seek_preview
+                .as_ref()
+                .map_or(self.position_ms, |preview| preview.position_ms),
+            picks: self.queue.picks.iter().map(view).collect(),
+            lane: self.queue.lane.iter().map(view).collect(),
+            lane_source: self.queue.lane_source.clone(),
+            upcoming_count,
+            next_two_confirmed,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            undo: self
+                .undo
+                .iter()
+                .rev()
+                .find(|step| step.action.would_change(&self.queue).is_none())
+                .map(|step| step.label.clone()),
+            can_next: upcoming_count > 0,
+            can_edit: upcoming_count > 0,
+            has_history: !self.history.is_empty(),
+            ever_advanced: self.ever_advanced,
+        }
+    }
+
+    fn entry(&self, id: EntryId) -> Option<&Entry> {
+        self.queue
+            .current
+            .iter()
+            .chain(self.queue.upcoming())
+            .find(|entry| entry.id == id)
+    }
+
+    fn new_entry(&mut self, track: TrackMeta, origin: Origin) -> Entry {
+        self.last_id = self
+            .id_base
+            .checked_add(self.ids.allocate().get())
+            .expect("EntryId space exhausted");
+        let origin = match origin {
+            Origin::Source {
+                source, position, ..
+            } => {
+                self.lane_seq += 1;
+                Origin::Source {
+                    source,
+                    position,
+                    lane_seq: self.lane_seq,
+                }
+            }
+            Origin::Pick => Origin::Pick,
+        };
+        Entry {
+            id: EntryId::from_raw(self.last_id),
+            track,
+            origin,
+        }
+    }
+}
+
+impl Session {
+    fn command(&mut self, command: Command, changes: &mut Changes) {
+        match command {
+            Command::PlayNext { track } => {
+                let then = self
+                    .queue
+                    .upcoming()
+                    .next()
+                    .map(|entry| entry.track.title.clone());
+                let entry = self.new_entry(track, Origin::Pick);
+                let title = entry.track.title.clone();
+                let undo = self.record(
+                    UndoLabel::PlayNext {
+                        title: title.clone(),
+                    },
+                    UndoAction::RemoveInserted {
+                        entries: vec![entry.id],
+                    },
+                );
+                self.queue.picks.insert(0, entry);
+                changes.load();
+                changes.say(NoticeKind::Added { title, then }, undo);
+            }
+            Command::PlayNow { track, origin } => {
+                let first = self
+                    .queue
+                    .upcoming()
+                    .next()
+                    .filter(|entry| entry.track.identity == track.identity)
+                    .map(|entry| entry.id);
+                let entry = first
+                    .and_then(|id| self.queue.remove(id))
+                    .unwrap_or_else(|| self.new_entry(track, origin));
+                self.start(entry, true, changes);
+            }
+            Command::StartCollection {
+                source,
+                tracks,
+                start_at,
+            } => {
+                self.last_prompt += 1;
+                let pending = PendingCollection {
+                    id: PromptId(self.last_prompt),
+                    source,
+                    tracks,
+                    start_at,
+                };
+                if self.queue.upcoming().next().is_none() {
+                    self.pending = None;
+                    self.start_collection(pending, false, changes);
+                } else {
+                    changes.prompt = Some(self.prompt(&pending));
+                    self.pending = Some(pending);
+                }
+            }
+            Command::ResolveKeepQueue { choice, .. } => {
+                if let Some(pending) = self.pending.take() {
+                    match choice {
+                        KeepQueueChoice::AddOnlyNew | KeepQueueChoice::AddAll => {
+                            self.append_collection(pending, choice, changes)
+                        }
+                        KeepQueueChoice::StartInstead => {
+                            self.start_collection(pending, true, changes)
+                        }
+                        KeepQueueChoice::Cancel => {}
+                    }
+                }
+            }
+            Command::Move { entry, direction } => self.move_entry(entry, direction, changes),
+            Command::Remove { entry } => self.remove_entry(entry, false, changes),
+            Command::SkipUnavailable { entry } => {
+                if self.entry(entry).is_some_and(|entry| {
+                    matches!(self.availability(entry), Availability::Unavailable { .. })
+                }) {
+                    self.remove_entry(entry, true, changes);
+                }
+            }
+            Command::Jump { entry } => self.jump(entry, changes),
+            Command::Next => self.advance(changes),
+            Command::Previous => self.previous(changes),
+            Command::TogglePlay => self.toggle_play(changes),
+            Command::SeekPreview { position_ms } => {
+                if self.queue.current.is_some() {
+                    let position_ms = self.clamp_position(position_ms);
+                    let preview = self.seek_preview.get_or_insert(SeekPreview {
+                        position_ms,
+                        original_ms: self.position_ms,
+                    });
+                    preview.position_ms = position_ms;
+                    changes.state = true;
+                }
+            }
+            Command::SeekCommit { position_ms } => self.seek(position_ms, changes),
+            Command::SeekCancel => {
+                if let Some(preview) = self.seek_preview.take() {
+                    self.position_ms = preview.original_ms;
+                    changes.state = true;
+                }
+            }
+            Command::SetShuffle { on } if self.shuffle != on => {
+                self.shuffle = on;
+                if on {
+                    self.shuffle_generation += 1;
+                    shuffle(
+                        &mut self.queue.lane,
+                        self.config.shuffle_seed ^ self.shuffle_generation,
+                    );
+                } else {
+                    self.queue.lane.sort_by_key(Entry::lane_seq);
+                }
+                changes.load();
+            }
+            Command::SetShuffle { .. } => {}
+            Command::SetRepeat { mode } if self.repeat != mode => {
+                if mode == RepeatMode::Off {
+                    self.queue
+                        .lane
+                        .retain(|entry| !self.refilled.contains(&entry.id));
+                    self.refilled.clear();
+                }
+                self.repeat = mode;
+                self.refill();
+                changes.load();
+            }
+            Command::SetRepeat { .. } => {}
+            Command::Undo { scope } => self.undo(scope, changes),
+            Command::RetryEntry { entry } => self.retry(entry, changes),
+            Command::SetVolume { percent, muted } => {
+                changes.players.push(PlayerCommand::SetVolume {
+                    percent: percent.min(100),
+                    muted,
+                })
+            }
+        }
+    }
+
+    fn existing_identities(&self) -> BTreeSet<&TrackIdentity> {
+        self.queue
+            .current
+            .iter()
+            .chain(self.queue.upcoming())
+            .map(|entry| &entry.track.identity)
+            .collect()
+    }
+
+    fn prompt(&self, pending: &PendingCollection) -> KeepQueuePrompt {
+        let existing = self.existing_identities();
+        let already_queued = pending
+            .tracks
+            .iter()
+            .filter(|track| existing.contains(&track.identity))
+            .count() as u32;
+        KeepQueuePrompt {
+            id: pending.id,
+            source: pending.source.clone(),
+            total: pending.tracks.len() as u32,
+            already_queued,
+            surviving_picks: self.queue.picks.len() as u32,
+            only_new_enabled: pending
+                .tracks
+                .iter()
+                .any(|track| !existing.contains(&track.identity)),
+        }
+    }
+
+    fn append_collection(
+        &mut self,
+        pending: PendingCollection,
+        choice: KeepQueueChoice,
+        changes: &mut Changes,
+    ) {
+        let mut seen: BTreeSet<_> = self.existing_identities().into_iter().cloned().collect();
+        let mut entries: Vec<_> = pending
+            .tracks
+            .into_iter()
+            .enumerate()
+            .filter(|(_, track)| {
+                choice == KeepQueueChoice::AddAll || seen.insert(track.identity.clone())
+            })
+            .map(|(position, track)| {
+                self.new_entry(
+                    track,
+                    Origin::Source {
+                        source: pending.source.clone(),
+                        position: position as u32,
+                        lane_seq: 0,
+                    },
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            changes.say(NoticeKind::NothingNew, None);
+            return;
+        }
+        if self.shuffle {
+            shuffle(
+                &mut entries,
+                self.config.shuffle_seed ^ self.shuffle_generation,
+            );
+        }
+        let added = entries.len() as u32;
+        let undo = self.record(
+            UndoLabel::PlaylistAddition {
+                source_title: pending.source.title,
+                added,
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        self.queue.lane.append(&mut entries);
+        changes.load();
+        changes.say(NoticeKind::AddedToEnd { added }, undo);
+    }
+
+    fn start_collection(
+        &mut self,
+        pending: PendingCollection,
+        record: bool,
+        changes: &mut Changes,
+    ) {
+        let mut entries = pending
+            .tracks
+            .into_iter()
+            .enumerate()
+            .skip(pending.start_at as usize)
+            .map(|(position, track)| {
+                self.new_entry(
+                    track,
+                    Origin::Source {
+                        source: pending.source.clone(),
+                        position: position as u32,
+                        lane_seq: 0,
+                    },
+                )
+            });
+        let Some(first) = entries.next() else { return };
+        let mut lane: Vec<_> = entries.collect();
+        if self.shuffle {
+            shuffle(
+                &mut lane,
+                self.config.shuffle_seed ^ self.shuffle_generation,
+            );
+        }
+        let added = std::iter::once(first.id)
+            .chain(lane.iter().map(|entry| entry.id))
+            .collect();
+        let previous_lane = std::mem::replace(&mut self.queue.lane, lane);
+        let previous_source = self.queue.lane_source.replace(pending.source.clone());
+        let undo = if record {
+            self.record(
+                UndoLabel::PlaylistChange {
+                    new_source_title: pending.source.title.clone(),
+                    previous_source_title: previous_source
+                        .as_ref()
+                        .map(|source| source.title.clone()),
+                },
+                UndoAction::RestoreSource {
+                    added,
+                    previous_lane,
+                    previous_source,
+                },
+            )
+        } else {
+            None
+        };
+        self.start(first, true, changes);
+        changes.say(
+            NoticeKind::Started {
+                source_title: pending.source.title,
+            },
+            undo,
+        );
+    }
+
+    fn move_entry(&mut self, id: EntryId, direction: MoveDirection, changes: &mut Changes) {
+        let Some((group, index)) = self.queue.find(id) else {
+            return;
+        };
+        let other = match direction {
+            MoveDirection::Up => index - 1,
+            MoveDirection::Down => index + 1,
+        };
+        let items = self.queue.group_mut(group);
+        let neighbor = items[other].id;
+        let title = items[index].track.title.clone();
+        items.swap(index, other);
+        let offset = if group == Group::Lane {
+            self.queue.picks.len()
+        } else {
+            0
+        };
+        let undo = self.record(
+            UndoLabel::Move {
+                title: title.clone(),
+            },
+            UndoAction::Swap { a: id, b: neighbor },
+        );
+        changes.load();
+        changes.say(
+            NoticeKind::Moved {
+                title,
+                position: (offset + other + 1) as u32,
+            },
+            undo,
+        );
+    }
+
+    fn remove_entry(&mut self, id: EntryId, skip: bool, changes: &mut Changes) {
+        let Some((group, index)) = self.queue.find(id) else {
+            return;
+        };
+        let items = self.queue.group_mut(group);
+        let prev_neighbor = index.checked_sub(1).map(|previous| items[previous].id);
+        let next_neighbor = items.get(index + 1).map(|entry| entry.id);
+        let entry = items.remove(index);
+        let title = entry.track.title.clone();
+        let label = if skip {
+            UndoLabel::SkipUnavailable {
+                title: title.clone(),
+            }
+        } else {
+            UndoLabel::Removal {
+                title: title.clone(),
+            }
+        };
+        let undo = self.record(
+            label,
+            UndoAction::Reinsert {
+                entry,
+                group,
+                prev_neighbor,
+                next_neighbor,
+                was_last: next_neighbor.is_none(),
+            },
+        );
+        self.refill();
+        changes.load();
+        changes.say(NoticeKind::Removed { title }, undo);
+    }
+
+    fn jump(&mut self, id: EntryId, changes: &mut Changes) {
+        let Some((group, index)) = self.queue.find(id) else {
+            return;
+        };
+        let (picks, lane) = match group {
+            Group::Picks => (
+                self.queue.picks.drain(..index).collect::<Vec<_>>(),
+                Vec::new(),
+            ),
+            Group::Lane => (
+                std::mem::take(&mut self.queue.picks),
+                self.queue.lane.drain(..index).collect(),
+            ),
+        };
+        let Some(target) = self.queue.remove(id) else {
+            return;
+        };
+        if let Some(current) = self.queue.current.take() {
+            self.history
+                .push(current, self.config.history_cap.min(HISTORY_CAP));
+        }
+        for entry in picks.iter().chain(&lane) {
+            self.history
+                .push(entry.clone(), self.config.history_cap.min(HISTORY_CAP));
+        }
+        for entry in &lane {
+            self.log_for_repeat(entry);
+        }
+        let label = picks
+            .first()
+            .or_else(|| lane.first())
+            .map(|first| UndoLabel::Jump {
+                skipped: (picks.len() + lane.len()) as u32,
+                first_title: first.track.title.clone(),
+            });
+        let undo =
+            label.and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane }));
+        let title = target.track.title.clone();
+        self.start(target, true, changes);
+        changes.say(NoticeKind::Jumped { title }, undo);
+    }
+}
+
+impl Session {
+    fn start(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
+        let id = entry.id;
+        self.log_for_repeat(&entry);
+        if let Some(old) = self.queue.current.replace(entry) {
+            self.history
+                .push(old, self.config.history_cap.min(HISTORY_CAP));
+        }
+        self.history.remove(id);
+        self.queue.played.insert(id);
+        self.refilled.remove(&id);
+        self.position_ms = 0;
+        self.seek_preview = None;
+        self.ended = false;
+        self.awaiting_handoff = false;
+        self.replaying_current = false;
+        self.playing = playing;
+        self.ever_advanced = true;
+        self.refill();
+        changes.load();
+    }
+
+    fn log_for_repeat(&mut self, entry: &Entry) {
+        if entry.group() == Group::Lane && !self.cycle_log.iter().any(|item| item.id == entry.id) {
+            self.cycle_log.push(entry.clone());
+        }
+    }
+
+    fn refill(&mut self) {
+        if self.repeat != RepeatMode::All
+            || !self.queue.lane.is_empty()
+            || self.cycle_log.is_empty()
+        {
+            return;
+        }
+        self.shuffle_generation += 1;
+        let cycle = std::mem::take(&mut self.cycle_log);
+        let mut lane: Vec<_> = cycle
+            .into_iter()
+            .map(|entry| {
+                let refill = self.new_entry(entry.track, entry.origin);
+                self.refilled.insert(refill.id);
+                refill
+            })
+            .collect();
+        if self.shuffle {
+            shuffle(
+                &mut lane,
+                self.config.shuffle_seed ^ self.shuffle_generation,
+            );
+        }
+        self.queue.lane = lane;
+    }
+
+    fn advance(&mut self, changes: &mut Changes) {
+        self.refill();
+        let id = self.queue.upcoming().next().map(|entry| entry.id);
+        if let Some(entry) = id.and_then(|id| self.queue.remove(id)) {
+            self.start(entry, true, changes);
+        } else {
+            self.awaiting_handoff = false;
+            self.replaying_current = false;
+            self.playing = false;
+            changes.load();
+            changes.say(NoticeKind::EndOfQueue, None);
+        }
+    }
+
+    fn previous(&mut self, changes: &mut Changes) {
+        if self.position_ms > self.config.restart_threshold_ms || self.history.is_empty() {
+            self.seek(0, changes);
+            return;
+        }
+        if let Some(previous) = self.history.pop() {
+            self.queue.remove(previous.id);
+            if let Some(displaced) = self.queue.current.take().filter(|_| !self.ended) {
+                self.queue.group_mut(displaced.group()).insert(0, displaced);
+            }
+            self.start(previous, self.playing, changes);
+        }
+    }
+
+    fn clamp_position(&self, position_ms: u32) -> u32 {
+        self.queue
+            .current
+            .as_ref()
+            .and_then(|entry| entry.track.duration_ms)
+            .map_or(position_ms, |duration| duration.min(position_ms))
+    }
+
+    fn seek(&mut self, position_ms: u32, changes: &mut Changes) {
+        if self.queue.current.is_some() {
+            let position_ms = self.clamp_position(position_ms);
+            self.position_ms = position_ms;
+            self.seek_preview = None;
+            self.ended = false;
+            self.awaiting_handoff = false;
+            self.replaying_current = false;
+            changes.state = true;
+            changes.players.push(PlayerCommand::Seek { position_ms });
+        }
+    }
+
+    fn toggle_play(&mut self, changes: &mut Changes) {
+        if self.queue.current.is_none() {
+            if self.queue.upcoming().next().is_some() {
+                self.advance(changes);
+            }
+            return;
+        }
+        if self.ended {
+            self.seek(0, changes);
+        }
+        self.playing = !self.playing;
+        changes.state = true;
+        changes.players.push(if self.playing {
+            PlayerCommand::Play
+        } else {
+            PlayerCommand::Pause
+        });
+    }
+
+    fn record(&mut self, label: UndoLabel, action: UndoAction) -> Option<UndoToken> {
+        let limit = self.config.undo_depth.min(UNDO_DEPTH);
+        if limit == 0 {
+            return None;
+        }
+        self.last_undo += 1;
+        let token = UndoToken(self.last_undo);
+        if self.undo.len() == limit {
+            self.evicted_through = self.undo.remove(0).token.0;
+        }
+        self.undo.push(UndoStep {
+            token,
+            label,
+            action,
+        });
+        Some(token)
+    }
+
+    fn undo(&mut self, scope: UndoScope, changes: &mut Changes) {
+        if let UndoScope::Notice(token) = scope {
+            let matching = self.undo.iter().find(|step| step.token == token);
+            let why = match matching {
+                Some(step) if self.undo.last().is_some_and(|last| last.token == token) => {
+                    step.action.would_change(&self.queue)
+                }
+                Some(_) => Some(UndoUnavailable::Superseded),
+                None if token.0 != 0 && token.0 <= self.evicted_through => {
+                    Some(UndoUnavailable::Evicted)
+                }
+                None => Some(UndoUnavailable::NoEffect),
+            };
+            if let Some(why) = why {
+                changes.say(
+                    NoticeKind::UndoUnavailable {
+                        why,
+                        title: matching.map(|step| step.label.title()),
+                    },
+                    None,
+                );
+                return;
+            }
+        } else {
+            while self
+                .undo
+                .last()
+                .is_some_and(|step| step.action.would_change(&self.queue).is_some())
+            {
+                self.undo.pop();
+                changes.state = true;
+            }
+        }
+
+        let Some(step) = self.undo.pop() else {
+            changes.say(NoticeKind::NothingToUndo, None);
+            return;
+        };
+        let position = step.action.apply(&mut self.queue);
+
+        changes.load();
+        changes.say(
+            NoticeKind::UndoApplied {
+                label: step.label,
+                current_title: self
+                    .queue
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.track.title.clone()),
+                position,
+            },
+            None,
+        );
+    }
+
+    fn availability(&self, entry: &Entry) -> Availability {
+        if let Some(&reason) = self.unavailable.get(&entry.track.identity) {
+            return Availability::Unavailable { reason };
+        }
+        match self.slot_status.get(&entry.id) {
+            Some(status) if status.confirmed => Availability::Confirmed,
+            Some(_) => Availability::Checking,
+            None => Availability::Queued,
+        }
+    }
+
+    fn build_window(&mut self) -> PlayerWindow {
+        self.window_rev += 1;
+        let rev = WindowRev(self.window_rev);
+        let current = self.queue.current.as_ref();
+        let mut upcoming = self.queue.upcoming();
+        let next = [upcoming.next(), upcoming.next()];
+        let entries: Vec<_> = current
+            .into_iter()
+            .chain(next.into_iter().flatten())
+            .cloned()
+            .collect();
+        self.slot_status
+            .retain(|id, _| entries.iter().any(|entry| entry.id == *id));
+        for entry in &entries {
+            self.slot_status.entry(entry.id).or_insert(SlotStatus {
+                entered_at: rev,
+                confirmed: false,
+            });
+        }
+        if self.windows.len() == 2 {
+            self.windows.pop_front();
+        }
+        self.windows.push_back(entries);
+        let slot = |entry: &Entry| WindowSlot {
+            entry: entry.id,
+            track: entry.track.clone(),
+        };
+        PlayerWindow {
+            rev,
+            current: current.map(slot),
+            next: next.map(|entry| entry.map(slot)),
+            playing: self.playing,
+            position_ms: self.position_ms,
+        }
+    }
+
+    fn retry(&mut self, id: EntryId, changes: &mut Changes) {
+        if let Some(identity) = self.entry(id).map(|entry| entry.track.identity.clone()) {
+            self.unavailable.remove(&identity);
+            for entry in self.queue.current.iter().chain(self.queue.upcoming()) {
+                if entry.track.identity == identity {
+                    self.slot_status.remove(&entry.id);
+                }
+            }
+            changes.load();
+        }
+    }
+
+    fn current_is(&self, entry: EntryId) -> bool {
+        self.queue
+            .current
+            .as_ref()
+            .is_some_and(|current| current.id == entry)
+    }
+
+    fn player(&mut self, report: PlayerReport, changes: &mut Changes) {
+        match report {
+            PlayerReport::Ready => changes.load(),
+            PlayerReport::Accepted { rev, entry } => {
+                if let Some(status) = self.slot_status.get_mut(&entry) {
+                    if rev >= status.entered_at && rev.0 <= self.window_rev && !status.confirmed {
+                        status.confirmed = true;
+                        changes.state = true;
+                    }
+                }
+            }
+            PlayerReport::Rejected { rev, entry, reason } => {
+                if self
+                    .slot_status
+                    .get(&entry)
+                    .is_some_and(|status| rev >= status.entered_at && rev.0 <= self.window_rev)
+                {
+                    self.reject(entry, reason, changes);
+                }
+            }
+            PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
+                self.reject(entry, reason, changes)
+            }
+            PlayerReport::Started { entry } if !self.replaying_current => {
+                self.started(entry, changes)
+            }
+            PlayerReport::Position { entry, position_ms } if self.current_is(entry) => {
+                self.replaying_current = false;
+                self.position_ms = self.clamp_position(position_ms);
+                changes.state = self.seek_preview.is_none();
+            }
+            PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
+                self.position_ms = self.clamp_position(position_ms);
+                self.playing = false;
+                changes.state = true;
+            }
+            PlayerReport::Ended { entry } if self.current_is(entry) => self.ended(changes),
+            _ => {}
+        }
+    }
+
+    fn engine_restarted(&mut self, changes: &mut Changes) {
+        self.playing = false;
+        self.seek_preview = None;
+        self.awaiting_handoff = false;
+        self.replaying_current = false;
+        self.slot_status.clear();
+        self.windows.clear();
+        match self.account {
+            AccountState::Active => {
+                changes.load();
+                changes.say(NoticeKind::PlayerRestarted, None);
+            }
+            AccountState::Suspended => self.pending_restart_notice = true,
+            AccountState::SignedOut => {}
+        }
+    }
+
+    fn reject(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
+        if let Some(identity) = self.entry(id).map(|entry| entry.track.identity.clone()) {
+            self.unavailable.insert(identity, reason);
+            if self.current_is(id) {
+                self.playing = false;
+            }
+            changes.state = true;
+        }
+    }
+
+    fn started(&mut self, id: EntryId, changes: &mut Changes) {
+        if self.current_is(id) {
+            return;
+        }
+        let planned = self.queue.upcoming().next().map(|entry| entry.id);
+        let entry = self.queue.remove(id).or_else(|| {
+            self.windows
+                .iter()
+                .rev()
+                .flatten()
+                .find(|entry| entry.id == id)
+                .cloned()
+        });
+        if let Some(entry) = entry {
+            let title = entry.track.title.clone();
+            self.start(entry, true, changes);
+            if planned != Some(id) {
+                changes.say(NoticeKind::PlaybackCorrected { now_title: title }, None);
+            }
+        }
+    }
+
+    fn ended(&mut self, changes: &mut Changes) {
+        self.ended = true;
+        self.seek_preview = None;
+        if let Some(duration) = self
+            .queue
+            .current
+            .as_ref()
+            .and_then(|entry| entry.track.duration_ms)
+        {
+            self.position_ms = duration;
+        }
+        if self.repeat == RepeatMode::One {
+            // Invalidates a Started report already queued for the old handoff.
+            // The seek to the reloaded occurrence acknowledges the replay.
+            changes.load();
+            self.seek(0, changes);
+            self.replaying_current = true;
+            changes.players.push(PlayerCommand::Play);
+        } else if self.queue.upcoming().next().is_some()
+            || self
+                .windows
+                .iter()
+                .flatten()
+                .any(|entry| !self.queue.played.contains(&entry.id))
+        {
+            // Give a buffered Started report precedence over the planned next occurrence.
+            self.awaiting_handoff = true;
+            changes.state = true;
+        } else {
+            self.advance(changes);
+        }
+    }
+
+    fn account(&mut self, event: AccountEvent, changes: &mut Changes) {
+        match event {
+            AccountEvent::Suspended if self.account == AccountState::Active => {
+                self.account = AccountState::Suspended;
+                self.playing = false;
+                self.seek_preview = None;
+                self.awaiting_handoff = false;
+                self.replaying_current = false;
+                changes.state = true;
+                changes.players.push(PlayerCommand::Pause);
+                changes.say(NoticeKind::AccountSuspended, None);
+            }
+            AccountEvent::Suspended => {}
+            AccountEvent::Reauthorized {
+                result: AccountMatch::Confirmed,
+            } if self.account == AccountState::Active => {}
+            AccountEvent::Reauthorized { result } => {
+                if self.account == AccountState::SignedOut || result == AccountMatch::Confirmed {
+                    self.account = AccountState::Active;
+                    self.playing = false;
+                    changes.load();
+                    if std::mem::take(&mut self.pending_restart_notice) {
+                        changes.say(NoticeKind::PlayerRestarted, None);
+                    }
+                } else {
+                    let reason = if result == AccountMatch::Different {
+                        WipeReason::AccountChanged
+                    } else {
+                        WipeReason::AccountUnmatched
+                    };
+                    self.wipe(reason, changes);
+                    self.account = AccountState::Active;
+                }
+            }
+            AccountEvent::SignedOut => self.wipe(WipeReason::SignOut, changes),
+        }
+    }
+
+    fn wipe(&mut self, reason: WipeReason, changes: &mut Changes) {
+        changes.players.push(PlayerCommand::Pause);
+        self.wipe_account_state(reason);
+        changes.state = true;
+        changes.players.push(PlayerCommand::ResetSession);
+        changes.wiped = Some(reason);
+        changes.say(NoticeKind::AccountCleared { reason }, None);
+    }
+}
+
+impl AccountScoped for Session {
+    fn wipe_account_state(&mut self, _reason: WipeReason) {
+        // The new allocator reserves IDs already issued to other accounts.
+        let empty = Self {
+            id_base: self.last_id,
+            last_id: self.last_id,
+            rev: self.rev,
+            window_rev: self.window_rev,
+            last_prompt: self.last_prompt,
+            last_undo: self.last_undo,
+            ..Self::new(self.config.clone())
+        };
+        *self = empty;
+    }
+}
+
+pub fn run_loop(
+    mut session: Session,
+    rx: std::sync::mpsc::Receiver<Input>,
+    mut sink: impl FnMut(Effect),
+) {
+    for input in rx {
+        for effect in session.handle(input) {
+            sink(effect);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
