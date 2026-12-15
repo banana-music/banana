@@ -1,0 +1,51 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify clean checkout
+        run: |
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changes = git status --porcelain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($changes) { throw 'The checkout has uncommitted changes.' }
+      - name: Test Rust workspace
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            rustup toolchain install stable --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            rustup default stable
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          cargo test --workspace
+      - name: Install Node dependencies and run tests
+        if: ${{ hashFiles('package.json') != '' }}
+        run: |
+          if (Test-Path -LiteralPath package-lock.json) {
+            npm ci
+          } else {
+            npm install
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
+          if ($package.scripts.test) { npm test }
+      - name: Verify Banana UI
+        if: ${{ hashFiles('tests/verify-banana-ui.mjs') != '' }}
+        run: |
+          if (Test-Path -LiteralPath node_modules/.bin/playwright.cmd) {
+            & ./node_modules/.bin/playwright.cmd install chromium
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node tests/verify-banana-ui.mjs
