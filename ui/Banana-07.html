@@ -187,7 +187,7 @@ const pick=e=>e.from===null
 const title=e=>songs[e.song][0]
 function notify(s,action=false){
  clearTimeout(timer);notice.textContent=s
- if(action){const step=stack.at(-1),b=document.createElement('button');b.innerHTML=icon('undo',20);b.setAttribute('aria-label','Undo '+step.label);b.dataset.tip='Undo '+step.label;b.onclick=()=>{if(step!==stack.at(-1)||!step.available()){notify('That edit is no longer available.');focusAfterUndo(step);return}undo()};notice.append(b)}
+ if(action){const step=stack.at(-1),b=document.createElement('button');b.innerHTML=icon('undo',20);b.setAttribute('aria-label','Undo '+step.label);b.dataset.tip='Undo '+step.label;b.onclick=()=>{if(step!==stack.at(-1)||!step.available()){notify('That edit is no longer available.');focusAfterUndo();return}undo()};notice.append(b)}
  timer=setTimeout(()=>notice.textContent='',5000)
 }
 function record(label,reverse,available=()=>true,origin=null){stack.push({label,reverse,available,origin});if(stack.length>5)stack.shift()}
@@ -195,9 +195,9 @@ function captureOrigin(){const a=document.activeElement;if(a&&a.dataset&&a.datas
 function canFocus(el){return !!(el&&!el.disabled&&el.offsetWidth>0&&el.offsetHeight>0&&(!el.checkVisibility||el.checkVisibility({visibilityProperty:true})))}
 function focusAfterUndo(step=null){
  const queueVisible=$('article').offsetWidth>0,queryEl=$('#query')
- if(queueVisible&&!q.length&&$('#editQ')?.disabled&&canFocus($('.find'))){$('.find').focus({preventScroll:true});return}
  if(step?.origin?.selector){const orig=document.querySelector(step.origin.selector);if(canFocus(orig)&&orig!==queryEl){orig.focus({preventScroll:true});return}}
  if(step?.origin?.key){const origKey=document.querySelector('[data-key="'+step.origin.key+'"]');if(canFocus(origKey)&&origKey!==queryEl){origKey.focus({preventScroll:true});return}}
+ if(!step&&queueVisible&&!q.length&&$('#editQ')?.disabled&&canFocus($('.find'))){$('.find').focus({preventScroll:true});return}
  if(queueVisible){for(const target of [$('.undo:not(:disabled)'),$('#editQ:not(:disabled)'),$('.find')]){if(canFocus(target)){target.focus({preventScroll:true});return}}}
  const tab=$('.dock [data-tab="7"]');if(canFocus(tab)){tab.focus({preventScroll:true});return}
  const sec=$('section');if(sec)sec.focus({preventScroll:true})
@@ -208,7 +208,7 @@ function undo(){
  let changed=false,step
  while(stack.length&&!changed){step=stack.pop();step.reverse();changed=q.map(e=>e.key).join()!==before}
  draw();notify(!changed?'No upcoming edits left to undo.':step.label==='playlist change'?'Upcoming songs restored · '+title(current)+' stays current':step.message||'Undid '+step.label)
- if(!document.activeElement||document.activeElement===document.body||!document.activeElement.offsetWidth)focusAfterUndo(step)
+ if(!document.activeElement||document.activeElement===document.body||!document.activeElement.offsetWidth)focusAfterUndo(changed?step:null)
 }
 function editQueue(){editing=!editing;queue();$('#editQ').focus()}
 const tabs=[[6,'Home','home'],[3,'Library','lib'],[5,'Playlists','mix'],[4,'Liked','heart'],[7,'Queue','queue']]
