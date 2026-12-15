@@ -5,6 +5,7 @@ use crate::store::{CredentialKey, CredentialKind, CredentialStore};
 use crate::token::{DeveloperToken, MusicUserToken};
 use banana_core::account::{AccountEvidence, AccountMatch, AccountScoped, WipeReason};
 use banana_core::ids::AccountId;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// Session state for the account boundary.
@@ -13,6 +14,14 @@ pub enum AuthStatus {
     SignedOut,
     Active,
     Suspended,
+}
+
+struct PendingSwitch {
+    previous: AccountId,
+    account: AccountId,
+    user: MusicUserToken,
+    evidence: AccountEvidence,
+    cleanup_failed: bool,
 }
 
 /// Holds the current account, its tokens and the evidence used to match it.
@@ -24,8 +33,8 @@ pub struct AuthSession<S: CredentialStore> {
     evidence: Option<AccountEvidence>,
     status: AuthStatus,
     next_account: u64,
-    rotated_on_authorize: bool,
-    store_cleanup_pending: bool,
+    pending_switch: Option<PendingSwitch>,
+    cleanup_accounts: BTreeSet<AccountId>,
 }
 
 impl<S: CredentialStore> fmt::Debug for AuthSession<S> {
@@ -51,8 +60,8 @@ impl<S: CredentialStore> AuthSession<S> {
             evidence: None,
             status: AuthStatus::SignedOut,
             next_account: 1,
-            rotated_on_authorize: false,
-            store_cleanup_pending: false,
+            pending_switch: None,
+            cleanup_accounts: BTreeSet::new(),
         }
     }
 
@@ -65,35 +74,34 @@ impl<S: CredentialStore> AuthSession<S> {
     }
 
     /// First sign-in, or re-authorization. Compares evidence with the previous
-    /// account when one exists and returns the match for the core.
+    /// account when one exists and returns the match for the core. A mismatch
+    /// stages the new credentials and stays suspended until Step 5 of the wipe.
     pub fn authorize(
         &mut self,
         user: MusicUserToken,
         evidence: AccountEvidence,
     ) -> Result<AccountMatch, AuthError> {
-        let (account_id, matched, previous_to_delete, rotation) = {
-            let previous_account = self.account.clone();
-            let previous_evidence = self.evidence.clone();
-            match (previous_account, previous_evidence) {
-                (Some(previous), Some(previous_evidence)) => {
-                    let verdict = previous_evidence.compare(&evidence);
-                    match verdict {
-                        AccountMatch::Confirmed => (previous, verdict, None, false),
-                        AccountMatch::Different | AccountMatch::Unknown => {
-                            let fresh = self.fresh_account_id();
-                            (fresh, verdict, Some(previous), true)
-                        }
-                    }
-                }
-                (Some(stale), None) => {
-                    let fresh = self.fresh_account_id();
-                    (fresh, AccountMatch::Confirmed, Some(stale), false)
-                }
-                (None, _) => {
-                    let fresh = self.fresh_account_id();
-                    (fresh, AccountMatch::Confirmed, None, false)
+        if self.pending_switch.is_some() {
+            return Err(AuthError::AccountSwitchPending);
+        }
+        self.retry_account_deletes();
+        if !self.cleanup_accounts.is_empty() {
+            return Err(AuthError::Store);
+        }
+
+        let (account_id, matched, previous_to_delete) = match self.account.clone() {
+            Some(previous) => {
+                let verdict = self
+                    .evidence
+                    .as_ref()
+                    .map_or(AccountMatch::Unknown, |old| old.compare(&evidence));
+                if verdict == AccountMatch::Confirmed {
+                    (previous, verdict, None)
+                } else {
+                    (self.fresh_account_id(), verdict, Some(previous))
                 }
             }
+            None => (self.fresh_account_id(), AccountMatch::Confirmed, None),
         };
 
         let keeps_previous =
@@ -114,7 +122,7 @@ impl<S: CredentialStore> AuthSession<S> {
 
         if self.store.put(&user_key, user.secret()).is_err() {
             if !keeps_previous {
-                let _ = self.store.delete_account(&account_id);
+                self.delete_or_queue(account_id);
             }
             return Err(AuthError::Store);
         }
@@ -130,32 +138,43 @@ impl<S: CredentialStore> AuthSession<S> {
                         }
                     }
                 } else {
-                    let _ = self.store.delete_account(&account_id);
+                    self.delete_or_queue(account_id);
                 }
                 return Err(AuthError::Store);
             }
         }
 
-        if let Some(old) = &previous_to_delete {
-            if self.store.delete_account(old).is_err() {
-                let _ = self.store.delete_account(&account_id);
-                return Err(AuthError::Store);
-            }
+        if let Some(previous) = previous_to_delete {
+            self.status = AuthStatus::Suspended;
+            self.pending_switch = Some(PendingSwitch {
+                previous,
+                account: account_id,
+                user,
+                evidence,
+                cleanup_failed: false,
+            });
+        } else {
+            self.activate(account_id, user, evidence);
         }
-
-        self.account = Some(account_id);
-        self.user = Some(user);
-        self.evidence = Some(evidence);
-        self.status = AuthStatus::Active;
-        self.rotated_on_authorize = rotation;
-        self.store_cleanup_pending = false;
         Ok(matched)
     }
 
-    /// True when the last full wipe could not remove stored credentials because
-    /// the store returned an error. The app can retry cleanup or show a notice.
+    fn activate(&mut self, account: AccountId, user: MusicUserToken, evidence: AccountEvidence) {
+        self.account = Some(account);
+        self.user = Some(user);
+        self.evidence = Some(evidence);
+        self.status = AuthStatus::Active;
+    }
+
+    /// True while failed credential deletes remain unresolved. If Step 5
+    /// fails, retry the same account wipe before continuing to Step 6. A
+    /// failed sign-out can be retried with another sign-out.
     pub fn store_cleanup_pending(&self) -> bool {
-        self.store_cleanup_pending
+        !self.cleanup_accounts.is_empty()
+            || self
+                .pending_switch
+                .as_ref()
+                .is_some_and(|switch| switch.cleanup_failed)
     }
 
     /// Locks the session after the authorization expires. Tokens stay in memory
@@ -186,28 +205,43 @@ impl<S: CredentialStore> AuthSession<S> {
         AccountId::new(candidate)
             .unwrap_or_else(|_| AccountId::new("banana-account").expect("static id is valid"))
     }
+
+    fn delete_or_queue(&mut self, account: AccountId) {
+        if self.store.delete_account(&account).is_err() {
+            self.cleanup_accounts.insert(account);
+        }
+    }
+
+    fn retry_account_deletes(&mut self) {
+        self.cleanup_accounts
+            .retain(|account| self.store.delete_account(account).is_err());
+    }
 }
 
 impl<S: CredentialStore> AccountScoped for AuthSession<S> {
     fn wipe_account_state(&mut self, reason: WipeReason) {
-        // The caller's Step 5 wipe after a fresh account rotation must keep the
-        // newly authorized account; authorize already removed the old one.
-        if self.rotated_on_authorize
-            && matches!(
-                reason,
-                WipeReason::AccountChanged | WipeReason::AccountUnmatched
-            )
-        {
-            self.rotated_on_authorize = false;
-            return;
+        match reason {
+            WipeReason::AccountChanged | WipeReason::AccountUnmatched => {
+                if let Some(mut switch) = self.pending_switch.take() {
+                    if self.store.delete_account(&switch.previous).is_ok() {
+                        self.activate(switch.account, switch.user, switch.evidence);
+                    } else {
+                        switch.cleanup_failed = true;
+                        self.pending_switch = Some(switch);
+                    }
+                }
+            }
+            WipeReason::SignOut => {
+                self.cleanup_accounts.extend(self.account.take());
+                if let Some(switch) = self.pending_switch.take() {
+                    self.cleanup_accounts.insert(switch.account);
+                }
+                self.developer = None;
+                self.user = None;
+                self.evidence = None;
+                self.status = AuthStatus::SignedOut;
+                self.retry_account_deletes();
+            }
         }
-        self.rotated_on_authorize = false;
-        if let Some(account) = self.account.take() {
-            self.store_cleanup_pending = self.store.delete_account(&account).is_err();
-        }
-        self.developer = None;
-        self.user = None;
-        self.evidence = None;
-        self.status = AuthStatus::SignedOut;
     }
 }

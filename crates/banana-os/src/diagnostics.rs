@@ -260,29 +260,14 @@ fn redact_emails(input: &str) -> String {
     out
 }
 
-/// End byte index of the profile directory name starting at `start` (a char
-/// boundary). A path separator before a hard delimiter on the same line marks
-/// the end, so names with spaces and non-ASCII characters are captured whole.
-/// With no separator on the line, a single whitespace-free segment is matched.
-fn profile_name_end(input: &str, start: usize) -> Option<usize> {
+/// A profile component ends at a separator, a closing quote, or the end of
+/// the line. A terminal unquoted path is ambiguous, so redact through the line.
+fn profile_name_end(input: &str, start: usize, quote: Option<char>) -> Option<usize> {
     let tail = &input[start..];
-    for (offset, ch) in tail.char_indices() {
-        if matches!(ch, '\\' | '/') {
-            let end = start + offset;
-            return (end > start).then_some(end);
-        }
-        if ch.is_control() || matches!(ch, '"' | '\'' | '<' | '>' | ')') {
-            break;
-        }
-    }
-    let mut end = start;
-    for (offset, ch) in tail.char_indices() {
-        if ch.is_whitespace() || matches!(ch, '\\' | '/' | '"' | '\'' | '<' | '>' | ')') {
-            break;
-        }
-        end = start + offset + ch.len_utf8();
-    }
-    (end > start).then_some(end)
+    let end = tail
+        .find(|ch: char| matches!(ch, '\\' | '/' | '"') || ch.is_control() || Some(ch) == quote)
+        .unwrap_or(tail.len());
+    (end > 0).then_some(start + end)
 }
 
 fn redact_paths(input: &str) -> String {
@@ -290,6 +275,10 @@ fn redact_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
+        let quote = match i.checked_sub(1).map(|previous| bytes[previous]) {
+            Some(b'\'') => Some('\''),
+            _ => None,
+        };
         // Windows profile prefix: <drive>:\Users\<name> or with forward slashes.
         if i + 9 <= bytes.len()
             && bytes[i].is_ascii_alphabetic()
@@ -298,7 +287,7 @@ fn redact_paths(input: &str) -> String {
             && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"Users")
             && matches!(bytes[i + 8], b'\\' | b'/')
         {
-            if let Some(name_end) = profile_name_end(input, i + 9) {
+            if let Some(name_end) = profile_name_end(input, i + 9, quote) {
                 out.push_str(REDACTED);
                 i = name_end;
                 continue;
@@ -306,7 +295,7 @@ fn redact_paths(input: &str) -> String {
         }
         // Unix home prefix: /home/<name>.
         if bytes[i..].starts_with(b"/home/") {
-            if let Some(name_end) = profile_name_end(input, i + 6) {
+            if let Some(name_end) = profile_name_end(input, i + 6, quote) {
                 out.push_str(REDACTED);
                 i = name_end;
                 continue;

@@ -381,6 +381,10 @@ fn matching_evidence_keeps_account_and_mismatch_rotates() {
         .authorize(token("third-token"), evidence("us", Some("hash-b")))
         .expect("reauth works");
     assert_eq!(different, AccountMatch::Different);
+    assert_eq!(session.account(), Some(&first_account));
+    assert_eq!(session.status(), AuthStatus::Suspended);
+    assert!(session.credentials().is_none());
+    session.wipe_account_state(WipeReason::AccountChanged);
     assert_ne!(session.account().cloned(), Some(first_account.clone()));
     assert_eq!(session.status(), AuthStatus::Active);
     assert_eq!(
@@ -397,6 +401,7 @@ fn matching_evidence_keeps_account_and_mismatch_rotates() {
         .authorize(token("fourth-token"), evidence("us", None))
         .expect("reauth works");
     assert_eq!(unknown, AccountMatch::Unknown);
+    session.wipe_account_state(WipeReason::AccountUnmatched);
     assert_eq!(session.status(), AuthStatus::Active);
 }
 
@@ -413,6 +418,7 @@ fn storefront_travel_wipes_to_a_new_account() {
         .authorize(token("t2"), evidence("br", Some("hash-a")))
         .expect("reauth works");
     assert_eq!(verdict, AccountMatch::Different);
+    session.wipe_account_state(WipeReason::AccountChanged);
     assert_ne!(session.account().cloned(), Some(first));
 }
 
@@ -504,6 +510,8 @@ fn mismatched_reauth_deletes_the_previous_account_from_the_store() {
         .authorize(token("t2"), evidence("us", Some("hash-b")))
         .expect("reauth works");
     assert_eq!(verdict, AccountMatch::Different);
+    assert!(log.borrow().is_empty());
+    session.wipe_account_state(WipeReason::AccountChanged);
     assert_eq!(log.borrow().as_slice(), &[first]);
 }
 
@@ -609,11 +617,15 @@ fn rotated_account_survives_account_changed_and_unmatched_wipes() {
             verdict,
             AccountMatch::Different | AccountMatch::Unknown
         ));
-        let new_account = session.account().cloned().expect("new account");
-        assert_ne!(new_account, old_account);
+        assert_eq!(session.account(), Some(&old_account));
+        assert_eq!(session.status(), AuthStatus::Suspended);
+        assert!(session.credentials().is_none());
+        assert!(store.state.borrow().deleted_accounts.is_empty());
 
         session.wipe_account_state(reason);
 
+        let new_account = session.account().cloned().expect("new account");
+        assert_ne!(new_account, old_account);
         assert_eq!(session.status(), AuthStatus::Active);
         assert_eq!(session.account(), Some(&new_account));
         let credentials = session.credentials().expect("new credentials work");
@@ -645,7 +657,7 @@ fn rotated_account_survives_account_changed_and_unmatched_wipes() {
 }
 
 #[test]
-fn sign_out_after_rotation_wipes_the_new_account() {
+fn sign_out_during_rotation_wipes_both_accounts() {
     let store = ScriptStore::default();
     let mut session = AuthSession::new(store.clone());
     session.set_developer_token(valid_token());
@@ -656,7 +668,7 @@ fn sign_out_after_rotation_wipes_the_new_account() {
     session
         .authorize(user_token("new-token"), evidence("us", Some("hash-b")))
         .expect("rotation works");
-    let new_account = session.account().cloned().expect("new account");
+    let new_account = fresh_account(2);
 
     session.wipe_account_state(WipeReason::SignOut);
 
@@ -815,7 +827,7 @@ fn confirmed_reauth_restores_previous_token_when_developer_write_fails() {
 }
 
 #[test]
-fn failed_old_account_delete_returns_store_error_and_keeps_session() {
+fn failed_switch_delete_stays_locked_until_retry_deletes_the_old_account() {
     let store = ScriptStore::default();
     let mut session = AuthSession::new(store.clone());
     session.set_developer_token(valid_token());
@@ -827,53 +839,46 @@ fn failed_old_account_delete_returns_store_error_and_keeps_session() {
     assert_eq!(
         session
             .authorize(user_token("new-token"), evidence("us", Some("hash-b")))
-            .unwrap_err(),
-        AuthError::Store
+            .unwrap(),
+        AccountMatch::Different
     );
-    assert_eq!(session.status(), AuthStatus::Active);
+    assert!(!session.store_cleanup_pending());
+    assert!(store.state.borrow().deleted_accounts.is_empty());
+    session.wipe_account_state(WipeReason::AccountChanged);
+    assert_eq!(session.status(), AuthStatus::Suspended);
     assert_eq!(session.account(), Some(&old_account));
+    assert!(session.credentials().is_none());
+    assert!(session.store_cleanup_pending());
     assert_eq!(
-        session
-            .credentials()
-            .expect("old credentials remain")
-            .1
-            .secret()
-            .expose_secret(),
-        "old-token"
+        session.authorize(user_token("another-token"), evidence("us", Some("hash-c"))),
+        Err(AuthError::AccountSwitchPending)
     );
-    let state = store.state.borrow();
+    assert!(session.store_cleanup_pending());
+    assert!(store.get(&user_key(&old_account)).unwrap().is_some());
+
+    session.wipe_account_state(WipeReason::AccountChanged);
+    session.wipe_account_state(WipeReason::AccountChanged);
     let new_account = fresh_account(2);
-    assert_eq!(state.deleted_accounts, vec![new_account.clone()]);
-    assert!(
-        state
-            .inner
-            .get(&user_key(&new_account))
-            .expect("store readable")
-            .is_none()
-    );
-    assert!(
-        state
-            .inner
-            .get(&developer_key(&new_account))
-            .expect("store readable")
-            .is_none()
+    assert_eq!(session.account(), Some(&new_account));
+    assert_eq!(session.status(), AuthStatus::Active);
+    assert!(!session.store_cleanup_pending());
+    assert_eq!(
+        session.credentials().unwrap().1.secret().expose_secret(),
+        "new-token"
     );
     assert_eq!(
-        state
-            .inner
-            .get(&user_key(&old_account))
-            .expect("store readable")
-            .expect("old user key intact")
-            .expose_secret(),
-        "old-token"
+        store.state.borrow().deleted_accounts.as_slice(),
+        std::slice::from_ref(&old_account)
     );
-    assert!(
-        state
-            .inner
-            .get(&developer_key(&old_account))
-            .expect("store readable")
-            .is_some()
-    );
+    assert!(store.get(&user_key(&old_account)).unwrap().is_none());
+    assert!(store.get(&developer_key(&old_account)).unwrap().is_none());
+    assert!(store.get(&user_key(&new_account)).unwrap().is_some());
+    assert!(store.get(&developer_key(&new_account)).unwrap().is_some());
+
+    session.wipe_account_state(WipeReason::SignOut);
+    assert_eq!(session.status(), AuthStatus::SignedOut);
+    assert!(store.get(&user_key(&new_account)).unwrap().is_none());
+    assert!(store.get(&developer_key(&new_account)).unwrap().is_none());
 }
 
 #[test]
@@ -894,6 +899,39 @@ fn failed_wipe_delete_is_reported_as_pending_cleanup() {
         .authorize(user_token("token-2"), evidence("us", Some("hash-a")))
         .expect("later sign-in works");
     assert!(!session.store_cleanup_pending());
+    assert!(store.get(&user_key(&fresh_account(1))).unwrap().is_none());
     session.wipe_account_state(WipeReason::SignOut);
     assert!(!session.store_cleanup_pending());
+}
+
+#[test]
+fn failed_rollback_tracks_the_partial_account_until_deletion_succeeds() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    store.fail_put_on_call(1);
+    store.fail_delete_account_on_call(0);
+    let partial = user_key(&fresh_account(1));
+    assert_eq!(
+        session.authorize(user_token("initial-token"), evidence("us", Some("hash-a"))),
+        Err(AuthError::Store)
+    );
+    assert_eq!(session.status(), AuthStatus::SignedOut);
+    assert!(session.store_cleanup_pending());
+    assert!(store.get(&partial).unwrap().is_some());
+
+    store.fail_delete_account_on_call(1);
+    assert_eq!(
+        session.authorize(user_token("retry-token"), evidence("us", Some("hash-a"))),
+        Err(AuthError::Store)
+    );
+    assert!(session.store_cleanup_pending());
+    assert_eq!(store.state.borrow().put_calls, 2);
+
+    session
+        .authorize(user_token("retry-token"), evidence("us", Some("hash-a")))
+        .unwrap();
+    assert!(!session.store_cleanup_pending());
+    assert!(store.get(&partial).unwrap().is_none());
+    assert_eq!(session.status(), AuthStatus::Active);
 }

@@ -8,7 +8,9 @@ use crate::media::{
 use banana_core::account::{AccountScoped, WipeReason};
 use banana_core::secret::Secret;
 use banana_core::track::PlainText;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
+
+static MEDIA_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn meta() -> NowPlayingMeta {
     NowPlayingMeta {
@@ -21,6 +23,9 @@ fn meta() -> NowPlayingMeta {
 
 #[test]
 fn mock_media_controls_accept_one_handler_and_deliver_presses() {
+    let _guard = MEDIA_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
     let mut controls = MockMediaControls::default();
     assert!(controls.metadata.is_none());
     assert!(controls.playback.is_none());
@@ -70,7 +75,10 @@ fn mock_media_controls_accept_one_handler_and_deliver_presses() {
 }
 
 #[test]
-fn mock_media_controls_enforce_one_handler_per_thread_across_instances() {
+fn mock_media_controls_enforce_one_handler_across_instances() {
+    let _guard = MEDIA_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
     let mut first = MockMediaControls::default();
     let mut second = MockMediaControls::default();
     first.attach(Box::new(|_| {})).expect("first attach works");
@@ -109,6 +117,32 @@ fn mock_media_controls_enforce_one_handler_per_thread_across_instances() {
         .attach(Box::new(|_| {}))
         .expect("attach works after the owner detaches");
     fourth.detach();
+}
+
+#[test]
+fn mock_media_handler_ownership_crosses_threads() {
+    let _guard = MEDIA_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let mut owner = MockMediaControls::default();
+    owner.attach(Box::new(|_| {})).unwrap();
+
+    std::thread::spawn(move || {
+        let mut other = MockMediaControls::default();
+        assert_eq!(
+            other.attach(Box::new(|_| {})),
+            Err(OsError::DuplicateHandler)
+        );
+        drop(owner);
+        other.attach(Box::new(|_| {})).unwrap();
+        other.detach();
+    })
+    .join()
+    .unwrap();
+
+    MockMediaControls::default()
+        .attach(Box::new(|_| {}))
+        .unwrap();
 }
 
 #[test]
@@ -244,6 +278,36 @@ fn diagnostics_redact_trailing_email_period_and_unicode_profile_paths() {
     assert!(text.contains("[REDACTED]/.config/banana"));
     assert!(!text.contains("Jan Nowak"));
     assert!(!text.contains("Nowak"));
+}
+
+#[test]
+fn diagnostics_redact_complete_terminal_profile_names() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section(
+        "profiles",
+        concat!(
+            "root C:\\Users\\Jan Kowalski\n",
+            r#"quoted "D:\Users\Zażółć Gęśl\" and keep this"#,
+            "\n",
+            r#"quoted "D:\Users\Zoë d'Arcy" and keep this"#,
+            "\n",
+            "child E:/Users/Artur Zieliński/AppData/preferences.json\n",
+            "unix /home/Marie Curie",
+        ),
+    );
+    assert_eq!(
+        builder.build().unwrap().text,
+        concat!(
+            "[profiles]\n",
+            "root [REDACTED]\n",
+            r#"quoted "[REDACTED]\" and keep this"#,
+            "\n",
+            r#"quoted "[REDACTED]" and keep this"#,
+            "\n",
+            "child [REDACTED]/AppData/preferences.json\n",
+            "unix [REDACTED]\n\n",
+        )
+    );
 }
 
 #[test]

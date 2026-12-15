@@ -196,9 +196,7 @@ impl LibraryLoader {
                                 Some(ms) => ms.min(MAX_RETRY_AFTER_MS),
                                 None => exponential_backoff(self.attempts),
                             };
-                            self.state = LoaderState::Backoff {
-                                until_ms: now_ms.saturating_add(delay),
-                            };
+                            self.back_off(now_ms.saturating_add(delay));
                         }
                     }
                     ApiError::Server { .. } => {
@@ -206,9 +204,9 @@ impl LibraryLoader {
                         if self.attempts > Self::MAX_RETRIES {
                             self.state = LoaderState::Failed(error);
                         } else {
-                            self.state = LoaderState::Backoff {
-                                until_ms: now_ms.saturating_add(exponential_backoff(self.attempts)),
-                            };
+                            self.back_off(
+                                now_ms.saturating_add(exponential_backoff(self.attempts)),
+                            );
                         }
                     }
                     ApiError::Unauthorized | ApiError::Forbidden => {
@@ -224,6 +222,14 @@ impl LibraryLoader {
                 }
                 None
             }
+        }
+    }
+
+    fn back_off(&mut self, until_ms: u64) {
+        if self.state == LoaderState::Paused {
+            self.paused_backoff_until = Some(until_ms);
+        } else {
+            self.state = LoaderState::Backoff { until_ms };
         }
     }
 }

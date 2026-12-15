@@ -35,6 +35,8 @@ pub enum AuthError {
     BadUserToken,
     #[error("credential store failure")]
     Store,
+    #[error("account switch is awaiting cleanup")]
+    AccountSwitchPending,
 }
 
 /// Warning shown when credentials live only in memory for this session.

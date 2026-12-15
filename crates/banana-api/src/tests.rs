@@ -552,6 +552,32 @@ fn loader_pause_resume_preserves_backoff_deadline() {
 }
 
 #[test]
+fn loader_paused_during_request_waits_for_resume_after_retryable_error() {
+    let me = account("me");
+    for (error, deadline) in [
+        (
+            ApiError::RateLimited {
+                retry_after_ms: Some(5_000),
+            },
+            5_100,
+        ),
+        (ApiError::Server { status: 503 }, 1_100),
+    ] {
+        let mut loader = LibraryLoader::new(me.clone());
+        loader.start();
+        fetch_cursor(loader.poll(0));
+        loader.pause();
+        assert!(loader.on_page(&me, Err(error), 100).is_none());
+        assert_eq!(loader.state(), &LoaderState::Paused);
+        assert_eq!(loader.poll(deadline), LoaderAction::Nothing);
+
+        loader.resume();
+        assert_eq!(loader.state(), &LoaderState::Backoff { until_ms: deadline });
+        fetch_cursor(loader.poll(deadline));
+    }
+}
+
+#[test]
 fn loader_retry_counter_resets_after_a_good_page() {
     let me = account("me");
     let mut loader = LibraryLoader::new(me.clone());

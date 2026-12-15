@@ -3,12 +3,10 @@
 use crate::OsError;
 use banana_core::account::{AccountScoped, WipeReason};
 use banana_core::track::PlainText;
-use std::cell::Cell;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-thread_local! {
-    static MOCK_HANDLER_ATTACHED: Cell<bool> = const { Cell::new(false) };
-}
+static MOCK_HANDLER_ATTACHED: AtomicBool = AtomicBool::new(false);
 
 /// Hardware or tray media key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,11 +87,10 @@ impl MockMediaControls {
 
 impl MediaControls for MockMediaControls {
     fn attach(&mut self, handler: Box<dyn FnMut(MediaKey) + Send>) -> Result<(), OsError> {
-        if self.handler.is_some() || MOCK_HANDLER_ATTACHED.with(Cell::get) {
-            return Err(OsError::DuplicateHandler);
-        }
+        MOCK_HANDLER_ATTACHED
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| OsError::DuplicateHandler)?;
         self.handler = Some(handler);
-        MOCK_HANDLER_ATTACHED.with(|attached| attached.set(true));
         Ok(())
     }
 
@@ -108,19 +105,16 @@ impl MediaControls for MockMediaControls {
     }
 
     fn detach(&mut self) {
-        if self.handler.is_some() {
-            MOCK_HANDLER_ATTACHED.with(|attached| attached.set(false));
-            self.handler = None;
+        if let Some(handler) = self.handler.take() {
+            MOCK_HANDLER_ATTACHED.store(false, Ordering::Release);
+            drop(handler);
         }
     }
 }
 
 impl Drop for MockMediaControls {
     fn drop(&mut self) {
-        if self.handler.is_some() {
-            MOCK_HANDLER_ATTACHED.with(|attached| attached.set(false));
-            self.handler = None;
-        }
+        self.detach();
     }
 }
 
