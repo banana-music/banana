@@ -194,17 +194,30 @@ impl AppleLibrary for MockAppleCatalog {
         }
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for track in self.library.iter().take(FINGERPRINT_SONGS) {
-            for byte in track
-                .identity
-                .as_key()
-                .bytes()
-                .chain(std::iter::once(b'\n'))
-            {
+            let key = match &track.library_id {
+                Some(id) => id.as_str().to_owned(),
+                None => track.identity.as_key(),
+            };
+            for byte in key.bytes().chain(std::iter::once(b'\n')) {
                 hash ^= u64::from(byte);
                 hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             }
         }
         Ok(Some(format!("{hash:016x}")))
+    }
+}
+
+#[cfg(test)]
+impl MockAppleCatalog {
+    /// Test-only fixture with a caller-supplied library and no catalog songs.
+    pub(crate) fn with_library(library: Vec<TrackMeta>) -> Self {
+        Self {
+            storefront: Some(storefront_id(DEFAULT_STOREFRONT)),
+            songs: Vec::new(),
+            collections: Vec::new(),
+            library,
+            failures: RefCell::new(VecDeque::new()),
+        }
     }
 }
 

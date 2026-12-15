@@ -47,6 +47,7 @@ pub struct LibraryLoader {
     attempts: u32,
     loaded: usize,
     in_flight: bool,
+    paused_backoff_until: Option<u64>,
 }
 
 impl LibraryLoader {
@@ -61,6 +62,7 @@ impl LibraryLoader {
             attempts: 0,
             loaded: 0,
             in_flight: false,
+            paused_backoff_until: None,
         }
     }
 
@@ -74,21 +76,30 @@ impl LibraryLoader {
             self.attempts = 0;
             self.loaded = 0;
             self.in_flight = false;
+            self.paused_backoff_until = None;
         }
     }
 
     pub fn pause(&mut self) {
-        if matches!(
-            self.state,
-            LoaderState::Running | LoaderState::Backoff { .. }
-        ) {
-            self.state = LoaderState::Paused;
+        match self.state {
+            LoaderState::Running => {
+                self.paused_backoff_until = None;
+                self.state = LoaderState::Paused;
+            }
+            LoaderState::Backoff { until_ms } => {
+                self.paused_backoff_until = Some(until_ms);
+                self.state = LoaderState::Paused;
+            }
+            _ => {}
         }
     }
 
     pub fn resume(&mut self) {
         if self.state == LoaderState::Paused {
-            self.state = LoaderState::Running;
+            self.state = match self.paused_backoff_until.take() {
+                Some(until_ms) => LoaderState::Backoff { until_ms },
+                None => LoaderState::Running,
+            };
         }
     }
 
@@ -97,6 +108,7 @@ impl LibraryLoader {
             self.state = LoaderState::Cancelled;
         }
         self.in_flight = false;
+        self.paused_backoff_until = None;
     }
 
     pub fn state(&self) -> &LoaderState {
@@ -113,6 +125,7 @@ impl LibraryLoader {
             LoaderState::Backoff { until_ms } => {
                 if now_ms >= *until_ms {
                     self.state = LoaderState::Running;
+                    self.paused_backoff_until = None;
                     self.fetch_action()
                 } else {
                     LoaderAction::WaitUntil { now_ms: *until_ms }
@@ -162,6 +175,7 @@ impl LibraryLoader {
                 self.loaded = self.loaded.saturating_add(page.items.len());
                 self.cursor = page.next;
                 self.state = if self.cursor.is_none() {
+                    self.paused_backoff_until = None;
                     LoaderState::Done
                 } else if self.state == LoaderState::Paused {
                     LoaderState::Paused
@@ -171,6 +185,7 @@ impl LibraryLoader {
                 Some(page.items)
             }
             Err(error) => {
+                self.paused_backoff_until = None;
                 match error {
                     ApiError::RateLimited { retry_after_ms } => {
                         self.attempts = self.attempts.saturating_add(1);

@@ -70,6 +70,48 @@ fn mock_media_controls_accept_one_handler_and_deliver_presses() {
 }
 
 #[test]
+fn mock_media_controls_enforce_one_handler_per_thread_across_instances() {
+    let mut first = MockMediaControls::default();
+    let mut second = MockMediaControls::default();
+    first.attach(Box::new(|_| {})).expect("first attach works");
+    assert_eq!(
+        second.attach(Box::new(|_| {})).unwrap_err(),
+        OsError::DuplicateHandler
+    );
+    first.detach();
+    second
+        .attach(Box::new(|_| {}))
+        .expect("attach works after detach");
+
+    let mut third = MockMediaControls::default();
+    assert_eq!(
+        third.attach(Box::new(|_| {})).unwrap_err(),
+        OsError::DuplicateHandler
+    );
+    drop(second);
+    third
+        .attach(Box::new(|_| {}))
+        .expect("attach works after the owner is dropped");
+
+    let mut fourth = MockMediaControls::default();
+    assert_eq!(
+        fourth.attach(Box::new(|_| {})).unwrap_err(),
+        OsError::DuplicateHandler
+    );
+    drop(first);
+    assert_eq!(
+        fourth.attach(Box::new(|_| {})).unwrap_err(),
+        OsError::DuplicateHandler,
+        "dropping an already detached instance must not release the slot"
+    );
+    third.detach();
+    fourth
+        .attach(Box::new(|_| {}))
+        .expect("attach works after the owner detaches");
+    fourth.detach();
+}
+
+#[test]
 fn key_deduper_default_window_is_250ms_per_key() {
     let mut deduper = KeyDeduper::default();
     assert_eq!(deduper.window_ms, 250);
@@ -182,6 +224,26 @@ fn diagnostics_redact_jwt_bearer_email_paths_and_long_runs() {
     assert!(!text.contains(b64_run));
     assert!(text.contains("version 1.2.3 ok"));
     assert!(text.contains("jwt [REDACTED]"));
+}
+
+#[test]
+fn diagnostics_redact_trailing_email_period_and_unicode_profile_paths() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section("contacts", "mail user@example.com. and keep this sentence.");
+    builder.section(
+        "profiles",
+        "win D:\\Users\\Łukasz Kowalski\\AppData\\Roaming\\Banana\nunix /home/Jan Nowak/.config/banana\n",
+    );
+    let bundle = builder.build().expect("bundle builds");
+    let text = bundle.text;
+    assert!(text.contains("mail [REDACTED]. and keep this sentence."));
+    assert!(!text.contains("user@example.com"));
+    assert!(text.contains("[REDACTED]\\AppData\\Roaming\\Banana"));
+    assert!(!text.contains("Łukasz"));
+    assert!(!text.contains("Kowalski"));
+    assert!(text.contains("[REDACTED]/.config/banana"));
+    assert!(!text.contains("Jan Nowak"));
+    assert!(!text.contains("Nowak"));
 }
 
 #[test]

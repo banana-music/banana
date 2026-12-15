@@ -86,6 +86,10 @@ impl DiagnosticsBuilder {
                 return Err(OsError::SecretInDiagnostics);
             }
         }
+        // Fail closed if any pattern would survive a second redaction pass.
+        if redact(&text, &secrets) != text {
+            return Err(OsError::SecretInDiagnostics);
+        }
         Ok(DiagnosticsBundle { text })
     }
 }
@@ -120,10 +124,6 @@ fn is_domain_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')
 }
 
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-}
-
 fn push_char(input: &str, index: usize, out: &mut String) -> usize {
     let ch = input[index..]
         .chars()
@@ -148,6 +148,11 @@ fn redact_bearer(input: &str) -> String {
                 j += 1;
             }
             let start = j;
+            if input[start..].starts_with(REDACTED) {
+                out.push_str(&input[i..start + REDACTED.len()]);
+                i = start + REDACTED.len();
+                continue;
+            }
             while j < bytes.len()
                 && !bytes[j].is_ascii_whitespace()
                 && !matches!(
@@ -230,6 +235,9 @@ fn redact_emails(input: &str) -> String {
         while domain_end < bytes.len() && is_domain_byte(bytes[domain_end]) {
             domain_end += 1;
         }
+        while domain_end > at + 1 && matches!(bytes[domain_end - 1], b'.' | b'-') {
+            domain_end -= 1;
+        }
         let local = &input[local_start..at];
         let domain = &input[at + 1..domain_end];
         let valid_domain = domain.len() >= 3
@@ -252,6 +260,31 @@ fn redact_emails(input: &str) -> String {
     out
 }
 
+/// End byte index of the profile directory name starting at `start` (a char
+/// boundary). A path separator before a hard delimiter on the same line marks
+/// the end, so names with spaces and non-ASCII characters are captured whole.
+/// With no separator on the line, a single whitespace-free segment is matched.
+fn profile_name_end(input: &str, start: usize) -> Option<usize> {
+    let tail = &input[start..];
+    for (offset, ch) in tail.char_indices() {
+        if matches!(ch, '\\' | '/') {
+            let end = start + offset;
+            return (end > start).then_some(end);
+        }
+        if ch.is_control() || matches!(ch, '"' | '\'' | '<' | '>' | ')') {
+            break;
+        }
+    }
+    let mut end = start;
+    for (offset, ch) in tail.char_indices() {
+        if ch.is_whitespace() || matches!(ch, '\\' | '/' | '"' | '\'' | '<' | '>' | ')') {
+            break;
+        }
+        end = start + offset + ch.len_utf8();
+    }
+    (end > start).then_some(end)
+}
+
 fn redact_paths(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -259,17 +292,13 @@ fn redact_paths(input: &str) -> String {
     while i < bytes.len() {
         // Windows profile prefix: <drive>:\Users\<name> or with forward slashes.
         if i + 9 <= bytes.len()
-            && bytes[i].eq_ignore_ascii_case(&b'c')
+            && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && matches!(bytes[i + 2], b'\\' | b'/')
             && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"Users")
             && matches!(bytes[i + 8], b'\\' | b'/')
         {
-            let mut name_end = i + 9;
-            while name_end < bytes.len() && is_name_byte(bytes[name_end]) {
-                name_end += 1;
-            }
-            if name_end > i + 9 {
+            if let Some(name_end) = profile_name_end(input, i + 9) {
                 out.push_str(REDACTED);
                 i = name_end;
                 continue;
@@ -277,11 +306,7 @@ fn redact_paths(input: &str) -> String {
         }
         // Unix home prefix: /home/<name>.
         if bytes[i..].starts_with(b"/home/") {
-            let mut name_end = i + 6;
-            while name_end < bytes.len() && is_name_byte(bytes[name_end]) {
-                name_end += 1;
-            }
-            if name_end > i + 6 {
+            if let Some(name_end) = profile_name_end(input, i + 6) {
                 out.push_str(REDACTED);
                 i = name_end;
                 continue;

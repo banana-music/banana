@@ -4,8 +4,8 @@ use crate::mock::MockAppleCatalog;
 use crate::storefront::{StorefrontChange, StorefrontTracker};
 use crate::{ApiError, AppleCatalog, AppleLibrary, Page, PageCursor};
 use banana_core::account::{AccountScoped, WipeReason};
-use banana_core::ids::{AccountId, SourceId, StorefrontId, TrackIdentity};
-use banana_core::track::{PlainText, SourceKind, SourceRef};
+use banana_core::ids::{AccountId, CatalogId, LibraryId, SourceId, StorefrontId, TrackIdentity};
+use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 
 fn account(name: &str) -> AccountId {
     AccountId::new(name).expect("valid account id")
@@ -206,6 +206,42 @@ fn fingerprint_is_stable_hex_or_none_when_empty() {
         fa.chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
+}
+
+fn library_track(catalog: &str, library: Option<&str>) -> TrackMeta {
+    TrackMeta {
+        identity: TrackIdentity::Catalog(CatalogId::new(catalog).expect("valid catalog id")),
+        library_id: library.map(|id| LibraryId::new(id).expect("valid library id")),
+        title: PlainText::sanitize("Shared Title"),
+        artist: PlainText::sanitize("Shared Artist"),
+        album: Some(PlainText::sanitize("Shared Album")),
+        duration_ms: Some(180_000),
+    }
+}
+
+#[test]
+fn fingerprint_hashes_library_ids_not_catalog_identities() {
+    let library = |ids: [&str; 2]| {
+        MockAppleCatalog::with_library(vec![
+            library_track("c001", Some(ids[0])),
+            library_track("c002", Some(ids[1])),
+        ])
+    };
+    let first = library(["i.alpha1", "i.alpha2"])
+        .library_fingerprint()
+        .expect("works")
+        .expect("non-empty library has a fingerprint");
+    let same = library(["i.alpha1", "i.alpha2"])
+        .library_fingerprint()
+        .expect("works")
+        .expect("non-empty library has a fingerprint");
+    let different = library(["i.beta01", "i.beta02"])
+        .library_fingerprint()
+        .expect("works")
+        .expect("non-empty library has a fingerprint");
+    assert_eq!(first, same);
+    assert_ne!(first, different);
+    assert_eq!(first.len(), 16);
 }
 
 #[test]
@@ -469,6 +505,50 @@ fn loader_pause_resume_cancel_and_wipe() {
     assert_eq!(loader.state(), &LoaderState::Running);
     loader.wipe_account_state(WipeReason::SignOut);
     assert_eq!(loader.state(), &LoaderState::Cancelled);
+}
+
+#[test]
+fn loader_pause_resume_preserves_backoff_deadline() {
+    let me = account("me");
+    let mut loader = LibraryLoader::new(me.clone());
+    loader.start();
+    let _ = loader.poll(0);
+    let _ = loader.on_page(
+        &me,
+        Err(ApiError::RateLimited {
+            retry_after_ms: Some(5_000),
+        }),
+        0,
+    );
+    assert_eq!(loader.state(), &LoaderState::Backoff { until_ms: 5_000 });
+
+    loader.pause();
+    assert_eq!(loader.state(), &LoaderState::Paused);
+    assert_eq!(loader.poll(1_000), LoaderAction::Nothing);
+    loader.resume();
+    assert_eq!(loader.state(), &LoaderState::Backoff { until_ms: 5_000 });
+    assert_eq!(
+        loader.poll(1_000),
+        LoaderAction::WaitUntil { now_ms: 5_000 }
+    );
+    let (_, limit) = fetch_cursor(loader.poll(5_000));
+    assert_eq!(limit, LibraryLoader::PAGE_LIMIT);
+    assert_eq!(loader.state(), &LoaderState::Running);
+
+    // A pause with no saved deadline still resumes straight to Running.
+    loader.pause();
+    loader.resume();
+    assert_eq!(loader.state(), &LoaderState::Running);
+
+    // cancel clears any saved backoff deadline before the next start.
+    let _ = loader.on_page(&me, Err(ApiError::Server { status: 503 }), 6_000);
+    assert_eq!(loader.state(), &LoaderState::Backoff { until_ms: 8_000 });
+    loader.pause();
+    loader.cancel();
+    loader.start();
+    loader.pause();
+    loader.resume();
+    assert_eq!(loader.state(), &LoaderState::Running);
 }
 
 #[test]

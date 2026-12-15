@@ -24,6 +24,8 @@ pub struct AuthSession<S: CredentialStore> {
     evidence: Option<AccountEvidence>,
     status: AuthStatus,
     next_account: u64,
+    rotated_on_authorize: bool,
+    store_cleanup_pending: bool,
 }
 
 impl<S: CredentialStore> fmt::Debug for AuthSession<S> {
@@ -49,6 +51,8 @@ impl<S: CredentialStore> AuthSession<S> {
             evidence: None,
             status: AuthStatus::SignedOut,
             next_account: 1,
+            rotated_on_authorize: false,
+            store_cleanup_pending: false,
         }
     }
 
@@ -67,48 +71,91 @@ impl<S: CredentialStore> AuthSession<S> {
         user: MusicUserToken,
         evidence: AccountEvidence,
     ) -> Result<AccountMatch, AuthError> {
-        let (account_id, matched) = match (&self.account, &self.evidence) {
-            (Some(previous), Some(previous_evidence)) => {
-                let verdict = previous_evidence.compare(&evidence);
-                match verdict {
-                    AccountMatch::Confirmed => (previous.clone(), verdict),
-                    AccountMatch::Different | AccountMatch::Unknown => {
-                        let old = previous.clone();
-                        let _ = self.store.delete_account(&old);
-                        (self.fresh_account_id(), verdict)
+        let (account_id, matched, previous_to_delete, rotation) = {
+            let previous_account = self.account.clone();
+            let previous_evidence = self.evidence.clone();
+            match (previous_account, previous_evidence) {
+                (Some(previous), Some(previous_evidence)) => {
+                    let verdict = previous_evidence.compare(&evidence);
+                    match verdict {
+                        AccountMatch::Confirmed => (previous, verdict, None, false),
+                        AccountMatch::Different | AccountMatch::Unknown => {
+                            let fresh = self.fresh_account_id();
+                            (fresh, verdict, Some(previous), true)
+                        }
                     }
                 }
+                (Some(stale), None) => {
+                    let fresh = self.fresh_account_id();
+                    (fresh, AccountMatch::Confirmed, Some(stale), false)
+                }
+                (None, _) => {
+                    let fresh = self.fresh_account_id();
+                    (fresh, AccountMatch::Confirmed, None, false)
+                }
             }
-            (Some(stale), None) => {
-                let old = stale.clone();
-                let _ = self.store.delete_account(&old);
-                (self.fresh_account_id(), AccountMatch::Confirmed)
-            }
-            (None, _) => (self.fresh_account_id(), AccountMatch::Confirmed),
         };
 
+        let keeps_previous =
+            previous_to_delete.is_none() && self.account.as_ref() == Some(&account_id);
         let user_key = CredentialKey {
             account: account_id.clone(),
             kind: CredentialKind::MusicUserToken,
         };
-        self.store
-            .put(&user_key, user.secret())
-            .map_err(|_| AuthError::Store)?;
+        let developer_key = CredentialKey {
+            account: account_id.clone(),
+            kind: CredentialKind::DeveloperToken,
+        };
+        let saved_user = if keeps_previous {
+            self.store.get(&user_key).map_err(|_| AuthError::Store)?
+        } else {
+            None
+        };
+
+        if self.store.put(&user_key, user.secret()).is_err() {
+            if !keeps_previous {
+                let _ = self.store.delete_account(&account_id);
+            }
+            return Err(AuthError::Store);
+        }
         if let Some(developer) = &self.developer {
-            let developer_key = CredentialKey {
-                account: account_id.clone(),
-                kind: CredentialKind::DeveloperToken,
-            };
-            self.store
-                .put(&developer_key, developer.secret())
-                .map_err(|_| AuthError::Store)?;
+            if self.store.put(&developer_key, developer.secret()).is_err() {
+                if keeps_previous {
+                    match saved_user {
+                        Some(value) => {
+                            let _ = self.store.put(&user_key, &value);
+                        }
+                        None => {
+                            let _ = self.store.delete(&user_key);
+                        }
+                    }
+                } else {
+                    let _ = self.store.delete_account(&account_id);
+                }
+                return Err(AuthError::Store);
+            }
+        }
+
+        if let Some(old) = &previous_to_delete {
+            if self.store.delete_account(old).is_err() {
+                let _ = self.store.delete_account(&account_id);
+                return Err(AuthError::Store);
+            }
         }
 
         self.account = Some(account_id);
         self.user = Some(user);
         self.evidence = Some(evidence);
         self.status = AuthStatus::Active;
+        self.rotated_on_authorize = rotation;
+        self.store_cleanup_pending = false;
         Ok(matched)
+    }
+
+    /// True when the last full wipe could not remove stored credentials because
+    /// the store returned an error. The app can retry cleanup or show a notice.
+    pub fn store_cleanup_pending(&self) -> bool {
+        self.store_cleanup_pending
     }
 
     /// Locks the session after the authorization expires. Tokens stay in memory
@@ -142,9 +189,21 @@ impl<S: CredentialStore> AuthSession<S> {
 }
 
 impl<S: CredentialStore> AccountScoped for AuthSession<S> {
-    fn wipe_account_state(&mut self, _reason: WipeReason) {
+    fn wipe_account_state(&mut self, reason: WipeReason) {
+        // The caller's Step 5 wipe after a fresh account rotation must keep the
+        // newly authorized account; authorize already removed the old one.
+        if self.rotated_on_authorize
+            && matches!(
+                reason,
+                WipeReason::AccountChanged | WipeReason::AccountUnmatched
+            )
+        {
+            self.rotated_on_authorize = false;
+            return;
+        }
+        self.rotated_on_authorize = false;
         if let Some(account) = self.account.take() {
-            let _ = self.store.delete_account(&account);
+            self.store_cleanup_pending = self.store.delete_account(&account).is_err();
         }
         self.developer = None;
         self.user = None;

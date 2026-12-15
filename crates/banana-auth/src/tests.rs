@@ -506,3 +506,394 @@ fn mismatched_reauth_deletes_the_previous_account_from_the_store() {
     assert_eq!(verdict, AccountMatch::Different);
     assert_eq!(log.borrow().as_slice(), &[first]);
 }
+
+#[derive(Debug, Default)]
+struct ScriptState {
+    inner: MemoryCredentialStore,
+    put_calls: usize,
+    delete_account_calls: usize,
+    fail_put_on_call: Option<usize>,
+    fail_delete_account_on_call: Option<usize>,
+    deleted_accounts: Vec<AccountId>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ScriptStore {
+    state: std::rc::Rc<std::cell::RefCell<ScriptState>>,
+}
+
+impl ScriptStore {
+    fn fail_put_on_call(&self, call_index: usize) {
+        self.state.borrow_mut().fail_put_on_call = Some(call_index);
+    }
+
+    fn fail_delete_account_on_call(&self, call_index: usize) {
+        self.state.borrow_mut().fail_delete_account_on_call = Some(call_index);
+    }
+}
+
+impl CredentialStore for ScriptStore {
+    fn kind(&self) -> StoreKind {
+        StoreKind::MemoryFallback
+    }
+
+    fn get(&self, key: &CredentialKey) -> Result<Option<Secret>, AuthError> {
+        self.state.borrow().inner.get(key)
+    }
+
+    fn put(&mut self, key: &CredentialKey, value: &Secret) -> Result<(), AuthError> {
+        let mut state = self.state.borrow_mut();
+        let call = state.put_calls;
+        state.put_calls += 1;
+        if state.fail_put_on_call == Some(call) {
+            return Err(AuthError::Store);
+        }
+        state.inner.put(key, value)
+    }
+
+    fn delete(&mut self, key: &CredentialKey) -> Result<(), AuthError> {
+        self.state.borrow_mut().inner.delete(key)
+    }
+
+    fn delete_account(&mut self, account: &AccountId) -> Result<(), AuthError> {
+        let mut state = self.state.borrow_mut();
+        let call = state.delete_account_calls;
+        state.delete_account_calls += 1;
+        if state.fail_delete_account_on_call == Some(call) {
+            return Err(AuthError::Store);
+        }
+        state.deleted_accounts.push(account.clone());
+        state.inner.delete_account(account)
+    }
+}
+
+fn fresh_account(number: u64) -> AccountId {
+    AccountId::new(format!("banana-account-{number:016x}")).expect("valid account id")
+}
+
+fn user_key(account: &AccountId) -> CredentialKey {
+    CredentialKey {
+        account: account.clone(),
+        kind: CredentialKind::MusicUserToken,
+    }
+}
+
+fn developer_key(account: &AccountId) -> CredentialKey {
+    CredentialKey {
+        account: account.clone(),
+        kind: CredentialKind::DeveloperToken,
+    }
+}
+
+fn user_token(value: &str) -> MusicUserToken {
+    MusicUserToken::new(Secret::new(value.to_owned())).expect("valid token")
+}
+
+#[test]
+fn rotated_account_survives_account_changed_and_unmatched_wipes() {
+    for (reason, newer_evidence) in [
+        (WipeReason::AccountChanged, evidence("us", Some("hash-b"))),
+        (WipeReason::AccountUnmatched, evidence("us", None)),
+    ] {
+        let store = ScriptStore::default();
+        let mut session = AuthSession::new(store.clone());
+        session.set_developer_token(valid_token());
+        session
+            .authorize(user_token("old-token"), evidence("us", Some("hash-a")))
+            .expect("first authorize works");
+        let old_account = session.account().cloned().expect("old account");
+        let verdict = session
+            .authorize(user_token("new-token"), newer_evidence)
+            .expect("rotation works");
+        assert!(matches!(
+            verdict,
+            AccountMatch::Different | AccountMatch::Unknown
+        ));
+        let new_account = session.account().cloned().expect("new account");
+        assert_ne!(new_account, old_account);
+
+        session.wipe_account_state(reason);
+
+        assert_eq!(session.status(), AuthStatus::Active);
+        assert_eq!(session.account(), Some(&new_account));
+        let credentials = session.credentials().expect("new credentials work");
+        assert_eq!(credentials.1.secret().expose_secret(), "new-token");
+        let state = store.state.borrow();
+        assert_eq!(state.deleted_accounts, vec![old_account.clone()]);
+        assert!(
+            state
+                .inner
+                .get(&user_key(&old_account))
+                .expect("store readable")
+                .is_none()
+        );
+        assert!(
+            state
+                .inner
+                .get(&user_key(&new_account))
+                .expect("store readable")
+                .is_some()
+        );
+        assert!(
+            state
+                .inner
+                .get(&developer_key(&new_account))
+                .expect("store readable")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn sign_out_after_rotation_wipes_the_new_account() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    session
+        .authorize(user_token("old-token"), evidence("us", Some("hash-a")))
+        .expect("first authorize works");
+    let old_account = session.account().cloned().expect("old account");
+    session
+        .authorize(user_token("new-token"), evidence("us", Some("hash-b")))
+        .expect("rotation works");
+    let new_account = session.account().cloned().expect("new account");
+
+    session.wipe_account_state(WipeReason::SignOut);
+
+    assert_eq!(session.status(), AuthStatus::SignedOut);
+    assert!(session.account().is_none());
+    assert!(session.credentials().is_none());
+    let state = store.state.borrow();
+    assert_eq!(
+        state.deleted_accounts,
+        vec![old_account, new_account.clone()]
+    );
+    assert!(
+        state
+            .inner
+            .get(&user_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+    assert!(
+        state
+            .inner
+            .get(&developer_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+}
+
+#[test]
+fn failed_second_put_rolls_back_without_mutating_the_session() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    store.fail_put_on_call(1);
+    assert_eq!(
+        session
+            .authorize(user_token("first-token"), evidence("us", Some("hash-a")))
+            .unwrap_err(),
+        AuthError::Store
+    );
+    assert_eq!(session.status(), AuthStatus::SignedOut);
+    assert!(session.account().is_none());
+    assert!(session.credentials().is_none());
+    {
+        let state = store.state.borrow();
+        let first = fresh_account(1);
+        assert!(
+            state
+                .inner
+                .get(&user_key(&first))
+                .expect("store readable")
+                .is_none()
+        );
+        assert!(
+            state
+                .inner
+                .get(&developer_key(&first))
+                .expect("store readable")
+                .is_none()
+        );
+    }
+
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    session
+        .authorize(user_token("old-token"), evidence("us", Some("hash-a")))
+        .expect("initial authorize works");
+    let old_account = session.account().cloned().expect("old account");
+    assert_eq!(old_account, fresh_account(1));
+    assert_eq!(store.state.borrow().put_calls, 2);
+    store.fail_put_on_call(3);
+    assert_eq!(
+        session
+            .authorize(user_token("new-token"), evidence("us", Some("hash-b")))
+            .unwrap_err(),
+        AuthError::Store
+    );
+    assert_eq!(session.status(), AuthStatus::Active);
+    assert_eq!(session.account(), Some(&old_account));
+    assert_eq!(
+        session
+            .credentials()
+            .expect("old credentials remain")
+            .1
+            .secret()
+            .expose_secret(),
+        "old-token"
+    );
+    let state = store.state.borrow();
+    let new_account = fresh_account(2);
+    assert!(state.deleted_accounts.contains(&new_account));
+    assert!(!state.deleted_accounts.contains(&old_account));
+    assert!(
+        state
+            .inner
+            .get(&user_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+    assert!(
+        state
+            .inner
+            .get(&developer_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .inner
+            .get(&user_key(&old_account))
+            .expect("store readable")
+            .expect("old user key remains")
+            .expose_secret(),
+        "old-token"
+    );
+}
+
+#[test]
+fn confirmed_reauth_restores_previous_token_when_developer_write_fails() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    session
+        .authorize(user_token("old-token"), evidence("us", Some("hash-a")))
+        .expect("initial authorize works");
+    let account = session.account().cloned().expect("account exists");
+    store.fail_put_on_call(3);
+    assert_eq!(
+        session
+            .authorize(user_token("new-token"), evidence("us", Some("hash-a")))
+            .unwrap_err(),
+        AuthError::Store
+    );
+    assert_eq!(session.status(), AuthStatus::Active);
+    assert_eq!(session.account(), Some(&account));
+    assert_eq!(
+        session
+            .credentials()
+            .expect("old credentials remain")
+            .1
+            .secret()
+            .expose_secret(),
+        "old-token"
+    );
+    assert_eq!(
+        store
+            .state
+            .borrow()
+            .inner
+            .get(&user_key(&account))
+            .expect("store readable")
+            .expect("old user key restored")
+            .expose_secret(),
+        "old-token"
+    );
+}
+
+#[test]
+fn failed_old_account_delete_returns_store_error_and_keeps_session() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session.set_developer_token(valid_token());
+    session
+        .authorize(user_token("old-token"), evidence("us", Some("hash-a")))
+        .expect("initial authorize works");
+    let old_account = session.account().cloned().expect("old account");
+    store.fail_delete_account_on_call(0);
+    assert_eq!(
+        session
+            .authorize(user_token("new-token"), evidence("us", Some("hash-b")))
+            .unwrap_err(),
+        AuthError::Store
+    );
+    assert_eq!(session.status(), AuthStatus::Active);
+    assert_eq!(session.account(), Some(&old_account));
+    assert_eq!(
+        session
+            .credentials()
+            .expect("old credentials remain")
+            .1
+            .secret()
+            .expose_secret(),
+        "old-token"
+    );
+    let state = store.state.borrow();
+    let new_account = fresh_account(2);
+    assert_eq!(state.deleted_accounts, vec![new_account.clone()]);
+    assert!(
+        state
+            .inner
+            .get(&user_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+    assert!(
+        state
+            .inner
+            .get(&developer_key(&new_account))
+            .expect("store readable")
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .inner
+            .get(&user_key(&old_account))
+            .expect("store readable")
+            .expect("old user key intact")
+            .expose_secret(),
+        "old-token"
+    );
+    assert!(
+        state
+            .inner
+            .get(&developer_key(&old_account))
+            .expect("store readable")
+            .is_some()
+    );
+}
+
+#[test]
+fn failed_wipe_delete_is_reported_as_pending_cleanup() {
+    let store = ScriptStore::default();
+    let mut session = AuthSession::new(store.clone());
+    session
+        .authorize(user_token("token"), evidence("us", Some("hash-a")))
+        .expect("initial authorize works");
+    store.fail_delete_account_on_call(0);
+    session.wipe_account_state(WipeReason::SignOut);
+    assert_eq!(session.status(), AuthStatus::SignedOut);
+    assert!(session.account().is_none());
+    assert!(session.store_cleanup_pending());
+
+    store.fail_delete_account_on_call(99);
+    session
+        .authorize(user_token("token-2"), evidence("us", Some("hash-a")))
+        .expect("later sign-in works");
+    assert!(!session.store_cleanup_pending());
+    session.wipe_account_state(WipeReason::SignOut);
+    assert!(!session.store_cleanup_pending());
+}
