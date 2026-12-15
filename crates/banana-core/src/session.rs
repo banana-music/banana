@@ -241,6 +241,7 @@ impl Changes {
 pub struct Session {
     config: SessionConfig,
     account: AccountState,
+    pending_restart_notice: bool,
     queue: QueueState,
     ids: EntryIdAllocator,
     id_base: u64,
@@ -290,6 +291,7 @@ impl Session {
                 Err(_) => {}
             },
             Input::Account(event) => self.account(event, &mut changes),
+            Input::Player(PlayerReport::EngineRestarted) => self.engine_restarted(&mut changes),
             Input::Player(report) if self.account == AccountState::Active => {
                 self.player(report, &mut changes)
             }
@@ -1124,17 +1126,24 @@ impl Session {
                 changes.state = true;
             }
             PlayerReport::Ended { entry } if self.current_is(entry) => self.ended(changes),
-            PlayerReport::EngineRestarted => {
-                self.playing = false;
-                self.seek_preview = None;
-                self.awaiting_handoff = false;
-                self.replaying_current = false;
-                self.slot_status.clear();
-                self.windows.clear();
+            _ => {}
+        }
+    }
+
+    fn engine_restarted(&mut self, changes: &mut Changes) {
+        self.playing = false;
+        self.seek_preview = None;
+        self.awaiting_handoff = false;
+        self.replaying_current = false;
+        self.slot_status.clear();
+        self.windows.clear();
+        match self.account {
+            AccountState::Active => {
                 changes.load();
                 changes.say(NoticeKind::PlayerRestarted, None);
             }
-            _ => {}
+            AccountState::Suspended => self.pending_restart_notice = true,
+            AccountState::SignedOut => {}
         }
     }
 
@@ -1216,11 +1225,17 @@ impl Session {
                 changes.say(NoticeKind::AccountSuspended, None);
             }
             AccountEvent::Suspended => {}
+            AccountEvent::Reauthorized {
+                result: AccountMatch::Confirmed,
+            } if self.account == AccountState::Active => {}
             AccountEvent::Reauthorized { result } => {
                 if self.account == AccountState::SignedOut || result == AccountMatch::Confirmed {
                     self.account = AccountState::Active;
                     self.playing = false;
                     changes.load();
+                    if std::mem::take(&mut self.pending_restart_notice) {
+                        changes.say(NoticeKind::PlayerRestarted, None);
+                    }
                 } else {
                     let reason = if result == AccountMatch::Different {
                         WipeReason::AccountChanged

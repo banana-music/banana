@@ -761,6 +761,103 @@ fn engine_restart_loads_a_paused_window_with_history_undo_and_position() {
 }
 
 #[test]
+fn suspended_restart_rechecks_next_slots_and_notifies_on_reauthorization() {
+    let mut s = session();
+    let effects = start(&mut s, "list", &["A", "B", "C"], 0);
+    let rev = window(&effects).rev;
+    for entry in [s.queue.lane[0].id, s.queue.lane[1].id] {
+        s.handle(Input::Player(PlayerReport::Accepted { rev, entry }));
+    }
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            next_two_confirmed: true,
+            ..
+        }
+    ));
+
+    s.handle(Input::Account(AccountEvent::Suspended));
+    let locked = s.snapshot();
+    assert!(matches!(locked, QueueSnapshot::Locked { .. }));
+    assert!(
+        s.handle(Input::Player(PlayerReport::EngineRestarted))
+            .is_empty()
+    );
+    assert_eq!(s.snapshot(), locked);
+
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    assert!(!window(&effects).playing);
+    assert_eq!(notice(&effects).kind, NoticeKind::PlayerRestarted);
+    let [
+        Effect::State(QueueSnapshot::Open {
+            playing: false,
+            next_two_confirmed: false,
+            lane,
+            ..
+        }),
+        ..,
+    ] = effects.as_slice()
+    else {
+        panic!("expected an open, paused queue awaiting confirmation");
+    };
+    assert_eq!(
+        lane.iter()
+            .map(|slot| slot.availability)
+            .collect::<Vec<_>>(),
+        [Availability::Checking, Availability::Checking]
+    );
+    let entry = lane[0].entry.id;
+    assert!(
+        s.handle(Input::Player(PlayerReport::Accepted { rev, entry }))
+            .is_empty()
+    );
+}
+
+#[test]
+fn confirmed_reauthorization_does_not_interrupt_active_playback() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let before = s.snapshot();
+    assert!(matches!(before, QueueSnapshot::Open { playing: true, .. }));
+    assert!(
+        s.handle(Input::Account(AccountEvent::Reauthorized {
+            result: AccountMatch::Confirmed,
+        }))
+        .is_empty()
+    );
+    assert_eq!(s.snapshot(), before);
+}
+
+#[test]
+fn sign_out_discards_a_pending_restart_notice() {
+    let mut s = session();
+    start(&mut s, "list", &["A"], 0);
+    s.handle(Input::Account(AccountEvent::Suspended));
+    s.handle(Input::Player(PlayerReport::EngineRestarted));
+    s.handle(Input::Account(AccountEvent::SignedOut));
+    let locked = s.snapshot();
+    assert!(matches!(locked, QueueSnapshot::Locked { .. }));
+    assert!(
+        s.handle(Input::Player(PlayerReport::EngineRestarted))
+            .is_empty()
+    );
+    assert_eq!(s.snapshot(), locked);
+
+    let effects = s.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::State(QueueSnapshot::Open { current: None, .. }),
+            Effect::Player(PlayerCommand::LoadWindow(_))
+        ]
+    ));
+}
+
+#[test]
 fn account_suspend_confirm_and_unknown_wipe_preserve_privacy_and_identity_boundaries() {
     let mut s = session();
     start(&mut s, "list", &["private-title", "B"], 0);

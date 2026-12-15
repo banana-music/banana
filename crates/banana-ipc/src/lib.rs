@@ -66,7 +66,6 @@ pub struct RawEnvelope {
 }
 
 /// Stage 2: typed. Each payload struct uses deny_unknown_fields.
-#[derive(Debug)]
 pub enum Inbound {
     Command(banana_core::session::Command),
     Search {
@@ -85,6 +84,33 @@ pub enum Inbound {
     WindowClosed,
     Quit,
     TrayAction(TrayActionWire),
+}
+
+impl fmt::Debug for Inbound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            Self::Search { query } => f
+                .debug_struct("Search")
+                .field("query_len", &query.len())
+                .finish(),
+            Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
+            Self::Authorized { music_user_token } => f
+                .debug_struct("Authorized")
+                .field("music_user_token", music_user_token)
+                .finish(),
+            Self::AuthFailed { reason } => f
+                .debug_struct("AuthFailed")
+                .field("reason", reason)
+                .finish(),
+            Self::SignOut => f.write_str("SignOut"),
+            Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
+            Self::Activate => f.write_str("Activate"),
+            Self::WindowClosed => f.write_str("WindowClosed"),
+            Self::Quit => f.write_str("Quit"),
+            Self::TrayAction(action) => f.debug_tuple("TrayAction").field(action).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,7 +272,6 @@ struct TrayPayload {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct CollectionPayload {
     source: StrictSource,
-    #[serde(alias = "start_at")]
     start_at: u32,
 }
 

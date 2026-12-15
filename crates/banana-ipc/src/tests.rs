@@ -194,8 +194,16 @@ fn field_validation_is_byte_based_and_rejects_unknown_fields() {
 }
 
 #[test]
+fn search_debug_shows_only_the_query_byte_length() {
+    let query = "é private search";
+    let message = envelope("ui", "search", json!({"query": query}));
+    let (_, inbound) = decode(&input(&message), Sender::Ui).unwrap();
+    assert_eq!(format!("{inbound:?}"), "Search { query_len: 17 }");
+}
+
+#[test]
 fn collection_requests_carry_only_a_source_and_start_position() {
-    let mut payload = json!({"source": {"id":"playlist-id", "kind":"playlist", "title":"<literal>"}, "start_at": 3});
+    let mut payload = json!({"source": {"id":"playlist-id", "kind":"playlist", "title":"<literal>"}, "startAt": 3});
     let run = |payload| {
         decode(
             &input(&envelope("ui", "startCollection", payload)),
@@ -214,6 +222,8 @@ fn collection_requests_carry_only_a_source_and_start_position() {
     assert_eq!(start_at, 3);
     assert_eq!(source.title.as_str(), "<literal>");
     assert!(tracks.is_empty());
+    let snake_case = json!({"source": payload["source"].clone(), "start_at": 3});
+    assert_eq!(run(snake_case).unwrap_err(), IpcError::Schema);
     payload["tracks"] = json!([]);
     assert_eq!(run(payload).unwrap_err(), IpcError::Schema);
 }
