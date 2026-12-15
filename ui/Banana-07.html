@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BAfVnyMjl0EZIS7VeeZQzgsJ1JP4e7L6zK34aGN+02M='; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; media-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1,viewport-fit=cover"><title>Banana • Listening room · Draft 7</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wPcDqj+v9iH3/SIZNNfBHC/V7Xs5l8MDxDClNG5hAAs='; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; media-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1,viewport-fit=cover"><title>Banana • Listening room · Draft 7</title>
 <style>
 *{box-sizing:border-box}body{margin:0;--bg:#12141b;--side:#191b23;--line:#2b2e38;--ink:#f8f7f3;--mut:#a7acbc;--pop:#ffdc58;--on:#151519;--hover:#252833;background:var(--bg);color:var(--ink);font:15px/1.4 "Segoe UI",sans-serif;height:100dvh;display:grid;grid-template-rows:auto 1fr auto}
 
@@ -226,7 +226,7 @@ function undo(){
  const before=q.map(e=>e.key).join()
  let changed=false,step
  while(stack.length&&!changed){step=stack.pop();step.reverse();changed=q.map(e=>e.key).join()!==before}
- draw();notify(!changed?'No upcoming edits left to undo.':step.message)
+ draw();notify(!changed?'No upcoming edits left to undo.':typeof step.message==='function'?step.message():step.message)
  if(!document.activeElement||document.activeElement===document.body||!document.activeElement.offsetWidth)focusAfterUndo(changed?step:null,!changed)
 }
 function editQueue(){editing=!editing;queue();$('#editQ').focus()}
@@ -309,7 +309,7 @@ function skip(){
 function jump(uid){
  const j=q.findIndex(e=>e.key===uid);if(j<0)return
  const origin=captureOrigin(),skipped=q.splice(0,j),started=q.shift()
- if(skipped.length)record('jump',()=>q.unshift(...skipped),()=>true,origin,{message:(skipped.length===1?title(skipped[0])+' is back in Up next.':skipped.length+' skipped songs are back in Up next.')+' '+title(started)+' stays current.',name:'Undo jump to '+title(started),subject:title(started)})
+ if(skipped.length)record('jump',()=>q.unshift(...skipped),()=>true,origin,{message:(skipped.length===1?title(skipped[0])+' is back in Up next.':skipped.length+' skipped songs are back in Up next.'),name:'Undo jump to '+title(started),subject:title(started)})
  advance(started);notify('Jumped to '+title(started),!!skipped.length)
 }
 function back(){
@@ -344,7 +344,7 @@ function useList(mode){
  }else{
   const oldSource=source,lane=q.filter(e=>!pick(e)),keysAdded=batch.map(e=>e.key),started=batch.shift()
   q=q.filter(pick).concat(batch);source=li
-  record('playlist change',()=>{removeKeys(keysAdded);q.push(...lane);source=oldSource},()=>lane.length||q.some(e=>keysAdded.includes(e.key)),origin,{message:(oldSource==null?'Upcoming songs restored. ':titles[oldSource]+' is back. ')+titles[li]+' stays current.',name:'Undo starting '+titles[li],subject:titles[li]})
+  record('playlist change',()=>{removeKeys(keysAdded);q.push(...lane);source=oldSource},()=>lane.length||q.some(e=>keysAdded.includes(e.key)),origin,{message:()=>(oldSource==null?'Upcoming songs restored. ':titles[oldSource]+' is back. ')+title(current)+' stays current.',name:'Undo starting '+titles[li],subject:titles[li]})
   advance(started);notify('Started '+titles[li],true)
   if(fromFeature)restoreFeaturePlay()
  }
