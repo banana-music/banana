@@ -1,0 +1,210 @@
+use crate::OsError;
+use crate::diagnostics::{DiagnosticsBuilder, REDACTED};
+use crate::instance::{InstanceGuard, InstanceOutcome, MockInstanceGuard};
+use crate::media::{
+    CHROMIUM_DISABLE_MEDIA_FEATURES, CloseOutcome, KeyDeduper, MediaControls, MediaKey,
+    MediaPlayback, MockMediaControls, NowPlayingMeta, TrayAction, on_window_close,
+};
+use banana_core::account::{AccountScoped, WipeReason};
+use banana_core::secret::Secret;
+use banana_core::track::PlainText;
+use std::sync::mpsc;
+
+fn meta() -> NowPlayingMeta {
+    NowPlayingMeta {
+        title: PlainText::sanitize("Harbor"),
+        artist: PlainText::sanitize("North Hall"),
+        album: Some(PlainText::sanitize("Shoreline")),
+        duration_ms: Some(188_000),
+    }
+}
+
+#[test]
+fn mock_media_controls_accept_one_handler_and_deliver_presses() {
+    let mut controls = MockMediaControls::default();
+    assert!(controls.metadata.is_none());
+    assert!(controls.playback.is_none());
+    let (tx, rx) = mpsc::channel::<MediaKey>();
+    controls
+        .attach(Box::new(move |key| {
+            let _ = tx.send(key);
+        }))
+        .expect("first attach works");
+    assert_eq!(
+        controls.attach(Box::new(|_| {})).unwrap_err(),
+        OsError::DuplicateHandler
+    );
+    controls.press(MediaKey::Next, 0);
+    controls.press(MediaKey::Play, 10);
+    assert_eq!(rx.try_recv().expect("key delivered"), MediaKey::Next);
+    assert_eq!(rx.try_recv().expect("key delivered"), MediaKey::Play);
+    assert!(rx.try_recv().is_err());
+
+    controls
+        .set_metadata(Some(&meta()))
+        .expect("set metadata works");
+    controls
+        .set_playback(MediaPlayback::Playing { position_ms: 42 })
+        .expect("set playback works");
+    assert_eq!(controls.metadata, Some(meta()));
+    assert_eq!(
+        controls.playback,
+        Some(MediaPlayback::Playing { position_ms: 42 })
+    );
+
+    let shown = format!("{controls:?}");
+    assert!(shown.contains("MockMediaControls"));
+    assert!(!shown.contains("handler: Some"));
+
+    controls.wipe_account_state(WipeReason::SignOut);
+    assert!(controls.metadata.is_none());
+    assert!(controls.playback.is_none());
+
+    controls.detach();
+    controls.press(MediaKey::Stop, 20);
+    assert!(rx.try_recv().is_err());
+    controls
+        .attach(Box::new(|_| {}))
+        .expect("attach works again after detach");
+    assert!(controls.attach(Box::new(|_| {})).is_err());
+}
+
+#[test]
+fn key_deduper_default_window_is_250ms_per_key() {
+    let mut deduper = KeyDeduper::default();
+    assert_eq!(deduper.window_ms, 250);
+    assert!(deduper.accept(MediaKey::Play, 1_000));
+    assert!(!deduper.accept(MediaKey::Play, 1_100));
+    assert!(!deduper.accept(MediaKey::Play, 1_249));
+    assert!(deduper.accept(MediaKey::Play, 1_250));
+    assert!(deduper.accept(MediaKey::Next, 1_251));
+    assert!(!deduper.accept(MediaKey::Next, 1_300));
+    assert!(deduper.accept(MediaKey::Pause, 1_260));
+    assert!(deduper.accept(MediaKey::Toggle, 1_260));
+    assert!(deduper.accept(MediaKey::Previous, 1_260));
+    assert!(deduper.accept(MediaKey::Stop, 1_260));
+    // A backwards timestamp inside the window is a repeat.
+    assert!(!deduper.accept(MediaKey::Play, 1_200));
+}
+
+#[test]
+fn chromium_flag_disables_builtin_media_handling() {
+    assert_eq!(
+        CHROMIUM_DISABLE_MEDIA_FEATURES,
+        "HardwareMediaKeyHandling,MediaSessionService"
+    );
+}
+
+#[test]
+fn single_instance_guard_forwards_second_instance() {
+    let mut first = MockInstanceGuard;
+    let mut second = MockInstanceGuard;
+    assert_eq!(
+        first.acquire("banana.test.orca.instance-a").expect("works"),
+        InstanceOutcome::Primary
+    );
+    assert_eq!(
+        second
+            .acquire("banana.test.orca.instance-a")
+            .expect("works"),
+        InstanceOutcome::ForwardedToPrimary
+    );
+    let mut other = MockInstanceGuard;
+    assert_eq!(
+        other.acquire("banana.test.orca.instance-b").expect("works"),
+        InstanceOutcome::Primary
+    );
+}
+
+#[test]
+fn close_to_tray_and_tray_actions_follow_config() {
+    assert_eq!(on_window_close(true), CloseOutcome::HideToTray);
+    assert_eq!(on_window_close(false), CloseOutcome::EndSession);
+    let actions = [
+        TrayAction::ShowWindow,
+        TrayAction::PlayPause,
+        TrayAction::Next,
+        TrayAction::Previous,
+        TrayAction::Quit,
+    ];
+    assert_eq!(actions.len(), 5);
+    assert_ne!(TrayAction::Quit, TrayAction::PlayPause);
+}
+
+#[test]
+fn diagnostics_keep_ordinary_content_and_redact_registered_secrets() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.register_secret(&Secret::new("s3cr3t!Value#42".to_owned()));
+    builder.register_secret(&Secret::new(String::new()));
+    builder.section("build", "version 0.1.0, error category network, step 2");
+    builder.section(
+        "auth",
+        "credential was s3cr3t!Value#42 and also s3cr3t!Value#42 twice",
+    );
+    let bundle = builder.build().expect("bundle builds");
+    assert!(
+        bundle
+            .text
+            .contains("version 0.1.0, error category network, step 2")
+    );
+    assert!(bundle.text.contains("[auth]"));
+    assert!(!bundle.text.contains("s3cr3t!Value#42"));
+    assert!(bundle.text.contains(REDACTED));
+}
+
+#[test]
+fn diagnostics_redact_jwt_bearer_email_paths_and_long_runs() {
+    let jwt = "eyJhbGciOiJFUzI1NiIsImtpZCI6IksifQ.eyJpc3MiOiJURUFNMTIzIn0.c2lnbmF0dXJlLWFwcGxl";
+    assert!(jwt.len() >= 40);
+    let hex_run = "0123456789abcdef0123456789abcdef";
+    let b64_run = "QWxhZGRpbjpvcGVuIHNlc2FtZSBhbmQgbW9yZQ==";
+    let body = format!(
+        "jwt {jwt}\nauth Bearer abcDEF123-._xyz here\nmail listener@example.com now\npath C:\\Users\\alice\\AppData\\Roaming\\banana\\prefs.json and /home/bob/.config/banana\nhex {hex_run}\nb64 {b64_run}\nversion 1.2.3 ok"
+    );
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section("report", &body);
+    let shown = format!("{builder:?}");
+    assert!(!shown.contains("s3cr3t"));
+    let bundle = builder.build().expect("bundle builds");
+    let text = bundle.text;
+
+    assert!(!text.contains(jwt));
+    assert!(!text.contains("abcDEF123-._xyz"));
+    assert!(text.contains("Bearer [REDACTED]"));
+    assert!(!text.contains("listener@example.com"));
+    assert!(!text.contains("alice"));
+    assert!(!text.contains("bob"));
+    assert!(
+        text.contains("prefs.json"),
+        "only the user name part of the path is removed"
+    );
+    assert!(!text.contains(hex_run));
+    assert!(!text.contains(b64_run));
+    assert!(text.contains("version 1.2.3 ok"));
+    assert!(text.contains("jwt [REDACTED]"));
+}
+
+#[test]
+fn diagnostics_fail_closed_when_a_secret_would_survive() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.register_secret(&Secret::new("REDACTED".to_owned()));
+    builder.section("note", "a value that leaves its own name behind: REDACTED");
+    let result = builder.build();
+    assert!(matches!(result, Err(OsError::SecretInDiagnostics)));
+    assert_eq!(
+        OsError::SecretInDiagnostics.to_string(),
+        "diagnostics still contain a secret"
+    );
+    assert_eq!(
+        OsError::DuplicateHandler.to_string(),
+        "a media key handler is already attached"
+    );
+    assert_eq!(
+        OsError::Unavailable.to_string(),
+        "platform integration unavailable"
+    );
+    assert_eq!(
+        OsError::AlreadyRunning.to_string(),
+        "another instance is running"
+    );
+}

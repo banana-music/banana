@@ -1,0 +1,316 @@
+//! Redacted diagnostics bundle. Every string passes through a fixed sequence
+//! of redaction passes and the result fails closed if a registered secret
+//! still appears anywhere.
+
+use crate::OsError;
+use banana_core::secret::Secret;
+use std::fmt;
+
+/// Token written wherever redaction removes something.
+pub const REDACTED: &str = "[REDACTED]";
+/// Minimum length of a base64, base64url or hex run that gets redacted.
+const LONG_RUN_MIN: usize = 32;
+/// Minimum total length of a three-part JWT-shaped string that gets redacted.
+const JWT_MIN_TOTAL: usize = 40;
+
+/// Accumulates diagnostics sections and registered secrets.
+pub struct DiagnosticsBuilder {
+    sections: Vec<(String, String)>,
+    secrets: Vec<String>,
+}
+
+impl Default for DiagnosticsBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for DiagnosticsBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiagnosticsBuilder")
+            .field("sections", &self.sections.len())
+            .field("registered_secrets", &self.secrets.len())
+            .finish()
+    }
+}
+
+/// Finished diagnostics text with secrets removed.
+#[derive(Debug)]
+pub struct DiagnosticsBundle {
+    pub text: String,
+}
+
+impl DiagnosticsBuilder {
+    pub fn new() -> Self {
+        Self {
+            sections: Vec::new(),
+            secrets: Vec::new(),
+        }
+    }
+
+    /// Registers a live credential value for exact-match redaction.
+    pub fn register_secret(&mut self, s: &Secret) {
+        let value = s.expose_secret();
+        if !value.is_empty() && !self.secrets.iter().any(|existing| existing == value) {
+            self.secrets.push(value.to_owned());
+        }
+    }
+
+    /// Appends a named section. Redaction happens in `build`.
+    pub fn section(&mut self, name: &str, body: &str) {
+        self.sections.push((name.to_owned(), body.to_owned()));
+    }
+
+    /// Redacts registered secrets, JWT-shaped strings (3 base64url parts, 40+
+    /// chars), `Bearer ...`, e-mail addresses, `C:\Users\<name>` and
+    /// `/home/<name>` paths, and base64 or hex runs of 32+ chars. Then re-scans;
+    /// any registered secret still present -> Err(SecretInDiagnostics). Fail closed.
+    pub fn build(self) -> Result<DiagnosticsBundle, OsError> {
+        let mut secrets = self.secrets;
+        // Longest first so a secret that contains another is removed whole.
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+
+        let mut text = String::new();
+        for (name, body) in &self.sections {
+            let clean_name = redact(name, &secrets);
+            let clean_body = redact(body, &secrets);
+            text.push('[');
+            text.push_str(&clean_name);
+            text.push_str("]\n");
+            text.push_str(&clean_body);
+            text.push_str("\n\n");
+        }
+
+        for secret in &secrets {
+            if !secret.is_empty() && text.contains(secret.as_str()) {
+                return Err(OsError::SecretInDiagnostics);
+            }
+        }
+        Ok(DiagnosticsBundle { text })
+    }
+}
+
+fn redact(input: &str, secrets: &[String]) -> String {
+    let mut text = input.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            text = text.replace(secret.as_str(), REDACTED);
+        }
+    }
+    let text = redact_bearer(&text);
+    let text = redact_jwt(&text);
+    let text = redact_emails(&text);
+    let text = redact_paths(&text);
+    redact_long_runs(&text)
+}
+
+fn is_b64url(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+}
+
+fn is_long_run_byte(byte: u8) -> bool {
+    is_b64url(byte) || matches!(byte, b'+' | b'/' | b'=')
+}
+
+fn is_local_email_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'%' | b'+' | b'-')
+}
+
+fn is_domain_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+fn push_char(input: &str, index: usize, out: &mut String) -> usize {
+    let ch = input[index..]
+        .chars()
+        .next()
+        .expect("index sits on a char boundary");
+    out.push(ch);
+    index + ch.len_utf8()
+}
+
+fn redact_bearer(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 7 <= bytes.len()
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && bytes[i + 6].is_ascii_whitespace()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let mut j = i + 6;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let start = j;
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && !matches!(
+                    bytes[j],
+                    b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b';'
+                )
+            {
+                j += 1;
+            }
+            if j > start {
+                out.push_str("Bearer ");
+                out.push_str(REDACTED);
+                i = j;
+                continue;
+            }
+        }
+        i = push_char(input, i, &mut out);
+    }
+    out
+}
+
+fn redact_jwt(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_b64url(bytes[i]) && (i == 0 || !is_b64url(bytes[i - 1])) {
+            let mut parts_end = [0usize; 3];
+            let mut cursor = i;
+            let mut ok = true;
+            for (slot_index, slot) in parts_end.iter_mut().enumerate() {
+                let start = cursor;
+                while cursor < bytes.len() && is_b64url(bytes[cursor]) {
+                    cursor += 1;
+                }
+                if cursor == start {
+                    ok = false;
+                    break;
+                }
+                *slot = cursor;
+                if slot_index < 2 {
+                    if cursor < bytes.len() && bytes[cursor] == b'.' {
+                        cursor += 1;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let total = parts_end[2] - i;
+                if total >= JWT_MIN_TOTAL {
+                    out.push_str(REDACTED);
+                    i = parts_end[2];
+                    continue;
+                }
+            }
+        }
+        i = push_char(input, i, &mut out);
+    }
+    out
+}
+
+fn redact_emails(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Find the next '@' at or after i.
+        let Some(offset) = bytes[i..].iter().position(|&b| b == b'@') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        let at = i + offset;
+        let mut local_start = at;
+        while local_start > i && is_local_email_byte(bytes[local_start - 1]) {
+            local_start -= 1;
+        }
+        let mut domain_end = at + 1;
+        while domain_end < bytes.len() && is_domain_byte(bytes[domain_end]) {
+            domain_end += 1;
+        }
+        let local = &input[local_start..at];
+        let domain = &input[at + 1..domain_end];
+        let valid_domain = domain.len() >= 3
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && !domain.contains("..")
+            && domain.rfind('.').is_some_and(|dot| {
+                domain[dot + 1..].len() >= 2
+                    && domain[dot + 1..].bytes().all(|b| b.is_ascii_alphabetic())
+            });
+        if !local.is_empty() && valid_domain {
+            out.push_str(&input[i..local_start]);
+            out.push_str(REDACTED);
+            i = domain_end;
+        } else {
+            out.push_str(&input[i..=at]);
+            i = at + 1;
+        }
+    }
+    out
+}
+
+fn redact_paths(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Windows profile prefix: <drive>:\Users\<name> or with forward slashes.
+        if i + 9 <= bytes.len()
+            && bytes[i].eq_ignore_ascii_case(&b'c')
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'\\' | b'/')
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"Users")
+            && matches!(bytes[i + 8], b'\\' | b'/')
+        {
+            let mut name_end = i + 9;
+            while name_end < bytes.len() && is_name_byte(bytes[name_end]) {
+                name_end += 1;
+            }
+            if name_end > i + 9 {
+                out.push_str(REDACTED);
+                i = name_end;
+                continue;
+            }
+        }
+        // Unix home prefix: /home/<name>.
+        if bytes[i..].starts_with(b"/home/") {
+            let mut name_end = i + 6;
+            while name_end < bytes.len() && is_name_byte(bytes[name_end]) {
+                name_end += 1;
+            }
+            if name_end > i + 6 {
+                out.push_str(REDACTED);
+                i = name_end;
+                continue;
+            }
+        }
+        i = push_char(input, i, &mut out);
+    }
+    out
+}
+
+fn redact_long_runs(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_long_run_byte(bytes[i]) && (i == 0 || !is_long_run_byte(bytes[i - 1])) {
+            let mut end = i;
+            while end < bytes.len() && is_long_run_byte(bytes[end]) {
+                end += 1;
+            }
+            if end - i >= LONG_RUN_MIN {
+                out.push_str(REDACTED);
+            } else {
+                out.push_str(&input[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        i = push_char(input, i, &mut out);
+    }
+    out
+}
