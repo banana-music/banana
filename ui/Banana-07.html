@@ -192,16 +192,15 @@ function notify(s,action=false){
 }
 function record(label,reverse,available=()=>true,origin=null){stack.push({label,reverse,available,origin});if(stack.length>5)stack.shift()}
 function captureOrigin(){const a=document.activeElement;if(a&&a.dataset&&a.dataset.next&&$('section').contains(a))return{selector:'section [data-next="'+a.dataset.next+'"]'};const k=focusKey();return k?{key:k}:null}
-function canFocus(el){return !!(el&&!el.disabled&&el.offsetWidth>0&&el.offsetHeight>0)}
+function canFocus(el){return !!(el&&!el.disabled&&el.offsetWidth>0&&el.offsetHeight>0&&(!el.checkVisibility||el.checkVisibility({visibilityProperty:true})))}
 function focusAfterUndo(step=null){
- const showQ=document.body.classList.contains('showQ'),queueVisible=$('article').offsetWidth>0,queryEl=$('#query')
- if(step&&step.origin&&step.origin.selector&&!showQ&&!queueVisible){const orig=document.querySelector(step.origin.selector);if(canFocus(orig)&&orig!==queryEl){orig.focus({preventScroll:true});return}}
- if(step&&step.origin&&step.origin.key&&!showQ&&!queueVisible){const origKey=document.querySelector('[data-key="'+step.origin.key+'"]');if(canFocus(origKey)&&origKey!==queryEl&&!(showQ&&$('section').contains(origKey))&&!(!showQ&&window.innerWidth<=720&&$('article').contains(origKey))){origKey.focus({preventScroll:true});return}}
- if(queueVisible){
-  if(!q.length&&$('#editQ')?.disabled&&canFocus($('.find'))){$('.find').focus({preventScroll:true});return}
-  for(const target of [$('#editQ:not(:disabled)'),$('.undo:not(:disabled)'),$('.find')]){if(canFocus(target)){target.focus({preventScroll:true});return}}
- }
- const tab=$('.dock [data-tab="7"]');if(canFocus(tab))tab.focus({preventScroll:true})
+ const queueVisible=$('article').offsetWidth>0,queryEl=$('#query')
+ if(queueVisible&&!q.length&&$('#editQ')?.disabled&&canFocus($('.find'))){$('.find').focus({preventScroll:true});return}
+ if(step?.origin?.selector){const orig=document.querySelector(step.origin.selector);if(canFocus(orig)&&orig!==queryEl){orig.focus({preventScroll:true});return}}
+ if(step?.origin?.key){const origKey=document.querySelector('[data-key="'+step.origin.key+'"]');if(canFocus(origKey)&&origKey!==queryEl){origKey.focus({preventScroll:true});return}}
+ if(queueVisible){for(const target of [$('.undo:not(:disabled)'),$('#editQ:not(:disabled)'),$('.find')]){if(canFocus(target)){target.focus({preventScroll:true});return}}}
+ const tab=$('.dock [data-tab="7"]');if(canFocus(tab)){tab.focus({preventScroll:true});return}
+ const sec=$('section');if(sec)sec.focus({preventScroll:true})
 }
 function undo(){
  if(!stack.length)return
@@ -340,7 +339,7 @@ $('section').innerHTML=(hero?'<div class="hero">'+scenes[page]+'<div class=cap>P
 let a='<button class=cover aria-label="Play '+songs[i][0]+'" onclick="play('+i+')">'+art(i)+'</button>',n='<button class=next data-tip="Play next" data-next="'+i+'" aria-label="Play '+songs[i][0]+' next" onclick="add('+i+')">'+icon('nextPick',22)+'</button>'
 return '<div class="row '+(id==i?'current':'')+'"><span class=index>'+(id==i?icon(playing?'bars':'pause',17):j+1)+'</span>'+a+name(i)+'<span class=album>'+songs[i][2]+'</span><span class=time>'+fmt(songs[i][3])+'</span>'+n+'</div>'}).join('')+'</div>':'<div class=empty>'+(s?'No matches. Try “Harbor” or “North Hall”.':'Tap the heart on a song to save it here.')+'</div>')}
 const mobileMedia=matchMedia('(max-width:720px)')
-function syncSeekMode(){const s=$('#seek');if(!s)return;if(mobileMedia.matches){s.disabled=true;s.tabIndex=-1;s.setAttribute('aria-hidden','true')}else{s.disabled=false;s.removeAttribute('tabindex');s.removeAttribute('aria-hidden')}}
+function syncSeekMode(){const s=$('#seek');if(!s)return;if(mobileMedia.matches){const hadFocus=document.activeElement===s;if(dragging===s){dragging=null;meters()}s.disabled=true;s.tabIndex=-1;s.setAttribute('aria-hidden','true');if(hadFocus){const playBtn=$('footer .controls .round')||$('footer button');if(canFocus(playBtn))playBtn.focus({preventScroll:true})}}else{s.disabled=false;s.removeAttribute('tabindex');s.removeAttribute('aria-hidden')}}
 mobileMedia.addEventListener('change',syncSeekMode)
 function controls(){if(!$('#seek'))$('footer').innerHTML='<div class=flex><button class=cover onclick="openStage()" aria-label="Expand player">'+art(id)+'</button>'+name(id)+'</div><div><div class="flex controls">'+btn('prev','Previous','back()')+btn(playing?'pause':'play',playing?'Pause simulation':'Play simulation','toggle()','round pill')+btn('skip','Next','skip(0)')+'</div><div class="flex scrub time"><span id=elapsed>'+fmt(t)+'</span><input type=range aria-label="Track position" id=seek min=0 max='+songs[id][3]+' value='+t+' oninput="previewTime(this)"><span>'+fmt(songs[id][3])+'</span></div></div><div class="flex volume">'+btn('sound',volume?'Mute':'Unmute','volume=volume?0:70;draw()')+'<input aria-label=Volume type=range value='+volume+' oninput="volume=+this.value;meters()"></div>';syncPanel($('footer'));if(stage.open)stageView();meters();syncSeekMode()}
 function draw(){const k=focusKey();$('aside').innerHTML=tabs.slice(0,2).concat([tabs[3]]).map(([i,label,key])=>'<button data-tab="'+i+'" onclick="go('+i+')">'+icon(key)+ (i===4?'Liked songs':label)+'</button>').join('')+'<button class=sideTitle '+(page===5?'aria-current="page"':'')+' onclick="go(5)">Playlists '+icon('right',15)+'</button>'+lists.map((l,i)=>'<button class="'+(page===i&&!query.value?'active':'')+'" onclick="go('+i+')"><span class=thumb>'+scenes[i].replaceAll('nightSky','thumbSky')+'</span>'+titles[i]+'</button>').join('');browse();queue();controls();keys();restore(k);if(choice.open)listText()}
