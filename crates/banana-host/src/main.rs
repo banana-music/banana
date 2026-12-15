@@ -1,12 +1,20 @@
 use banana_core::queue::Origin;
 use banana_core::session::{AccountEvent, Command, Effect, Input, Session};
-use banana_ipc::{Inbound, IpcError, OpName, Outbound, RawEnvelope, Sender};
+use banana_ipc::{Inbound, IpcError, OpName, Outbound, PROTOCOL_VERSION, RawEnvelope, Sender};
+use serde::{Deserialize, de::IgnoredAny};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 mod transport;
 
 use transport::{TransportError, read_frame, write_message};
+
+#[derive(Deserialize)]
+struct LogOperation {
+    op: OpName,
+    #[serde(rename = "payload")]
+    _payload: IgnoredAny,
+}
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -48,22 +56,33 @@ fn run(
             }
         };
 
-        let message = match banana_ipc::decode(&frame.bytes, frame.sender) {
-            Ok((_, message)) => message,
+        let (id, message) = match banana_ipc::decode(&frame.bytes, frame.sender) {
+            Ok(decoded) => decoded,
             Err(code) => {
+                drop(frame);
                 write_message(&mut output, &Outbound::Error { code })?;
                 continue;
             }
         };
-        // decode already checked the envelope and payload. Read the metadata
-        // separately because IPC exposes logging through RawEnvelope.
-        let envelope =
-            serde_json::from_slice(&frame.bytes[4..]).map_err(|_| TransportError::Protocol)?;
-        let _ = writeln!(
-            log,
-            "{}",
-            banana_ipc::log_line(&envelope, frame.bytes.len() - 4)
-        );
+        let body = &frame.bytes[4..];
+        let op = if matches!(message, Inbound::Authorized { .. }) {
+            OpName::Authorized
+        } else {
+            serde_json::from_slice::<LogOperation>(body)
+                .map_err(|_| TransportError::Protocol)?
+                .op
+        };
+        let body_len = body.len();
+        // Use only validated metadata. log_line does not inspect the payload.
+        let envelope = RawEnvelope {
+            v: PROTOCOL_VERSION,
+            id,
+            sender: frame.sender,
+            op,
+            payload: serde_json::Value::Null,
+        };
+        drop(frame);
+        let _ = writeln!(log, "{}", banana_ipc::log_line(&envelope, body_len));
         if matches!(message, Inbound::Quit) {
             return Ok(());
         }

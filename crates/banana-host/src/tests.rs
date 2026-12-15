@@ -30,14 +30,14 @@ fn partial_reads_keep_consecutive_ipc_frames_intact() {
     let mut input = OneByte(Cursor::new([first.clone(), second.clone()].concat()));
     let ui = read_frame(&mut input).unwrap().unwrap();
     assert_eq!(ui.sender, Sender::Ui);
-    assert_eq!(ui.bytes, first[1..]);
+    assert_eq!(ui.bytes.as_slice(), &first[1..]);
     assert!(matches!(
         banana_ipc::decode(&ui.bytes, ui.sender),
         Ok((7, Inbound::Command(Command::TogglePlay)))
     ));
     let shell = read_frame(&mut input).unwrap().unwrap();
     assert_eq!(shell.sender, Sender::Shell);
-    assert_eq!(shell.bytes, second[1..]);
+    assert_eq!(shell.bytes.as_slice(), &second[1..]);
     assert!(read_frame(&mut input).unwrap().is_none());
 }
 
@@ -102,7 +102,7 @@ fn channel_mismatch_cannot_relay_to_core_and_ui_commands_get_a_snapshot() {
     let error = read_frame(&mut frames).unwrap().unwrap();
     assert_eq!(error.sender, Sender::Ui);
     assert_eq!(
-        error.bytes,
+        error.bytes.as_slice(),
         banana_ipc::encode(&Outbound::Error {
             code: IpcError::SenderMismatch
         })
@@ -111,12 +111,38 @@ fn channel_mismatch_cannot_relay_to_core_and_ui_commands_get_a_snapshot() {
     let snapshot = read_frame(&mut frames).unwrap().unwrap();
     assert_eq!(snapshot.sender, Sender::Ui);
     assert_eq!(
-        snapshot.bytes,
+        snapshot.bytes.as_slice(),
         banana_ipc::encode(&Outbound::Snapshot(Session::default().snapshot())).unwrap()
     );
     assert!(read_frame(&mut frames).unwrap().is_none());
     assert_eq!(
         stderr,
         format!("v1 id=7 sender=ui op=togglePlay bytes={}\n", TOGGLE.len()).as_bytes()
+    );
+}
+
+#[test]
+fn authorized_frame_logs_only_validated_metadata() {
+    let body = br#"{"v":1,"id":42,"sender":"player","op":"authorized","payload":{"music_user_token":"test-only-credential"}}"#;
+    let frame = tagged(2, body);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run(frame.as_slice(), &mut stdout, &mut stderr).unwrap();
+    assert_eq!(
+        stderr,
+        format!(
+            "v1 id=42 sender=player op=authorized bytes={}\n",
+            body.len()
+        )
+        .as_bytes()
+    );
+    let response = read_frame(&mut stdout.as_slice()).unwrap().unwrap();
+    assert_eq!(response.sender, Sender::Ui);
+    assert_eq!(
+        response.bytes.as_slice(),
+        banana_ipc::encode(&Outbound::Error {
+            code: IpcError::NotAllowed
+        })
+        .unwrap()
     );
 }

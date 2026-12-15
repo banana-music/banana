@@ -12,4 +12,6 @@ workspace = true
 [dependencies]
 banana-core.workspace = true
 banana-ipc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+zeroize.workspace = true

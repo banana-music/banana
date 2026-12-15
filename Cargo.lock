@@ -40,7 +40,9 @@ version = "0.0.0"
 dependencies = [
  "banana-core",
  "banana-ipc",
+ "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

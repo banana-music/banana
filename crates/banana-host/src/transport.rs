@@ -1,5 +1,6 @@
 use banana_ipc::{MAX_FRAME_BYTES, Outbound, Sender};
 use std::io::{self, Read, Write};
+use zeroize::Zeroizing;
 
 const UI: u8 = 0x01;
 const PLAYER: u8 = 0x02;
@@ -13,7 +14,7 @@ pub(super) enum TransportError {
 
 pub(super) struct Frame {
     pub sender: Sender,
-    pub bytes: Vec<u8>,
+    pub bytes: Zeroizing<Vec<u8>>,
 }
 
 pub(super) fn read_frame(input: &mut impl Read) -> Result<Option<Frame>, TransportError> {
@@ -38,7 +39,7 @@ pub(super) fn read_frame(input: &mut impl Read) -> Result<Option<Frame>, Transpo
     if body_len > MAX_FRAME_BYTES {
         return Err(TransportError::Protocol);
     }
-    let mut bytes = vec![0; length.len() + body_len];
+    let mut bytes = Zeroizing::new(vec![0; length.len() + body_len]);
     bytes[..4].copy_from_slice(&length);
     read_exact(input, &mut bytes[4..])?;
     Ok(Some(Frame { sender, bytes }))
