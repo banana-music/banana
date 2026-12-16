@@ -1,0 +1,145 @@
+//! Native local-file playback. The caller exchanges commands and reports only.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::Duration;
+
+use banana_core::ids::LocalId;
+use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_playback::{EngineError, EngineKind, PlaybackEngine};
+
+mod decode;
+mod output;
+mod worker;
+
+/// Resolves a local identifier against the current library index.
+pub trait PathResolver {
+    fn resolve(&self, id: &LocalId) -> Option<PathBuf>;
+}
+
+/// Clock for the silent sink. Playback only advances when the caller advances it.
+#[derive(Clone, Debug, Default)]
+pub struct ManualClock {
+    nanos: Arc<AtomicU64>,
+    #[cfg(test)]
+    capture: Arc<std::sync::Mutex<(Vec<f32>, u64)>>,
+}
+
+impl ManualClock {
+    pub fn advance(&self, elapsed: Duration) {
+        let ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let _ = self
+            .nanos
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                Some(current.saturating_add(ns))
+            });
+    }
+
+    #[cfg(test)]
+    fn record(&self, output: &[f32], rendered: u64) {
+        let mut capture = self.capture.lock().unwrap();
+        capture.0.extend_from_slice(output);
+        capture.1 = rendered;
+    }
+}
+
+/// Selects a real output device or a device-free, manually clocked sink.
+#[derive(Debug)]
+pub enum SinkFactory {
+    Null {
+        rate: u32,
+        channels: u16,
+        clock: ManualClock,
+    },
+    Cpal,
+}
+
+enum EngineCmd {
+    Player(Box<PlayerCommand>),
+    #[cfg(test)]
+    Panic,
+}
+
+pub struct NativeEngine {
+    commands: Sender<EngineCmd>,
+    reports: Receiver<PlayerReport>,
+    controls: Arc<output::Controls>,
+}
+
+impl std::fmt::Debug for NativeEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeEngine").finish_non_exhaustive()
+    }
+}
+
+impl NativeEngine {
+    /// Spawns the decoder and output workers. Device discovery runs asynchronously.
+    pub fn new(resolver: Arc<dyn PathResolver + Send + Sync>, sink: SinkFactory) -> Self {
+        let (commands, command_rx) = channel();
+        let (report_tx, reports) = channel();
+        let (device_tx, device_rx) = channel();
+        let controls = Arc::new(output::Controls::default());
+
+        let clock_start = match &sink {
+            SinkFactory::Null { clock, .. } => clock.nanos.load(Ordering::Acquire),
+            SinkFactory::Cpal => 0,
+        };
+        let output_controls = controls.clone();
+        let failed_device = device_tx.clone();
+        if thread::Builder::new()
+            .name("banana-out".into())
+            .spawn(move || {
+                output::run(sink, clock_start, output_controls, device_tx);
+            })
+            .is_err()
+        {
+            let _ = failed_device.send(output::DeviceEvent::Unavailable);
+        }
+
+        let decoder_controls = controls.clone();
+        let failure_controls = controls.clone();
+        if thread::Builder::new()
+            .name("banana-decode".into())
+            .spawn(move || {
+                worker::run(resolver, decoder_controls, command_rx, report_tx, device_rx);
+            })
+            .is_err()
+        {
+            failure_controls.stop.store(true, Ordering::Release);
+        }
+
+        Self {
+            commands,
+            reports,
+            controls,
+        }
+    }
+}
+
+impl PlaybackEngine for NativeEngine {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Native
+    }
+
+    fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError> {
+        self.commands
+            .send(EngineCmd::Player(Box::new(cmd.clone())))
+            .map_err(|_| EngineError::Crashed)
+    }
+
+    fn drain_reports(&mut self) -> Vec<PlayerReport> {
+        self.reports.try_iter().collect()
+    }
+}
+
+impl Drop for NativeEngine {
+    fn drop(&mut self) {
+        self.controls.stop.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/banana-core",
     "crates/banana-playback",
+    "crates/banana-audio",
     "crates/banana-ipc",
     "crates/banana-api",
     "crates/banana-auth",
@@ -42,6 +43,8 @@ banana-store = { path = "crates/banana-store" }
 banana-os = { path = "crates/banana-os" }
 banana-host = { path = "crates/banana-host" }
 banana-win32 = { path = "crates/banana-win32" }
+
+banana-audio = { path = "crates/banana-audio" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

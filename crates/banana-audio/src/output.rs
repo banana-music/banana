@@ -1,0 +1,349 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::{ManualClock, SinkFactory};
+
+const MAX_CHANNELS: usize = 32;
+const IDLE: Duration = Duration::from_millis(2);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Format {
+    pub(crate) rate: u32,
+    pub(crate) channels: usize,
+}
+
+impl Format {
+    fn new(rate: u32, channels: usize) -> Option<Self> {
+        ((8_000..=384_000).contains(&rate) && (1..=MAX_CHANNELS).contains(&channels))
+            .then_some(Self { rate, channels })
+    }
+}
+
+pub(crate) struct Frame {
+    pub(crate) generation: u64,
+    pub(crate) index: u64,
+    samples: [f32; MAX_CHANNELS],
+}
+
+impl Frame {
+    pub(crate) fn new(generation: u64, index: u64, samples: &[f32]) -> Self {
+        let mut frame = Self {
+            generation,
+            index,
+            samples: [0.0; MAX_CHANNELS],
+        };
+        frame.samples[..samples.len()].copy_from_slice(samples);
+        frame
+    }
+}
+
+pub(crate) struct Controls {
+    pub(crate) stop: AtomicBool,
+    pub(crate) playing: AtomicBool,
+    pub(crate) generation: AtomicU64,
+    pub(crate) gain: AtomicU32,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            playing: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            gain: AtomicU32::new(1.0_f32.to_bits()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Progress {
+    pub(crate) submitted: AtomicU64,
+    pub(crate) latency_ns: AtomicU64,
+}
+
+pub(crate) struct Pipe {
+    pub(crate) format: Format,
+    pub(crate) ring: Producer<Frame>,
+    pub(crate) progress: Arc<Progress>,
+}
+
+pub(crate) enum DeviceEvent {
+    Open(Pipe),
+    Lost,
+    Unavailable,
+}
+
+struct Render {
+    consumer: Consumer<Frame>,
+    controls: Arc<Controls>,
+    progress: Arc<Progress>,
+    format: Format,
+    gain: f32,
+    target_gain: f32,
+    gain_step: f32,
+    ramp_left: u32,
+}
+
+impl Render {
+    fn new(format: Format, controls: Arc<Controls>) -> (Self, Pipe) {
+        let (ring, consumer) = RingBuffer::new((format.rate / 4) as usize);
+        let progress = Arc::new(Progress::default());
+        let gain = f32::from_bits(controls.gain.load(Ordering::Relaxed));
+        let render = Self {
+            consumer,
+            controls,
+            progress: progress.clone(),
+            format,
+            gain,
+            target_gain: gain,
+            gain_step: 0.0,
+            ramp_left: 0,
+        };
+        (
+            render,
+            Pipe {
+                format,
+                ring,
+                progress,
+            },
+        )
+    }
+
+    fn write<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], latency: Duration) {
+        let generation = self.controls.generation.load(Ordering::Acquire);
+        let playing = self.controls.playing.load(Ordering::Acquire);
+        self.update_gain_target();
+
+        // Discard old writes even during pause, so a seek can refill the ring.
+        while self
+            .consumer
+            .peek()
+            .is_ok_and(|frame| frame.generation < generation)
+        {
+            let _ = self.consumer.pop();
+        }
+
+        let mut last = None;
+        for (offset, output) in data.chunks_mut(self.format.channels).enumerate() {
+            let frame = if playing
+                && self.controls.playing.load(Ordering::Acquire)
+                && self.controls.generation.load(Ordering::Acquire) == generation
+                && self
+                    .consumer
+                    .peek()
+                    .is_ok_and(|f| f.generation == generation)
+            {
+                self.consumer.pop().ok()
+            } else {
+                None
+            };
+            if let Some(frame) = &frame {
+                last = Some((frame.index, offset + 1));
+            }
+            let gain = self.next_gain();
+            for (channel, sample) in output.iter_mut().enumerate() {
+                let value = frame
+                    .as_ref()
+                    .map_or(0.0, |frame| frame.samples[channel] * gain);
+                *sample = T::from_sample(if value.is_finite() {
+                    value.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                });
+            }
+        }
+
+        if let Some((index, frames)) = last {
+            let latency = if latency.is_zero() {
+                // The manual clock presents its block immediately.
+                0
+            } else {
+                latency.as_nanos().min(1_000_000_000) as u64
+                    + frames as u64 * 1_000_000_000 / u64::from(self.format.rate)
+            };
+            self.progress.latency_ns.store(latency, Ordering::Relaxed);
+            self.progress.submitted.store(index, Ordering::Release);
+        }
+    }
+
+    fn update_gain_target(&mut self) {
+        let target = f32::from_bits(self.controls.gain.load(Ordering::Relaxed));
+        if target != self.target_gain {
+            self.target_gain = target;
+            self.ramp_left = self.format.rate / 100;
+            self.gain_step = (target - self.gain) / self.ramp_left as f32;
+        }
+    }
+
+    fn next_gain(&mut self) -> f32 {
+        if self.ramp_left > 0 {
+            self.ramp_left -= 1;
+            self.gain += self.gain_step;
+        }
+        if self.ramp_left == 0 {
+            self.gain = self.target_gain;
+        }
+        self.gain
+    }
+}
+
+pub(crate) fn run(
+    factory: SinkFactory,
+    clock_start: u64,
+    controls: Arc<Controls>,
+    events: Sender<DeviceEvent>,
+) {
+    match factory {
+        SinkFactory::Null {
+            rate,
+            channels,
+            clock,
+        } => {
+            if let Some(format) = Format::new(rate, usize::from(channels)) {
+                null(format, &clock, clock_start, controls, &events);
+            } else {
+                let _ = events.send(DeviceEvent::Unavailable);
+            }
+        }
+        SinkFactory::Cpal => cpal_output(controls, &events),
+    }
+}
+
+fn null(
+    format: Format,
+    clock: &ManualClock,
+    epoch: u64,
+    controls: Arc<Controls>,
+    events: &Sender<DeviceEvent>,
+) {
+    let (mut render, pipe) = Render::new(format, controls.clone());
+    if events.send(DeviceEvent::Open(pipe)).is_err() {
+        return;
+    }
+    let mut rendered = 0;
+    let mut scratch = vec![0.0_f32; format.channels * 128];
+    while !controls.stop.load(Ordering::Acquire) {
+        let elapsed = clock.nanos.load(Ordering::Acquire).saturating_sub(epoch);
+        let target = (u128::from(elapsed) * u128::from(format.rate) / 1_000_000_000) as u64;
+        let frames = target.saturating_sub(rendered).min(128) as usize;
+        // Empty writes still purge an invalidated generation.
+        let block = &mut scratch[..frames * format.channels];
+        render.write(block, Duration::ZERO);
+        if frames == 0 {
+            thread::sleep(IDLE);
+        } else {
+            rendered += frames as u64;
+            #[cfg(test)]
+            clock.record(block, rendered);
+        }
+    }
+}
+
+fn cpal_output(controls: Arc<Controls>, events: &Sender<DeviceEvent>) {
+    let mut opening = open_default(&controls);
+    loop {
+        if let Ok((stream, pipe, failed)) = opening {
+            if events.send(DeviceEvent::Open(pipe)).is_err() {
+                return;
+            }
+            while !failed.load(Ordering::Acquire) {
+                if !wait(&controls, IDLE) {
+                    return;
+                }
+            }
+            drop(stream);
+            if events.send(DeviceEvent::Lost).is_err() {
+                return;
+            }
+        }
+
+        // Each outage gets three retries. A working stream resets the budget.
+        opening = Err(());
+        for milliseconds in [500, 1_000, 2_000] {
+            if !wait(&controls, Duration::from_millis(milliseconds)) {
+                return;
+            }
+            opening = open_default(&controls);
+            if opening.is_ok() {
+                break;
+            }
+        }
+        if opening.is_err() {
+            let _ = events.send(DeviceEvent::Unavailable);
+            return;
+        }
+    }
+}
+
+fn wait(controls: &Controls, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    while !controls.stop.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(20)));
+    }
+    false
+}
+
+fn open_default(controls: &Arc<Controls>) -> Result<(Stream, Pipe, Arc<AtomicBool>), ()> {
+    let device = cpal::default_host().default_output_device().ok_or(())?;
+    let config = device.default_output_config().map_err(|_| ())?;
+    let format = Format::new(config.sample_rate(), usize::from(config.channels())).ok_or(())?;
+    let sample_format = config.sample_format();
+    let config = config.into();
+    let (render, pipe) = Render::new(format, controls.clone());
+    let failed = Arc::new(AtomicBool::new(false));
+    let flag = failed.clone();
+    let stream = match sample_format {
+        SampleFormat::I8 => build::<i8>(&device, &config, render, flag),
+        SampleFormat::I16 => build::<i16>(&device, &config, render, flag),
+        SampleFormat::I24 => build::<cpal::I24>(&device, &config, render, flag),
+        SampleFormat::I32 => build::<i32>(&device, &config, render, flag),
+        SampleFormat::I64 => build::<i64>(&device, &config, render, flag),
+        SampleFormat::U8 => build::<u8>(&device, &config, render, flag),
+        SampleFormat::U16 => build::<u16>(&device, &config, render, flag),
+        SampleFormat::U32 => build::<u32>(&device, &config, render, flag),
+        SampleFormat::U64 => build::<u64>(&device, &config, render, flag),
+        SampleFormat::F32 => build::<f32>(&device, &config, render, flag),
+        SampleFormat::F64 => build::<f64>(&device, &config, render, flag),
+        _ => return Err(()),
+    }
+    .map_err(|_| ())?;
+    stream.play().map_err(|_| ())?;
+    Ok((stream, pipe, failed))
+}
+
+fn build<T: SizedSample + FromSample<f32>>(
+    device: &Device,
+    config: &StreamConfig,
+    mut render: Render,
+    failed: Arc<AtomicBool>,
+) -> Result<Stream, cpal::Error> {
+    device.build_output_stream(
+        *config,
+        move |samples: &mut [T], info| {
+            let stamp = info.timestamp();
+            let estimate = stamp.playback.duration_since(stamp.callback);
+            // Use one millisecond when the driver does not supply a lead time.
+            render.write(samples, estimate.max(Duration::from_millis(1)));
+        },
+        move |error| {
+            if !matches!(
+                error.kind(),
+                cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
+            ) {
+                failed.store(true, Ordering::Release);
+            }
+        },
+        None,
+    )
+}
