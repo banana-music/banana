@@ -162,6 +162,7 @@ impl Router {
             prefs: Preferences::default(),
             prefs_dirty: false,
         };
+        router.apply_saved_volume();
         if mode != HostMode::Live {
             // The setup effects are not part of any client conversation, but
             // Demo still lets its engine see them so the two agree.
@@ -206,6 +207,7 @@ impl Router {
             engine.drain_reports();
         }
         self.mode = to;
+        self.apply_saved_volume();
         if to == HostMode::Demo {
             self.local.set_library(LocalLibrary::default());
             self.scan = idle_scan();
@@ -268,7 +270,18 @@ impl Router {
     /// are not saved back.
     pub fn set_preferences(&mut self, prefs: Preferences) {
         self.prefs = prefs;
+        self.prefs.volume = self.prefs.volume.min(100);
         self.prefs_dirty = false;
+        self.apply_saved_volume();
+    }
+
+    fn apply_saved_volume(&mut self) {
+        if matches!(self.mode, HostMode::Demo | HostMode::Local) {
+            self.apply_engine_command(&PlayerCommand::SetVolume {
+                percent: self.prefs.volume,
+                muted: self.prefs.muted,
+            });
+        }
     }
 
     pub fn preferences(&self) -> &Preferences {
@@ -292,6 +305,8 @@ impl Router {
             },
             keep_in_tray: self.prefs.close_to_tray,
             media_keys: self.prefs.media_keys,
+            volume: self.prefs.volume,
+            muted: self.prefs.muted,
             locked: LOCKED_SETTINGS.to_vec(),
             folders: self.roots.clone(),
             scan: self.scan,
@@ -416,9 +431,14 @@ impl Router {
             }
         };
 
+        let reply_with_settings =
+            embedded && matches!(&input, Input::Command(Command::SetVolume { .. }));
         let (mut outbound, sent_snapshot) = self.apply(input);
         if needs_snapshot && !sent_snapshot {
             outbound.push(self.snapshot_message(self.session.snapshot()));
+        }
+        if reply_with_settings {
+            outbound.push(Outbound::Settings(self.settings_snapshot()));
         }
         outbound
     }
@@ -632,6 +652,16 @@ impl Router {
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         for effect in self.session.handle(input) {
+            match &effect {
+                Effect::Player(PlayerCommand::SetVolume { percent, muted })
+                    if embedded && (self.prefs.volume, self.prefs.muted) != (*percent, *muted) =>
+                {
+                    self.prefs.volume = *percent;
+                    self.prefs.muted = *muted;
+                    self.prefs_dirty = true;
+                }
+                _ => {}
+            }
             outbound.push(match effect {
                 Effect::State(snapshot) => {
                     *sent_snapshot = true;

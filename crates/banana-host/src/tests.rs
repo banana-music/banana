@@ -416,6 +416,7 @@ mod wave5_local {
     #[derive(Default)]
     struct EngineState {
         resets: usize,
+        volumes: Vec<(u8, bool)>,
         reports: Vec<PlayerReport>,
     }
 
@@ -427,8 +428,11 @@ mod wave5_local {
         }
 
         fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
-            if *command == PlayerCommand::ResetSession {
-                self.0.lock().unwrap().resets += 1;
+            let mut state = self.0.lock().unwrap();
+            match *command {
+                PlayerCommand::ResetSession => state.resets += 1,
+                PlayerCommand::SetVolume { percent, muted } => state.volumes.push((percent, muted)),
+                _ => {}
             }
             Ok(())
         }
@@ -436,6 +440,68 @@ mod wave5_local {
         fn drain_reports(&mut self) -> Vec<PlayerReport> {
             std::mem::take(&mut self.0.lock().unwrap().reports)
         }
+    }
+
+    #[test]
+    fn local_startup_applies_loaded_volume_without_saving_it_again() {
+        let engine = Arc::new(Mutex::new(EngineState::default()));
+        let mut router = Router::with_local(
+            Box::new(RecordingEngine(engine.clone())),
+            LocalLibrary::default(),
+        );
+        router.set_preferences(banana_store::Preferences {
+            volume: 36,
+            muted: true,
+            ..banana_store::Preferences::default()
+        });
+        assert_eq!(engine.lock().unwrap().volumes.last(), Some(&(36, true)));
+        assert!(router.take_prefs_to_save().is_none());
+        let settings = settings_of(&ui(&mut router, "requestSettings", json!({})));
+        assert_eq!(settings["volume"], 36);
+        assert_eq!(settings["muted"], true);
+    }
+
+    #[test]
+    fn volume_is_saved_and_replayed_to_each_newly_active_engine() {
+        let local = Arc::new(Mutex::new(EngineState::default()));
+        let mut router = Router::with_engines(Box::new(RecordingEngine(local.clone())));
+        let mute = json!({"percent": 44, "muted": true});
+        let reply = ui(&mut router, "setVolume", mute.clone());
+        assert!(matches!(reply.last(), Some(Outbound::Settings(s)) if s.volume == 44 && s.muted));
+        assert!(local.lock().unwrap().volumes.is_empty());
+        let saved = router.take_prefs_to_save().expect("volume change to save");
+        assert_eq!((saved.volume, saved.muted), (44, true));
+        ui(&mut router, "setVolume", mute);
+        assert!(router.take_prefs_to_save().is_none());
+
+        let switched = router.enter_local();
+        assert!(matches!(switched.last(), Some(Outbound::Settings(s))
+            if s.mode == LibMode::Local && s.volume == 44 && s.muted));
+        assert_eq!(local.lock().unwrap().volumes, [(44, true)]);
+        ui(
+            &mut router,
+            "setVolume",
+            json!({"percent": 80, "muted": false}),
+        );
+        let saved = router
+            .take_prefs_to_save()
+            .expect("local volume change to save");
+        assert_eq!((saved.volume, saved.muted), (80, false));
+
+        router.enter_demo();
+        router.enter_local();
+        assert_eq!(
+            local.lock().unwrap().volumes,
+            [(44, true), (80, false), (80, false)]
+        );
+        assert!(router.take_prefs_to_save().is_none());
+
+        router.relay(Inbound::Command(Command::SetVolume {
+            percent: 255,
+            muted: false,
+        }));
+        assert_eq!(local.lock().unwrap().volumes.last(), Some(&(100, false)));
+        assert_eq!(router.take_prefs_to_save().unwrap().volume, 100);
     }
 
     #[test]
@@ -1392,6 +1458,8 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "mode": "demo",
                 "keepInTray": true,
                 "mediaKeys": true,
+                "volume": 70,
+                "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
                 "folders": [],
                 "scan": {"state": "idle", "songs": 0,
@@ -1494,6 +1562,25 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         assert!(router.take_prefs_to_save().is_none());
         assert!(router.preferences().close_to_tray);
     }
+}
+
+#[test]
+fn headless_volume_forwards_without_changing_preferences() {
+    let mut router = Router::new(HostMode::HeadlessTest);
+    let frame = wire("ui", 57, "setVolume", r#"{"percent":42,"muted":true}"#);
+    let reply = router.handle(Sender::Ui, &frame);
+    assert!(reply.iter().any(|message| matches!(
+        message,
+        Outbound::Player(PlayerCommand::SetVolume {
+            percent: 42,
+            muted: true
+        })
+    )));
+    assert!(router.take_prefs_to_save().is_none());
+    assert_eq!(
+        (router.preferences().volume, router.preferences().muted),
+        (70, false)
+    );
 }
 
 #[test]

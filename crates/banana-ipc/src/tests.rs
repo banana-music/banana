@@ -826,6 +826,8 @@ fn settings_serialize_to_the_agreed_json() {
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
+        volume: 70,
+        muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
         folders: Vec::new(),
         scan: ScanStatus::Idle {
@@ -837,19 +839,23 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
     );
 
     let local = SettingsSnapshot {
         mode: LibMode::Local,
         keep_in_tray: false,
         media_keys: false,
+        volume: 36,
+        muted: true,
         folders: vec![banana_core::track::PlainText::sanitize("D:\\Music")],
         scan: ScanStatus::Scanning { found: 12 },
         ..snapshot.clone()
     };
     let value = serde_json::to_value(Outbound::Settings(local)).unwrap();
     assert_eq!(value["payload"]["mode"], "local");
+    assert_eq!(value["payload"]["volume"], 36);
+    assert_eq!(value["payload"]["muted"], true);
     assert_eq!(value["payload"]["folders"], json!(["D:\\Music"]));
     assert_eq!(
         value["payload"]["scan"],

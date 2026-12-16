@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OGnv62hpf7hkaT4QDyFckXdbxs7+FFpBzHrau4TCb9U='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Dj1Hn/SCAPz0rsXV4W6/7hwA4+k1zMPuBW9aLRmZICE='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -774,7 +774,7 @@ function focusView() { const h = $('#view h1'); if (h) { h.tabIndex = -1; h.focu
 
 /* ---------- Player model: preview engine or the Rust host ---------- */
 const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
-const S = {cur: null, playing: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, source: null, undo: null};
+const S = {cur: null, playing: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 const curSong = () => S.cur ? song(S.cur.song) : null;
 function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
 
@@ -855,7 +855,13 @@ const A = {
  clear() { if (!S.up.length) return; if (!live) { Sim.clear(); return; } quiet(Math.min(S.up.length, 100), 'removed', 'Up next cleared'); for (const e of S.up.slice(0, 100)) send('remove', {entry: e.key}); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
- volume(v, muted) { S.volume = clamp(Math.round(v), 0, 100); S.muted = !!muted || S.volume === 0; if (live) send('setVolume', {percent: S.volume, muted: S.muted}); renderVolume(); },
+ volume(v, muted) {
+  S.volume = clamp(Math.round(v), 0, 100);
+  S.muted = !!muted || S.volume === 0;
+  S.volumeEdited = true;
+  if (live) send('setVolume', {percent: S.volume, muted: S.muted});
+  renderVolume();
+ },
  skipUnavailable(key) { if (live) send('skipUnavailable', {entry: key}); },
  retry(key) { if (live) send('retryEntry', {entry: key}); }
 };
@@ -1008,15 +1014,19 @@ const H = {settings: null};
 const HOST_KEYS = ['keepInTray', 'mediaKeys'];
 const nat = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
 function cleanSettings(p) {
- if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean') return null;
+ if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;
  const sc = p.scan && typeof p.scan === 'object' ? p.scan : {}, sk = sc.skipped && typeof sc.skipped === 'object' ? sc.skipped : {};
  const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap)}} : null;
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, locked: strs(p.locked), folders: strs(p.folders), scan};
+ const volume = clamp(Math.round(p.volume), 0, 100);
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan};
 }
 function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
+ // Settings replies can arrive after a newer slider or mute action.
+ if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
+ renderVolume();
  // A finished scan or a switch between the demo and local music means a new library: ask for it.
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning')))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
  if ($('#settings').open) refreshSettings();
@@ -1272,9 +1282,12 @@ function nowHtml(s) {
 }
 function renderVolume() {
  const v = $('#vol'); if (!v) return;
- const val = S.muted ? 0 : S.volume;
+ const waiting = live && !SET.got, b = $('#muteBtn');
+ v.disabled = b.disabled = waiting;
+ const val = waiting || S.muted ? 0 : S.volume;
  setOnce('vol', val, () => { if (document.activeElement !== v || +v.value !== val) v.value = val; v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuetext', val + '%'); });
- setOnce('mute', S.muted || !S.volume, m => { const b = $('#muteBtn'); b.innerHTML = icon(m ? 'mute' : 'volume'); b.setAttribute('aria-label', S.muted ? 'Unmute' : 'Mute'); });
+ setOnce('mute', waiting || S.muted || !S.volume, m => { b.innerHTML = icon(m ? 'mute' : 'volume'); });
+ setOnce('muteLabel', S.muted, muted => b.setAttribute('aria-label', muted ? 'Unmute' : 'Mute'));
 }
 let seekDrag = false;
 function tickProgress() {
