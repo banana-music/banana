@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T95/F0HhpVkRBbOtbK4CQFhLrXfM7B69+HIO3k1P2gU='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OnFJVS6IsOiltZy3Iq5Jp1KZZhVIAIpX05/xIxNjovU='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -381,6 +381,7 @@ dialog[open]{animation:pop var(--t) var(--ease)}
 .srow .rng{display:flex;align-items:center;gap:16px;width:280px}
 .srow .rng output{width:36px;text-align:right;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 .srow.off .lt,.srow.off .ld{opacity:.55}
+.snote{margin:14px 0 0;font-size:13px;color:var(--faint)}
 .switch{position:relative;flex:none;width:46px;height:28px;border-radius:14px;background:var(--track-off);transition:background var(--t)}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--knob-off);transition:transform var(--t) var(--ease),background var(--t)}
 .switch[aria-checked="true"]{background:var(--accent)}
@@ -762,7 +763,10 @@ const A = {
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   const pl = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
   if (pl && !pl.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
-  // The host has no catalog for albums, artists or local playlists yet: play the pick, then queue the rest in order.
+  // Albums the host library marks as collections start on the host, which fills the tracks itself.
+  const al = src && src.kind === 'album' ? album(src.id) : null;
+  if (al && al.collection === true) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
+  // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
   const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, 60);
   quiet(rest.length, 'added', src ? 'Playing ' + src.title : '');
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
@@ -836,6 +840,28 @@ function onResults(p) {
  L.results = ((p && p.tracks) || []).map(songFromMeta);
  if (route.name === 'search') renderView({keepFocus: true});
 }
+/* A host library replaces the embedded demo. Queue entries keep their songs by identity,
+   the current page stays if its album, artist or playlist still exists, otherwise Home. */
+function routeValid(r) {
+ if (!r || r.id === undefined) return true;
+ if (r.name === 'album') return !!album(r.id);
+ if (r.name === 'artist') return !!artist(r.id);
+ if (r.name === 'playlist') return Lib.playlists.has(r.id);
+ return true;
+}
+function applyLibrary(data) {
+ const entries = [S.cur].concat(S.up).filter(Boolean).map(e => [e, metaOf(e.song)]);
+ loadLibrary(data);
+ for (const [e, m] of entries) if (m) e.song = songFromMeta(m);
+ const keep = x => routeValid(x.route);
+ backStack.splice(0, backStack.length, ...backStack.filter(keep));
+ fwdStack.splice(0, fwdStack.length, ...fwdStack.filter(keep));
+ if (!routeValid(route)) route = {name: 'home'};
+ renderDemoNote();
+ lastNPKey = '';
+ renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
+}
+function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
 function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -845,7 +871,7 @@ function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
-   case 'library': if (m.payload && Array.isArray(m.payload.songs)) { loadLibrary(m.payload); renderAll(); } break;
+   case 'library': if (m.payload && Array.isArray(m.payload.songs)) applyLibrary(m.payload); break;
    case 'error': if (!Q) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
@@ -1112,7 +1138,16 @@ const SECTIONS = [
  ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
 ];
 let settingsTab = 'playback';
-const sw = (k, label, desc, disabled) => row(k, label, desc, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + !!store.settings[k] + '" aria-labelledby="lbl-' + k + '"' + (desc ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled ? ' disabled' : '') + '></button>');
+// The host does not take these yet, so each shows what the app really does and cannot be changed.
+const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
+const LOCK_NOTE = 'Not adjustable in the demo yet.';
+const isLocked = k => Object.prototype.hasOwnProperty.call(LOCKED, k);
+const ENGINE_NOTE = '<p class="snote">Saved now. Applies when local file playback arrives.</p>';
+const sw = (k, label, desc, disabled) => {
+ const locked = isLocked(k), on = locked ? LOCKED[k] : !!store.settings[k];
+ const d = locked ? (desc ? desc + ' ' : '') + LOCK_NOTE : desc;
+ return row(k, label, d, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + on + '" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || locked ? ' disabled' : '') + (locked ? ' data-locked="true"' : '') + '></button>');
+};
 const seg = (k, label, desc, opts, disabled) => row(k, label, desc, '<div class="seg" role="radiogroup" aria-labelledby="lbl-' + k + '">' + opts.map(([v, t]) => '<button role="radio" data-set="' + k + '" data-val="' + v + '" aria-checked="' + (String(store.settings[k]) === v) + '" tabindex="' + (String(store.settings[k]) === v ? 0 : -1) + '"' + (disabled ? ' disabled' : '') + '>' + t + '</button>').join('') + '</div>');
 const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
@@ -1120,7 +1155,7 @@ const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' 
 function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
-  case 'playback': return group('Between songs', [
+  case 'playback': return ENGINE_NOTE + group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
    sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
    row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + st.crossfadeSec + '" aria-labelledby="lbl-crossfadeSec"' + (st.crossfade ? '' : ' disabled') + '><output id="xfOut">' + st.crossfadeSec + ' s</output></div>', st.crossfade ? '' : 'off')
@@ -1128,7 +1163,7 @@ function sectionHtml(id) {
    seg('normalization', 'Volume normalization', 'Evens out loudness using ReplayGain tags.', [['off', 'Off'], ['track', 'Track'], ['album', 'Album']]),
    sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
   ]);
-  case 'audio': return group('Output', [
+  case 'audio': return ENGINE_NOTE + group('Output', [
    row('outputDevice', 'Output device', '', '<span class="select"><select data-set="outputDevice" aria-labelledby="lbl-outputDevice">' + outputDevices().map(([v, t]) => '<option value="' + esc(v) + '"' + (st.outputDevice === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' + icon('down', 2) + '</span>'),
    sw('exclusive', 'Exclusive mode', 'Takes over the device so nothing else changes your audio. Other apps go silent while Banana plays.')
   ]) + group('Format', [
@@ -1140,11 +1175,11 @@ function sectionHtml(id) {
    row('eqPreset', 'Preset', '', '<span class="select"><select data-set="eqPreset" aria-labelledby="lbl-eqPreset"' + (st.eq ? '' : ' disabled') + '>' + [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']].map(([v, t]) => '<option value="' + v + '"' + (st.eqPreset === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' + icon('down', 2) + '</span>', st.eq ? '' : 'off')
   ]);
   case 'library': return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + st.folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
-   row('addFolder', 'Add a folder', 'Banana reads FLAC, ALAC, WAV, MP3, AAC and Opus.', '<button class="btn ghost" data-act="addFolder"' + (live && typeof window.banana.addFolder === 'function' ? '' : ' disabled title="Folder picking arrives with local file support"') + '>Add folder</button>') + '</div></section>' +
+   row('addFolder', 'Add a folder', 'Banana reads FLAC, ALAC, WAV, MP3, AAC and Opus.', '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>') + '</div></section>' +
    group('Scanning', [
     sw('watchFolders', 'Watch folders for changes', 'New files show up without a rescan.'),
     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
-    row('rescan', 'Rescan library', st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', '<button class="btn ghost" data-act="rescan"' + (live && typeof window.banana.rescan === 'function' ? '' : ' disabled title="Scanning arrives with local file support"') + '>Rescan now</button>')
+    row('rescan', 'Rescan library', st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>')
    ]);
   case 'appearance': return group('Look', [
    seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
@@ -1164,7 +1199,7 @@ function sectionHtml(id) {
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
-   row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" data-act="clearCache"' + (live && typeof window.banana.clearCache === 'function' ? '' : ' disabled title="Nothing is cached yet"') + '>Clear cache</button>')
+   row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
  return '';
@@ -1184,6 +1219,7 @@ let settingsOpener = null;
 function openSettings() { const d = $('#settings'); if (d.open) return; settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
 function setSetting(k, v) {
+ if (isLocked(k)) return store.settings;
  store.settings[k] = v; save();
  const st = store.settings;
  if (k === 'crossfade' || k === 'eq' || k === 'crossfadeSec') renderSettings();
@@ -1343,6 +1379,7 @@ document.addEventListener('click', e => {
 });
 function settingControl(b) {
  const k = b.dataset.set;
+ if (b.disabled || isLocked(k)) return;
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
@@ -1437,7 +1474,7 @@ $('#settingsBtn').innerHTML = icon('settings') + '<span>Settings</span>';
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
 $('#searchIcon').outerHTML = icon('search');
 loadLibrary(DEMO);
-if (Lib.data.demo) { const d = $('#demo'); d.hidden = false; d.innerHTML = icon('info') + '<span>Silent demo, fictional songs</span>'; }
+renderDemoNote();
 renderPlSearch();
 if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
@@ -1445,7 +1482,11 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
 applySettings();
 renderView({keepFocus: true});
 onPlayerChange();
-if (live) window.banana.onMessage(onBridge);
+if (live) {
+ window.banana.onMessage(onBridge);
+ // Hosts that serve a library answer with a "library" message; older hosts lack the op.
+ if (typeof window.banana.requestLibrary === 'function') send('requestLibrary');
+}
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 })();
