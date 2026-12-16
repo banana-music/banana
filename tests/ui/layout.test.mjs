@@ -71,10 +71,16 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   for (const s of ['#shufBtn', '#repBtn', '.now>.open', '.now>.art']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // The duration and play controls are never hidden at any width.
   for (const [m, sels, b] of all) if (m !== null && decl(b, 'display') === 'none') for (const s of ['#tDur', '#tPos', '#playBtn', '#prevBtn', '#nextBtn', '#muteBtn', '.prog', '#seek']) assert.ok(!sels.includes(s), s + ' hidden at ' + m);
-  // The narrowest tier covers the desktop window's minimum width.
+});
+
+test('the desktop window minimum leaves the main area usable beside the fixed sidebar', () => {
   const main = readFileSync(join(ROOT, 'crates/banana-desktop/src/main.rs'), 'utf8');
-  const min = /with_min_inner_size\(LogicalSize::new\(([\d.]+),/.exec(main);
+  const min = /with_min_inner_size\(LogicalSize::new\(([\d.]+),\s*([\d.]+)\)\)/.exec(main);
   assert.ok(min, 'desktop sets a minimum window size');
-  const tiers = all.filter(([m, sels]) => typeof m === 'number' && sels.some(s => s === '.bar' || s.startsWith('#shufBtn'))).map(([m]) => m);
-  assert.ok(Math.min(...tiers) >= +min[1], 'narrowest bar tier ' + Math.min(...tiers) + 'px covers the ' + min[1] + 'px window minimum');
+  const sidebar = parseFloat(/--sidebar:\s*(\d+)px/.exec(css['tokens.css'])?.[1]);
+  assert.ok(sidebar > 0, 'the sidebar width is a fixed pixel token');
+  assert.ok(+min[1] - sidebar >= 480, 'the main area is ' + (+min[1] - sidebar) + 'px at the minimum width');
+  assert.ok(+min[2] >= 560, 'the minimum height ' + min[2] + 'px keeps the bar, the top bar and a song row in view');
+  // The flexible bar tier (960px and below) is the one that applies at the minimum width.
+  assert.ok(+min[1] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), 'the narrow bar tier covers the minimum width');
 });

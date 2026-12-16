@@ -404,7 +404,8 @@ mod desktop {
             .with_taskbar_icon(app_icon)
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
-            .with_min_inner_size(LogicalSize::new(320.0, 480.0))
+            // The sidebar is a fixed 240 px, so below 720 px the main area gets too narrow to use.
+            .with_min_inner_size(LogicalSize::new(720.0, 560.0))
             .with_inner_size(LogicalSize::new(1366.0, 860.0))
             .with_background_color(BACKGROUND)
             .with_visible(false)
