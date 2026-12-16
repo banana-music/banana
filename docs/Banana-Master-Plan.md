@@ -10,7 +10,7 @@
 
 **Owner direction.** Independent open-source Apple Music client with a Rust backend. Keep the minimal design, build an original Home, remove the layout switch, move Search beside the logo and keep mobile navigation below Now Playing. Cider is a reference for how listeners browse. Do not reproduce its screens. The team settles working choices for the owner to review later. Only the owner approves development and release.
 
-**Team recommendation.** Free Windows desktop client first. Use a local Rust process and one Electron runtime, with the Apple player isolated. Qualify Linux independently, consider macOS later. Use Apache-2.0 for original code. No Banana account, server for listener data, second subscription, advertising or tracking by default. Banana is a working title. Cuefold is a candidate backup. Neither has trademark clearance.
+**Team recommendation.** Free Windows desktop client first. One Rust process owns the app and renders the local interface in the OS WebView2 runtime. No Electron, bundled Chromium or Node runtime ships. Isolate the Apple player in a separate WebView2 profile only after playback proof. Qualify Linux independently, consider macOS later. Use Apache-2.0 for original code. No Banana account, server for listener data, second subscription, advertising or tracking by default. Banana is a working title. Cuefold is a candidate backup. Neither has trademark clearance.
 
 **Critical dependency.** The team removed the proposed installer token and public token feed. The current plan supports a fictional demo and conditional testing by developers with their own authorized credentials. A regular subscriber needs a permitted way for the official app to obtain developer access. Until that is resolved and full playback passes, keep the consumer release on hold.
 
@@ -102,16 +102,18 @@ Designer reported viewport checks at 320, 390, 768 and 1366 px. Repeat them afte
 
 ## 5. Architecture and security
 
-**Working design.** One castLabs Electron for Content Security runtime hosts two isolated windows. Keep Rust in a separate local process so closing or restarting a window can preserve the listening session. Avoid a second Tauri shell alongside Electron. A specific front-end framework remains open.
+**Working design.** One Rust process, banana.exe, owns the window, the tray and the single-instance lock. It renders the local interface in the OS WebView2 runtime through tao and wry. A separate core thread owns the session, the router, the playback engine and the ticks, and the two threads talk over in-process channels. Closing the window keeps the core thread and the listening session alive. No Node, Electron or bundled Chromium ships. The Apple player gets its own WebView2 profile only after playback proof (P-WV2) passes. A specific front-end framework remains open.
 
 ~~~text
-Local interface  ↔  Electron main relay  ↔  isolated Apple player  ↔  Apple Music
-                           ↕
-                  private OS message pipe
-                           ↕
-                   Rust session core  ↔  Apple Music API
-                      ↙          ↘
-             OS credential store   system media controls
+banana.exe (Rust, one process)
+ ├─ main thread (UI, STA): tao EventLoop, wry WebView (profile "ui"), tray, single instance
+ │     ↑ EventLoopProxy<UserEvent::Outbound>        ↓ ipc handler (validated) -> Inbound
+ ├─ core thread: Router + banana_core::Session
+ │     + FakePlaybackEngine (demo) | later: banana-api, banana-auth, banana-store
+ │     recv_timeout(tick) -> Input::Tick { now_ms }
+ └─ WebView2 browser and renderer processes (OS runtime, sandboxed by WebView2)
+
+later, only after P-WV2 passes: second WebView2 (profile "player", Apple origins only), Sender::Player
 ~~~
 
 | Proposed Rust module | Responsibility |
@@ -121,10 +123,10 @@ Local interface  ↔  Electron main relay  ↔  isolated Apple player  ↔  Appl
 | banana-auth | Authorized credential sources, expiry handling, account isolation and secure storage. |
 | banana-store | Local preferences and temporary in-memory search index. No persistent library, queue or artwork cache in v1. |
 | banana-playback | Common player interface for the simulated, web and future native engines. Exchange track windows, commands, positions, acknowledgments, endings and failures. |
-| banana-os | Sole owner of media keys, system Now Playing and tray behavior. Test souvlaki with Chromium media handlers disabled. |
-| banana-ipc | Versioned, narrowly defined messages between processes. Validate sender, operation and data before forwarding. |
+| banana-os | Sole owner of media keys, system Now Playing and tray behavior. Test souvlaki with WebView2 media handlers disabled via `CHROMIUM_DISABLE_MEDIA_FEATURES`. |
+| banana-ipc | Versioned, narrowly defined messages between the Rust core and each WebView, bound to the delivering view. Validate sender, operation and data before forwarding. |
 
-**Isolation.** Sandbox both windows, separate their script contexts and disable Node access. The local interface loads no remote code. Restrict the player to approved Apple origins and required authentication flows. It gets no filesystem, shell or general desktop command access. Use a private pipe, one app instance and no general-purpose localhost service. Follow the [Electron security checklist](https://www.electronjs.org/docs/latest/tutorial/security).
+**Isolation.** The local interface loads no remote code. It is served only through a custom `banana` scheme that returns the embedded page and nothing else, under a strict CSP. Navigation is locked to that one origin, and new windows and downloads are denied. The UI profile keeps its own WebView2 data directory under `%LOCALAPPDATA%\Banana\WebView2\ui`, and the demo runs incognito. A future player profile gets a separate data directory, approved Apple origins and required authentication flows only, and no filesystem, shell or general desktop command access. Release builds turn devtools off and refuse to start if any `WEBVIEW2_*` environment variable is set. A primary single-instance lock carries no pipe or payload, and there is no general-purpose localhost service. The full list is the hardening list in OPUS-RUST-DESKTOP-SPEC.md, Section 3.3.
 
 **Credentials.** Separate the developer token that identifies an app from the user token that authorizes a listener. Keep Apple private signing keys out of source, binaries, contributor jobs and routine automation. Bring-your-own access means an independently authorized developer supplies their own valid token matching the tested origin. A subscription alone does not supply this. Use the operating system credential store where allowed. If unavailable, warn and use memory only. Never write plaintext credentials to logs, fixtures, crash reports, diagnostics or settings exports.
 
@@ -140,7 +142,7 @@ Test the current standalone [MusicKit JS](https://developer.apple.com/musickit/)
 
 | Test | Evidence needed | If unsuccessful |
 |---|---|---|
-| T1 · Windows first | Compare signed [castLabs ECS](https://github.com/castlabs/electron-releases) with Widevine against Evergreen WebView2 with [PlayReady](https://learn.microsoft.com/en-us/playready/overview/license-to-use-playready). Test clean install, component download, offline and proxy failures, retry and full tracks. | Use the alternative only after it passes the same rights and playback checks. Otherwise hold Windows live release. |
+| T1 · Windows first | Evergreen WebView2 with the key system MusicKit JS selects ([PlayReady](https://learn.microsoft.com/en-us/playready/overview/license-to-use-playready) expected, Widevine only if offered). Test clean install, missing Runtime, offline and proxy failure, retry and full tracks. | If it fails, hold Windows live release. Any bundled engine needs a new owner decision. |
 | T2 · Linux | Repeat on Ubuntu, Fedora and Arch under Wayland and X11, including Flatpak isolation and first-run protected playback setup. | Hold unsupported combinations. Linux does not delay a qualified Windows release. |
 | T3 · Authorization | Test Apple sign-in, two-factor authentication, cancellation, token origin match and return to app. Prefer a permitted fixed secure origin or app scheme. Assess a local loopback callback only if supported and reviewed. | Keep live connection disabled. Never bypass certificate checks or collect Apple passwords. |
 | T4 · Queue and timing | Change the next song within five seconds of handoff. Verify actual playback wins, delayed rejection works and the interface starts independently from protected components. | Correct reconciliation and measure again before making reliability claims. |
@@ -151,7 +153,7 @@ Test the current standalone [MusicKit JS](https://developer.apple.com/musickit/)
 
 | Failure | What the listener sees and can do |
 |---|---|
-| First launch or missing playback component | Preparing playback with progress and Retry. Keep browsing usable. |
+| Runtime missing or playback component unavailable | Preparing playback with progress and Retry. Keep browsing usable. If the WebView2 Runtime is missing, a native message box links to Microsoft's download page. |
 | Authorization expired | Pause and sign in again. Keep the queue isolated until the same account is confirmed. Never autoplay after sign-in. |
 | Subscription inactive or developer build limited | Say which limitation is known and offer account help or Apple Music. Never silently substitute a preview. |
 | Region, restriction or unsupported upload | Explain what is known, keep the row visible, offer Skip or Retry and refresh the regional catalog when appropriate. |
@@ -170,14 +172,14 @@ Test clock skew, old credentials, travel, long libraries, rejected uploads and i
 
 **Local law and data.** Choose launch markets before making a compliance claim. For Brazil assess [LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm) applicability, legal basis, notices, rights and transfers, particularly articles 3, 7, 9, 18 and 33. Include hosting and update logs. Review other markets separately. Document what Apple’s script sends directly, what Banana stores, who receives it and when it is erased. No third-party analytics. Start with local or moderated tests. Any future pilot reporting or crash submission requires explicit opt-in and redaction. Do not claim zero network activity for live mode.
 
-**Open source.** Prefer [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) for original code because of the explicit patent grant. MIT was the simpler alternative. Audit dependencies, preserve applicable notices and mark modified files. Keep proprietary components, Apple content and credentials outside the project license. Review runtime download and redistribution separately for Widevine, castLabs signing and PlayReady. Publishing source grants no project Apple credentials to forks.
+**Open source.** Prefer [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) for original code because of the explicit patent grant. MIT was the simpler alternative. Audit dependencies, preserve applicable notices and mark modified files. Keep proprietary components, Apple content and credentials outside the project license. Review runtime download and redistribution separately for PlayReady, and for Widevine only if P-WV2 uses it. Publishing source grants no project Apple credentials to forks.
 
 **Contributor and release rules**
 
 1. Default builds and tests use pure Rust tests, synthetic API fixtures, a mock service and a deterministic fake player. Cover timing, errors, duplicate rows and media controls without Apple access. Never commit captured user responses.
 2. Authorized developers may test locally with their own credentials and required signing. Maintainers manually check API changes. Keep Apple keys out of automated builds and never expose secrets to untrusted contributions.
 3. Pin dependencies and build actions. Scan for secrets, vulnerabilities and incompatible licenses. Isolate release signing. Use different keys for operating-system signing and update verification, with Ed25519 proposed for updates. Verify signatures, checksums and build provenance.
-4. Confirm castLabs EVS signing eligibility, renewal and verification steps, with two trained maintainers for continuity. Prefer signed direct downloads. Linux prebuilt Flatpak or AUR binary packages are candidates after qualification. The original concern about a source build missing a project token no longer applies under Demo plus independent credentials.
+4. Prefer signed direct downloads, with the WebView2 Evergreen bootstrapper in the installer and no bundled browser. Linux prebuilt Flatpak or AUR binary packages are candidates after qualification. The original concern about a source build missing a project token no longer applies under Demo plus independent credentials.
 
 ## 8. Suggested development order after explicit approval
 
