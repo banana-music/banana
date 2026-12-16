@@ -34,7 +34,7 @@ fn t_csp_matches_embedded_html_script_hash_and_lockdown_directives() {
         .expect("embedded HTML declares a CSP on its first line")
         .0;
 
-    assert!(meta_csp.contains("script-src 'sha256-wPcDqj+v9iH3/SIZNNfBHC/V7Xs5l8MDxDClNG5hAAs='"));
+    assert!(meta_csp.contains("script-src 'sha256-lLFP5UdVlVNndSYAOmKCXMD+YPT1zwFUSLF5TXwRX4w='"));
     assert!(meta_csp.contains("img-src 'none'"));
     assert_eq!(
         CSP_HEADER,
