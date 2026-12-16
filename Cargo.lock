@@ -79,6 +79,8 @@ dependencies = [
 name = "banana-desktop"
 version = "0.0.0"
 dependencies = [
+ "banana-host",
+ "banana-ipc",
  "banana-os",
  "tao",
  "wry",
