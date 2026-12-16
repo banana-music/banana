@@ -7,11 +7,17 @@ use banana_core::ids::StorefrontId;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::Origin;
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
-use banana_core::track::{SourceRef, TrackMeta};
-use banana_ipc::{Inbound, IpcError, MAX_QUERY_BYTES, Outbound, Sender, TrayActionWire};
+use banana_core::track::{SourceKind, SourceRef, TrackMeta};
+use banana_ipc::{
+    Inbound, IpcError, LibrarySnapshot, MAX_QUERY_BYTES, Outbound, Sender, TrayActionWire,
+};
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 
-/// Search page size for the demo catalog.
+use std::collections::HashSet;
+
+mod demo_library;
+
+/// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
 /// Collections stop filling at this many tracks.
 pub const DEMO_COLLECTION_CAP: usize = 5_000;
@@ -34,6 +40,7 @@ pub enum HostMode {
 struct Demo {
     engine: FakePlaybackEngine,
     catalog: MockAppleCatalog,
+    library: LibrarySnapshot,
     storefront: StorefrontId,
     last_tick_ms: u64,
 }
@@ -67,6 +74,7 @@ impl Router {
         let demo = Demo {
             engine: FakePlaybackEngine::new(script),
             catalog,
+            library: demo_library::snapshot(),
             storefront,
             last_tick_ms: 0,
         };
@@ -139,6 +147,14 @@ impl Router {
                 return Vec::new();
             }
             Inbound::WindowClosed => return Vec::new(),
+            Inbound::RequestLibrary => {
+                return vec![match &self.demo {
+                    Some(demo) => Outbound::Library(demo.library.clone()),
+                    None => Outbound::Error {
+                        code: IpcError::NotAllowed,
+                    },
+                }];
+            }
             Inbound::Search { query } if demo => return vec![self.search(id, &query)],
             Inbound::TrayAction(action) if demo => match action {
                 TrayActionWire::PlayPause => (Input::Command(Command::TogglePlay), true),
@@ -193,7 +209,7 @@ impl Router {
     }
 
     /// UI metadata never assigns a core lane position, and Demo fills
-    /// collections from its catalog because the decoder leaves them empty.
+    /// collections from its library or catalog because the decoder leaves them empty.
     fn prepare(&mut self, command: Command) -> Result<Command, IpcError> {
         Ok(match command {
             Command::PlayNow { track, .. } => Command::PlayNow {
@@ -229,10 +245,33 @@ impl Router {
             .catalog
             .search_songs(&demo.storefront, query, DEMO_SEARCH_LIMIT, 0)
         {
-            Ok(page) => Outbound::SearchResults {
-                query_id: id,
-                tracks: page.items,
-            },
+            Ok(page) => {
+                let needle = query.trim().to_lowercase();
+                let matches_library = demo
+                    .library
+                    .songs
+                    .iter()
+                    .filter_map(|song| demo_library::track(&demo.library, song))
+                    .filter(|track| {
+                        track.title.as_str().to_lowercase().contains(&needle)
+                            || track.artist.as_str().to_lowercase().contains(&needle)
+                            || track.album.as_ref().is_some_and(|album| {
+                                album.as_str().to_lowercase().contains(&needle)
+                            })
+                    });
+                let mut seen = HashSet::new();
+                let tracks = page
+                    .items
+                    .into_iter()
+                    .chain(matches_library)
+                    .filter(|track| seen.insert(track.identity.clone()))
+                    .take(usize::from(DEMO_SEARCH_LIMIT))
+                    .collect();
+                Outbound::SearchResults {
+                    query_id: id,
+                    tracks,
+                }
+            }
             Err(error) => {
                 self.log.push(format!("catalog error on search: {error:?}"));
                 Outbound::Error {
@@ -244,6 +283,23 @@ impl Router {
 
     fn collection(&self, source: &SourceRef) -> Result<Vec<TrackMeta>, ApiError> {
         let demo = self.demo.as_ref().expect("collections fill in Demo only");
+        if source.kind == SourceKind::Album {
+            let album = demo
+                .library
+                .albums
+                .iter()
+                .find(|album| album.id == source.id.as_str())
+                .ok_or(ApiError::NotFound)?;
+            return album
+                .song_ids
+                .iter()
+                .map(|id| {
+                    let song = demo.library.songs.iter().find(|song| song.id == *id)?;
+                    demo_library::track(&demo.library, song)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(ApiError::NotFound);
+        }
         let mut tracks = Vec::new();
         let mut cursor = None;
         loop {
