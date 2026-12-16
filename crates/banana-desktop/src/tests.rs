@@ -104,6 +104,27 @@ fn t_flags_include_chromium_disable_media_features() {
 }
 
 #[test]
+fn bridge_delivery_requires_exact_root_in_both_checks() {
+    use crate::bridge::{guard_delivery_script, is_delivery_url};
+
+    let script = "window.__bananaReceive({});";
+    assert_eq!(
+        guard_delivery_script(script),
+        r#"if (window.location.href === "https://banana.localhost/") { window.__bananaReceive({}); }"#,
+    );
+    assert!(is_delivery_url("https://banana.localhost/"));
+    for url in [
+        "https://banana.localhost",
+        "https://banana.localhost/library",
+        "https://banana.localhost/?view=library",
+        "https://banana.localhost/#library",
+        "https://example.com/",
+    ] {
+        assert!(!is_delivery_url(url), "unexpected delivery URL: {url}");
+    }
+}
+
+#[test]
 fn bridge_ipc_checks_origin_size_and_rate() {
     use crate::bridge::IpcBridge;
     use crate::core_thread::CoreMsg;

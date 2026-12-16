@@ -9,6 +9,16 @@ use std::{
     time::Instant,
 };
 
+const DELIVERY_URL: &str = "https://banana.localhost/";
+
+pub fn is_delivery_url(url: &str) -> bool {
+    url == DELIVERY_URL
+}
+
+pub fn guard_delivery_script(script: &str) -> String {
+    format!(r#"if (window.location.href === "{DELIVERY_URL}") {{ {script} }}"#)
+}
+
 #[derive(Debug, Default)]
 struct Admission {
     limiter: RateLimiter,

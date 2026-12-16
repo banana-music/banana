@@ -24,7 +24,7 @@ use desktop::run;
 #[cfg(windows)]
 mod desktop {
     use banana_desktop::{
-        bridge::{IpcBridge, Probe, ProbeAction},
+        bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
         config,
         core_thread::{CoreEvent, CoreHandle},
     };
@@ -136,7 +136,7 @@ mod desktop {
 
         fn deliver(&self, messages: Vec<Outbound>) {
             if let Some(webview) = &self.webview {
-                if !webview.url().is_ok_and(|url| is_ui_page(&url)) {
+                if !webview.url().is_ok_and(|url| is_delivery_url(&url)) {
                     let _ = writeln!(
                         io::stderr().lock(),
                         "webview delivery dropped count={}",
@@ -146,7 +146,8 @@ mod desktop {
                 }
                 for message in messages {
                     if let Ok(Some(script)) = to_ui_script(&message) {
-                        let _ = webview.evaluate_script(&script);
+                        // The document URL can change without a WebView navigation.
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
             }
