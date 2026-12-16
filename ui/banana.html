@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VKsYcYVqc0Uu5zho2lAt1e6ZnArSkEdSWU3GkxsjIX8='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-eksJzt1ZzVON6l2JuAOOnp3ZLch4wms/F1lkd/A/jdU='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -839,11 +839,13 @@ const A = {
   // Play starts at the top of that order; a picked song starts at its own place in it.
   const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
   if (ar) { const order = hostArtistOrder(ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
-  // A local library host plays the whole library in its own order (up to HOST_COLLECTION_CAP songs).
-  // A picked song outside that order or past the cap keeps the pick and queue path below.
+  // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
+  // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
+  // inside the cap. A picked song outside that order or past the cap keeps the pick and queue path below.
   if (src && src.kind === 'library' && isLocal()) {
-   const order = hostLibraryOrder().slice(0, HOST_COLLECTION_CAP), i = pick ? order.indexOf(ids[at]) : 0;
-   if (order.length && i >= 0) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: shuffle ? Math.floor(Math.random() * order.length) : i}); return; }
+   const ok = hostLibraryEntries().filter(e => e.full < HOST_COLLECTION_CAP);
+   const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
+   if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
   }
   // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
   const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, 60);
@@ -1161,7 +1163,20 @@ function listPage(title, ids, ctxKey, src, emptyText) {
 }
 /* Local music is the library itself, in the host's library order: albums as the host listed them,
    each in track order. Songs whose album did not arrive follow; they are not in the host's order. */
-function hostLibraryOrder() { const seen = new Set(), out = []; for (const a of Lib.albums.values()) for (const id of a.songIds) if (!seen.has(id) && song(id)) { seen.add(id); out.push(id); } return out; }
+/* Each library song the page can start from: `at` is its place in the album lists the host sent,
+   `full` its place in the host's full order. The host can cut a long album's list to fit a page; it
+   still sends every song, so an album's full length is its song count. */
+function hostLibraryEntries() {
+ const sizes = new Map(), seen = new Set(), out = [];
+ for (const s of Lib.songs.values()) if (!s.transient && s.albumId) sizes.set(s.albumId, (sizes.get(s.albumId) || 0) + 1);
+ let at = 0, full = 0;
+ for (const a of Lib.albums.values()) {
+  a.songIds.forEach((id, i) => { if (!seen.has(id) && song(id)) { seen.add(id); out.push({id, at: at + i, full: full + i}); } });
+  at += a.songIds.length; full += Math.max(a.songIds.length, sizes.get(a.id) || 0);
+ }
+ return out;
+}
+function hostLibraryOrder() { return hostLibraryEntries().map(e => e.id); }
 function localLibraryIds() { const order = hostLibraryOrder(), seen = new Set(order); for (const s of Lib.songs.values()) if (!s.transient && !seen.has(s.id)) { seen.add(s.id); order.push(s.id); } return order; }
 function libraryIds() {
  if (isLocal()) return localLibraryIds();
@@ -1409,7 +1424,7 @@ function sectionHtml(id) {
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'New files show up without a rescan.'),
+     sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
      sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]);
