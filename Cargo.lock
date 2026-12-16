@@ -86,6 +86,8 @@ name = "banana-desktop"
 version = "0.0.0"
 dependencies = [
  "banana-core",
+ "banana-host",
+ "banana-ipc",
  "banana-os",
  "souvlaki",
  "tao",

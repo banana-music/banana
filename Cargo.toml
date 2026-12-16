@@ -36,6 +36,7 @@ banana-api = { path = "crates/banana-api" }
 banana-auth = { path = "crates/banana-auth" }
 banana-store = { path = "crates/banana-store" }
 banana-os = { path = "crates/banana-os" }
+banana-host = { path = "crates/banana-host" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
