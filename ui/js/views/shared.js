@@ -1,0 +1,65 @@
+import {parseColor, rgba} from '../logic/color.js';
+import {fmt, fmtTotal, plural} from '../logic/util.js';
+import {S, albumTitle, artistName, isLocal, song, store, totalMs} from '../state.js';
+import {artHtml, avatarSrc, songCover} from '../ui/art.js';
+import {$, esc} from '../ui/dom.js';
+import {BARS, icon} from '../ui/icons.js';
+
+/* ---------- Rendering: shared pieces ---------- */
+export function heartBtn(id, extra = '') { const on = store.likes.has(id); const s = song(id); return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '" aria-pressed="' + on + '" aria-label="' + (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '') + '">' + icon('heart') + '</button>'; }
+export function trackTable(ids, ctx, opts = {}) {
+ const covers = opts.covers !== false, showAlbum = opts.album !== false;
+ const rows = ids.map((id, i) => {
+  const s = song(id); if (!s) return '';
+  const playingRow = S.cur && S.cur.song === id;
+  const sub = s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s));
+  return '<tr tabindex="0" data-song="' + esc(id) + '" data-i="' + i + '"' + (playingRow ? ' class="playing"' : '') + '>' +
+   '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
+   (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
+   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + heartBtn(id) + '</td></tr>';
+ }).join('');
+ ctxs.set(ctx.key, ctx);
+ return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk"><span class="sr">Liked</span></th></tr></thead><tbody>' + rows + '</tbody></table>';
+}
+export const ctxs = new Map();
+export function songCard(id) {
+ const s = song(id); if (!s) return '';
+ const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
+ return '<div class="card"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button><span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
+}
+export function albumCard(a, sub) {
+ return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
+}
+export function artistCircle(a) { return '<div class="circ"><button class="open" data-act="go" data-route="artist" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.name) + '">' + artHtml(avatarSrc(a)) + '</button><span class="t ellipsis">' + esc(a.name) + '</span></div>'; }
+export function yearOf(a) { return String(a.released || '').slice(0, 4); }
+
+/* Shelves show exactly one row, sized to the main area */
+export function colsFor(min, gap = 20) { const w = $('#view').clientWidth - 2 * parseFloat(getComputedStyle($('#view')).paddingLeft || 40); return Math.max(2, Math.floor((w + gap) / (min + gap))); }
+export let shelfCols = 6, circleCols = 7;
+export function measureCols() { shelfCols = colsFor(176); circleCols = colsFor(150); }
+
+/* ---------- Views ---------- */
+export function setTint(color, mode) {
+ const t = $('#tint'), rgb = parseColor(color);
+ if (!rgb) { t.style.background = 'none'; return; }
+ const light = document.documentElement.classList.contains('light');
+ const a = light ? .32 : .55;
+ t.style.background = mode === 'glow'
+  ? 'radial-gradient(60% 75% at 50% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, 0) + ' 100%)'
+  : 'radial-gradient(85% 95% at 18% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, a * .35) + ' 45%,' + rgba(rgb, 0) + ' 100%)';
+}
+export function listPage(title, ids, ctxKey, src, emptyText) {
+ setTint(null);
+ const meta = plural(ids.length, 'song', 'songs') + (ids.length ? ' · ' + fmtTotal(totalMs(ids)) : '');
+ return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
+  (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
+}
+// In Local mode every song in your folders is already in the library, so there is nothing to add.
+export function libButton(ids) {
+ if (isLocal()) return '';
+ const all = ids.length > 0 && ids.every(id => store.library.has(id));
+ return '<button class="btn ghost" data-act="libToggle" aria-pressed="' + all + '">' + icon(all ? 'check' : 'plus') + (all ? 'In library' : 'Add to library') + '</button>';
+}
+export function notFound() { setTint(null); return '<div class="empty"><h2>This page is gone</h2><p>It may have been removed from your library.</p></div>'; }
+export function ctxFromEl(el) { const t = el.closest('[data-ctx]'); return t ? ctxs.get(t.dataset.ctx) : null; }

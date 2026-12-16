@@ -6,70 +6,83 @@ pub const UI_ORIGIN: &str = "https://banana.localhost";
 pub const ORIGIN_ALLOWLIST: &[&str] = &[UI_ORIGIN];
 pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
-pub const EMBEDDED_UI_HTML: &str = include_str!("../../../ui/banana.html");
 
+/// The one policy for the page. It is sent as a header on every UI response and
+/// is not repeated in a `<meta>` tag. Scripts and styles come only from the
+/// app's own files: no inline script or style, no eval, no `data:` or `blob:`.
 pub const CSP_HEADER: &str = concat!(
-    "default-src 'none'; script-src 'sha256-eksJzt1ZzVON6l2JuAOOnp3ZLch4wms/F1lkd/A/jdU='; ",
-    "style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; ",
-    "font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; ",
-    "form-action 'none'; frame-ancestors 'none'"
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; ",
+    "connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; ",
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 );
 
-/// The bundled typefaces, served at fixed paths under the UI origin. Both are
-/// SIL Open Font License; the license texts sit next to the files in `ui/fonts`.
-pub const UI_FONTS: &[(&str, &[u8])] = &[
-    (
-        "banana://localhost/fonts/inter-latin.woff2",
-        include_bytes!("../../../ui/fonts/inter-latin.woff2"),
-    ),
-    (
-        "banana://localhost/fonts/inter-latin-ext.woff2",
-        include_bytes!("../../../ui/fonts/inter-latin-ext.woff2"),
-    ),
-    (
-        "banana://localhost/fonts/space-grotesk-latin.woff2",
-        include_bytes!("../../../ui/fonts/space-grotesk-latin.woff2"),
-    ),
-    (
-        "banana://localhost/fonts/space-grotesk-latin-ext.woff2",
-        include_bytes!("../../../ui/fonts/space-grotesk-latin-ext.woff2"),
-    ),
-];
+/// One served file: the full URL exactly as the webview hands it to the
+/// protocol handler, its `Content-Type`, and its bytes.
+pub type UiAsset = (&'static str, &'static str, &'static [u8]);
+
+// `UI_ASSETS`: every file under `ui/` that the window serves, built by build.rs
+// with `include_bytes!`. `banana://localhost/` is `ui/index.html`; no other URL
+// maps to it. The font license texts in `ui/fonts` are the only files left out.
+include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub type UiHeaders = &'static [(&'static str, &'static str)];
 
-const HTML_HEADERS: UiHeaders = &[
-    ("Content-Type", "text/html; charset=utf-8"),
+pub const MIME_HTML: &str = "text/html; charset=utf-8";
+pub const MIME_JS: &str = "text/javascript; charset=utf-8";
+pub const MIME_CSS: &str = "text/css; charset=utf-8";
+pub const MIME_WOFF2: &str = "font/woff2";
+pub const MIME_SVG: &str = "image/svg+xml";
+
+/// The headers every UI response carries, then its own `Content-Type`.
+macro_rules! ui_headers {
+    ($mime:expr) => {
+        &[
+            ("Content-Type", $mime),
+            ("Content-Security-Policy", CSP_HEADER),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cache-Control", "no-store"),
+            ("Referrer-Policy", "no-referrer"),
+        ]
+    };
+}
+
+const HTML_HEADERS: UiHeaders = ui_headers!(MIME_HTML);
+const JS_HEADERS: UiHeaders = ui_headers!(MIME_JS);
+const CSS_HEADERS: UiHeaders = ui_headers!(MIME_CSS);
+const WOFF2_HEADERS: UiHeaders = ui_headers!(MIME_WOFF2);
+const SVG_HEADERS: UiHeaders = ui_headers!(MIME_SVG);
+const NOT_FOUND_HEADERS: UiHeaders = &[
     ("Content-Security-Policy", CSP_HEADER),
     ("X-Content-Type-Options", "nosniff"),
     ("Cache-Control", "no-store"),
     ("Referrer-Policy", "no-referrer"),
 ];
-const FONT_HEADERS: UiHeaders = &[
-    ("Content-Type", "font/woff2"),
-    ("Content-Security-Policy", CSP_HEADER),
-    ("X-Content-Type-Options", "nosniff"),
-    ("Cache-Control", "no-store"),
-];
-const NOT_FOUND_HEADERS: UiHeaders = &[
-    ("Content-Security-Policy", CSP_HEADER),
-    ("X-Content-Type-Options", "nosniff"),
-    ("Cache-Control", "no-store"),
-];
 
-/// Serves the page and its fonts by exact URL match only: no path parsing,
-/// no query strings, no fallback to the file system.
+/// The headers for a table entry's `Content-Type`. The type is never guessed
+/// from the bytes or the URL. A type with no entry here is not served.
+fn headers_for(mime: &str) -> Option<UiHeaders> {
+    match mime {
+        MIME_HTML => Some(HTML_HEADERS),
+        MIME_JS => Some(JS_HEADERS),
+        MIME_CSS => Some(CSS_HEADERS),
+        MIME_WOFF2 => Some(WOFF2_HEADERS),
+        MIME_SVG => Some(SVG_HEADERS),
+        _ => None,
+    }
+}
+
+/// Serves the UI by exact URL match against [`UI_ASSETS`]: `GET` only, no path
+/// parsing, no query strings or fragments, no percent-decoding, no directory
+/// index and no fallback to the file system. Everything else is the same 404.
 pub fn serve_ui_asset(method: &str, uri: &str) -> (u16, UiHeaders, &'static [u8]) {
     if method != "GET" {
         return (404, NOT_FOUND_HEADERS, b"");
     }
-    if uri == INITIAL_URL {
-        return (200, HTML_HEADERS, EMBEDDED_UI_HTML.as_bytes());
-    }
-    match UI_FONTS.iter().find(|(url, _)| *url == uri) {
-        Some((_, body)) => (200, FONT_HEADERS, body),
-        None => (404, NOT_FOUND_HEADERS, b""),
-    }
+    UI_ASSETS
+        .iter()
+        .find(|(url, _, _)| *url == uri)
+        .and_then(|(_, mime, body)| headers_for(mime).map(|headers| (200, headers, *body)))
+        .unwrap_or((404, NOT_FOUND_HEADERS, b""))
 }
 
 pub fn is_navigation_allowed(uri: &str) -> bool {

@@ -1,4 +1,7 @@
-ui/*.html text eol=lf
+ui/**/*.html text eol=lf
+ui/**/*.js text eol=lf
+ui/**/*.css text eol=lf
+ui/**/*.svg text eol=lf
 *.woff2 binary
 *.ico binary
 *.png binary

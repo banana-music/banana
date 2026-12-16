@@ -17,6 +17,8 @@ pub mod tray;
 #[cfg(test)]
 mod art_tests;
 #[cfg(test)]
+mod asset_tests;
+#[cfg(test)]
 mod library_tests;
 #[cfg(test)]
 mod roots_tests;

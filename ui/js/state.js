@@ -1,0 +1,87 @@
+import {DEMO} from './demo.js';
+import {identKey} from './logic/clean.js';
+import {field, hashHue} from './logic/util.js';
+
+/* ---------- Library model ---------- */
+export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
+export function loadLibrary(data) {
+ Lib.data = data; Lib.songs.clear(); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
+ for (const a of data.artists || []) Lib.artists.set(a.id, a);
+ for (const a of data.albums || []) Lib.albums.set(a.id, a);
+ for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
+ for (const p of data.playlists || []) Lib.playlists.set(p.id, {...p, mine: true});
+ for (const p of store.playlists) Lib.playlists.set(p.id, {...p, mine: true, local: true});
+}
+export const song = id => Lib.songs.get(id);
+export const album = id => Lib.albums.get(id);
+export const artist = id => Lib.artists.get(id);
+export const artistName = s => s ? (artist(s.artistId)?.name ?? s.artistName ?? '') : '';
+export const albumTitle = s => s ? (album(s.albumId)?.title ?? s.albumName ?? '') : '';
+export const songsOf = ids => ids.map(song).filter(Boolean);
+export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs || 0), 0);
+export function songFromMeta(tr) {
+ tr = tr || {};
+ const k = identKey(tr.identity);
+ if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
+ const id = 'x' + (++Lib.extra);
+ const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: tr.identity, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
+ Lib.songs.set(id, s); Lib.byIdent.set(k, id);
+ return id;
+}
+export function metaOf(id) {
+ const s = song(id); if (!s) return null;
+ const m = {identity: s.identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
+ if (s.libraryId != null) m.libraryId = s.libraryId;
+ return m;
+}
+export function artistSongs(aid) { return [...Lib.songs.values()].filter(s => s.artistId === aid); }
+export function artistAlbums(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).sort((a, b) => String(b.released).localeCompare(String(a.released))); }
+export function songPlays(id) { return store.songPlays[id] ?? (hashHue(id) % 50); }
+
+/* ---------- Persistent state ---------- */
+export const KEY = 'banana.ui.v1';
+export const DEFAULT_SETTINGS = {
+ gapless: true, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
+ outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
+ watchFolders: true, preferEmbedded: true, folders: [],
+ theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false,
+ mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true
+};
+export const store = (() => {
+ let s = null;
+ try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
+ const seed = DEMO.seed;
+ s = s && typeof s === 'object' ? s : {};
+ return {
+  settings: {...DEFAULT_SETTINGS, ...(s.settings || {})},
+  library: new Set(Array.isArray(s.library) ? s.library : seed.library),
+  likes: new Set(Array.isArray(s.likes) ? s.likes : seed.likes),
+  follows: new Set(Array.isArray(s.follows) ? s.follows : []),
+  recent: Array.isArray(s.recent) ? s.recent : seed.recent.slice(),
+  plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
+  songPlays: s.songPlays && typeof s.songPlays === 'object' ? s.songPlays : {},
+  plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
+  playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
+  plSort: ['recent', 'name', 'songs'].includes(s.plSort) ? s.plSort : 'recent',
+  resume: s.resume || null
+ };
+})();
+export let saveTimer = 0;
+export function save() {
+ clearTimeout(saveTimer);
+ saveTimer = setTimeout(() => {
+  try {
+   localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, resume: store.resume}));
+  } catch { /* storage full or blocked: settings still apply for this session */ }
+ }, 150);
+}
+
+export const S = {cur: null, playing: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+export const curSong = () => S.cur ? song(S.cur.song) : null;
+export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
+export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
+/* Settings the host owns. keepInTray and mediaKeys show the host's value, never a guess. */
+export const H = {settings: null};
+export const HOST_KEYS = ['keepInTray', 'mediaKeys'];
+export let seekDrag = false;
+export function setSeekDrag(v) { seekDrag = v; }
