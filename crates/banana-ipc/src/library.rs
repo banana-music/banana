@@ -4,6 +4,15 @@ use banana_core::{ids::TrackIdentity, track::PlainText};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibCounts {
+    pub artists: u32,
+    pub albums: u32,
+    pub songs: u32,
+    pub playlists: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {

@@ -66,6 +66,8 @@ pub(super) fn write_message(
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
         | Outbound::Library(_)
+        | Outbound::LibraryBegin { .. }
+        | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::SettingsSaveFailed
         | Outbound::Error { .. } => UI,

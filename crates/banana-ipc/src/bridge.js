@@ -10,11 +10,11 @@
         "move", "remove", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "setSetting"
+        "requestSettings", "setSetting", "addFolder", "removeFolder", "rescan", "clearArtCache"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings"
+        "requestSettings", "addFolder", "rescan", "clearArtCache"
     ]);
     const listeners = new Set();
     let nextId = 1;
