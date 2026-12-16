@@ -283,3 +283,231 @@ fn player_configure_rejects_oversize_developer_token() {
         IpcError::TooLarge
     );
 }
+
+#[test]
+fn bridge_origin_is_checked_before_size_and_rate() {
+    let mut limiter = RateLimiter::new();
+    for uri in [
+        "https://banana.localhost",
+        "https://banana.localhost/",
+        "https://banana.localhost/path",
+    ] {
+        assert!(admit(uri, "", &mut limiter, 0).is_ok());
+    }
+    let oversize = "a".repeat(MAX_FRAME_BYTES + 1);
+    for uri in [
+        "https://banana.localhost.evil.com/",
+        "https://banana.localhost:443/",
+        "https://banana.localhost@evil.com/",
+        "https://banana.evil.com/",
+        "http://banana.localhost/",
+        "null",
+        "",
+    ] {
+        assert_eq!(
+            admit(uri, &oversize, &mut limiter, 0),
+            Err(Reject::Origin),
+            "{uri}"
+        );
+    }
+}
+
+#[test]
+fn bridge_size_is_counted_in_bytes_before_rate() {
+    let mut limiter = RateLimiter::new();
+    let max = "é".repeat(MAX_FRAME_BYTES / 2);
+    assert!(admit(UI_ORIGIN, &max, &mut limiter, 0).is_ok());
+    for _ in 1..240 {
+        assert!(admit(UI_ORIGIN, "", &mut limiter, 0).is_ok());
+    }
+    assert_eq!(
+        admit(UI_ORIGIN, &(max + "a"), &mut limiter, 0),
+        Err(Reject::TooLarge)
+    );
+}
+
+#[test]
+fn bridge_rate_refills_without_losing_fractions_or_reusing_elapsed_time() {
+    let mut limiter = RateLimiter::default();
+    for _ in 0..240 {
+        admit(UI_ORIGIN, "", &mut limiter, 0).unwrap();
+    }
+    assert_eq!(admit(UI_ORIGIN, "", &mut limiter, 0), Err(Reject::Rate));
+    for _ in 0..120 {
+        admit(UI_ORIGIN, "", &mut limiter, 1000).unwrap();
+    }
+    assert_eq!(admit(UI_ORIGIN, "", &mut limiter, 1000), Err(Reject::Rate));
+    for time in 1001..1009 {
+        assert_eq!(admit(UI_ORIGIN, "", &mut limiter, time), Err(Reject::Rate));
+    }
+    assert!(admit(UI_ORIGIN, "", &mut limiter, 1009).is_ok());
+    assert_eq!(admit(UI_ORIGIN, "", &mut limiter, 0), Err(Reject::Rate));
+    assert_eq!(admit(UI_ORIGIN, "", &mut limiter, 1009), Err(Reject::Rate));
+    for _ in 0..240 {
+        admit(UI_ORIGIN, "", &mut limiter, u64::MAX).unwrap();
+    }
+    assert_eq!(
+        admit(UI_ORIGIN, "", &mut limiter, u64::MAX),
+        Err(Reject::Rate)
+    );
+}
+
+#[test]
+fn bridge_frame_keeps_bytes_and_defers_validation() {
+    let mut limiter = RateLimiter::new();
+    let body = envelope("ui", "togglePlay", json!({})).to_string();
+    let bytes = admit(UI_ORIGIN, &body, &mut limiter, 0).unwrap();
+    assert_eq!(bytes, input(&envelope("ui", "togglePlay", json!({}))));
+    assert_eq!(&bytes[..4], &(body.len() as u32).to_le_bytes());
+    assert!(matches!(
+        decode(&bytes, Sender::Ui),
+        Ok((7, Inbound::Command(Command::TogglePlay)))
+    ));
+    let invalid = admit(UI_ORIGIN, "?", &mut limiter, 0).unwrap();
+    assert_eq!(&invalid[4..], b"?");
+    assert_eq!(
+        decode(&invalid, Sender::Ui).unwrap_err(),
+        IpcError::Malformed
+    );
+}
+
+#[test]
+fn bridge_escape_preserves_notice_title_in_script() {
+    use banana_core::notice::{Notice, NoticeKind};
+    use banana_core::track::PlainText;
+    let title = "</script><b>&\u{2028}\u{2029}end";
+    let msg = Outbound::Notice(Notice {
+        kind: NoticeKind::Removed {
+            title: PlainText::sanitize(title),
+        },
+        undo: None,
+    });
+    let script = to_ui_script(&msg).unwrap().unwrap();
+    assert!(!script.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
+    for escaped in [r"\u003c", r"\u003e", r"\u0026", r"\u2028", r"\u2029"] {
+        assert!(script.contains(escaped), "{escaped}");
+    }
+    let json = script
+        .strip_prefix("window.__bananaReceive(")
+        .unwrap()
+        .strip_suffix(");")
+        .unwrap();
+    let msg: Value = serde_json::from_str(json).unwrap();
+    assert_eq!(msg["payload"]["kind"]["title"], title);
+}
+
+#[test]
+fn bridge_player_commands_never_reach_the_ui() {
+    assert_eq!(
+        to_ui_script(&Outbound::Player(PlayerCommand::Pause)),
+        Ok(None)
+    );
+}
+
+#[test]
+fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
+    let id = 7;
+    let actions = [
+        (TrayActionWire::ShowWindow, "showWindow"),
+        (TrayActionWire::PlayPause, "playPause"),
+        (TrayActionWire::Next, "next"),
+        (TrayActionWire::Previous, "previous"),
+        (TrayActionWire::Quit, "quit"),
+    ];
+    let frames = [
+        (
+            encode_shell_activate(id).unwrap(),
+            envelope("shell", "activate", json!({})),
+        ),
+        (
+            encode_shell_window_closed(id).unwrap(),
+            envelope("shell", "windowClosed", json!({})),
+        ),
+        (
+            encode_shell_quit(id).unwrap(),
+            envelope("shell", "quit", json!({})),
+        ),
+    ];
+    for (bytes, expected) in frames
+        .into_iter()
+        .chain(actions.into_iter().map(|(action, wire)| {
+            (
+                encode_shell_tray_action(id, action).unwrap(),
+                envelope("shell", "trayAction", json!({"action": wire})),
+            )
+        }))
+    {
+        assert_eq!(
+            serde_json::from_slice::<Value>(bytes.get(4..).unwrap_or_default()).ok(),
+            Some(expected)
+        );
+        assert!(matches!(decode(&bytes, Sender::Shell), Ok((7, _))));
+        assert_eq!(
+            decode(&bytes, Sender::Ui).unwrap_err(),
+            IpcError::SenderMismatch
+        );
+    }
+}
+
+#[test]
+fn bridge_js_ops_exactly_match_the_ui_allowlist() {
+    let operations = BRIDGE_INIT_SCRIPT
+        .split_once("const ops = [")
+        .unwrap()
+        .1
+        .split_once("];")
+        .unwrap()
+        .0;
+    let actual: Vec<_> = operations.split('"').skip(1).step_by(2).collect();
+    let variants = [
+        OpName::Search,
+        OpName::PlayNext,
+        OpName::PlayNow,
+        OpName::StartCollection,
+        OpName::ResolveKeepQueue,
+        OpName::Move,
+        OpName::Remove,
+        OpName::Jump,
+        OpName::Next,
+        OpName::Previous,
+        OpName::TogglePlay,
+        OpName::SeekPreview,
+        OpName::SeekCommit,
+        OpName::SeekCancel,
+        OpName::SetShuffle,
+        OpName::SetRepeat,
+        OpName::Undo,
+        OpName::RetryEntry,
+        OpName::SkipUnavailable,
+        OpName::SetVolume,
+        OpName::SignOut,
+        OpName::RequestDiagnostics,
+        OpName::PlayerReport,
+        OpName::Authorized,
+        OpName::AuthFailed,
+        OpName::Activate,
+        OpName::WindowClosed,
+        OpName::Quit,
+        OpName::TrayAction,
+    ];
+    let expected: std::collections::BTreeSet<_> = variants
+        .into_iter()
+        .filter(|&op| allowed(Sender::Ui, op))
+        .map(|op| wire_name(&op))
+        .collect();
+    assert_eq!(actual.len(), 22);
+    assert_eq!(
+        actual
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn bridge_player_configure_keeps_exact_wire_bytes() {
+    let token = Secret::new("quoted\"\\token".into());
+    let body = br#"{"op":"configure","payload":{"developerToken":"quoted\"\\token"}}"#;
+    assert_eq!(encode_player_configure(&token), frame(body));
+}
