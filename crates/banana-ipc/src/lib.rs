@@ -447,12 +447,22 @@ pub fn encode(msg: &Outbound) -> Result<Vec<u8>, IpcError> {
 
 /// The returned frame contains a credential and belongs on the Player channel.
 pub fn encode_player_configure(developer_token: &Secret) -> Result<Vec<u8>, IpcError> {
-    let mut body = br#"{"op":"configure","payload":{"developerToken":"#.to_vec();
-    serde_json::to_writer(&mut body, developer_token.expose_secret())
-        .expect("strings serialize to memory");
-    body.extend_from_slice(b"}}");
+    use zeroize::Zeroize;
+
+    const PREFIX: &[u8] = br#"{"op":"configure","payload":{"developerToken":"#;
+    const SUFFIX: &[u8] = b"}}";
+
+    let token = developer_token.expose_secret();
+    // JSON string escaping expands each input byte to at most `\u00XX`
+    // (6 bytes), so this capacity covers prefix, escaped token and suffix
+    // without reallocating and leaving token fragments in a freed buffer.
+    let capacity = PREFIX.len() + token.len().saturating_mul(6) + SUFFIX.len();
+    let mut body = Vec::with_capacity(capacity);
+    body.extend_from_slice(PREFIX);
+    serde_json::to_writer(&mut body, token).expect("strings serialize to memory");
+    body.extend_from_slice(SUFFIX);
     let result = frame(&body);
-    body.fill(0);
+    body.zeroize();
     result
 }
 
