@@ -49,6 +49,52 @@ pub struct NowPlayingMeta {
     pub duration_ms: Option<u32>,
 }
 
+/// Album title reported to the system media panel while in Demo mode.
+pub const DEMO_ALBUM_TITLE: &str = "Silent demo";
+
+/// Maps a queue snapshot to system media metadata and playback state.
+/// `Locked` and an open queue with no current track clear metadata and stop
+/// playback. Demo mode reports [`DEMO_ALBUM_TITLE`] instead of the track album.
+pub fn snapshot_to_media(
+    snapshot: &banana_core::session::QueueSnapshot,
+    demo_mode: bool,
+) -> (Option<NowPlayingMeta>, MediaPlayback) {
+    use banana_core::session::QueueSnapshot;
+    match snapshot {
+        QueueSnapshot::Locked { .. } | QueueSnapshot::Open { current: None, .. } => {
+            (None, MediaPlayback::Stopped)
+        }
+        QueueSnapshot::Open {
+            current: Some(view),
+            playing,
+            position_ms,
+            ..
+        } => {
+            let track = &view.entry.track;
+            let meta = NowPlayingMeta {
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                album: if demo_mode {
+                    Some(PlainText::sanitize(DEMO_ALBUM_TITLE))
+                } else {
+                    track.album.clone()
+                },
+                duration_ms: track.duration_ms,
+            };
+            let playback = if *playing {
+                MediaPlayback::Playing {
+                    position_ms: *position_ms,
+                }
+            } else {
+                MediaPlayback::Paused {
+                    position_ms: *position_ms,
+                }
+            };
+            (Some(meta), playback)
+        }
+    }
+}
+
 /// Operating system media controls boundary.
 pub trait MediaControls {
     /// Exactly one handler per process. A second attach -> DuplicateHandler.
@@ -157,6 +203,29 @@ impl KeyDeduper {
     }
 }
 
+/// Maps a media key to the tray action sent to the shell.
+pub fn media_key_to_tray_action(key: MediaKey) -> Option<TrayAction> {
+    match key {
+        MediaKey::Play | MediaKey::Pause | MediaKey::Toggle => Some(TrayAction::PlayPause),
+        MediaKey::Next => Some(TrayAction::Next),
+        MediaKey::Previous => Some(TrayAction::Previous),
+        MediaKey::Stop => None,
+    }
+}
+
+/// Accepts a media key through the deduper and returns its tray action when accepted.
+pub fn accept_media_key_action(
+    deduper: &mut KeyDeduper,
+    key: MediaKey,
+    now_ms: u64,
+) -> Option<TrayAction> {
+    if deduper.accept(key, now_ms) {
+        media_key_to_tray_action(key)
+    } else {
+        None
+    }
+}
+
 /// Features the desktop shell passes to WebView2 in `AdditionalBrowserArguments`
 /// as `--disable-features=HardwareMediaKeyHandling,MediaSessionService`, so the
 /// web engine registers no media session or hardware key handler of its own
@@ -171,6 +240,22 @@ pub enum TrayAction {
     Next,
     Previous,
     Quit,
+}
+
+/// Tray menu entries as (id, label, action), in display order.
+pub const TRAY_MENU_ITEMS: [(&str, &str, TrayAction); 5] = [
+    ("show", "Show", TrayAction::ShowWindow),
+    ("play_pause", "Play/Pause", TrayAction::PlayPause),
+    ("next", "Next", TrayAction::Next),
+    ("previous", "Previous", TrayAction::Previous),
+    ("quit", "Quit", TrayAction::Quit),
+];
+
+/// Maps a tray menu item id to its action; unknown ids return None.
+pub fn tray_menu_id_to_action(id: &str) -> Option<TrayAction> {
+    TRAY_MENU_ITEMS
+        .iter()
+        .find_map(|(item_id, _, action)| (*item_id == id).then_some(*action))
 }
 
 /// What a window close request should do.
