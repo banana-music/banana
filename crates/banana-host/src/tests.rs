@@ -259,6 +259,65 @@ mod wave5_local {
     }
 
     #[test]
+    fn oversized_album_maps_visible_library_positions() {
+        // A long album that the host cuts to fit a page, then a one-song album after it.
+        let mut library = catalog(1800, "Tide");
+        let last = song_id(1799);
+        for song in &mut library.songs {
+            song.album_id = if song.id == last.as_str() { B } else { A }.into();
+        }
+        for album in &mut library.albums {
+            album.song_ids = (library.songs.iter().rev())
+                .filter(|song| song.album_id == album.id)
+                .map(|song| song.id.clone())
+                .collect();
+        }
+        let order: Vec<_> = (library.albums.iter())
+            .flat_map(|album| album.song_ids.iter().cloned())
+            .collect();
+        library.artist_order.insert(ARTIST.into(), order.clone());
+        library.library_order = order;
+        let local = |id: &str| TrackIdentity::Local(LocalId::parse(id).unwrap());
+        let (a, b) = (&library.albums[0].song_ids, &library.albums[1].song_ids);
+        // Each start needs a fresh player: a second collection over a playing queue waits for
+        // the listener to confirm the replacement.
+        let paged = || {
+            let mut router = Router::with_local(fake(), library.clone());
+            let first = ui(&mut router, "requestLibrary", json!({}));
+            let mut visible = Vec::new();
+            for page in &drain(&mut router, first)[1..] {
+                if let Outbound::LibraryPage { albums, .. } = page {
+                    visible.extend(albums.iter().map(|album| album.song_ids.len()));
+                }
+            }
+            (router, visible)
+        };
+        let (_, visible) = paged();
+        assert_eq!((a.len(), b.len()), (1799, 1));
+        assert_eq!(visible.len(), 2);
+        assert!(visible[0] < a.len() && visible[1] == 1);
+        // The page's library order is the sent album lists end to end, so its position
+        // visible[0] is the one song of the second album, not a cut song of the first.
+        for (start, expected) in [
+            (0, &a[0]),
+            (visible[0] - 1, &a[visible[0] - 1]),
+            (visible[0], &b[0]),
+        ] {
+            let (mut router, _) = paged();
+            let reply = collection(&mut router, "library", "library", start as u32);
+            assert_eq!(error_code(&reply), None, "start {start}");
+            assert_eq!(current(&router).identity, local(expected), "start {start}");
+        }
+        let (mut router, _) = paged();
+        let past_end = (visible[0] + visible[1]) as u32;
+        assert_eq!(
+            error_code(&collection(&mut router, "library", "library", past_end)),
+            Some(IpcError::Bounds)
+        );
+        assert_eq!(state(&router).current, None);
+    }
+
+    #[test]
     fn both_local_play_ops_rebuild_track_metadata() {
         let mut router = Router::with_local(fake(), catalog(4, "Tide"));
         assert!(no_player(&ui(

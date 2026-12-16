@@ -130,11 +130,22 @@ impl Local {
             _ => None,
         }
         .ok_or(ApiError::NotFound)?;
-        let start_at = if source.kind == SourceKind::Artist && !self.album_wire_lengths.is_empty() {
-            self.artist_position(id, start_at as usize)
-                .ok_or(ApiError::NotFound)?
-        } else {
+        // The page counts positions in the album song lists it received. When an album was cut to
+        // fit a page, those positions skip the cut songs, so map them back to the full order.
+        let start_at = if self.album_wire_lengths.is_empty() {
             start_at as usize
+        } else {
+            match source.kind {
+                SourceKind::Artist => self.visible_position(
+                    self.library.albums.iter().filter(|a| a.artist_id == id),
+                    start_at as usize,
+                ),
+                SourceKind::Library => {
+                    self.visible_position(self.library.albums.iter(), start_at as usize)
+                }
+                _ => Some(start_at as usize),
+            }
+            .ok_or(ApiError::NotFound)?
         };
         let tracks = order
             .iter()
@@ -145,9 +156,15 @@ impl Local {
         Ok((tracks, start_at as u32))
     }
 
-    fn artist_position(&self, id: &str, mut position: usize) -> Option<usize> {
+    /// Maps a position in the albums' sent song lists to a position in their full song lists.
+    /// Artist and library orders are their albums' song lists laid end to end, in album order.
+    fn visible_position<'a>(
+        &self,
+        albums: impl Iterator<Item = &'a LibAlbum>,
+        mut position: usize,
+    ) -> Option<usize> {
         let mut offset = 0;
-        for album in self.library.albums.iter().filter(|a| a.artist_id == id) {
+        for album in albums {
             let visible = self
                 .album_wire_lengths
                 .get(&album.id)

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Dj1Hn/SCAPz0rsXV4W6/7hwA4+k1zMPuBW9aLRmZICE='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-eksJzt1ZzVON6l2JuAOOnp3ZLch4wms/F1lkd/A/jdU='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -306,7 +306,10 @@ button.byline:hover{background:var(--hover)}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
 .uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums}
 .uprow .warn{font-size:12px;color:var(--text2)}
-.uprow .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
+.uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
+.npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
+.npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
+.now .mini{flex:none}
 .upempty{color:var(--faint);font-size:13px;padding:6px 0}
 
 /* Player bar */
@@ -836,6 +839,14 @@ const A = {
   // Play starts at the top of that order; a picked song starts at its own place in it.
   const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
   if (ar) { const order = hostArtistOrder(ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
+  // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
+  // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
+  // inside the cap. A picked song outside that order or past the cap keeps the pick and queue path below.
+  if (src && src.kind === 'library' && isLocal()) {
+   const ok = hostLibraryEntries().filter(e => e.full < HOST_COLLECTION_CAP);
+   const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
+   if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
+  }
   // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
   const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, 60);
   quiet(rest.length, 'added', src ? 'Playing ' + src.title : '');
@@ -880,6 +891,8 @@ function entryOf(v) {
 const keyOk = k => Number.isSafeInteger(k) && k >= 0;
 const REASONS = {fileMissing: 'File not found', unsupportedFormat: 'This format isn\'t supported', decodeFailed: 'Couldn\'t read this file', outputUnavailable: 'No audio output'};
 const reasonText = r => Object.prototype.hasOwnProperty.call(REASONS, r) ? REASONS[r] : 'Unavailable';
+// The host fills a collection with at most this many songs (banana_host::DEMO_COLLECTION_CAP).
+const HOST_COLLECTION_CAP = 5000;
 const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
 function hostArtistOrder(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).flatMap(a => a.songIds); }
 function applySnapshot(p) {
@@ -1148,10 +1161,35 @@ function listPage(title, ids, ctxKey, src, emptyText) {
  return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
   (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
 }
-function libraryIds() { return [...Lib.songs.values()].filter(s => store.library.has(s.id)).sort((a, b) => (store.recent.indexOf(a.id) + 1 || 999) - (store.recent.indexOf(b.id) + 1 || 999)).map(s => s.id); }
-function viewLibrary() { return listPage('Library', libraryIds(), 'library', {kind: 'library', id: 'library', title: 'Library'}, 'Songs you add to your library show up here.'); }
+/* Local music is the library itself, in the host's library order: albums as the host listed them,
+   each in track order. Songs whose album did not arrive follow; they are not in the host's order. */
+/* Each library song the page can start from: `at` is its place in the album lists the host sent,
+   `full` its place in the host's full order. The host can cut a long album's list to fit a page; it
+   still sends every song, so an album's full length is its song count. */
+function hostLibraryEntries() {
+ const sizes = new Map(), seen = new Set(), out = [];
+ for (const s of Lib.songs.values()) if (!s.transient && s.albumId) sizes.set(s.albumId, (sizes.get(s.albumId) || 0) + 1);
+ let at = 0, full = 0;
+ for (const a of Lib.albums.values()) {
+  a.songIds.forEach((id, i) => { if (!seen.has(id) && song(id)) { seen.add(id); out.push({id, at: at + i, full: full + i}); } });
+  at += a.songIds.length; full += Math.max(a.songIds.length, sizes.get(a.id) || 0);
+ }
+ return out;
+}
+function hostLibraryOrder() { return hostLibraryEntries().map(e => e.id); }
+function localLibraryIds() { const order = hostLibraryOrder(), seen = new Set(order); for (const s of Lib.songs.values()) if (!s.transient && !seen.has(s.id)) { seen.add(s.id); order.push(s.id); } return order; }
+function libraryIds() {
+ if (isLocal()) return localLibraryIds();
+ return [...Lib.songs.values()].filter(s => store.library.has(s.id)).sort((a, b) => (store.recent.indexOf(a.id) + 1 || 999) - (store.recent.indexOf(b.id) + 1 || 999)).map(s => s.id);
+}
+function viewLibrary() {
+ const empty = isLocal() ? 'No songs yet. Banana lists the music it finds in your folders here.' : 'Songs you add to your library show up here.';
+ return listPage('Library', libraryIds(), 'library', {kind: 'library', id: 'library', title: 'Library'}, empty);
+}
 function viewLiked() { const ids = [...store.likes].filter(id => song(id)).reverse(); return listPage('Liked songs', ids, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.'); }
+// In Local mode every song in your folders is already in the library, so there is nothing to add.
 function libButton(ids) {
+ if (isLocal()) return '';
  const all = ids.length > 0 && ids.every(id => store.library.has(id));
  return '<button class="btn ghost" data-act="libToggle" aria-pressed="' + all + '">' + icon(all ? 'check' : 'plus') + (all ? 'In library' : 'Add to library') + '</button>';
 }
@@ -1249,6 +1287,7 @@ function renderNP() {
  else {
   const al = album(s.albumId);
   body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + (s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + heartBtn(s.id) + '</div>';
+  if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
  const up = S.up.slice(0, 40);
  const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled'; return '<div class="uprow" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl" style="display:block">' + esc(u.title) + '</span>' + (e.unavailable ? '<span class="ar warn ellipsis" style="display:block">' + esc(reasonText(e.unavailable)) + '</span>' : '<span class="ar ellipsis" style="display:block">' + esc(artistName(u)) + '</span>') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
@@ -1267,7 +1306,7 @@ function buildBar() {
 function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (S.cur && S.cur.key) : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
@@ -1277,8 +1316,15 @@ function renderBar() {
  setOnce('np', store.settings.showNowPlaying, v => { const b = $('#npBtn'); b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); });
  renderVolume(); tickProgress();
 }
+/* The current entry can be unavailable too. Skip moves on with Next: the host skips only upcoming
+   entries. Retry asks the host to try the same entry again. */
+function curFixButtons() {
+ const dk = S.cur && keyOk(S.cur.key) ? ' data-key="' + esc(S.cur.key) + '"' : ' disabled';
+ return '<button class="mini" data-act="skipCur"' + (S.canNext ? '' : ' disabled') + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>';
+}
 function nowHtml(s) {
- return s ? '<div class="now" id="barNow">' + (s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id))) + '<div class="ellipsis"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + (s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + '</div></div></div>' : '<div class="now" id="barNow"><span class="art" style="width:56px;height:56px;border-radius:6px;display:grid;place-items:center;color:var(--faint)"><span style="width:28px;height:16px">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
+ const un = s && S.cur && S.cur.unavailable;
+ return s ? '<div class="now" id="barNow">' + (s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id))) + '<div class="ellipsis"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + (un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + '</div></div>' + (un ? curFixButtons() : '') + '</div>' : '<div class="now" id="barNow"><span class="art" style="width:56px;height:56px;border-radius:6px;display:grid;place-items:center;color:var(--faint)"><span style="width:28px;height:16px">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
 }
 function renderVolume() {
  const v = $('#vol'); if (!v) return;
@@ -1308,7 +1354,7 @@ function markPlaying() {
 let lastNPKey = '';
 function onPlayerChange() {
  const s = curSong();
- const key = JSON.stringify([S.cur && S.cur.key, S.cur && S.cur.song, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
+ const key = JSON.stringify([S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  renderBar(); markPlaying(); applyAccent();
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';
@@ -1323,7 +1369,10 @@ let settingsTab = 'playback';
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
 const LOCK_NOTE = 'Not adjustable in the demo yet.', LATER_NOTE = 'Coming in a later update.';
+// The scanner does not do these yet, so each shows what it really does and cannot be changed.
+const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: 'Always on for now. Choosing comes in a later update.'}};
 const lockOf = k => {
+ if (Object.prototype.hasOwnProperty.call(FIXED, k)) return FIXED[k];
  if (!Object.prototype.hasOwnProperty.call(LOCKED, k)) return null;
  if (H.settings) return HOST_KEYS.includes(k) ? null : {value: false, note: LATER_NOTE};
  return {value: LOCKED[k], note: LOCK_NOTE};
@@ -1331,7 +1380,8 @@ const lockOf = k => {
 const isLocked = k => lockOf(k) !== null;
 const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 const hasOp = op => live && typeof window.banana[op] === 'function';
-const ENGINE_NOTE = '<p class="snote">Saved now. Applies when local file playback arrives.</p>';
+// The playback engines take none of these yet: they are kept in this window only.
+const ENGINE_NOTE = '<p class="snote">Saved for later. Banana doesn\'t use these settings yet.</p>';
 const sw = (k, label, desc, disabled) => {
  const lock = lockOf(k), locked = !!lock, on = lock ? lock.value : hostOwned(k) ? H.settings[k] : !!store.settings[k];
  const d = locked ? (desc ? desc + ' ' : '') + lock.note : desc;
@@ -1374,7 +1424,7 @@ function sectionHtml(id) {
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'New files show up without a rescan.'),
+     sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
      sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]);
@@ -1492,13 +1542,14 @@ function closeMenu(refocus) { const m = $('#menu'); if (m.hidden) return; m.hidd
 function songMenu(id, at) {
  const s = song(id); if (!s) return;
  const mine = [...Lib.playlists.values()].filter(p => p.local);
- const items = [{id: 'next', label: 'Play next'}, {id: 'like', label: store.likes.has(id) ? 'Remove from liked songs' : 'Add to liked songs'}, {id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'}];
+ const items = [{id: 'next', label: 'Play next'}, {id: 'like', label: store.likes.has(id) ? 'Remove from liked songs' : 'Add to liked songs'}];
+ if (!isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
  if (mine.length) { items.push('-'); for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title}); }
  items.push('-'); if (s.albumId) items.push({id: 'album', label: 'Go to album'}); if (s.artistId) items.push({id: 'artist', label: 'Go to artist'});
  openMenu(null, items, {at, onPick: mi => {
   if (mi === 'next') A.queueNext([id]);
   else if (mi === 'like') toggleLike(id);
-  else if (mi === 'lib') { if (store.library.has(id)) store.library.delete(id); else store.library.add(id); save(); toast(store.library.has(id) ? 'Added to your library' : 'Removed from your library'); if (route.name === 'library') renderView({keepFocus: true}); }
+  else if (mi === 'lib' && !isLocal()) { if (store.library.has(id)) store.library.delete(id); else store.library.add(id); save(); toast(store.library.has(id) ? 'Added to your library' : 'Removed from your library'); if (route.name === 'library') renderView({keepFocus: true}); }
   else if (mi === 'album') go({name: 'album', id: s.albumId});
   else if (mi === 'artist') go({name: 'artist', id: s.artistId});
   else if (mi.startsWith('pl:')) { const p = store.playlists.find(x => x.id === mi.slice(3)); if (p) { p.songIds.push(id); save(); loadLibrary(Lib.data); renderPlaylists(); toast('Added to ' + p.title); if (route.name === 'playlist' && route.id === p.id) renderView({keepFocus: true}); } }
@@ -1558,6 +1609,7 @@ document.addEventListener('click', e => {
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
   case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; break; }
   case 'libToggle': {
+   if (isLocal()) break;
    const ids = route.name === 'album' ? album(route.id).songIds : Lib.playlists.get(route.id).songIds;
    const all = ids.every(x => store.library.has(x)), before = new Set(store.library);
    ids.forEach(x => all ? store.library.delete(x) : store.library.add(x)); save();
@@ -1591,6 +1643,7 @@ document.addEventListener('click', e => {
   case 'clearQ': A.clear(); break;
   case 'skipU': A.skipUnavailable(+b.dataset.key); break;
   case 'retryU': A.retry(+b.dataset.key); break;
+  case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
   case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
