@@ -1,0 +1,102 @@
+// The pure page modules: host data checks, library order, availability and settings text.
+// These import nothing from the browser, so they run in Node as they are.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cleanLibrary, cleanIdentity, identKey, artPath } from '../../ui/js/logic/clean.js';
+import { hostLibraryEntries, hostLibraryOrder, localLibraryIds, hostArtistOrder, HOST_COLLECTION_CAP } from '../../ui/js/logic/libraryOrder.js';
+import { keyOk, reasonText } from '../../ui/js/logic/availability.js';
+import { cleanSettings, scanLines } from '../../ui/js/logic/settingsModel.js';
+import { parseColor, fallbackCover } from '../../ui/js/logic/color.js';
+import { fmt, fmtTotal, plural, longDate, clamp } from '../../ui/js/logic/util.js';
+import { localLibrary, localId } from './env.mjs';
+
+// The page library model in miniature: the same Maps loadLibrary fills.
+const asLib = data => ({ songs: new Map(data.songs.map(s => [s.id, s])), albums: new Map(data.albums.map(a => [a.id, a])) });
+
+test('host library checks drop bad ids, identities, colours and artwork paths', () => {
+  const lib = cleanLibrary({
+    artists: [{ id: 'ar.ok', name: 'Ok', avatar: ['#112233', 'red', '#445566'] }, { id: '../x', name: 'Bad' }],
+    songs: [
+      { id: 'l.' + '0'.repeat(32), title: 'Kept', artistId: 'ar.ok', albumId: 'al.ok', durationMs: 1000, identity: { local: 'l.' + '0'.repeat(32) } },
+      { id: 'l.bad', title: 'Bad identity', identity: { local: 'nope' } },
+      { id: 'c1', title: 'Two keys', identity: { catalog: 'a', local: 'b' } }
+    ],
+    albums: [{ id: 'al.ok', title: 'Album', artistId: 'ar.ok', cover: ['orb', '#ffffff', 'url(x)'], art: '/art/../x.jpg', songIds: ['l.' + '0'.repeat(32), 'missing'] }],
+    playlists: [{ id: 'pl."><x', title: 'Bad id' }]
+  });
+  assert.deepEqual(lib.artists.map(a => a.id), ['ar.ok']);
+  assert.deepEqual(lib.artists[0].avatar, ['#112233', '#2A2620', '#445566']);
+  assert.deepEqual(lib.songs.map(s => s.title), ['Kept']);
+  assert.deepEqual(lib.albums[0].songIds, ['l.' + '0'.repeat(32)]);
+  assert.deepEqual(lib.albums[0].cover, ['orb', '#ffffff', '#2A2620']);
+  assert.equal(lib.albums[0].art, undefined);
+  assert.deepEqual(lib.playlists, []);
+  assert.equal(artPath('/art/' + 'a'.repeat(32) + '.png'), '/art/' + 'a'.repeat(32) + '.png');
+  assert.equal(artPath('/art/' + 'A'.repeat(32) + '.png'), undefined);
+  assert.equal(cleanIdentity({ catalog: 'x y' }), null);
+  assert.equal(identKey({ local: 'l.1' }), 'l:l.1');
+});
+
+test('the local library lists albums in host order, then songs without an album', () => {
+  const data = cleanLibrary(localLibrary([{ id: 'al.b', size: 2 }, { id: 'al.a', size: 3 }]));
+  data.songs.push({ id: 'l.loose', title: 'Loose', identity: { local: 'l.loose' } });
+  const lib = asLib(data);
+  assert.deepEqual(localLibraryIds(lib), [1, 2, 3, 4, 5].map(localId).concat(['l.loose']));
+  assert.deepEqual(hostLibraryOrder(lib), [1, 2, 3, 4, 5].map(localId));
+  assert.deepEqual(hostArtistOrder(lib, 'ar.one'), [1, 2, 3, 4, 5].map(localId));
+});
+
+test('a trimmed album keeps visible start positions and full host positions apart', () => {
+  // The host sent only 4 of the first album's 6 songs; all songs still arrived.
+  const lib = asLib(cleanLibrary(localLibrary([{ id: 'al.long', size: 6, visible: 4 }, { id: 'al.next', size: 2 }])));
+  const entries = hostLibraryEntries(lib);
+  assert.deepEqual(entries.map(e => [e.at, e.full]), [[0, 0], [1, 1], [2, 2], [3, 3], [4, 6], [5, 7]]);
+  assert.equal(entries[4].id, localId(7), 'the next album starts after the full length of the long one');
+});
+
+test('songs past the host collection cap are marked by their full position', () => {
+  const lib = asLib(cleanLibrary(localLibrary([{ id: 'al.huge', size: HOST_COLLECTION_CAP + 1, visible: 3 }, { id: 'al.after', size: 1 }])));
+  const entries = hostLibraryEntries(lib);
+  assert.equal(HOST_COLLECTION_CAP, 5000);
+  assert.deepEqual(entries.map(e => [e.at, e.full]), [[0, 0], [1, 1], [2, 2], [3, HOST_COLLECTION_CAP + 1]]);
+  assert.deepEqual(entries.filter(e => e.full < HOST_COLLECTION_CAP).map(e => e.at), [0, 1, 2]);
+});
+
+test('queue entry keys and unavailable reasons', () => {
+  assert.ok(keyOk(0) && keyOk(42));
+  for (const k of [-1, 1.5, '3', null, undefined, 2 ** 53]) assert.ok(!keyOk(k), String(k));
+  assert.equal(reasonText('fileMissing'), 'File not found');
+  assert.equal(reasonText('unsupportedFormat'), 'This format isn\'t supported');
+  assert.equal(reasonText('decodeFailed'), 'Couldn\'t read this file');
+  assert.equal(reasonText('outputUnavailable'), 'No audio output');
+  assert.equal(reasonText('toString'), 'Unavailable');
+  assert.equal(reasonText('somethingNew'), 'Unavailable');
+});
+
+test('host settings need every field, clamp the volume and treat zero as muted', () => {
+  const base = { mode: 'local', keepInTray: true, mediaKeys: false, volume: 140.4, muted: false };
+  assert.equal(cleanSettings({ ...base, volume: undefined }), null, 'volume is required');
+  assert.equal(cleanSettings({ ...base, muted: 'no' }), null, 'muted is required');
+  assert.equal(cleanSettings({ ...base, mode: 'cloud' }), null);
+  const s = cleanSettings({ ...base, folders: ['C:\\Music', 7], scan: { state: 'idle', songs: 12, skipped: { unreadable: 1 } } });
+  assert.equal(s.volume, 100);
+  assert.deepEqual(s.folders, ['C:\\Music']);
+  assert.deepEqual(s.scan, { state: 'idle', songs: 12, skipped: { unsupported: 0, unreadable: 1, overCap: 0 } });
+  assert.equal(cleanSettings({ ...base, volume: 0 }).muted, true);
+  assert.deepEqual(scanLines(s.scan), ['12 songs in your library', '1 file couldn\'t be read']);
+  assert.deepEqual(scanLines({ state: 'scanning', found: 1234 }), ['Scanning… 1,234 songs found']);
+  assert.deepEqual(scanLines(null), ['Not scanned yet']);
+});
+
+test('formatting and colour helpers', () => {
+  assert.equal(fmt(61000), '1:01');
+  assert.equal(fmtTotal(3 * 3600000 + 5 * 60000), '3 hr 5 min');
+  assert.equal(plural(1, 'song', 'songs'), '1 song');
+  assert.equal(longDate('2021'), '2021');
+  assert.equal(longDate('2021-06-18'), '18 June 2021');
+  assert.equal(clamp(120, 0, 100), 100);
+  assert.deepEqual(parseColor('#FFD23F'), [255, 210, 63]);
+  assert.deepEqual(parseColor('rgb(1, 2, 3)'), [1, 2, 3]);
+  assert.equal(parseColor('url(x)'), null);
+  assert.equal(fallbackCover('x')[0], 'blank');
+});

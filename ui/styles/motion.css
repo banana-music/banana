@@ -1,0 +1,11 @@
+/* Reduced motion: the setting and the OS preference */
+.reduce *,.reduce *::before,.reduce *::after{animation:none!important;transition:none!important}
+.reduce .card:hover .open .art,.reduce .circ:hover .open .art{transform:none;box-shadow:none}
+.reduce .bars i{transform:scaleY(.7)}
+.reduce .bars i:nth-child(2){transform:scaleY(1)}.reduce .bars i:nth-child(3){transform:scaleY(.5)}.reduce .bars i:nth-child(4){transform:scaleY(.8)}
+@media (prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important}
+ .card:hover .open .art,.circ:hover .open .art{transform:none;box-shadow:none}
+ .bars i{transform:scaleY(.7)}
+ .bars i:nth-child(2){transform:scaleY(1)}.bars i:nth-child(3){transform:scaleY(.5)}.bars i:nth-child(4){transform:scaleY(.8)}
+}

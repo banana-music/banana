@@ -1,0 +1,24 @@
+/* Smaller windows: the panels keep their roles, the main area adapts to its own width */
+.main{container-type:inline-size;container-name:main}
+@media (max-width:1440px){:root{--np:300px}}
+@media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.bar{grid-template-columns:minmax(0,1fr) 480px minmax(0,1fr)}}
+@container main (max-width:1000px){
+ .topbar,.view{--pad:28px}
+ .hero{grid-template-columns:minmax(0,1fr) 36%}
+ .hero h1{font-size:38px}
+ .hero .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .colhead{gap:28px}.colhead .cover{width:220px;height:220px}.colhead h1{font-size:46px}
+ .banner{height:300px}.banner h1,.arthead h1{font-size:54px}
+ .arthead .avatar{width:180px;height:180px}
+ .artgrid{grid-template-columns:minmax(0,1fr);gap:40px}
+ .latest{display:none}
+ .plcards{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .pagehead h1{font-size:36px}
+}
+@container main (max-width:760px){
+ .topsongs{grid-template-columns:minmax(0,1fr)}
+ .tt th.al,.tt td.al{display:none}
+ .colhead{flex-direction:column;align-items:flex-start}
+ .colacts{flex-wrap:wrap}
+ .search{width:auto;flex:1}
+}

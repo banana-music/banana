@@ -1,0 +1,4 @@
+/* Shell grid: only the main area scrolls */
+.app{display:grid;height:100vh;overflow:hidden;grid-template-columns:var(--sidebar) minmax(0,1fr) var(--np);grid-template-rows:minmax(0,1fr) var(--bar);grid-template-areas:"side main np" "bar bar bar"}
+.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}
+.app.no-np .np{display:none}

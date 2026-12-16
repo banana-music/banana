@@ -1,0 +1,56 @@
+// Minimal stand-ins for the browser so the page modules can be imported in Node and their string
+// renderers run. Not a test file itself: the test files install it before importing ui/js modules.
+export function installEnv() {
+  const calls = [];
+  const elements = new Map();
+  const element = () => ({
+    innerHTML: '', outerHTML: '', textContent: '', value: '', hidden: false, open: false, disabled: false, dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { toggle() {}, contains: () => false, add() {}, remove() {} },
+    setAttribute() {}, removeAttribute() {}, getAttribute: () => null, addEventListener() {}, focus() {},
+    querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }),
+    showModal() { this.open = true; }, close() { this.open = false; }
+  });
+  globalThis.document = {
+    querySelector: s => { if (!elements.has(s)) elements.set(s, element()); return elements.get(s); },
+    querySelectorAll: () => [], addEventListener() {}, createElement: element,
+    documentElement: element(), activeElement: null, body: { contains: () => false }, title: ''
+  };
+  const memory = new Map();
+  globalThis.localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)) };
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+  globalThis.CSS = { escape: s => String(s) };
+  globalThis.getComputedStyle = () => ({ paddingLeft: '40px' });
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {}, selectAllChildren() {} });
+  // A recording host bridge: every operation exists and records its payload.
+  const bridge = new Proxy({ onMessage() {} }, {
+    get: (target, op) => op in target ? target[op] : payload => { calls.push([op, payload]); return op === 'search' ? 1 : null; }
+  });
+  globalThis.window = { banana: bridge };
+  // The page reports a failed host message with console.warn; a test must see it, not pass over it.
+  const warn = console.warn;
+  console.warn = (...args) => { warn(...args); throw new Error('page warning: ' + args.join(' ')); };
+  return {
+    calls,
+    take: () => calls.splice(0),
+    el: s => document.querySelector(s)
+  };
+}
+
+const hex = n => n.toString(16).padStart(32, '0');
+// A local library as the host sends it. `visible` trims an album's songIds to a prefix, as the host does
+// when an album is too long for one page; every song still arrives.
+export function localLibrary(albums, extra = {}) {
+  const artists = [{ id: 'ar.one', name: 'Artist One', avatar: ['#111111', '#222222', '#333333'] }];
+  const songs = [], out = [];
+  let k = 0;
+  for (const { id, size, visible = size, title = id } of albums) {
+    const ids = [];
+    for (let i = 0; i < size; i++) { const sid = 'l.' + hex(++k); ids.push(sid); songs.push({ id: sid, title: 'Song ' + k, artistId: 'ar.one', albumId: id, durationMs: 180000, identity: { local: sid } }); }
+    out.push({ id, title, artistId: 'ar.one', released: '2020-01-01', genre: 'Rock', added: '2026-01-01', cover: ['orb', '#111111', '#222222', '#333333'], songIds: ids.slice(0, visible), collection: true });
+  }
+  return { local: true, artists, albums: out, songs, playlists: [], ...extra };
+}
+export const localId = n => 'l.' + hex(n);

@@ -1,0 +1,147 @@
+import {applySettings} from '../appearance.js';
+import {live, send} from '../host.js';
+import {scanLines} from '../logic/settingsModel.js';
+import {plural} from '../logic/util.js';
+import {H, HOST_KEYS, Lib, save, store} from '../state.js';
+import {$, $$, esc} from '../ui/dom.js';
+import {icon} from '../ui/icons.js';
+import {closeMenu} from '../ui/menu.js';
+
+export const APP_VERSION = '0.0.0';
+
+/* ---------- Settings ---------- */
+export const SECTIONS = [
+ ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
+];
+export let settingsTab = 'playback';
+// A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
+// An older host takes none of them, so each shows what the app really does and cannot be changed.
+export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
+export const LOCK_NOTE = 'Not adjustable in the demo yet.', LATER_NOTE = 'Coming in a later update.';
+// The scanner does not do these yet, so each shows what it really does and cannot be changed.
+export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: 'Always on for now. Choosing comes in a later update.'}};
+export const lockOf = k => {
+ if (Object.prototype.hasOwnProperty.call(FIXED, k)) return FIXED[k];
+ if (!Object.prototype.hasOwnProperty.call(LOCKED, k)) return null;
+ if (H.settings) return HOST_KEYS.includes(k) ? null : {value: false, note: LATER_NOTE};
+ return {value: LOCKED[k], note: LOCK_NOTE};
+};
+export const isLocked = k => lockOf(k) !== null;
+export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
+export const hasOp = op => live && typeof window.banana[op] === 'function';
+// The playback engines take none of these yet: they are kept in this window only.
+export const ENGINE_NOTE = '<p class="snote">Saved for later. Banana doesn\'t use these settings yet.</p>';
+export const sw = (k, label, desc, disabled) => {
+ const lock = lockOf(k), locked = !!lock, on = lock ? lock.value : hostOwned(k) ? H.settings[k] : !!store.settings[k];
+ const d = locked ? (desc ? desc + ' ' : '') + lock.note : desc;
+ return row(k, label, d, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + on + '" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || locked ? ' disabled' : '') + (locked ? ' data-locked="true"' : '') + '></button>');
+};
+export const seg = (k, label, desc, opts, disabled) => row(k, label, desc, '<div class="seg" role="radiogroup" aria-labelledby="lbl-' + k + '">' + opts.map(([v, t]) => '<button role="radio" data-set="' + k + '" data-val="' + v + '" aria-checked="' + (String(store.settings[k]) === v) + '" tabindex="' + (String(store.settings[k]) === v ? 0 : -1) + '"' + (disabled ? ' disabled' : '') + '>' + t + '</button>').join('') + '</div>');
+export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
+export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
+export const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' + ks.map(k => '<kbd class="kbd">' + k + '</kbd>').join('') + '</span>';
+export function sectionHtml(id) {
+ const st = store.settings;
+ switch (id) {
+  case 'playback': return ENGINE_NOTE + group('Between songs', [
+   sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
+   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
+   row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + st.crossfadeSec + '" aria-labelledby="lbl-crossfadeSec"' + (st.crossfade ? '' : ' disabled') + '><output id="xfOut">' + st.crossfadeSec + ' s</output></div>', st.crossfade ? '' : 'off')
+  ]) + group('Volume', [
+   seg('normalization', 'Volume normalization', 'Evens out loudness using ReplayGain tags.', [['off', 'Off'], ['track', 'Track'], ['album', 'Album']]),
+   sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
+  ]);
+  case 'audio': return ENGINE_NOTE + group('Output', [
+   row('outputDevice', 'Output device', '', '<span class="select"><select data-set="outputDevice" aria-labelledby="lbl-outputDevice">' + outputDevices().map(([v, t]) => '<option value="' + esc(v) + '"' + (st.outputDevice === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' + icon('down', 2) + '</span>'),
+   sw('exclusive', 'Exclusive mode', 'Takes over the device so nothing else changes your audio. Other apps go silent while Banana plays.')
+  ]) + group('Format', [
+   seg('sampleRate', 'Sample rate', 'Match source plays each file at its own rate, with no resampling.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
+   seg('bitDepth', 'Bit depth', '', [['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
+   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']], st.sampleRate === 'source' && false)
+  ]) + group('Sound', [
+   sw('eq', 'Equalizer', 'Ten-band EQ with presets.'),
+   row('eqPreset', 'Preset', '', '<span class="select"><select data-set="eqPreset" aria-labelledby="lbl-eqPreset"' + (st.eq ? '' : ' disabled') + '>' + [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']].map(([v, t]) => '<option value="' + v + '"' + (st.eqPreset === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' + icon('down', 2) + '</span>', st.eq ? '' : 'off')
+  ]);
+  case 'library': {
+   const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
+   const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
+   const canRemove = !!hs && hasOp('removeFolder');
+   const folders = hs ? hs.folders.map(path => ({path})) : st.folders;
+   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
+   const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
+   const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
+   return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
+    row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
+    group('Scanning', [
+     sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
+     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
+     row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
+    ]);
+  }
+  case 'appearance': return group('Look', [
+   seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
+   seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']])
+  ]) + group('Layout and motion', [
+   sw('showNowPlaying', 'Show Now playing panel', 'The right panel with the cover and Up next.'),
+   sw('reduceMotion', 'Reduce animations', 'Turns off hover lifts, fades and the playing bars animation. Banana also follows your system setting.')
+  ]);
+  case 'shortcuts': return group('Keys', [
+   row('k1', 'Play or pause', '', keys(['Space'])), row('k2', 'Next song', '', keys(['Ctrl', '→'])), row('k3', 'Previous song', '', keys(['Ctrl', '←'])),
+   row('k4', 'Search', '', keys(['/'])), row('k5', 'Like the current song', '', keys(['L'])), row('k6', 'Open settings', '', keys(['Ctrl', ',']))
+  ]) + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
+  case 'system': return group('Window', [
+   sw('openAtStartup', 'Open Banana when Windows starts', ''),
+   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
+   sw('discord', 'Show what I am playing on Discord', '')
+  ]) + group('About', [
+   sw('autoUpdate', 'Check for updates automatically', ''),
+   row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+  ]);
+ }
+ return '';
+}
+export function outputDevices() { const list = [['default', 'System default']]; for (const d of (Lib.data && Lib.data.outputDevices) || []) if (d && d.id) list.push([String(d.id), String(d.name || d.id)]); return list; }
+export function renderSettings(focusTab) {
+ const d = $('#settings');
+ const title = SECTIONS.find(s => s[0] === settingsTab)[1];
+ const scroll = d.querySelector('.sbody') ? d.querySelector('.sbody').scrollTop : 0;
+ d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Changes save as you go</div></div>' +
+  '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
+ if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
+ $$('#settings input[type=range]').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
+ if (focusTab) $('#tab-' + settingsTab).focus();
+}
+export let settingsOpener = null;
+export function openSettings() { const d = $('#settings'); if (d.open) return; settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
+/* Re-renders the open dialog and puts focus back on the same control. */
+export function refreshSettings() {
+ const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
+ const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
+ renderSettings();
+ if (sel) { const n = $('#settings .sbody ' + sel); if (n && !n.disabled) n.focus({preventScroll: true}); }
+}
+// Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
+export function setSetting(k, v) {
+ if (isLocked(k) || hostOwned(k)) return store.settings;
+ store.settings[k] = v; save();
+ const st = store.settings;
+ if (k === 'crossfade' || k === 'eq' || k === 'crossfadeSec') renderSettings();
+ applySettings();
+ return st;
+}
+// The switch shows the host's value; it changes when the host answers with its settings.
+export function setHostSetting(k) { if (hostOwned(k) && hasOp('setSetting')) send('setSetting', {key: k, value: !H.settings[k]}); }
+export function settingControl(b) {
+ const k = b.dataset.set;
+ if (b.disabled || isLocked(k)) return;
+ if (hostOwned(k)) { setHostSetting(k); return; }
+ if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
+ else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
+}
+export function bindSettingsDialog() {
+$('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
+$('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+}
+export function setSettingsTab(t) { settingsTab = t; }

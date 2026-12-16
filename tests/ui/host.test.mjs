@@ -1,0 +1,90 @@
+// What the page sends to the desktop host: host.js against a recording window.banana.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { installEnv, localLibrary, localId } from './env.mjs';
+
+const env = installEnv();
+const { A, entryOf, onBridge, live } = await import('../../ui/js/host.js');
+const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
+const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
+const { localLibraryIds } = await import('../../ui/js/logic/libraryOrder.js');
+
+const LIBRARY = {kind: 'library', id: 'library', title: 'Library'};
+const settingsMsg = (extra = {}) => ({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 55, muted: false, ...extra } });
+const useLibrary = albums => { loadLibrary(cleanLibrary(localLibrary(albums))); env.take(); return localLibraryIds(Lib); };
+const withRandom = (value, fn) => { const r = Math.random; Math.random = () => value; try { return fn(); } finally { Math.random = r; } };
+
+test('the page sees the recording bridge as a live host', () => {
+  assert.equal(live, true);
+  onBridge(settingsMsg());
+  assert.equal(H.settings.mode, 'local');
+  assert.equal(S.volume, 55, 'the first settings reply sets the volume');
+  env.take();
+});
+
+test('Library Play all starts the host library collection at the top', () => {
+  const ids = useLibrary([{ id: 'al.a', size: 3 }, { id: 'al.b', size: 2 }]);
+  A.playList(ids, 0, LIBRARY);
+  assert.deepEqual(env.take(), [['startCollection', { source: LIBRARY, startAt: 0 }]]);
+});
+
+test('a picked library song after a trimmed album sends its visible position', () => {
+  const ids = useLibrary([{ id: 'al.long', size: 6, visible: 4 }, { id: 'al.next', size: 2 }]);
+  const pick = ids.indexOf(localId(7));
+  A.playList(ids, pick, LIBRARY, false, true);
+  assert.deepEqual(env.take(), [['startCollection', { source: LIBRARY, startAt: 4 }]], 'the host maps visible 4 to full 6');
+});
+
+test('a picked song past the 5,000-song cap plays on its own, then queues what follows', () => {
+  const ids = useLibrary([{ id: 'al.huge', size: 5001, visible: 3 }, { id: 'al.after', size: 2 }]);
+  const pick = ids.indexOf(localId(5002));
+  A.playList(ids, pick, LIBRARY, false, true);
+  const sent = env.take();
+  assert.equal(sent[0][0], 'playNow');
+  assert.deepEqual(sent[0][1].track.identity, { local: localId(5002) });
+  assert.equal(sent[0][1].origin, 'pick');
+  assert.ok(sent.slice(1).every(([op]) => op === 'playNext'));
+  assert.ok(sent.length - 1 <= 60, 'at most 60 songs are queued behind the pick');
+  assert.ok(!sent.some(([op]) => op === 'startCollection'));
+});
+
+test('Library Shuffle only starts inside the cap', () => {
+  const ids = useLibrary([{ id: 'al.huge', size: 5001, visible: 3 }, { id: 'al.after', size: 2 }]);
+  S.shuffle = false;
+  withRandom(0.9999, () => A.playList(ids, 0, LIBRARY, true));
+  assert.deepEqual(env.take(), [['setShuffle', { on: true }], ['startCollection', { source: LIBRARY, startAt: 2 }]]);
+});
+
+test('an artist pick starts the artist collection at its place in host order', () => {
+  const ids = useLibrary([{ id: 'al.a', size: 3 }, { id: 'al.b', size: 2 }]);
+  A.playList(ids, 3, { kind: 'artist', id: 'ar.one', title: 'Artist One' }, false, true);
+  assert.deepEqual(env.take(), [['startCollection', { source: { kind: 'artist', id: 'ar.one', title: 'Artist One' }, startAt: 3 }]]);
+});
+
+test('skip, retry and volume send the host operations', () => {
+  A.skipUnavailable(12); A.retry(13);
+  A.volume(140.6, false);
+  assert.deepEqual(env.take(), [['skipUnavailable', { entry: 12 }], ['retryEntry', { entry: 13 }], ['setVolume', { percent: 100, muted: false }]]);
+  A.volume(0, false);
+  assert.deepEqual(env.take(), [['setVolume', { percent: 0, muted: true }]], 'zero is muted');
+});
+
+test('a settings reply after a local volume change does not move the slider back', () => {
+  A.volume(30, false); env.take();
+  onBridge(settingsMsg({ volume: 80, muted: true }));
+  assert.equal(S.volume, 30);
+  assert.equal(S.muted, false);
+  assert.equal(H.settings.volume, 80, 'the host value is still recorded');
+});
+
+test('queue availability reads the wire shapes and treats anything else as available', () => {
+  const track = { identity: { local: localId(1) }, title: 'Song 1', durationMs: 1000 };
+  const e = av => entryOf({ entry: { id: 5, track }, availability: av });
+  assert.equal(e({ state: 'unavailable', reason: 'fileMissing' }).unavailable, 'fileMissing');
+  assert.equal(e({ state: 'unavailable' }).unavailable, 'unavailable');
+  assert.equal(e({ state: 'checking' }).checking, true);
+  assert.equal(e({ state: 'confirmed' }).unavailable, null);
+  assert.equal(e('confirmed').unavailable, null);
+  assert.equal(e({ reason: 'fileMissing' }).unavailable, null);
+  assert.equal(entryOf({ availability: 'confirmed' }), null, 'no entry, no row');
+});

@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title><link rel="stylesheet" href="/styles/tokens.css"><link rel="stylesheet" href="/styles/base.css"><link rel="stylesheet" href="/styles/layout.css"><link rel="stylesheet" href="/styles/components.css"><link rel="stylesheet" href="/styles/player.css"><link rel="stylesheet" href="/styles/settings.css"><link rel="stylesheet" href="/styles/motion.css"><link rel="stylesheet" href="/styles/responsive.css">
+<body>
+<div class=app id=app>
+<nav class=side aria-label="Library">
+ <div class=brand><svg class=mark-yellow viewBox="12 24 96 60" aria-hidden=true><g fill="#FFD23F"><rect x="16" y="62" width="8" height="18" rx="4"/><rect x="29.3" y="49.75" width="8" height="22.1" rx="4"/><rect x="42.7" y="33.4" width="8" height="31.05" rx="4"/><rect x="56" y="28" width="8" height="34" rx="4"/><rect x="69.3" y="33.4" width="8" height="31.05" rx="4"/><rect x="82.7" y="49.75" width="8" height="22.1" rx="4"/><rect x="96" y="62" width="8" height="18" rx="4"/></g></svg><svg class=mark-dark viewBox="12 24 96 60" aria-hidden=true><g fill="#1A1813"><rect x="16" y="62" width="8" height="18" rx="4"/><rect x="29.3" y="49.75" width="8" height="22.1" rx="4"/><rect x="42.7" y="33.4" width="8" height="31.05" rx="4"/><rect x="56" y="28" width="8" height="34" rx="4"/><rect x="69.3" y="33.4" width="8" height="31.05" rx="4"/><rect x="82.7" y="49.75" width="8" height="22.1" rx="4"/><rect x="96" y="62" width="8" height="18" rx="4"/></g></svg><span>banana</span></div>
+ <div class=nav id=nav></div>
+ <div class=rule></div>
+ <div class=plhead><h2 id=plh>Playlists</h2><button class=iconbtn id=plSearchBtn aria-pressed=false aria-label="Find a playlist" data-act=plSearch></button><button class=iconbtn id=plSortBtn aria-haspopup=menu aria-expanded=false aria-label="Sort playlists" data-act=plSort></button><button class=iconbtn id=plNewBtn aria-label="New playlist" data-act=plNew></button></div>
+ <div id=plSearchRow></div>
+ <div class=pllist id=pllist role=list aria-labelledby=plh></div>
+ <button class="navitem settings" data-act=settings id=settingsBtn></button>
+ <div class=demo id=demo hidden></div>
+</nav>
+<main class=main id=main tabindex=-1>
+ <div class=tint id=tint aria-hidden=true></div>
+ <div class=topbar id=topbar><button class=circle id=back aria-label="Back" data-act=back disabled></button><button class=circle id=fwd aria-label="Forward" data-act=fwd disabled></button><label class=search><span class=sr>Search songs, artists, albums</span><svg id=searchIcon aria-hidden=true></svg><input id=q type=search placeholder="Search songs, artists, albums" autocomplete=off spellcheck=false><span class=kbd id=qk aria-hidden=true>/</span></label></div>
+ <div class=view id=view></div>
+</main>
+<aside class=np id=np aria-label="Now playing"></aside>
+<footer class=bar id=bar aria-label="Player"></footer>
+</div>
+<div class=menu id=menu role=menu hidden></div>
+<div class=toast id=toast role=status aria-live=polite hidden></div>
+<dialog id=settings aria-label="Settings"></dialog>
+<dialog id=keep aria-labelledby=keepTitle></dialog>
+<script type="module" src="/js/main.js"></script>
+</body></html>

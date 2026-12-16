@@ -1,0 +1,32 @@
+import {hslToRgb, lum, parseColor, rgbToHsl, rgba} from './logic/color.js';
+import {renderBar} from './player/bar.js';
+import {curSong, store} from './state.js';
+import {coverTint, songCover} from './ui/art.js';
+import {$} from './ui/dom.js';
+import {measureShelves, renderView} from './views/index.js';
+
+export const mqDark = matchMedia('(prefers-color-scheme: dark)'), mqMotion = matchMedia('(prefers-reduced-motion: reduce)');
+export function applySettings() {
+ const st = store.settings, root = document.documentElement;
+ const light = st.theme === 'light' || (st.theme === 'system' && !mqDark.matches);
+ const wasLight = root.classList.contains('light');
+ root.classList.toggle('light', light);
+ root.classList.toggle('reduce', !!st.reduceMotion || mqMotion.matches);
+ $('#app').classList.toggle('no-np', !st.showNowPlaying);
+ applyAccent();
+ if (wasLight !== light) renderView({keepFocus: true});
+ renderBar(); measureShelves();
+}
+export function applyAccent() {
+ const root = document.documentElement.style, light = document.documentElement.classList.contains('light');
+ const s = curSong();
+ const src = s ? songCover(s.id) : null;
+ const c = store.settings.accent === 'art' && src ? parseColor(coverTint(src)) : null;
+ if (!c) { ['--accent', '--on-accent', '--accent-text', '--accent-soft'].forEach(p => root.removeProperty(p)); return; }
+ let [h, sat] = rgbToHsl(c); sat = Math.max(sat, .5);
+ const fill = hslToRgb(h, sat, .66), text = hslToRgb(h, sat, light ? .3 : .7);
+ root.setProperty('--accent', 'rgb(' + fill.join(',') + ')');
+ root.setProperty('--on-accent', lum(fill) > .3 ? '#1A1813' : '#FFFFFF');
+ root.setProperty('--accent-text', 'rgb(' + text.join(',') + ')');
+ root.setProperty('--accent-soft', rgba(fill, light ? .22 : .13));
+}

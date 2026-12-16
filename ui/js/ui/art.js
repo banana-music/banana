@@ -1,0 +1,57 @@
+import {artPath} from '../logic/clean.js';
+import {fallbackCover, parseColor} from '../logic/color.js';
+import {album, song} from '../state.js';
+import {esc} from './dom.js';
+
+/* ---------- Cover art ---------- */
+export function coverSvg(c, opts = {}) {
+ const [kind, ra, rb, rd, re] = c || ['blank', '#2A2620', '#3A352C', '#4A4438'];
+ /* Colour slots come from the host: only a parsable colour reaches the SVG text. */
+ const col = v => typeof v === 'string' && parseColor(v) ? v : '#2A2620';
+ const a = col(ra), b = col(rb), d = col(rd), e = col(re || rd);
+ const par = opts.stretch ? 'none' : 'xMidYMid slice';
+ let body;
+ switch (kind) {
+  case 'sunset': body = '<rect width="100" height="100" fill="' + a + '"/><circle cx="62" cy="36" r="22" fill="' + b + '"/><path d="M0 100V73l30-17 32 21 38-19v42z" fill="' + d + '"/>'; break;
+  case 'arch': body = '<rect width="100" height="100" fill="' + a + '"/><path d="M27 100V54a23 23 0 0 1 46 0v46z" fill="' + b + '"/><circle cx="50" cy="56" r="9.5" fill="' + d + '"/>'; break;
+  case 'bands': body = '<rect width="100" height="100" fill="' + a + '"/><rect y="38" width="100" height="24" fill="' + b + '"/><rect y="62" width="100" height="8" fill="' + d + '"/><rect y="70" width="100" height="30" fill="' + (e || d) + '"/>'; break;
+  case 'orb': body = '<rect width="100" height="100" fill="' + a + '"/><circle cx="30" cy="82" r="46" fill="' + b + '"/><circle cx="74" cy="24" r="10" fill="' + d + '"/>'; break;
+  case 'slope': body = '<rect width="100" height="100" fill="' + a + '"/><path d="M0 100 100 32v68z" fill="' + b + '"/><circle cx="33" cy="33" r="15" fill="' + d + '"/>'; break;
+  case 'scene': body = '<defs><linearGradient id="g' + opts.uid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + a + '"/><stop offset="1" stop-color="' + d + '"/></linearGradient></defs><rect width="100" height="100" fill="url(#g' + opts.uid + ')"/><ellipse cx="50" cy="42" rx="20" ry="20" fill="' + b + '" opacity=".92"/><path d="M12 100C22 76 78 74 88 100z" fill="' + d + '"/>'; break;
+  case 'avatar': body = '<rect width="100" height="100" fill="' + a + '"/><circle cx="50" cy="40" r="20" fill="' + b + '"/><ellipse cx="50" cy="100" rx="35" ry="30" fill="' + d + '"/>'; break;
+  default: body = '<rect width="100" height="100" fill="' + a + '"/><circle cx="50" cy="50" r="26" fill="' + b + '"/><circle cx="50" cy="50" r="7" fill="' + d + '"/>';
+ }
+ return '<svg viewBox="0 0 100 100" preserveAspectRatio="' + par + '" aria-hidden="true">' + body + '</svg>';
+}
+export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); return a ? {cover: a.cover, art: a.art} : {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; }
+export function artHtml(src, cls = '', opts = {}) {
+ // Only same-origin artwork paths of the host's own form become an image; anything else draws the cover.
+ const art = artPath(src && src.art);
+ const img = art ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
+ return '<span class="art ' + cls + '">' + img + '</span>';
+}
+export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};
+
+/* Dominant colour: demo covers carry their palette; real artwork is sampled once */
+export const tintCache = new Map();
+export function coverTint(src) {
+ if (!src) return null;
+ if (artPath(src.art)) return tintCache.get(src.art) || null;
+ const c = src.cover; if (!c) return null;
+ return c[0] === 'avatar' ? c[1] : c[1];
+}
+export function sampleImage(img) {
+ const url = img.getAttribute('src');
+ if (!url || tintCache.has(url)) return;
+ try {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 24;
+  const g = cv.getContext('2d', {willReadFrequently: true}); g.drawImage(img, 0, 0, 24, 24);
+  const d = g.getImageData(0, 0, 24, 24).data; let r = 0, gg = 0, b = 0, w = 0;
+  for (let i = 0; i < d.length; i += 4) {
+   const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+   const wt = 0.15 + (mx - mn) / 255 * (mx > 24 && mn < 236 ? 1 : 0.1);
+   r += d[i] * wt; gg += d[i + 1] * wt; b += d[i + 2] * wt; w += wt;
+  }
+  if (w) tintCache.set(url, 'rgb(' + Math.round(r / w) + ',' + Math.round(gg / w) + ',' + Math.round(b / w) + ')');
+ } catch { tintCache.set(url, null); }
+}
