@@ -29,6 +29,8 @@ serde_json = "1"
 thiserror = "2"
 zeroize = "1"
 base64 = "0.22"
+tray-icon = "0.28.0"
+souvlaki = "0.8.3"
 banana-core = { path = "crates/banana-core" }
 banana-playback = { path = "crates/banana-playback" }
 banana-ipc = { path = "crates/banana-ipc" }
@@ -37,6 +39,7 @@ banana-auth = { path = "crates/banana-auth" }
 banana-store = { path = "crates/banana-store" }
 banana-os = { path = "crates/banana-os" }
 banana-host = { path = "crates/banana-host" }
+banana-win32 = { path = "crates/banana-win32" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

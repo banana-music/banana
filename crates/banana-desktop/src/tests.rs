@@ -496,6 +496,7 @@ fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     let (events_tx, events_rx) = mpsc::channel();
     let (ticks_tx, ticks_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
+        banana_host::HostMode::Demo,
         move |event| events_tx.send(event).is_ok(),
         move |now_ms| {
             let _ = ticks_tx.send(now_ms);
@@ -524,6 +525,97 @@ fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     core.quit().unwrap();
     assert!(matches!(
         events_rx.recv_timeout(timeout),
+        Ok(CoreEvent::Quit)
+    ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn bridge_probe_rebuilds_when_the_page_does_not_load_within_the_deadline() {
+    use crate::bridge::{Probe, ProbeAction};
+
+    let mut probe = Probe::default();
+    probe.expect_load(1000);
+    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
+    probe.callback(0);
+    assert_eq!(probe.deadline(14000), ProbeAction::Send(0));
+    probe.callback(0);
+    assert_eq!(
+        probe.deadline(16000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1
+        }
+    );
+
+    // A stale load marker never satisfies the new generation.
+    probe.expect_load(16000);
+    probe.page_loaded(0);
+    assert_eq!(probe.deadline(18000), ProbeAction::Send(1));
+    probe.callback(1);
+    assert_eq!(
+        probe.deadline(31000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2
+        }
+    );
+
+    // A loaded page stops the load clock for good.
+    probe.expect_load(31000);
+    probe.page_loaded(2);
+    assert_eq!(probe.deadline(33000), ProbeAction::Send(2));
+    probe.callback(2);
+    assert_eq!(probe.deadline(60000), ProbeAction::Send(2));
+    probe.callback(2);
+
+    // Load timeouts count toward the rolling rebuild limit.
+    probe.expect_load(60000);
+    assert_eq!(probe.deadline(75000), ProbeAction::Fatal { count: 3 });
+}
+
+#[test]
+fn bridge_core_drops_error_replies_to_shell_frames() {
+    use crate::core_thread::{CoreEvent, CoreHandle};
+    use banana_host::HostMode;
+    use banana_ipc::TrayActionWire;
+    use std::{sync::mpsc, time::Duration};
+
+    let timeout = Duration::from_secs(3);
+    let (events_tx, events_rx) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn(
+        HostMode::Live,
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+
+    // Live mode refuses Shell tray actions with NotAllowed. The page must not see it.
+    core.tray_action(TrayActionWire::Next).unwrap();
+    core.quit().unwrap();
+    assert!(matches!(
+        events_rx.recv_timeout(timeout),
+        Ok(CoreEvent::Quit)
+    ));
+    worker.join().unwrap();
+}
+
+#[test]
+fn bridge_core_quits_on_tray_quit_in_demo_mode() {
+    use crate::core_thread::{CoreEvent, CoreHandle};
+    use banana_host::HostMode;
+    use std::{sync::mpsc, time::Duration};
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn(
+        HostMode::Demo,
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+    core.tray_action(banana_ipc::TrayActionWire::Quit).unwrap();
+    assert!(matches!(
+        events_rx.recv_timeout(Duration::from_secs(3)),
         Ok(CoreEvent::Quit)
     ));
     worker.join().unwrap();

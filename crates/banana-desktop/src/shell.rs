@@ -1,0 +1,367 @@
+//! Headless shell logic for the desktop app: startup errors and exit codes,
+//! tray routing, close-to-tray, and the media pipeline. Everything here is
+//! testable without a window. `main.rs` only wires it to the event loop.
+
+use banana_os::{CloseOutcome, on_window_close};
+
+/// Window class and single-instance id. Must equal `config::WINDOW_CLASS`,
+/// because the second instance finds the first by its window class.
+pub const INSTANCE_APP_ID: &str = "Banana.Main";
+
+/// The webview kept failing (rebuild limit or a load that never finished).
+pub const EXIT_FATAL: u8 = 7;
+
+/// A failure before the event loop runs. Each kind maps to one exit code and
+/// one message box text. Messages carry names only, never values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupError {
+    /// The WebView2 environment variables are unsafe. Holds the variable name.
+    Env(String),
+    /// The WebView2 runtime is not installed.
+    WebView2Missing,
+    /// Another setup step failed. Holds a fixed step name.
+    Setup(&'static str),
+}
+
+impl StartupError {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Env(_) => 4,
+            Self::WebView2Missing => 5,
+            Self::Setup(_) => 6,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Env(name) => format!(
+                "Banana cannot start because the environment variable {name} changes how the web view runs. Remove it and start Banana again."
+            ),
+            Self::WebView2Missing => "Banana needs the Microsoft Edge WebView2 Runtime. Install it from Microsoft and start Banana again.".into(),
+            Self::Setup(step) => format!("Banana could not start ({step})."),
+        }
+    }
+}
+
+/// What the shell does with the window when the user closes it.
+pub fn close_action(tray_present: bool) -> CloseOutcome {
+    on_window_close(tray_present)
+}
+
+#[cfg(windows)]
+pub use windows_only::*;
+
+#[cfg(windows)]
+mod windows_only {
+    use crate::media::{KeyGate, MediaSync};
+    use crate::tray::tray_to_wire;
+    use banana_core::session::QueueSnapshot;
+    use banana_ipc::TrayActionWire;
+    use banana_os::{
+        MediaControls, MediaKey, MediaPlayback, OsError, TrayAction, media_key_to_tray_action,
+        snapshot_to_media,
+    };
+
+    /// What the event loop does for a tray action.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TrayRoute {
+        /// Show, restore and focus the window, then activate the core.
+        ShowWindow,
+        /// Ask the core to quit.
+        Quit,
+        /// Forward to the core as a Shell tray frame.
+        Core(TrayActionWire),
+    }
+
+    pub fn route_tray(action: TrayAction) -> TrayRoute {
+        match action {
+            TrayAction::ShowWindow => TrayRoute::ShowWindow,
+            TrayAction::Quit => TrayRoute::Quit,
+            other => TrayRoute::Core(tray_to_wire(other)),
+        }
+    }
+
+    fn error_slot(error: OsError) -> usize {
+        match error {
+            OsError::DuplicateHandler => 0,
+            OsError::Unavailable => 1,
+            OsError::AlreadyRunning => 2,
+            OsError::SecretInDiagnostics => 3,
+        }
+    }
+
+    /// Snapshots in, system panel pushes out, media keys in, tray actions out.
+    ///
+    /// Owns the controls, the change tracker (`MediaSync`), the key filter
+    /// (`KeyGate`) and the last playing state it saw, which the key filter
+    /// needs. Lives on the main thread.
+    #[derive(Debug)]
+    pub struct MediaPipeline<C: MediaControls> {
+        controls: C,
+        sync: MediaSync,
+        gate: KeyGate,
+        playing: bool,
+        demo_mode: bool,
+        reported: [bool; 4],
+    }
+
+    impl<C: MediaControls> MediaPipeline<C> {
+        /// Attaches `handler` to the controls, once, before any snapshot push.
+        /// The handler runs on a system thread: it must only forward the key.
+        pub fn attach(
+            mut controls: C,
+            demo_mode: bool,
+            handler: Box<dyn FnMut(MediaKey) + Send>,
+        ) -> Result<Self, OsError> {
+            controls.attach(handler)?;
+            Ok(Self {
+                controls,
+                sync: MediaSync::default(),
+                gate: KeyGate::default(),
+                playing: false,
+                demo_mode,
+                reported: [false; 4],
+            })
+        }
+
+        /// Pushes what changed to the system panel and remembers the playing
+        /// state for the key filter. Returns an error only the first time each
+        /// kind occurs, so the caller can log it once.
+        pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot, now_ms: u64) -> Option<OsError> {
+            let (_, playback) = snapshot_to_media(snapshot, self.demo_mode);
+            self.playing = matches!(playback, MediaPlayback::Playing { .. });
+            let error = self
+                .sync
+                .apply(&mut self.controls, snapshot, self.demo_mode, now_ms)
+                .err()?;
+            let seen = &mut self.reported[error_slot(error)];
+            if *seen {
+                None
+            } else {
+                *seen = true;
+                Some(error)
+            }
+        }
+
+        /// Filters a pressed key and maps it to the tray action for the core.
+        pub fn on_key(&mut self, key: MediaKey, now_ms: u64) -> Option<TrayAction> {
+            if self.gate.should_forward(key, self.playing, now_ms) {
+                media_key_to_tray_action(key)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
+    use banana_core::player::Availability;
+    use banana_core::queue::{Entry, Origin, RepeatMode};
+    use banana_core::session::{EntryView, QueueSnapshot};
+    use banana_core::track::{PlainText, TrackMeta};
+    use banana_ipc::TrayActionWire;
+    use banana_os::{MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, TrayAction};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct Recorder {
+        metadata: Arc<Mutex<Vec<Option<NowPlayingMeta>>>>,
+        playback: Arc<Mutex<Vec<MediaPlayback>>>,
+        fail_attach: bool,
+        fail_pushes: bool,
+    }
+
+    impl MediaControls for Recorder {
+        fn attach(&mut self, _: Box<dyn FnMut(MediaKey) + Send>) -> Result<(), OsError> {
+            if self.fail_attach {
+                Err(OsError::DuplicateHandler)
+            } else {
+                Ok(())
+            }
+        }
+        fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
+            self.metadata.lock().unwrap().push(meta.cloned());
+            if self.fail_pushes {
+                Err(OsError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+        fn set_playback(&mut self, state: MediaPlayback) -> Result<(), OsError> {
+            self.playback.lock().unwrap().push(state);
+            Ok(())
+        }
+        fn detach(&mut self) {}
+    }
+
+    fn open(playing: bool, position_ms: u32) -> QueueSnapshot {
+        QueueSnapshot::Open {
+            rev: 1,
+            current: Some(EntryView {
+                entry: Entry {
+                    id: EntryId::from_raw(1),
+                    track: TrackMeta {
+                        identity: TrackIdentity::Catalog(
+                            CatalogId::new("c001").expect("valid catalog id"),
+                        ),
+                        library_id: None,
+                        title: PlainText::sanitize("Harbor"),
+                        artist: PlainText::sanitize("North Hall"),
+                        album: Some(PlainText::sanitize("Shoreline")),
+                        duration_ms: Some(188_000),
+                    },
+                    origin: Origin::Pick,
+                },
+                availability: Availability::Confirmed,
+            }),
+            playing,
+            position_ms,
+            picks: Vec::new(),
+            lane: Vec::new(),
+            lane_source: None,
+            upcoming_count: 0,
+            next_two_confirmed: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            undo: None,
+            can_next: false,
+            can_edit: false,
+            has_history: false,
+            ever_advanced: false,
+        }
+    }
+
+    fn pipeline(recorder: Recorder) -> MediaPipeline<Recorder> {
+        MediaPipeline::attach(recorder, true, Box::new(|_| {})).unwrap()
+    }
+
+    #[test]
+    fn t_startup_errors_map_to_exit_codes_4_5_6() {
+        assert_eq!(StartupError::Env("WEBVIEW2_X".into()).exit_code(), 4);
+        assert_eq!(StartupError::WebView2Missing.exit_code(), 5);
+        assert_eq!(StartupError::Setup("window").exit_code(), 6);
+        assert_eq!(EXIT_FATAL, 7);
+    }
+
+    #[test]
+    fn t_startup_messages_name_the_cause_and_never_a_value() {
+        assert!(
+            StartupError::Env("WEBVIEW2_X".into())
+                .message()
+                .contains("WEBVIEW2_X")
+        );
+        assert!(StartupError::WebView2Missing.message().contains("WebView2"));
+        assert!(StartupError::Setup("window").message().contains("window"));
+    }
+
+    #[test]
+    fn t_instance_app_id_equals_the_window_class() {
+        assert_eq!(INSTANCE_APP_ID, crate::config::WINDOW_CLASS);
+    }
+
+    #[test]
+    fn t_close_goes_to_the_tray_only_when_a_tray_exists() {
+        assert_eq!(close_action(true), CloseOutcome::HideToTray);
+        assert_eq!(close_action(false), CloseOutcome::EndSession);
+    }
+
+    #[test]
+    fn t_tray_actions_route_to_show_quit_or_the_core() {
+        assert_eq!(route_tray(TrayAction::ShowWindow), TrayRoute::ShowWindow);
+        assert_eq!(route_tray(TrayAction::Quit), TrayRoute::Quit);
+        assert_eq!(
+            route_tray(TrayAction::PlayPause),
+            TrayRoute::Core(TrayActionWire::PlayPause)
+        );
+        assert_eq!(
+            route_tray(TrayAction::Next),
+            TrayRoute::Core(TrayActionWire::Next)
+        );
+        assert_eq!(
+            route_tray(TrayAction::Previous),
+            TrayRoute::Core(TrayActionWire::Previous)
+        );
+    }
+
+    #[test]
+    fn t_pipeline_pushes_only_what_changed() {
+        let recorder = Recorder::default();
+        let (metadata, playback) = (recorder.metadata.clone(), recorder.playback.clone());
+        let mut pipeline = pipeline(recorder);
+
+        assert_eq!(pipeline.on_snapshot(&open(true, 1000), 0), None);
+        assert_eq!(metadata.lock().unwrap().len(), 1);
+        assert_eq!(playback.lock().unwrap().len(), 1);
+
+        // Same track, normal playback progress: nothing to push.
+        assert_eq!(pipeline.on_snapshot(&open(true, 2000), 1000), None);
+        assert_eq!(metadata.lock().unwrap().len(), 1);
+        assert_eq!(playback.lock().unwrap().len(), 1);
+
+        // Pause pushes playback only.
+        assert_eq!(pipeline.on_snapshot(&open(false, 2000), 1200), None);
+        assert_eq!(metadata.lock().unwrap().len(), 1);
+        assert_eq!(
+            playback.lock().unwrap().last(),
+            Some(&MediaPlayback::Paused { position_ms: 2000 })
+        );
+    }
+
+    #[test]
+    fn t_pipeline_reports_each_error_kind_once() {
+        let recorder = Recorder {
+            fail_pushes: true,
+            ..Recorder::default()
+        };
+        let mut pipeline = pipeline(recorder);
+        assert_eq!(
+            pipeline.on_snapshot(&open(true, 0), 0),
+            Some(OsError::Unavailable)
+        );
+        assert_eq!(pipeline.on_snapshot(&open(true, 0), 1000), None);
+        assert_eq!(pipeline.on_snapshot(&open(true, 0), 2000), None);
+    }
+
+    #[test]
+    fn t_pipeline_attach_failure_is_returned_not_swallowed() {
+        let recorder = Recorder {
+            fail_attach: true,
+            ..Recorder::default()
+        };
+        let result = MediaPipeline::attach(recorder, true, Box::new(|_| {}));
+        assert_eq!(result.err(), Some(OsError::DuplicateHandler));
+    }
+
+    #[test]
+    fn t_pipeline_key_filter_follows_the_last_snapshot() {
+        let mut pipeline = pipeline(Recorder::default());
+        // Before any snapshot nothing is playing: Pause is redundant, Play is not.
+        assert_eq!(pipeline.on_key(MediaKey::Pause, 0), None);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Play, 1000),
+            Some(TrayAction::PlayPause)
+        );
+
+        pipeline.on_snapshot(&open(true, 0), 1500);
+        // Now playing: Play is redundant, Pause is not.
+        assert_eq!(pipeline.on_key(MediaKey::Play, 2000), None);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Pause, 3000),
+            Some(TrayAction::PlayPause)
+        );
+        assert_eq!(
+            pipeline.on_key(MediaKey::Next, 4000),
+            Some(TrayAction::Next)
+        );
+        // A repeat inside the dedupe window is dropped.
+        assert_eq!(pipeline.on_key(MediaKey::Next, 4100), None);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Previous, 5000),
+            Some(TrayAction::Previous)
+        );
+        assert_eq!(pipeline.on_key(MediaKey::Stop, 6000), None);
+    }
+}

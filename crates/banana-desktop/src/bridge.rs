@@ -130,11 +130,29 @@ pub struct Probe {
     misses: u8,
     rebuilds: u64,
     recent_rebuilds: VecDeque<u64>,
+    /// Start of the current generation's page load. `None` means no load is awaited.
+    load_started: Option<u64>,
 }
+
+/// A page that has not finished loading after this long is rebuilt.
+pub const PAGE_LOAD_DEADLINE_MS: u64 = 15_000;
 
 impl Probe {
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Starts the page-load clock for the current generation. Call it after
+    /// every webview build. Without it the load deadline stays off.
+    pub fn expect_load(&mut self, now_ms: u64) {
+        self.load_started = Some(now_ms);
+    }
+
+    /// Marks the page of `generation` as loaded. Older generations are ignored.
+    pub fn page_loaded(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.load_started = None;
+        }
     }
 
     pub fn callback(&mut self, generation: u64) {
@@ -145,16 +163,20 @@ impl Probe {
     }
 
     pub fn deadline(&mut self, now_ms: u64) -> ProbeAction {
+        let load_expired = self
+            .load_started
+            .is_some_and(|at| now_ms.saturating_sub(at) >= PAGE_LOAD_DEADLINE_MS);
         if self.pending {
             self.misses += 1;
         }
-        if self.misses < 2 {
+        if !load_expired && self.misses < 2 {
             self.pending = true;
             return ProbeAction::Send(self.generation);
         }
 
         self.pending = false;
         self.misses = 0;
+        self.load_started = None;
         self.rebuilds += 1;
         while self
             .recent_rebuilds
