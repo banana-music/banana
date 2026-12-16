@@ -102,3 +102,154 @@ fn t_flags_include_chromium_disable_media_features() {
         )
     );
 }
+
+#[test]
+fn bridge_ipc_checks_origin_size_and_rate() {
+    use crate::bridge::IpcBridge;
+    use crate::core_thread::CoreMsg;
+    use banana_ipc::{MAX_FRAME_BYTES, Reject, Sender, UI_ORIGIN};
+
+    let bridge = IpcBridge::new();
+    let body = r#"{"v":1,"id":1,"sender":"ui","op":"togglePlay","payload":{}}"#;
+    let oversized = "x".repeat(MAX_FRAME_BYTES + 1);
+    assert!(matches!(
+        bridge.admit_at("https://elsewhere.invalid/", &oversized, 0),
+        Err(Reject::Origin)
+    ));
+    assert!(matches!(
+        bridge.admit_at(UI_ORIGIN, &oversized, 0),
+        Err(Reject::TooLarge)
+    ));
+    for _ in 0..240 {
+        let Ok(CoreMsg::Frame(Sender::Ui, bytes)) = bridge.admit_at(UI_ORIGIN, body, 0) else {
+            panic!("expected admitted UI frame");
+        };
+        assert_eq!(&bytes[4..], body.as_bytes());
+    }
+    assert!(matches!(
+        bridge.admit_at(UI_ORIGIN, body, 0),
+        Err(Reject::Rate)
+    ));
+    assert_eq!(bridge.drop_counts(), (1, 1));
+}
+
+#[test]
+fn bridge_shell_ids_start_at_one_and_skip_zero_on_wrap() {
+    use crate::bridge::ShellIds;
+
+    let ids = ShellIds::default();
+    assert_eq!(ids.next(), 1);
+    assert_eq!(ids.next(), 2);
+    let ids = ShellIds::seeded(u32::MAX);
+    assert_eq!(ids.next(), u32::MAX);
+    assert_eq!(ids.next(), 1);
+}
+
+#[test]
+fn bridge_probe_resets_on_callback_and_ignores_old_generations() {
+    use crate::bridge::{Probe, ProbeAction};
+
+    let mut probe = Probe::default();
+    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
+    assert_eq!(probe.deadline(4000), ProbeAction::Send(0));
+    probe.callback(0);
+    assert_eq!(probe.deadline(6000), ProbeAction::Send(0));
+    assert_eq!(probe.deadline(8000), ProbeAction::Send(0));
+    assert_eq!(
+        probe.deadline(10000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1
+        }
+    );
+    assert_eq!(probe.deadline(12000), ProbeAction::Send(1));
+    probe.callback(0);
+    assert_eq!(probe.deadline(14000), ProbeAction::Send(1));
+    assert_eq!(
+        probe.deadline(16000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2
+        }
+    );
+    assert_eq!(probe.deadline(18000), ProbeAction::Send(2));
+    assert_eq!(probe.deadline(20000), ProbeAction::Send(2));
+    assert_eq!(probe.deadline(22000), ProbeAction::Fatal { count: 3 });
+}
+
+#[test]
+fn bridge_probe_expires_rebuilds_outside_the_rolling_window() {
+    use crate::bridge::{Probe, ProbeAction};
+
+    let mut probe = Probe::default();
+    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
+    assert_eq!(probe.deadline(4000), ProbeAction::Send(0));
+    assert_eq!(
+        probe.deadline(6000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1
+        }
+    );
+    assert_eq!(probe.deadline(8000), ProbeAction::Send(1));
+    assert_eq!(probe.deadline(10000), ProbeAction::Send(1));
+    assert_eq!(
+        probe.deadline(12000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2
+        }
+    );
+    assert_eq!(probe.deadline(62000), ProbeAction::Send(2));
+    assert_eq!(probe.deadline(64000), ProbeAction::Send(2));
+    assert_eq!(
+        probe.deadline(66000),
+        ProbeAction::Rebuild {
+            generation: 3,
+            count: 3
+        }
+    );
+}
+
+#[test]
+fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
+    use crate::core_thread::{CoreEvent, CoreHandle, CoreMsg};
+    use banana_ipc::{IpcError, MAX_FRAME_BYTES, Outbound, Sender, UI_ORIGIN, encode_shell_quit};
+    use std::{sync::mpsc, time::Duration};
+
+    let timeout = Duration::from_secs(3);
+    let (events_tx, events_rx) = mpsc::channel();
+    let (ticks_tx, ticks_rx) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn(
+        move |event| events_tx.send(event).is_ok(),
+        move |now_ms| {
+            let _ = ticks_tx.send(now_ms);
+        },
+    )
+    .unwrap();
+
+    core.window_closed().unwrap();
+    crate::bridge::IpcBridge::new().receive(UI_ORIGIN, &"x".repeat(MAX_FRAME_BYTES + 1), &core);
+    assert!(matches!(
+        events_rx.recv_timeout(timeout),
+        Ok(CoreEvent::Deliver(messages)) if matches!(messages.as_slice(), [Outbound::Error { code: IpcError::TooLarge }])
+    ));
+    core.activate().unwrap();
+    assert!(
+        matches!(events_rx.recv_timeout(timeout), Ok(CoreEvent::Deliver(messages)) if matches!(messages.as_slice(), [Outbound::Snapshot(_)]))
+    );
+    assert!(ticks_rx.recv_timeout(timeout).unwrap() >= 250);
+
+    core.send(CoreMsg::Frame(Sender::Ui, encode_shell_quit(1).unwrap()))
+        .unwrap();
+    assert!(matches!(
+        events_rx.recv_timeout(timeout),
+        Ok(CoreEvent::Deliver(messages)) if matches!(messages.as_slice(), [Outbound::Error { code: IpcError::SenderMismatch }])
+    ));
+    core.quit().unwrap();
+    assert!(matches!(
+        events_rx.recv_timeout(timeout),
+        Ok(CoreEvent::Quit)
+    ));
+    worker.join().unwrap();
+}
