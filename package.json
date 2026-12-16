@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/ui/static.test.mjs tests/ui/logic.test.mjs tests/ui/host.test.mjs tests/ui/views.test.mjs"
+    "test": "node --test tests/ui/static.test.mjs tests/ui/logic.test.mjs tests/ui/host.test.mjs tests/ui/views.test.mjs tests/ui/layout.test.mjs"
   }
 }
