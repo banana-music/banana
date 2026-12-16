@@ -33,7 +33,11 @@ use std::sync::Arc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::shell::TRAY_ICON_ORDINAL;
+
 const ICON_SIZE: u32 = 32;
+/// The tray cut of the brand icon is drawn for 16 px.
+const TRAY_ICON_PX: u32 = 16;
 const TOOLTIP: &str = "Banana";
 
 /// The tray icon. Keeps the native icon alive until it is dropped.
@@ -73,8 +77,7 @@ impl Tray {
             menu.append(&MenuItem::with_id(id, label, true, None))
                 .map_err(|_| "Banana could not build its tray menu.".to_owned())?;
         }
-        let icon = Icon::from_rgba(icon_rgba(), ICON_SIZE, ICON_SIZE)
-            .map_err(|_| "Banana could not build its tray icon.".to_owned())?;
+        let icon = tray_icon_image()?;
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(TOOLTIP)
@@ -84,6 +87,16 @@ impl Tray {
             .map_err(|_| "Banana could not create its tray icon.".to_owned())?;
         Ok(Self { _icon: tray })
     }
+}
+
+/// The tray image: the dark tile embedded by `banana.rc` at 16x16, or the
+/// built-in RGBA disc when the resource is missing, so a resource failure
+/// never costs the user the tray.
+fn tray_icon_image() -> Result<Icon, String> {
+    Icon::from_resource(TRAY_ICON_ORDINAL, Some((TRAY_ICON_PX, TRAY_ICON_PX))).or_else(|_| {
+        Icon::from_rgba(icon_rgba(), ICON_SIZE, ICON_SIZE)
+            .map_err(|_| "Banana could not build its tray icon.".to_owned())
+    })
 }
 
 /// Menu entries as (id, label), in display order.
