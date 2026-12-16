@@ -2,6 +2,27 @@
 .main{container-type:inline-size;container-name:main}
 @media (max-width:1440px){:root{--np:300px}}
 @media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.bar{grid-template-columns:minmax(0,1fr) 480px minmax(0,1fr)}}
+/* Narrow windows: the player bar keeps both times and its controls in view, and the song title gives
+   way first. Below 640px the volume slider and the panel button (the panel is hidden there anyway)
+   leave; below 420px the bar art, Shuffle and Repeat leave so the title keeps some room. */
+@media (max-width:960px){
+ .bar{display:flex;gap:20px}
+ .now,.center{flex:1 1 0}
+ .center{max-width:400px}
+ .right{flex:none;gap:12px}
+ .vol{width:88px}
+}
+@media (max-width:640px){
+ .bar{padding:0 16px;gap:12px}
+ .center{max-width:360px}
+ .ctrls{gap:8px}
+ #npBtn,.right .vol{display:none}
+}
+@media (max-width:420px){
+ #shufBtn,#repBtn,.now>.open,.now>.art{display:none}
+ .now{gap:8px}
+ .now .mini{padding:4px 6px}
+}
 @container main (max-width:1000px){
  .topbar,.view{--pad:28px}
  .hero{grid-template-columns:minmax(0,1fr) 36%}
@@ -20,5 +41,6 @@
  .tt th.al,.tt td.al{display:none}
  .colhead{flex-direction:column;align-items:flex-start}
  .colacts{flex-wrap:wrap}
- .search{width:auto;flex:1}
+ .search{width:auto;flex:1;min-width:0}
+ .topbar .circle{flex:none}
 }

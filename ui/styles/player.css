@@ -20,7 +20,7 @@
 .upbtn:hover .tl{text-decoration:underline}
 .uprow .art{width:40px;height:40px;border-radius:5px}
 .uprow .tx{flex:1;min-width:0}
-.uprow .tl{font-size:14px;font-weight:600;line-height:17px}
+.uprow .tl{font-size:14px;font-weight:600;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
 .uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums}
 .uprow .warn{font-size:12px;color:var(--text2)}
