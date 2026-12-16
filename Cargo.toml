@@ -8,6 +8,7 @@ members = [
     "crates/banana-auth",
     "crates/banana-store",
     "crates/banana-os",
+    "crates/banana-win32",
     "crates/banana-host",
     "crates/banana-desktop",
 ]
@@ -22,6 +23,7 @@ publish = false
 [workspace.dependencies]
 tao = "0.38.0"
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+windows = "0.62.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -37,6 +39,7 @@ banana-auth = { path = "crates/banana-auth" }
 banana-store = { path = "crates/banana-store" }
 banana-os = { path = "crates/banana-os" }
 banana-host = { path = "crates/banana-host" }
+banana-win32 = { path = "crates/banana-win32" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

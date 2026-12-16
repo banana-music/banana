@@ -89,6 +89,7 @@ dependencies = [
  "banana-host",
  "banana-ipc",
  "banana-os",
+ "banana-win32",
  "souvlaki",
  "tao",
  "tray-icon",
@@ -99,8 +100,10 @@ dependencies = [
 name = "banana-host"
 version = "0.0.0"
 dependencies = [
+ "banana-api",
  "banana-core",
  "banana-ipc",
+ "banana-playback",
  "serde",
  "serde_json",
  "zeroize",
@@ -114,6 +117,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -142,6 +146,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "banana-win32"
+version = "0.0.0"
+dependencies = [
+ "banana-os",
+ "windows 0.62.2",
 ]
 
 [[package]]

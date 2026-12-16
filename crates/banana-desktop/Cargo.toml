@@ -23,6 +23,7 @@ banana-host.workspace = true
 banana-ipc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+banana-win32.workspace = true
 tao.workspace = true
 wry.workspace = true
 tray-icon.workspace = true

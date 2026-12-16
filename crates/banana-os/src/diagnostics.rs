@@ -263,65 +263,146 @@ fn redact_emails(input: &str) -> String {
 /// A profile component ends at a separator, a closing quote, or the end of
 /// the line. A terminal unquoted path is ambiguous, so redact through the line.
 ///
-/// Inside a single-quoted path, an apostrophe belongs to the profile name when
-/// it sits after a letter and either:
-/// - is followed directly by a letter (`Zoë d'Arcy`, `Sean O'Connor`), or
-/// - is possessive, meaning it is followed by a space, a letter, and one word
-///   that runs straight to a path separator, a closing single quote, or the end
-///   of input (`Chris Jones' Laptop\...`, `Chris Jones' Laptop'`, EOF).
+/// Inside a single-quoted path, an apostrophe after a letter stays in the
+/// profile name when any of these holds:
+/// - it is followed directly by a letter (`Zoë d'Arcy`, `Sean O'Connor`);
+/// - it is a one-word possessive: followed by a space and one word that runs
+///   straight to a path separator, a closing single quote, or the end of input
+///   (`Chris Jones' Laptop\...`, `Chris Jones' Laptop'`, EOF);
+/// - it starts a multi-word or non-letter possessive: before the next single
+///   quote or the end of the line, a path separator follows a non-space
+///   character, with no `:`, `"`, or control character in between. That case
+///   is ambiguous, so redaction stays inside the quote through its closing
+///   quote and covers the whole quoted path (`Chris Jones' Big Laptop\x'`,
+///   `Chris Jones' 2\x'`).
 ///
-/// Otherwise the apostrophe closes the quote, so prose after a quoted name such
-/// as `single 'D:\Users\Chris' and keep this` stays visible.
+/// Any other apostrophe closes the quote, so prose after a quoted name such as
+/// `single 'D:\Users\Chris' and keep this` stays visible. The lookahead stops
+/// at the next single quote, the end of the line, `:`, `"`, or a separator
+/// preceded by whitespace, so it never reaches across prose or a separate
+/// quoted path later on the same line. The scan is one forward pass with at
+/// most one pending apostrophe, so it stays linear and never backtracks.
 fn profile_name_end(input: &str, start: usize, quote: Option<char>) -> Option<usize> {
     let tail = &input[start..];
-    for (offset, ch) in tail.char_indices() {
-        if matches!(ch, '\\' | '/' | '"') || ch.is_control() {
-            return (offset > 0).then_some(start + offset);
+    let quoted = quote == Some('\'');
+    let mut through_quote = false;
+    let mut pending_apostrophe: Option<usize> = None;
+    let mut pos = 0usize;
+    while pos < tail.len() {
+        let ch = tail[pos..]
+            .chars()
+            .next()
+            .expect("position sits on a char boundary");
+        let len = ch.len_utf8();
+        if let Some(apostrophe) = pending_apostrophe {
+            if ch == '\'' && quoted {
+                // A letter-following apostrophe such as `O'Connor` can sit in
+                // the middle of the pending phrase; any other quote ends the
+                // lookahead before a separator was found.
+                let before_letter = tail[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphabetic);
+                let after_letter = tail[pos + len..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphabetic);
+                if before_letter && after_letter {
+                    pos += len;
+                    continue;
+                }
+                return (apostrophe > 0).then_some(start + apostrophe);
+            }
+            if ch == ':' || ch == '"' || ch.is_control() {
+                return (apostrophe > 0).then_some(start + apostrophe);
+            }
+            if matches!(ch, '\\' | '/') {
+                let attached = tail[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|previous| !previous.is_whitespace());
+                if attached {
+                    pending_apostrophe = None;
+                    through_quote = true;
+                    pos += len;
+                    continue;
+                }
+                return (apostrophe > 0).then_some(start + apostrophe);
+            }
+            pos += len;
+            continue;
         }
-        if Some(ch) == quote {
-            let internal_apostrophe = ch == '\'' && apostrophe_is_internal(tail, offset);
-            if !internal_apostrophe {
-                return (offset > 0).then_some(start + offset);
+        if matches!(ch, '\\' | '/') {
+            if through_quote {
+                pos += len;
+                continue;
+            }
+            return (pos > 0).then_some(start + pos);
+        }
+        if ch == '"' || ch.is_control() {
+            return (pos > 0).then_some(start + pos);
+        }
+        if quoted && ch == '\'' {
+            match apostrophe_role(tail, pos) {
+                ApostropheRole::Internal => {
+                    pos += len;
+                    continue;
+                }
+                ApostropheRole::Closing => return (pos > 0).then_some(start + pos),
+                ApostropheRole::QuotedPathCandidate => {
+                    pending_apostrophe = Some(pos);
+                    pos += len;
+                    continue;
+                }
             }
         }
+        pos += len;
+    }
+    if let Some(apostrophe) = pending_apostrophe {
+        return (apostrophe > 0).then_some(start + apostrophe);
     }
     (!tail.is_empty()).then_some(start + tail.len())
 }
 
-/// Whether the apostrophe at `offset` in `tail` stays inside a single-quoted
-/// profile name. See [`profile_name_end`] for the rule.
-fn apostrophe_is_internal(tail: &str, offset: usize) -> bool {
+/// How an apostrophe inside a single-quoted profile component is classified
+/// by the local rules. See [`profile_name_end`] for the full rule.
+enum ApostropheRole {
+    /// Part of the name under the letter-following or one-word possessive rule.
+    Internal,
+    /// Closes the quoted profile component at this apostrophe.
+    Closing,
+    /// Needs the forward lookahead for a longer or non-letter possessive.
+    QuotedPathCandidate,
+}
+
+/// Classifies the apostrophe at `offset` in `tail` using the local rules.
+fn apostrophe_role(tail: &str, offset: usize) -> ApostropheRole {
     let Some(previous) = tail[..offset].chars().next_back() else {
-        return false;
+        return ApostropheRole::Closing;
     };
     if !previous.is_alphabetic() {
-        return false;
+        return ApostropheRole::Closing;
     }
     // The apostrophe is ASCII, so its UTF-8 length is one byte.
     let after = &tail[offset + 1..];
     let mut chars = after.chars();
     match chars.next() {
-        Some(next) if next.is_alphabetic() => true,
+        Some(next) if next.is_alphabetic() => ApostropheRole::Internal,
         Some(' ') => {
-            let Some(first) = chars.next() else {
-                return false;
-            };
-            if !first.is_alphabetic() {
-                return false;
+            if let Some(first) = chars.next().filter(|ch| ch.is_alphabetic()) {
+                let word_tail = &after[' '.len_utf8() + first.len_utf8()..];
+                let terminator = word_tail
+                    .char_indices()
+                    .find(|&(_, ch)| ch.is_whitespace() || matches!(ch, '\\' | '/' | '\''));
+                match terminator {
+                    None => return ApostropheRole::Internal,
+                    Some((_, '\\' | '/' | '\'')) => return ApostropheRole::Internal,
+                    Some(_) => {}
+                }
             }
-            let word_tail = &after[' '.len_utf8() + first.len_utf8()..];
-            let Some((word_end, _)) = word_tail
-                .char_indices()
-                .find(|&(_, ch)| ch.is_whitespace() || matches!(ch, '\\' | '/' | '\''))
-            else {
-                return true;
-            };
-            matches!(
-                word_tail[word_end..].chars().next(),
-                Some('\\' | '/' | '\'')
-            )
+            ApostropheRole::QuotedPathCandidate
         }
-        _ => false,
+        _ => ApostropheRole::QuotedPathCandidate,
     }
 }
 
