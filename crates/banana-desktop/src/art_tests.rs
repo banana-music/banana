@@ -1,0 +1,330 @@
+use crate::art::*;
+use crate::config::serve_ui_asset;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
+const HEX: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_HEX: &str = "ffffffffffffffffffffffffffffffff";
+
+fn url(hex: &str, ext: &str) -> String {
+    format!("{ART_PREFIX}{hex}.{ext}")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("banana-art-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn map_with(key_hex: &str, path: &Path, kind: ArtKind) -> ArtMap {
+    let map = ArtMap::default();
+    let key = match_art_request("GET", &url(key_hex, kind.extension()))
+        .unwrap()
+        .0;
+    map.replace([(
+        key,
+        ArtFile {
+            path: path.to_path_buf(),
+            kind,
+        },
+    )]);
+    map
+}
+
+#[test]
+fn the_matcher_accepts_exactly_one_form() {
+    let (key, kind) = match_art_request("GET", &url(HEX, "jpg")).unwrap();
+    assert_eq!(kind, ArtKind::Jpeg);
+    assert_eq!(key.to_hex(), HEX);
+    assert_eq!(
+        match_art_request("GET", &url(HEX, "png")).map(|(_, kind)| kind),
+        Some(ArtKind::Png)
+    );
+    assert_eq!(
+        match_art_request("GET", &url("00000000000000000000000000000000", "png"))
+            .map(|(key, _)| key),
+        Some(ArtKey::from_bytes([0; 16]))
+    );
+}
+
+#[test]
+fn the_matcher_rejects_everything_else() {
+    let upper = HEX.to_uppercase();
+    let short = &HEX[..31];
+    let long = format!("{HEX}0");
+    let encoded = "%2e%2e%2f%2e%2e%2f0123456789abcdef"; // 34 chars, not 32
+    let dots = "..".repeat(16);
+    let bad_urls = [
+        // Case and length.
+        url(&upper, "jpg"),
+        url(&format!("{}A{}", &HEX[..10], &HEX[11..]), "jpg"),
+        url(short, "jpg"),
+        url(&long, "jpg"),
+        url("", "jpg"),
+        // Traversal and encoding.
+        url("..", "jpg"),
+        url(&dots, "jpg"),
+        url(encoded, "jpg"),
+        format!("{ART_PREFIX}%2e%2e/{HEX}.jpg"),
+        format!("{ART_PREFIX}../art/{HEX}.jpg"),
+        format!("{ART_PREFIX}{}%2e{}.jpg", &HEX[..15], &HEX[18..]),
+        format!("{ART_PREFIX}..\\{HEX}.jpg"),
+        format!("{ART_PREFIX}x/{HEX}.jpg"),
+        // Query, fragment, trailing parts.
+        format!("{}?v=1", url(HEX, "jpg")),
+        format!("{}#x", url(HEX, "jpg")),
+        format!("{}/", url(HEX, "jpg")),
+        format!("{} ", url(HEX, "jpg")),
+        format!("{}.jpg", url(HEX, "jpg")),
+        // Extensions.
+        url(HEX, "gif"),
+        url(HEX, "jpeg"),
+        url(HEX, "webp"),
+        url(HEX, "JPG"),
+        url(HEX, "PNG"),
+        url(HEX, ""),
+        format!("{ART_PREFIX}{HEX}"),
+        format!("{ART_PREFIX}{HEX}jpg"),
+        // Non-hex characters of the right length.
+        url("g123456789abcdef0123456789abcdef", "jpg"),
+        url("0123456789abcdef0123456789abcde\u{0663}", "jpg"),
+        // Other origins, schemes and paths.
+        format!("banana://evil.com/art/{HEX}.jpg"),
+        format!("banana://LOCALHOST/art/{HEX}.jpg"),
+        format!("https://banana.localhost/art/{HEX}.jpg"),
+        format!("banana://localhost/Art/{HEX}.jpg"),
+        format!("banana://localhost//art/{HEX}.jpg"),
+        format!("banana://localhost/art{HEX}.jpg"),
+        format!("banana://localhost/{HEX}.jpg"),
+        format!("banana://localhost/fonts/{HEX}.jpg"),
+        String::new(),
+    ];
+    for bad in &bad_urls {
+        assert!(
+            match_art_request("GET", bad).is_none(),
+            "must not match {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn only_get_matches() {
+    for method in ["POST", "HEAD", "PUT", "DELETE", "get", "OPTIONS", ""] {
+        assert!(
+            match_art_request(method, &url(HEX, "jpg")).is_none(),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_image_is_served_with_the_exact_headers() {
+    let scratch = Scratch::new("serve");
+    let jpg = scratch.file("a.jpg", b"jpeg bytes");
+    let png = scratch.file("b.png", b"png bytes");
+    let map = ArtMap::default();
+    map.replace([
+        (
+            match_art_request("GET", &url(HEX, "jpg")).unwrap().0,
+            ArtFile {
+                path: jpg,
+                kind: ArtKind::Jpeg,
+            },
+        ),
+        (
+            match_art_request("GET", &url(OTHER_HEX, "png")).unwrap().0,
+            ArtFile {
+                path: png,
+                kind: ArtKind::Png,
+            },
+        ),
+    ]);
+
+    let served = serve_art(&map, "GET", &url(HEX, "jpg")).unwrap();
+    assert_eq!(served.bytes, b"jpeg bytes");
+    assert_eq!(
+        served.headers,
+        &[
+            ("Content-Type", "image/jpeg"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cache-Control", "private, max-age=31536000, immutable"),
+        ]
+    );
+
+    let served = serve_art(&map, "GET", &url(OTHER_HEX, "png")).unwrap();
+    assert_eq!(served.bytes, b"png bytes");
+    assert_eq!(
+        served.headers,
+        &[
+            ("Content-Type", "image/png"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cache-Control", "private, max-age=31536000, immutable"),
+        ]
+    );
+
+    let (status, headers, body) = response_parts("GET", &url(HEX, "jpg"), Some(served));
+    assert_eq!(
+        (status, headers[0].1, body.as_ref()),
+        (200, "image/png", &b"png bytes"[..])
+    );
+}
+
+#[test]
+fn an_unlisted_key_or_a_wrong_type_gets_the_existing_404() {
+    let scratch = Scratch::new("miss");
+    let jpg = scratch.file("a.jpg", b"jpeg bytes");
+    let map = map_with(HEX, &jpg, ArtKind::Jpeg);
+
+    // Not listed.
+    assert!(serve_art(&map, "GET", &url(OTHER_HEX, "jpg")).is_none());
+    // Listed as a JPEG, asked for as a PNG.
+    assert!(serve_art(&map, "GET", &url(HEX, "png")).is_none());
+    // Not a GET.
+    assert!(serve_art(&map, "POST", &url(HEX, "jpg")).is_none());
+    // Not an art URL at all.
+    assert!(serve_art(&map, "GET", "banana://localhost/").is_none());
+    // An empty table lists nothing.
+    assert!(serve_art(&ArtMap::default(), "GET", &url(HEX, "jpg")).is_none());
+
+    let expected = serve_ui_asset("GET", "banana://localhost/nothing");
+    assert_eq!(expected.0, 404);
+    let (status, headers, body) = response_parts("GET", &url(OTHER_HEX, "jpg"), None);
+    assert_eq!(
+        (status, headers, body.as_ref()),
+        (expected.0, expected.1, expected.2)
+    );
+    let (status, _, body) = response_parts("POST", &url(HEX, "jpg"), None);
+    assert_eq!((status, body.len()), (404, 0));
+}
+
+#[test]
+fn non_art_requests_keep_their_inline_answers() {
+    let (status, headers, body) = response_parts("GET", "banana://localhost/", None);
+    assert_eq!(status, 200);
+    assert_eq!(body.as_ref(), crate::config::EMBEDDED_UI_HTML.as_bytes());
+    assert!(headers.contains(&("Cache-Control", "no-store")));
+    let font = crate::config::UI_FONTS[0].0;
+    assert_eq!(response_parts("GET", font, None).0, 200);
+}
+
+#[test]
+fn a_missing_empty_or_directory_file_is_a_miss() {
+    let scratch = Scratch::new("badfile");
+    let empty = scratch.file("empty.jpg", b"");
+    let dir = scratch.0.join("dir.jpg");
+    fs::create_dir_all(&dir).unwrap();
+    for (hex, path) in [
+        (HEX, scratch.0.join("gone.jpg")),
+        (OTHER_HEX, empty),
+        ("11111111111111111111111111111111", dir),
+    ] {
+        let map = map_with(hex, &path, ArtKind::Jpeg);
+        assert!(
+            serve_art(&map, "GET", &url(hex, "jpg")).is_none(),
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
+fn reads_stop_at_eight_mebibytes() {
+    assert_eq!(MAX_ART_BYTES, 8 * 1024 * 1024);
+    let scratch = Scratch::new("cap");
+    let at_cap = scratch.0.join("at-cap.jpg");
+    fs::File::create(&at_cap)
+        .unwrap()
+        .set_len(MAX_ART_BYTES)
+        .unwrap();
+    let over = scratch.0.join("over.jpg");
+    fs::File::create(&over)
+        .unwrap()
+        .set_len(MAX_ART_BYTES + 1)
+        .unwrap();
+
+    let served = read_capped(&at_cap, MAX_ART_BYTES).unwrap();
+    assert_eq!(served.len() as u64, MAX_ART_BYTES);
+    assert!(read_capped(&over, MAX_ART_BYTES).is_none());
+
+    let map = map_with(HEX, &over, ArtKind::Jpeg);
+    assert!(serve_art(&map, "GET", &url(HEX, "jpg")).is_none());
+    let map = map_with(HEX, &at_cap, ArtKind::Jpeg);
+    assert_eq!(
+        serve_art(&map, "GET", &url(HEX, "jpg"))
+            .unwrap()
+            .bytes
+            .len() as u64,
+        MAX_ART_BYTES
+    );
+    // A small cap applies the same way.
+    let small = scratch.file("small.png", &[7u8; 10]);
+    assert_eq!(read_capped(&small, 10).unwrap().len(), 10);
+    assert!(read_capped(&small, 9).is_none());
+}
+
+#[test]
+fn replacing_the_table_swaps_it_whole() {
+    let scratch = Scratch::new("swap");
+    let a = scratch.file("a.jpg", b"a");
+    let map = map_with(HEX, &a, ArtKind::Jpeg);
+    assert_eq!(map.len(), 1);
+    assert!(serve_art(&map, "GET", &url(HEX, "jpg")).is_some());
+    map.replace([]);
+    assert!(map.is_empty());
+    assert!(serve_art(&map, "GET", &url(HEX, "jpg")).is_none());
+}
+
+#[test]
+fn the_reader_thread_answers_off_the_calling_thread() {
+    let scratch = Scratch::new("reader");
+    let jpg = scratch.file("a.jpg", b"jpeg bytes");
+    let source: Arc<dyn ArtSource> = Arc::new(map_with(HEX, &jpg, ArtKind::Jpeg));
+    let reader = ArtReader::spawn(source).unwrap();
+    let (tx, rx) = mpsc::channel();
+
+    let hit = tx.clone();
+    reader.submit("GET", &url(HEX, "jpg"), move |served| {
+        let _ = hit.send((thread::current().id(), served));
+    });
+    let miss = tx.clone();
+    reader.submit("GET", &url(OTHER_HEX, "jpg"), move |served| {
+        let _ = miss.send((thread::current().id(), served));
+    });
+    let post = tx;
+    reader.submit("POST", &url(HEX, "jpg"), move |served| {
+        let _ = post.send((thread::current().id(), served));
+    });
+
+    let wait = Duration::from_secs(5);
+    let (first_thread, first) = rx.recv_timeout(wait).unwrap();
+    let (second_thread, second) = rx.recv_timeout(wait).unwrap();
+    let (third_thread, third) = rx.recv_timeout(wait).unwrap();
+    assert_eq!(first.unwrap().bytes, b"jpeg bytes");
+    assert!(second.is_none());
+    assert!(third.is_none());
+    let caller = thread::current().id();
+    assert!(
+        first_thread != caller && first_thread == second_thread && first_thread == third_thread
+    );
+}

@@ -18,6 +18,9 @@ cdp-test = []
 
 [dependencies]
 banana-core.workspace = true
+banana-audio.workspace = true
+banana-library.workspace = true
+banana-playback.workspace = true
 banana-os.workspace = true
 banana-host.workspace = true
 banana-store.workspace = true
@@ -29,6 +32,8 @@ tao.workspace = true
 wry.workspace = true
 tray-icon.workspace = true
 souvlaki.workspace = true
+# Folder picker (W5-E). rfd 0.18.0 declares rust-version 1.92, the same as this crate.
+rfd.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 # embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.

@@ -141,6 +141,12 @@ mod windows_only {
             self.keys_enabled = enabled;
         }
 
+        /// Follows the host's mode: Demo shows the placeholder album, Local shows
+        /// the real one. A change pushes the metadata again on the next snapshot.
+        pub fn set_demo_mode(&mut self, demo_mode: bool) {
+            self.demo_mode = demo_mode;
+        }
+
         /// Pushes what changed to the system panel and remembers the playing
         /// state for the key filter. Returns an error only the first time each
         /// kind occurs, so the caller can log it once.
@@ -441,6 +447,38 @@ mod tests {
             Some(TrayAction::Previous)
         );
         assert_eq!(pipeline.on_key(MediaKey::Stop, 6000), None);
+    }
+
+    #[test]
+    fn t_local_mode_shows_the_real_album_and_demo_the_placeholder() {
+        let metadata = Arc::new(Mutex::new(Vec::new()));
+        let mut pipeline = pipeline(Recorder {
+            metadata: Arc::clone(&metadata),
+            ..Recorder::default()
+        });
+        let albums = |metadata: &Arc<Mutex<Vec<Option<NowPlayingMeta>>>>| -> Vec<String> {
+            metadata
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|meta| Some(meta.as_ref()?.album.as_ref()?.as_str().to_owned()))
+                .collect()
+        };
+        pipeline.on_snapshot(&open(true, 0), 100);
+        assert_eq!(albums(&metadata), ["Silent demo"]);
+
+        // The host switched to Local: the same track now shows its own album.
+        pipeline.set_demo_mode(false);
+        pipeline.on_snapshot(&open(true, 1_000), 1_100);
+        assert_eq!(albums(&metadata), ["Silent demo", "Shoreline"]);
+
+        // And back to Demo.
+        pipeline.set_demo_mode(true);
+        pipeline.on_snapshot(&open(true, 2_000), 2_100);
+        assert_eq!(
+            albums(&metadata),
+            ["Silent demo", "Shoreline", "Silent demo"]
+        );
     }
 
     #[test]

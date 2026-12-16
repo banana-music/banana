@@ -14,7 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::bridge::ShellIds;
+use crate::{
+    bridge::ShellIds,
+    library_host::{self, LibraryRequest},
+    library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
+};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -22,6 +26,16 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 pub enum CoreMsg {
     Frame(Sender, Vec<u8>),
     ReplyError(IpcError),
+    /// The main thread picked and validated a folder. The core thread saves the
+    /// list and rescans.
+    RootAdded(String),
+    /// A folder request from the page (see [`library_host::take_requests`]).
+    Library(LibraryRequest),
+    /// The folder dialog is closed, whatever the outcome. Until then a repeat
+    /// request for it is ignored.
+    PickerClosed,
+    /// From the scan worker.
+    Scan(WorkerEvent),
     Stop,
 }
 
@@ -33,6 +47,11 @@ pub enum CoreEvent {
     Settings {
         keep_in_tray: bool,
         media_keys: bool,
+    },
+    /// Open the folder picker on the main thread. `roots` is the saved list, so
+    /// the pick can be checked against it.
+    PickFolder {
+        roots: Vec<String>,
     },
     Quit,
 }
@@ -69,10 +88,34 @@ impl CoreHandle {
         sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
         on_tick: impl FnMut(u64) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_with_library(mode, prefs, store, None, sink, on_tick)
+    }
+
+    /// Like [`CoreHandle::spawn_with_prefs`], with the local library. The scan
+    /// worker reports back through this handle's own queue, so the core thread
+    /// ends on `Stop` (a handle that is only dropped no longer stops it).
+    pub fn spawn_with_library(
+        mode: HostMode,
+        prefs: Preferences,
+        store: Box<dyn PrefsBackend + Send>,
+        library: Option<LibrarySetup>,
+        sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
+        on_tick: impl FnMut(u64) + Send + 'static,
+    ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
+        let scan_tx = library.is_some().then(|| tx.clone());
         let worker = thread::Builder::new()
             .name("banana-core".into())
-            .spawn(move || run(mode, prefs, store, rx, sink, on_tick))?;
+            .spawn(move || {
+                let start = Startup {
+                    mode,
+                    prefs,
+                    store,
+                    library,
+                    scan_tx,
+                };
+                run(start, rx, sink, on_tick);
+            })?;
         Ok((
             Self {
                 tx,
@@ -156,17 +199,194 @@ pub fn flush_prefs(
     true
 }
 
-fn run(
+/// How long a repeated rescan or art-cache clear is ignored for.
+pub const SCAN_REQUEST_DEBOUNCE: Duration = Duration::from_secs(1);
+
+/// Drops repeated folder requests. The host queues whatever the page sends
+/// (unbounded per message), so the shell must not open the dialog twice or
+/// restart a scan on every click.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestGate {
+    picker_open: bool,
+    last_rescan: Option<Instant>,
+    last_clear: Option<Instant>,
+}
+
+impl RequestGate {
+    /// True when the request should run.
+    pub fn admit(&mut self, request: LibraryRequest, now: Instant) -> bool {
+        let recent = |last: Option<Instant>| {
+            last.is_some_and(|at| now.saturating_duration_since(at) < SCAN_REQUEST_DEBOUNCE)
+        };
+        match request {
+            LibraryRequest::PickFolder => !std::mem::replace(&mut self.picker_open, true),
+            // Clearing the cache rescans, so it also counts as a rescan.
+            LibraryRequest::Rescan => {
+                let run = !recent(self.last_rescan);
+                if run {
+                    self.last_rescan = Some(now);
+                }
+                run
+            }
+            LibraryRequest::ClearArtCache => {
+                let run = !recent(self.last_clear);
+                if run {
+                    self.last_clear = Some(now);
+                    self.last_rescan = Some(now);
+                }
+                run
+            }
+            LibraryRequest::RemoveFolder(_) => true,
+        }
+    }
+
+    pub fn picker_closed(&mut self) {
+        self.picker_open = false;
+    }
+}
+
+struct Startup {
     mode: HostMode,
     prefs: Preferences,
-    mut store: Box<dyn PrefsBackend + Send>,
+    store: Box<dyn PrefsBackend + Send>,
+    library: Option<LibrarySetup>,
+    /// The worker's way back into this thread's queue; present with `library`.
+    scan_tx: Option<mpsc::Sender<CoreMsg>>,
+}
+
+/// Delivers messages to the page. False when the sink is gone.
+fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) -> bool {
+    messages.is_empty() || sink(CoreEvent::Deliver(messages))
+}
+
+/// Tells the host the saved folders changed. A failed write also tells the page, once.
+fn roots_changed(
+    router: &mut Router,
+    library: &LibraryRuntime,
+    outcome: RootsOutcome,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    if outcome == RootsOutcome::Unchanged {
+        return true;
+    }
+    let mut messages = library_host::roots_changed(router, library.roots());
+    // Every folder change starts a scan, so the page shows one at once.
+    messages.extend(library_host::scan_progress(router, 0));
+    if outcome == RootsOutcome::SaveFailed {
+        messages.push(Outbound::SettingsSaveFailed);
+    }
+    deliver(sink, messages)
+}
+
+fn apply_request(
+    request: LibraryRequest,
+    router: &mut Router,
+    library: &mut LibraryRuntime,
+    gate: &mut RequestGate,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    if !gate.admit(request, Instant::now()) {
+        return true;
+    }
+    match request {
+        LibraryRequest::PickFolder => sink(CoreEvent::PickFolder {
+            roots: library.roots().to_vec(),
+        }),
+        LibraryRequest::RemoveFolder(index) => {
+            let outcome = library.remove_root(index);
+            roots_changed(router, library, outcome, sink)
+        }
+        LibraryRequest::Rescan => {
+            library.rescan();
+            deliver(sink, library_host::scan_progress(router, 0))
+        }
+        LibraryRequest::ClearArtCache => {
+            if library.clear_art().is_err() {
+                let _ = writeln!(io::stderr().lock(), "core art cache clear failed");
+            }
+            deliver(sink, library_host::scan_progress(router, 0))
+        }
+    }
+}
+
+fn on_scan_event(
+    event: WorkerEvent,
+    router: &mut Router,
+    library: &mut LibraryRuntime,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    match event {
+        WorkerEvent::Progress { found, .. } => {
+            deliver(sink, library_host::scan_progress(router, found))
+        }
+        WorkerEvent::Failed { .. } => deliver(sink, library_host::scan_failed(router)),
+        WorkerEvent::Done { output, .. } => match library.finish_scan(*output) {
+            ScanResult::Cancelled => {
+                let (songs, skipped) = library.idle();
+                deliver(sink, library_host::scan_idle(router, songs, skipped))
+            }
+            ScanResult::Ready {
+                library: done,
+                skipped,
+            } => deliver(sink, library_host::scan_done(router, *done, skipped)),
+        },
+    }
+}
+
+/// Runs the page's folder requests that the router queued.
+fn apply_queued_requests(
+    router: &mut Router,
+    library: &mut Option<LibraryRuntime>,
+    gate: &mut RequestGate,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    let requests = library_host::take_requests(router);
+    let Some(library) = library.as_mut() else {
+        return true;
+    };
+    requests
+        .into_iter()
+        .all(|request| apply_request(request, router, library, gate, sink))
+}
+
+fn run(
+    start: Startup,
     rx: mpsc::Receiver<CoreMsg>,
     mut sink: impl FnMut(CoreEvent) -> bool,
     mut on_tick: impl FnMut(u64),
 ) {
+    let Startup {
+        mode,
+        prefs,
+        mut store,
+        library,
+        scan_tx,
+    } = start;
     // live slice: take_wiped
-    let mut router = Router::new(mode);
+    let mut library = match (library, scan_tx) {
+        (Some(setup), Some(tx)) => {
+            match LibraryRuntime::start(setup, move |event| tx.send(CoreMsg::Scan(event)).is_ok()) {
+                Ok(runtime) => Some(runtime),
+                Err(_) => {
+                    let _ = writeln!(io::stderr().lock(), "core library unavailable");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // With a library the saved folders pick the mode: Local over the cached
+    // library when there are folders, Demo (with the engine ready) when not.
+    let mut router = match library.as_mut().and_then(|runtime| {
+        let engine = runtime.take_engine()?;
+        let initial = runtime.take_initial();
+        Some(library_host::build_router(engine, runtime.roots(), initial))
+    }) {
+        Some(router) => router,
+        None => Router::new(mode),
+    };
     router.set_preferences(prefs);
+    let mut gate = RequestGate::default();
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -182,6 +402,9 @@ fn run(
                 if !flush_prefs(&mut router, &mut *store, &mut sink) {
                     break;
                 }
+                if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
+                    break;
+                }
                 if router.quit_requested() {
                     let _ = sink(CoreEvent::Quit);
                     break;
@@ -189,6 +412,29 @@ fn run(
             }
             Ok(CoreMsg::ReplyError(code)) => {
                 if !sink(CoreEvent::Deliver(vec![Outbound::Error { code }])) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::RootAdded(root)) => {
+                if let Some(runtime) = library.as_mut() {
+                    let outcome = runtime.add_root(root);
+                    if !roots_changed(&mut router, runtime, outcome, &mut sink) {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::Library(request)) => {
+                if let Some(runtime) = library.as_mut()
+                    && !apply_request(request, &mut router, runtime, &mut gate, &mut sink)
+                {
+                    break;
+                }
+            }
+            Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
+            Ok(CoreMsg::Scan(event)) => {
+                if let Some(runtime) = library.as_mut()
+                    && !on_scan_event(event, &mut router, runtime, &mut sink)
+                {
                     break;
                 }
             }

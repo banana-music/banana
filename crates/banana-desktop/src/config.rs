@@ -123,6 +123,16 @@ pub fn app_data_directory(
     }
 }
 
+/// The folder a test run picks instead of opening the dialog:
+/// `BANANA_TEST_PICK_FOLDER`, honoured only in `cdp-test` builds (`allow_override`)
+/// and only when it is an absolute path.
+pub fn test_pick_folder(value: Option<&std::ffi::OsStr>, allow_override: bool) -> Option<PathBuf> {
+    value
+        .map(Path::new)
+        .filter(|path| allow_override && path.is_absolute())
+        .map(Path::to_path_buf)
+}
+
 pub const PREFS_FILE: &str = "prefs.json";
 pub const LIBRARY_FILE: &str = "library.json";
 
