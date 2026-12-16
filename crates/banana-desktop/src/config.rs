@@ -6,40 +6,69 @@ pub const UI_ORIGIN: &str = "https://banana.localhost";
 pub const ORIGIN_ALLOWLIST: &[&str] = &[UI_ORIGIN];
 pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
-pub const EMBEDDED_UI_HTML: &str = include_str!("../../../ui/Banana-07.html");
+pub const EMBEDDED_UI_HTML: &str = include_str!("../../../ui/banana.html");
 
 pub const CSP_HEADER: &str = concat!(
-    "default-src 'none'; script-src 'sha256-lLFP5UdVlVNndSYAOmKCXMD+YPT1zwFUSLF5TXwRX4w='; ",
-    "style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; media-src 'none'; ",
-    "font-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; ",
+    "default-src 'none'; script-src 'sha256-T95/F0HhpVkRBbOtbK4CQFhLrXfM7B69+HIO3k1P2gU='; ",
+    "style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; ",
+    "font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; ",
     "form-action 'none'; frame-ancestors 'none'"
 );
 
+/// The bundled typefaces, served at fixed paths under the UI origin. Both are
+/// SIL Open Font License; the license texts sit next to the files in `ui/fonts`.
+pub const UI_FONTS: &[(&str, &[u8])] = &[
+    (
+        "banana://localhost/fonts/inter-latin.woff2",
+        include_bytes!("../../../ui/fonts/inter-latin.woff2"),
+    ),
+    (
+        "banana://localhost/fonts/inter-latin-ext.woff2",
+        include_bytes!("../../../ui/fonts/inter-latin-ext.woff2"),
+    ),
+    (
+        "banana://localhost/fonts/space-grotesk-latin.woff2",
+        include_bytes!("../../../ui/fonts/space-grotesk-latin.woff2"),
+    ),
+    (
+        "banana://localhost/fonts/space-grotesk-latin-ext.woff2",
+        include_bytes!("../../../ui/fonts/space-grotesk-latin-ext.woff2"),
+    ),
+];
+
 pub type UiHeaders = &'static [(&'static str, &'static str)];
 
+const HTML_HEADERS: UiHeaders = &[
+    ("Content-Type", "text/html; charset=utf-8"),
+    ("Content-Security-Policy", CSP_HEADER),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "no-store"),
+    ("Referrer-Policy", "no-referrer"),
+];
+const FONT_HEADERS: UiHeaders = &[
+    ("Content-Type", "font/woff2"),
+    ("Content-Security-Policy", CSP_HEADER),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "no-store"),
+];
+const NOT_FOUND_HEADERS: UiHeaders = &[
+    ("Content-Security-Policy", CSP_HEADER),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "no-store"),
+];
+
+/// Serves the page and its fonts by exact URL match only: no path parsing,
+/// no query strings, no fallback to the file system.
 pub fn serve_ui_asset(method: &str, uri: &str) -> (u16, UiHeaders, &'static [u8]) {
-    if method == "GET" && uri == INITIAL_URL {
-        (
-            200,
-            &[
-                ("Content-Type", "text/html; charset=utf-8"),
-                ("Content-Security-Policy", CSP_HEADER),
-                ("X-Content-Type-Options", "nosniff"),
-                ("Cache-Control", "no-store"),
-                ("Referrer-Policy", "no-referrer"),
-            ],
-            EMBEDDED_UI_HTML.as_bytes(),
-        )
-    } else {
-        (
-            404,
-            &[
-                ("Content-Security-Policy", CSP_HEADER),
-                ("X-Content-Type-Options", "nosniff"),
-                ("Cache-Control", "no-store"),
-            ],
-            b"",
-        )
+    if method != "GET" {
+        return (404, NOT_FOUND_HEADERS, b"");
+    }
+    if uri == INITIAL_URL {
+        return (200, HTML_HEADERS, EMBEDDED_UI_HTML.as_bytes());
+    }
+    match UI_FONTS.iter().find(|(url, _)| *url == uri) {
+        Some((_, body)) => (200, FONT_HEADERS, body),
+        None => (404, NOT_FOUND_HEADERS, b""),
     }
 }
 

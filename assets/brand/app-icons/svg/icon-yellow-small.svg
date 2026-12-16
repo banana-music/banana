@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Banana">
+<title>Banana</title>
+<rect x="0" y="0" width="120" height="120" rx="28" fill="#FFD23F"/>
+<g transform="translate(60 60) scale(1.04) translate(-60 -52)">
+<g fill="#1A1813">
+<rect x="14" y="54" width="12" height="22" rx="6"/>
+<rect x="34" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="54" y="28" width="12" height="34" rx="6"/>
+<rect x="74" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="94" y="54" width="12" height="22" rx="6"/>
+</g>
+</g>
+</svg>

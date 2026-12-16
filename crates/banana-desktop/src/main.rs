@@ -67,7 +67,7 @@ mod desktop {
         WebViewBuilderExtWindows,
     };
 
-    const BACKGROUND: (u8, u8, u8, u8) = (16, 16, 18, 255);
+    const BACKGROUND: (u8, u8, u8, u8) = (14, 13, 11, 255);
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;

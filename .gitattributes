@@ -1,1 +1,4 @@
 ui/*.html text eol=lf
+*.woff2 binary
+*.ico binary
+*.png binary
