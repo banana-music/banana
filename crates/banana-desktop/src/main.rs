@@ -26,6 +26,7 @@ fn run() -> Result<(), String> {
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::platform::windows::WindowBuilderExtWindows;
     use tao::window::WindowBuilder;
     use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
@@ -54,7 +55,8 @@ fn run() -> Result<(), String> {
     let event_loop = EventLoop::new();
     let background = (16, 16, 18, 255);
     let window = WindowBuilder::new()
-        .with_title("Banana")
+        .with_title(config::WINDOW_TITLE)
+        .with_window_classname(config::WINDOW_CLASS)
         .with_min_inner_size(LogicalSize::new(320.0, 480.0))
         .with_inner_size(LogicalSize::new(1366.0, 860.0))
         .with_background_color(background)
@@ -65,13 +67,15 @@ fn run() -> Result<(), String> {
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color(background)
         .with_incognito(true)
-        .with_devtools(cfg!(debug_assertions))
+        .with_devtools(false)
+        .with_browser_accelerator_keys(false)
         .with_default_context_menus(false)
         .with_download_started_handler(|_, _| false)
         .with_additional_browser_args(config::browser_arguments())
         .with_https_scheme(true)
         .with_custom_protocol(config::CUSTOM_SCHEME.into(), |_, request| {
-            let (status, headers, body) = config::serve_ui_asset(&request.uri().to_string());
+            let uri = request.uri().to_string();
+            let (status, headers, body) = config::serve_ui_asset(request.method().as_str(), &uri);
             let mut response = wry::http::Response::builder().status(status);
             for &(name, value) in headers {
                 response = response.header(name, value);
