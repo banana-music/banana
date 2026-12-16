@@ -520,19 +520,23 @@ fn run_real_device(path: &Path) {
     assert!(reports.contains(&PlayerReport::Started { entry }));
 }
 
+fn shared_fixtures() -> PathBuf {
+    let root = std::env::var_os("BANANA_AUDIO_FIXTURES").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../banana-library/tests/fixtures"),
+        PathBuf::from,
+    );
+    assert!(
+        root.join("manifest.json").is_file(),
+        "Missing audio fixture manifest at {}. Restore the committed fixtures or set BANANA_AUDIO_FIXTURES to a fixture checkout.",
+        root.display()
+    );
+    root
+}
+
 #[test]
-fn shared_formats_decode_when_fixtures_are_present() {
-    // W5-T lands separately. BANANA_AUDIO_FIXTURES can point to its checkout
-    // before the fixture directory is present in this worktree.
-    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../banana-library/tests/fixtures");
-    let root = if let Some(path) = std::env::var_os("BANANA_AUDIO_FIXTURES") {
-        PathBuf::from(path)
-    } else if local.join("manifest.json").is_file() {
-        local
-    } else {
-        return;
-    };
-    let names = [
+fn shared_formats_decode() {
+    let root = shared_fixtures();
+    for name in [
         "tone.flac",
         "untagged.flac",
         "tone.wav",
@@ -541,40 +545,84 @@ fn shared_formats_decode_when_fixtures_are_present() {
         "tone_aac.m4a",
         "tone_alac.m4a",
         "tone.ogg",
-    ];
-    let output = output::Format {
-        rate: RATE,
-        channels: 2,
-    };
-    for name in names {
+    ] {
         let path = root.join("good").join(name);
-        let mut decoder =
+        let decoder =
             decode::Decoder::open(&path).unwrap_or_else(|reason| panic!("{name}: {reason:?}"));
-        let mut samples = Vec::new();
-        let mut frames = 0;
-        let mut audible = false;
-        let mut complete = false;
-        for _ in 0..1000 {
-            complete = decoder
-                .read(output, &mut samples)
-                .unwrap_or_else(|reason| panic!("{name}: {reason:?}"));
-            assert!(samples.iter().all(|sample| sample.is_finite()), "{name}");
-            frames += samples.len() / 2;
-            audible |= samples.iter().any(|sample| sample.abs() > 0.01);
-            if complete {
-                break;
-            }
-        }
-        assert!(complete && audible, "{name}");
-        assert!(
-            (43_200..=52_800).contains(&frames),
-            "{name}: {frames} frames"
-        );
+        assert_fixture_audio(decoder, name);
     }
     assert!(matches!(
         decode::Decoder::open(&root.join("good/tone.opus")),
         Err(UnavailableReason::UnsupportedFormat)
     ));
+}
+
+#[test]
+fn hostile_and_art_fixtures_have_expected_decoder_outcomes() {
+    let root = shared_fixtures();
+    let mut expected = std::collections::BTreeMap::from([
+        ("hostile/truncated.flac", false),
+        ("hostile/lying_apic.mp3", false),
+        ("hostile/garbage.m4a", false),
+        ("hostile/png_named.flac", false),
+        ("hostile/zero.flac", false),
+        ("hostile/long_title.flac", true),
+        ("hostile/evil_genre.flac", true),
+        ("art/cover64.png", false),
+        ("art/cover64.jpg", false),
+        ("art/too_wide.png", false),
+    ]);
+
+    for dir in ["hostile", "art"] {
+        for file in fs::read_dir(root.join(dir)).unwrap() {
+            let file = file.unwrap();
+            let name = format!("{dir}/{}", file.file_name().to_string_lossy());
+            let should_decode = expected
+                .remove(name.as_str())
+                .unwrap_or_else(|| panic!("Unclassified fixture: {name}"));
+            match decode::Decoder::open(&file.path()) {
+                Ok(decoder) => {
+                    assert_fixture_audio(decoder, &name);
+                    assert!(
+                        should_decode,
+                        "{name}: expected UnsupportedFormat, decoded audio"
+                    );
+                }
+                Err(reason) => {
+                    assert!(!should_decode, "{name}: expected audio, got {reason:?}");
+                    assert_eq!(reason, UnavailableReason::UnsupportedFormat, "{name}");
+                }
+            }
+        }
+    }
+    assert!(expected.is_empty(), "Missing fixtures: {expected:?}");
+}
+
+fn assert_fixture_audio(mut decoder: decode::Decoder, name: &str) {
+    let output = output::Format {
+        rate: RATE,
+        channels: 2,
+    };
+    let mut samples = Vec::new();
+    let mut frames = 0;
+    let mut audible = false;
+    for _ in 0..256 {
+        let complete = decoder
+            .read(output, &mut samples)
+            .unwrap_or_else(|reason| panic!("{name}: {reason:?}"));
+        assert!(samples.iter().all(|sample| sample.is_finite()), "{name}");
+        frames += samples.len() / output.channels;
+        assert!(frames <= 52_800, "{name}: exceeded frame budget");
+        audible |= samples.iter().any(|sample| sample.abs() > 0.01);
+        if complete {
+            assert!(
+                audible && frames >= 43_200,
+                "{name}: {frames} frames, audible={audible}"
+            );
+            return;
+        }
+    }
+    panic!("{name}: exceeded decode step budget");
 }
 
 #[test]
