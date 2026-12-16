@@ -525,6 +525,35 @@ fn diagnostics_redact_possessive_single_quoted_profile_names() {
 }
 
 #[test]
+fn diagnostics_redact_multiword_and_nonletter_possessive_profile_paths() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section(
+        "profiles",
+        concat!(
+            "multi 'D:\\Users\\Chris Jones' Big Laptop\\x'\n",
+            "digit 'D:\\Users\\Chris Jones' 2\\x'\n",
+            "trailing 'D:\\Users\\Chris Jones' Big Laptop\\x' and keep this\n",
+            "adjacent 'D:\\Users\\Chris' then 'D:\\Users\\Other' and keep this\n",
+            "prose 'D:\\Users\\Chris' noted D:\\Other\\bin then 'D:\\Users\\Other' and keep this"
+        ),
+    );
+    let text = builder.build().expect("bundle builds").text;
+    assert!(!text.contains("Big Laptop"), "leaked in: {text}");
+    assert!(!text.contains("2\\x"), "leaked in: {text}");
+    assert_eq!(
+        text,
+        concat!(
+            "[profiles]\n",
+            "multi '[REDACTED]'\n",
+            "digit '[REDACTED]'\n",
+            "trailing '[REDACTED]' and keep this\n",
+            "adjacent '[REDACTED]' then '[REDACTED]' and keep this\n",
+            "prose '[REDACTED]' noted D:\\Other\\bin then '[REDACTED]' and keep this\n\n",
+        )
+    );
+}
+
+#[test]
 fn diagnostics_fail_closed_when_a_secret_would_survive() {
     let mut builder = DiagnosticsBuilder::new();
     builder.register_secret(&Secret::new("REDACTED".to_owned()));
