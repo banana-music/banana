@@ -29,10 +29,13 @@ use desktop::run;
 #[cfg(windows)]
 mod desktop {
     use banana_desktop::{
+        art::{self, ArtReader},
         bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
         config,
-        core_thread::{CoreEvent, CoreHandle},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg},
+        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
+        roots::validate_new_root,
         shell::{
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
@@ -40,17 +43,19 @@ mod desktop {
         tray::Tray,
     };
     use banana_host::HostMode;
-    use banana_ipc::{BRIDGE_INIT_SCRIPT, Outbound, UI_ORIGIN, to_ui_script};
+    use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
+    use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
-    use banana_store::{FileBackend, load_prefs};
+    use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use std::{
         borrow::Cow,
         cell::{Cell, OnceCell},
         ffi::c_void,
         io::{self, Write},
-        path::Path,
+        path::{Path, PathBuf},
         rc::Rc,
+        sync::Arc,
         time::{Duration, Instant},
     };
     use tao::{
@@ -88,6 +93,23 @@ mod desktop {
             keep_in_tray: bool,
             media_keys: bool,
         },
+        /// Open the folder picker; carries the saved folders to check the pick against.
+        PickFolder(Vec<String>),
+    }
+
+    /// The folder the user picks. In `cdp-test` builds `BANANA_TEST_PICK_FOLDER`
+    /// answers instead of the dialog, so a test never waits for a person.
+    fn pick_folder(window: &Window) -> Option<PathBuf> {
+        if let Some(path) = config::test_pick_folder(
+            std::env::var_os("BANANA_TEST_PICK_FOLDER").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ) {
+            return Some(path);
+        }
+        rfd::FileDialog::new()
+            .set_title("Add a music folder")
+            .set_parent(window)
+            .pick_folder()
     }
 
     // Field order is drop order: media and tray go before the webview and window.
@@ -101,6 +123,18 @@ mod desktop {
         generation: Rc<Cell<u64>>,
         core: CoreHandle,
         proxy: EventLoopProxy<UserEvent>,
+        /// Reads artwork files off the window thread; shared by every rebuild.
+        art: Arc<ArtReader>,
+    }
+
+    fn ui_response(
+        (status, headers, body): (u16, config::UiHeaders, Cow<'static, [u8]>),
+    ) -> wry::http::Response<Cow<'static, [u8]>> {
+        let mut response = wry::http::Response::builder().status(status);
+        for &(name, value) in headers {
+            response = response.header(name, value);
+        }
+        response.body(body).expect("static UI response is valid")
     }
 
     impl DesktopView {
@@ -112,6 +146,7 @@ mod desktop {
             let active_generation = Rc::clone(&self.generation);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
+            let art_reader = Arc::clone(&self.art);
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(BACKGROUND)
                 .with_incognito(true)
@@ -121,18 +156,28 @@ mod desktop {
                 .with_download_started_handler(|_, _| false)
                 .with_additional_browser_args(config::browser_arguments())
                 .with_https_scheme(true)
-                .with_custom_protocol(config::CUSTOM_SCHEME.into(), |_, request| {
-                    let uri = request.uri().to_string();
-                    let (status, headers, body) =
-                        config::serve_ui_asset(request.method().as_str(), &uri);
-                    let mut response = wry::http::Response::builder().status(status);
-                    for &(name, value) in headers {
-                        response = response.header(name, value);
-                    }
-                    response
-                        .body(Cow::Borrowed(body))
-                        .expect("static UI response is valid")
-                })
+                .with_asynchronous_custom_protocol(
+                    config::CUSTOM_SCHEME.into(),
+                    move |_, request, responder| {
+                        let uri = request.uri().to_string();
+                        let method = request.method().as_str().to_owned();
+                        // The page and fonts answer inline. Only an artwork URL
+                        // goes to the reader thread, so no file read runs here.
+                        if art::match_art_request(&method, &uri).is_none() {
+                            responder
+                                .respond(ui_response(art::response_parts(&method, &uri, None)));
+                            return;
+                        }
+                        let (reply_method, reply_uri) = (method.clone(), uri.clone());
+                        art_reader.submit(&method, &uri, move |served| {
+                            responder.respond(ui_response(art::response_parts(
+                                &reply_method,
+                                &reply_uri,
+                                served,
+                            )));
+                        });
+                    },
+                )
                 .with_navigation_handler(|uri| config::is_navigation_allowed(&uri))
                 .with_new_window_req_handler(|uri, _| {
                     if config::is_new_window_allowed(&uri) {
@@ -205,10 +250,17 @@ mod desktop {
                 return;
             };
             for message in messages {
-                if let Outbound::Snapshot(snapshot) = message
-                    && let Some(error) = media.on_snapshot(snapshot, now_ms)
-                {
-                    let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                match message {
+                    // The host sends its settings on every mode switch.
+                    Outbound::Settings(settings) => {
+                        media.set_demo_mode(settings.mode == LibMode::Demo);
+                    }
+                    Outbound::Snapshot(snapshot) => {
+                        if let Some(error) = media.on_snapshot(snapshot, now_ms) {
+                            let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -307,6 +359,24 @@ mod desktop {
         if prefs_warning.is_some() {
             log("settings reset to defaults");
         }
+        // The saved music folders and the scan cache load now too; the core
+        // thread installs the cached library and starts a background rescan.
+        let roots_store = roots_backend(app_dir.join(config::LIBRARY_FILE));
+        let (roots, roots_warning) = load_roots(&roots_store);
+        if roots_warning.is_some() {
+            log("library folders reset to defaults");
+        }
+        let indexes = Indexes::new();
+        let library = LibrarySetup {
+            roots,
+            roots_store: Box::new(roots_store),
+            cache: ScanCache::load(&app_dir),
+            data_dir: app_dir.clone(),
+            art_dir: app_dir.join(ART_DIR_NAME),
+            indexes: Arc::clone(&indexes),
+            scanner: Arc::new(DiskScanner),
+            engine: Box::new(|indexes| native_engine(indexes)),
+        };
         let mut keep_in_tray = prefs.close_to_tray;
         let start_media_keys = prefs.media_keys;
 
@@ -342,10 +412,11 @@ mod desktop {
             .map_err(|_| StartupError::Setup("window"))?;
 
         let core_proxy = proxy.clone();
-        let (core, worker) = CoreHandle::spawn_with_prefs(
+        let (core, worker) = CoreHandle::spawn_with_library(
             MODE,
             prefs,
             Box::new(prefs_store),
+            Some(library),
             move |event| {
                 core_proxy
                     .send_event(match event {
@@ -357,6 +428,7 @@ mod desktop {
                             keep_in_tray,
                             media_keys,
                         },
+                        CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -403,6 +475,10 @@ mod desktop {
             }
         };
 
+        // The artwork route reads through the same indexes the scan swaps, so a
+        // finished scan changes what it serves without any message to this thread.
+        let art = ArtReader::spawn(indexes).map_err(|_| StartupError::Setup("art reader"))?;
+
         let mut view = DesktopView {
             media,
             tray,
@@ -413,6 +489,7 @@ mod desktop {
             generation: Rc::default(),
             core,
             proxy,
+            art: Arc::new(art),
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
@@ -491,6 +568,19 @@ mod desktop {
                     if let Some(media) = view.media.as_mut() {
                         media.set_keys_enabled(media_keys);
                     }
+                }
+                Event::UserEvent(UserEvent::PickFolder(roots)) => {
+                    // The dialog is modal over the window; it ends before the next event.
+                    if let Some(picked) = pick_folder(&view.window) {
+                        match validate_new_root(&roots, &picked) {
+                            Ok(root) => {
+                                let _ = view.core.send(CoreMsg::RootAdded(root));
+                            }
+                            Err(reason) => log(&format!("folder not added reason={reason:?}")),
+                        }
+                    }
+                    // Whatever the outcome, the core may accept the next request.
+                    let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view

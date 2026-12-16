@@ -1,0 +1,292 @@
+//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png`.
+//!
+//! Three rules keep it small and safe:
+//!
+//! * The URL is matched byte by byte against that one form. It is never parsed
+//!   as a path and never joined to a directory.
+//! * The 32 hex characters are a key. The key is looked up in an
+//!   [`ArtSource`] (filled by the library scan) that maps it to a cached file
+//!   and the exact content type recorded at scan time. A key that is not listed
+//!   gets the ordinary 404, so only files the scan produced can be served.
+//! * Files are read on one reader thread ([`ArtReader`]), never on the thread
+//!   that owns the window, and a read is capped at [`MAX_ART_BYTES`].
+
+use crate::config::{UiHeaders, serve_ui_asset};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    fmt,
+    fs::File,
+    io::{self, Read},
+    path::PathBuf,
+    sync::{Arc, RwLock, mpsc},
+    thread,
+};
+
+/// Every artwork URL starts with exactly this.
+pub const ART_PREFIX: &str = "banana://localhost/art/";
+/// The largest cached image the route will read and serve.
+pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+const KEY_HEX_LEN: usize = 32;
+
+/// A 128-bit artwork key, written as 32 lowercase hex characters in the URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ArtKey([u8; 16]);
+
+impl ArtKey {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// The URL spelling: 32 lowercase hex characters.
+    pub fn to_hex(&self) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(KEY_HEX_LEN);
+        for byte in self.0 {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        }
+        text
+    }
+
+    /// Reads exactly 32 lowercase hex bytes. Anything else is `None`.
+    fn from_hex_bytes(hex: &[u8]) -> Option<Self> {
+        if hex.len() != KEY_HEX_LEN {
+            return None;
+        }
+        let mut key = [0u8; 16];
+        for (slot, pair) in key.iter_mut().zip(hex.chunks_exact(2)) {
+            *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+        }
+        Some(Self(key))
+    }
+}
+
+fn nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// The two image types the route serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtKind {
+    Jpeg,
+    Png,
+}
+
+impl ArtKind {
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+
+    const fn headers(self) -> UiHeaders {
+        match self {
+            Self::Jpeg => JPEG_HEADERS,
+            Self::Png => PNG_HEADERS,
+        }
+    }
+}
+
+const JPEG_HEADERS: UiHeaders = &[
+    ("Content-Type", "image/jpeg"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "private, max-age=31536000, immutable"),
+];
+const PNG_HEADERS: UiHeaders = &[
+    ("Content-Type", "image/png"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "private, max-age=31536000, immutable"),
+];
+
+/// One cached image: where it is, and the type recorded when it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtFile {
+    pub path: PathBuf,
+    pub kind: ArtKind,
+}
+
+/// Where the route finds artwork. The library worker fills it after a scan.
+pub trait ArtSource: Send + Sync {
+    /// The file for `key` stored as `kind`. A key listed under the other type is
+    /// not a hit, so the URL extension must match the type recorded at scan time.
+    fn lookup(&self, key: &ArtKey, kind: ArtKind) -> Option<ArtFile>;
+}
+
+/// A shared key-to-file table. The worker swaps it as a whole after each scan.
+#[derive(Default)]
+pub struct ArtMap {
+    entries: RwLock<HashMap<ArtKey, ArtFile>>,
+}
+
+impl fmt::Debug for ArtMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtMap").field("len", &self.len()).finish()
+    }
+}
+
+impl ArtMap {
+    /// Replaces every entry. Readers see the old table or the new one, never a mix.
+    pub fn replace(&self, entries: impl IntoIterator<Item = (ArtKey, ArtFile)>) {
+        let next: HashMap<ArtKey, ArtFile> = entries.into_iter().collect();
+        *self.entries.write().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl ArtSource for ArtMap {
+    fn lookup(&self, key: &ArtKey, kind: ArtKind) -> Option<ArtFile> {
+        self.entries
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .filter(|file| file.kind == kind)
+            .cloned()
+    }
+}
+
+/// Matches `GET banana://localhost/art/<32 lowercase hex>.jpg|.png` and nothing
+/// else: byte-wise, no decoding, no query, no fragment, no path logic.
+pub fn match_art_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
+    if method != "GET" {
+        return None;
+    }
+    let rest = uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?;
+    if rest.len() != KEY_HEX_LEN + 4 {
+        return None;
+    }
+    let (hex, extension) = rest.split_at(KEY_HEX_LEN);
+    let kind = match extension {
+        b".jpg" => ArtKind::Jpeg,
+        b".png" => ArtKind::Png,
+        _ => return None,
+    };
+    Some((ArtKey::from_hex_bytes(hex)?, kind))
+}
+
+/// A served image: the exact headers and the file bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArtBody {
+    pub headers: UiHeaders,
+    pub bytes: Vec<u8>,
+}
+
+/// Reads one regular file of at most `cap` bytes. Anything else is `None`.
+pub fn read_capped(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > cap {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
+    // One byte past the cap catches a file that grew after the length check.
+    file.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (u64::try_from(bytes.len()).ok()? <= cap).then_some(bytes)
+}
+
+/// Resolves an artwork request. `None` means "answer with the ordinary 404":
+/// not an artwork URL, not a GET, an unlisted key, a type that differs from the
+/// one recorded at scan time, or a file that is missing, empty or over the cap.
+pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtBody> {
+    let (key, requested) = match_art_request(method, uri)?;
+    let listed = source.lookup(&key, requested)?;
+    // The source already matches the type; this keeps the rule even for a loose source.
+    if listed.kind != requested {
+        return None;
+    }
+    let bytes = read_capped(&listed.path, MAX_ART_BYTES)?;
+    Some(ArtBody {
+        headers: listed.kind.headers(),
+        bytes,
+    })
+}
+
+/// Turns the result of [`serve_art`] into status, headers and body. A miss uses
+/// the existing UI answer, which is the same 404 as any unknown URL. Non-art
+/// requests (the page and its fonts) keep their inline path.
+pub fn response_parts(
+    method: &str,
+    uri: &str,
+    served: Option<ArtBody>,
+) -> (u16, UiHeaders, Cow<'static, [u8]>) {
+    match served {
+        Some(art) => (200, art.headers, Cow::Owned(art.bytes)),
+        None => {
+            let (status, headers, body) = serve_ui_asset(method, uri);
+            (status, headers, Cow::Borrowed(body))
+        }
+    }
+}
+
+type Reply = Box<dyn FnOnce(Option<ArtBody>) + Send>;
+
+struct ArtJob {
+    method: String,
+    uri: String,
+    reply: Reply,
+}
+
+/// One reader thread for artwork. Requests queue here, so file reads never run
+/// on the window thread. Dropping the reader stops the thread.
+pub struct ArtReader {
+    jobs: mpsc::Sender<ArtJob>,
+}
+
+impl fmt::Debug for ArtReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtReader").finish_non_exhaustive()
+    }
+}
+
+impl ArtReader {
+    pub fn spawn(source: Arc<dyn ArtSource>) -> io::Result<Self> {
+        let (jobs, queue) = mpsc::channel::<ArtJob>();
+        thread::Builder::new()
+            .name("banana-art".into())
+            .spawn(move || {
+                for job in queue {
+                    let served = serve_art(&*source, &job.method, &job.uri);
+                    (job.reply)(served);
+                }
+            })?;
+        Ok(Self { jobs })
+    }
+
+    /// Queues a request. `reply` runs on the reader thread with the result, or
+    /// at once with `None` if the reader has stopped, so a request is never left
+    /// unanswered.
+    pub fn submit(
+        &self,
+        method: &str,
+        uri: &str,
+        reply: impl FnOnce(Option<ArtBody>) + Send + 'static,
+    ) {
+        let job = ArtJob {
+            method: method.to_owned(),
+            uri: uri.to_owned(),
+            reply: Box::new(reply),
+        };
+        if let Err(mpsc::SendError(job)) = self.jobs.send(job) {
+            (job.reply)(None);
+        }
+    }
+}

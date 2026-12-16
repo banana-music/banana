@@ -1,14 +1,24 @@
 #[cfg(all(feature = "cdp-test", not(debug_assertions)))]
 compile_error!("the cdp-test feature is only allowed in debug builds");
 
+pub mod art;
 pub mod bridge;
 pub mod config;
 pub mod core_thread;
+pub mod library_host;
+pub mod library_worker;
 #[cfg(windows)]
 pub mod media;
+pub mod roots;
 pub mod shell;
 #[cfg(windows)]
 pub mod tray;
 
+#[cfg(test)]
+mod art_tests;
+#[cfg(test)]
+mod library_tests;
+#[cfg(test)]
+mod roots_tests;
 #[cfg(test)]
 mod tests;
