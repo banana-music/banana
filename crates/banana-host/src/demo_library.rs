@@ -56,6 +56,7 @@ pub(super) fn snapshot() -> LibrarySnapshot {
         id: id.into(),
         name: PlainText::sanitize(name),
         avatar: avatar.map(str::to_owned),
+        art: None,
         banner: banner.map(|[sky, sun, hill]| LibBanner {
             sky: sky.into(),
             sun: sun.into(),
@@ -218,6 +219,7 @@ pub(super) fn snapshot() -> LibrarySnapshot {
                 cover: cover.iter().map(|&value| value.into()).collect(),
                 song_ids,
                 collection: true,
+                art: None,
             }
         },
     )

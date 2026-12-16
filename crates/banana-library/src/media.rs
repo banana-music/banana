@@ -1,0 +1,248 @@
+use crate::{Failure, art};
+use banana_core::track::PlainText;
+use lofty::{
+    config::{GlobalOptions, ParseOptions, ParsingMode, apply_global_options},
+    file::TaggedFileExt,
+    picture::PictureType,
+    probe::Probe,
+    tag::{Accessor, ItemKey, Tag},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Seek},
+    path::Path,
+};
+use symphonia::{
+    core::{
+        common::Limit,
+        errors::Error,
+        formats::{FormatOptions, TrackType, probe::Hint},
+        io::MediaSourceStream,
+        meta::MetadataOptions,
+    },
+    default::{get_codecs, get_probe},
+};
+
+const TAG_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Track {
+    pub title: PlainText,
+    pub album: PlainText,
+    pub album_artist: PlainText,
+    pub genre: PlainText,
+    pub released: String,
+    pub track: u16,
+    pub disc: u16,
+    pub duration_ms: u32,
+    pub embedded_art: Option<String>,
+}
+
+pub(crate) fn configure_tags() {
+    apply_global_options(
+        GlobalOptions::new()
+            .allocation_limit(TAG_LIMIT)
+            .preserve_format_specific_items(false),
+    );
+}
+
+pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
+    let mut file = open_media(path)?;
+    check_id3_size(&mut file)?;
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .parsing_mode(ParsingMode::Strict);
+    // Apply Lofty's strict tag limits before the demuxer examines metadata.
+    let tagged = Probe::new(&mut file)
+        .guess_file_type()
+        .map_err(|_| Failure::Unreadable)?
+        .options(options)
+        .read()
+        .map_err(|_| Failure::Unreadable)?;
+    file.rewind().map_err(|_| Failure::Unreadable)?;
+    let duration_ms = duration(file)?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    let title = field(tag, ItemKey::TrackTitle)
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(display_text)
+        })
+        .unwrap_or_else(|| PlainText::sanitize("Unknown Title"));
+    let album =
+        field(tag, ItemKey::AlbumTitle).unwrap_or_else(|| PlainText::sanitize("Unknown Album"));
+    let album_artist = field(tag, ItemKey::AlbumArtist)
+        .or_else(|| field(tag, ItemKey::TrackArtist))
+        .unwrap_or_else(|| PlainText::sanitize("Unknown Artist"));
+    let genre = field(tag, ItemKey::Genre).unwrap_or_else(|| PlainText::sanitize(""));
+    let pictures = tagged.tags().iter().flat_map(Tag::pictures);
+    // Some containers and encoders store the front cover without a role.
+    let cover = [PictureType::CoverFront, PictureType::Other]
+        .into_iter()
+        .find_map(|role| {
+            pictures
+                .clone()
+                .filter(|picture| picture.pic_type() == role)
+                .map(lofty::picture::Picture::data)
+                .find(|bytes| art::art_extension(bytes).is_some())
+        })
+        .map(<[u8]>::to_vec);
+    Ok((
+        Track {
+            title,
+            album,
+            album_artist,
+            genre,
+            embedded_art: None,
+            duration_ms,
+            released: tag.map_or_else(String::new, release_date),
+            disc: tag.and_then(Accessor::disk).unwrap_or(0).min(999) as u16,
+            track: tag.and_then(Accessor::track).unwrap_or(0).min(999) as u16,
+        },
+        cover,
+    ))
+}
+
+fn open_media(path: &Path) -> Result<File, Failure> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|_| Failure::Unreadable)?;
+    let metadata = file.metadata().map_err(|_| Failure::Unreadable)?;
+    if !metadata.is_file() || crate::hidden(path, &metadata) {
+        return Err(Failure::Unreadable);
+    }
+    if metadata.len() > crate::MAX_FILE_BYTES {
+        return Err(Failure::OverCap);
+    }
+    Ok(file)
+}
+
+fn check_id3_size(file: &mut File) -> Result<(), Failure> {
+    let mut header = [0; 10];
+    file.read_exact(&mut header)
+        .map_err(|_| Failure::Unreadable)?;
+    file.rewind().map_err(|_| Failure::Unreadable)?;
+    if header.starts_with(b"ID3") {
+        let size = header[6..10].iter().try_fold(0usize, |size, &byte| {
+            (byte < 128).then_some((size << 7) | usize::from(byte))
+        });
+        let file_size = file.metadata().map_err(|_| Failure::Unreadable)?.len();
+        if size.is_none_or(|size| size > TAG_LIMIT || size as u64 + 10 > file_size) {
+            return Err(Failure::Unreadable);
+        }
+    }
+    Ok(())
+}
+
+fn duration(file: File) -> Result<u32, Failure> {
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let metadata = MetadataOptions::default()
+        .limit_tag_bytes(Limit::Maximum(TAG_LIMIT))
+        .limit_visual_bytes(Limit::Maximum(8 * 1024 * 1024));
+    let mut reader = get_probe()
+        .probe(&Hint::new(), stream, FormatOptions::default(), metadata)
+        .map_err(|error| match error {
+            Error::Unsupported(_) => Failure::Unsupported,
+            _ => Failure::Unreadable,
+        })?;
+    let track = reader
+        .default_track(TrackType::Audio)
+        .ok_or(Failure::Unsupported)?;
+    let audio = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or(Failure::Unsupported)?;
+    if get_codecs().get_audio_decoder(audio.codec).is_none() {
+        return Err(Failure::Unsupported);
+    }
+    let milliseconds = track
+        .time_base
+        .zip(track.duration)
+        .and_then(|(base, duration)| base.calc_duration(duration))
+        .map(|time| time.as_millis())
+        .or_else(|| {
+            let frames = i128::from(track.num_frames?);
+            let rate = i128::from(audio.sample_rate?);
+            (frames * 1000).checked_div(rate)
+        })
+        .unwrap_or(0);
+    // A container header by itself does not establish that audio is present.
+    if reader
+        .next_packet()
+        .map_err(|_| Failure::Unreadable)?
+        .is_none()
+    {
+        return Err(Failure::Unreadable);
+    }
+    Ok(milliseconds.clamp(0, i128::from(MAX_DURATION_MS)) as u32)
+}
+
+fn field(tag: Option<&Tag>, key: ItemKey) -> Option<PlainText> {
+    display_text(tag?.get_string(key)?)
+}
+
+fn display_text(text: &str) -> Option<PlainText> {
+    let text = PlainText::sanitize(text);
+    let value = text.as_str();
+    let end = value
+        .char_indices()
+        .nth(256)
+        .map_or(value.len(), |(index, _)| index);
+    (!value.is_empty()).then(|| PlainText::sanitize(&value[..end]))
+}
+
+fn release_date(tag: &Tag) -> String {
+    if let Some(raw) = tag
+        .get_string(ItemKey::RecordingDate)
+        .or_else(|| tag.get_string(ItemKey::Year))
+    {
+        return checked_date(raw);
+    }
+    tag.date()
+        .map_or_else(String::new, |date| checked_date(&date.to_string()))
+}
+
+fn checked_date(date: &str) -> String {
+    let date = PlainText::sanitize(date);
+    match date.as_str().as_bytes() {
+        [a, b, c, d] if [a, b, c, d].into_iter().all(u8::is_ascii_digit) => date.into(),
+        [a, b, c, d, b'-', e, f, b'-', g, h]
+            if [a, b, c, d, e, f, g, h].into_iter().all(u8::is_ascii_digit) =>
+        {
+            date.into()
+        }
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuts_display_text_on_char_boundaries_and_preserves_literal_markup() {
+        let title = format!("<x>\u{0007}{}", "\u{00e9}".repeat(5000));
+        let title = display_text(&title).unwrap();
+        assert_eq!(title.as_str().chars().count(), 256);
+        assert!(title.as_str().starts_with("<x>\u{00e9}"));
+    }
+
+    #[test]
+    fn dates_accept_only_year_or_full_date() {
+        for date in ["1999", "1999-12-31"] {
+            assert_eq!(checked_date(date), date);
+        }
+        for date in ["1999-12", "12/31/1999", "1999-12-31T12:04:00", "202x"] {
+            assert_eq!(checked_date(date), "");
+        }
+    }
+}

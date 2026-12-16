@@ -10,6 +10,8 @@ pub use bridge::*;
 
 pub mod library;
 pub use library::*;
+pub mod local;
+pub use local::LocalLibrary;
 
 pub mod settings;
 pub use settings::*;
