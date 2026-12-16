@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UZFKDQPM04gc34uuhav+D/ZluMEIz5zHWLo2pdS30Z8='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GZrcr1j9bUCeOemdVbM9Iq8+wWsiV/b5TQK+I4vIN3I='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -478,7 +478,8 @@ const fmt = ms => { const s = Math.max(0, Math.floor((+ms || 0) / 1000)); return
 const fmtTotal = ms => { const m = Math.round((+ms || 0) / 60000); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' hr ' + (m % 60) + ' min'; };
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 const field = (o, camel, snake) => o == null ? undefined : (o[camel] !== undefined ? o[camel] : o[snake]);
-const longDate = iso => { const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? '' : d.toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}); };
+const longDate = iso => { if (/^\d{4}$/.test(iso)) return iso; const d = new Date(iso + 'T12:00:00'); return isNaN(d) ? '' : d.toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}); };
+const count = n => (+n || 0).toLocaleString('en-GB');
 const hashHue = s => [...String(s)].reduce((a, c) => (a * 31 + c.codePointAt(0)) % 360, 7);
 
 /* ---------- Icons ---------- */
@@ -559,7 +560,67 @@ const DEMO = (() => {
 
 /* ---------- Library model ---------- */
 const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
-function identKey(ident) { ident = ident || {}; return ident.catalog !== undefined ? 'c:' + ident.catalog : ident.libraryUpload !== undefined ? 'u:' + ident.libraryUpload : 'x:' + JSON.stringify(ident); }
+function identKey(ident) { ident = ident || {}; return ident.catalog !== undefined ? 'c:' + ident.catalog : ident.libraryUpload !== undefined ? 'u:' + ident.libraryUpload : ident.local !== undefined ? 'l:' + ident.local : 'x:' + JSON.stringify(ident); }
+
+/* ---------- Host library checks ----------
+   Everything the host sends is data. Ids, colours, cover kinds, dates, durations and artwork paths
+   are checked here before any of it reaches markup; text still goes through esc() when rendered. */
+const GROUP_ID = /^[a-z]{1,2}\.[A-Za-z0-9._-]{1,64}$/;
+const SONG_ID = /^(?:[a-z]{1,2}\.[A-Za-z0-9._-]{1,64}|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+const LOCAL_ID = /^l\.[0-9a-f]{32}$/;
+const APPLE_ID = /^[\x21-\x7e]{1,128}$/;
+const ART_PATH = /^\/art\/[0-9a-f]{32}\.(jpg|png)$/;
+const HEX = /^#[0-9a-fA-F]{6}$/;
+const COVER_KINDS = new Set(['sunset', 'arch', 'bands', 'orb', 'slope']);
+const DATE = /^\d{4}(-\d{2}-\d{2})?$/;
+const LIMITS = {songs: 100000, albums: 50000, artists: 50000, playlists: 2000, text: 1024};
+const isId = (re, v) => typeof v === 'string' && re.test(v);
+const str = v => typeof v === 'string' ? v.slice(0, LIMITS.text) : '';
+const hex = v => typeof v === 'string' && HEX.test(v) ? v : '#2A2620';
+const artPath = v => typeof v === 'string' && ART_PATH.test(v) ? v : undefined;
+const date = v => typeof v === 'string' && DATE.test(v) ? v : '';
+function cleanCover(c, seed) {
+ if (!Array.isArray(c) || !COVER_KINDS.has(c[0])) return fallbackCover(seed);
+ return [c[0], ...c.slice(1, 5).map(hex)];
+}
+function cleanIdentity(v) {
+ if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+ const keys = Object.keys(v); if (keys.length !== 1) return null;
+ const k = keys[0], x = v[k];
+ if (k === 'local') return typeof x === 'string' && LOCAL_ID.test(x) ? {local: x} : null;
+ if (k === 'catalog' || k === 'libraryUpload') return typeof x === 'string' && APPLE_ID.test(x) ? {[k]: x} : null;
+ return null;
+}
+/* Builds a library from host parts. Bad entries are dropped, and references to songs, albums or
+   artists that did not arrive are removed before the page swaps to it. */
+function cleanLibrary(raw) {
+ const arr = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
+ const artists = new Map(), albums = new Map(), songs = new Map(), playlists = new Map();
+ for (const a of arr(raw.artists, LIMITS.artists)) {
+  if (!a || !isId(GROUP_ID, a.id) || artists.has(a.id)) continue;
+  const av = Array.isArray(a.avatar) ? a.avatar : [];
+  const b = a.banner && typeof a.banner === 'object' ? {sky: hex(a.banner.sky), sun: hex(a.banner.sun), hill: hex(a.banner.hill)} : null;
+  artists.set(a.id, {id: a.id, name: str(a.name), avatar: [hex(av[0]), hex(av[1]), hex(av[2])], banner: b, photo: artPath(a.art)});
+ }
+ for (const s of arr(raw.songs, LIMITS.songs)) {
+  if (!s || !isId(SONG_ID, s.id) || songs.has(s.id)) continue;
+  const identity = cleanIdentity(s.identity); if (!identity) continue;
+  const ms = +s.durationMs;
+  songs.set(s.id, {id: s.id, title: str(s.title), artistId: artists.has(s.artistId) ? s.artistId : undefined, albumId: typeof s.albumId === 'string' ? s.albumId : undefined, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : 0, identity});
+ }
+ for (const a of arr(raw.albums, LIMITS.albums)) {
+  if (!a || !isId(GROUP_ID, a.id) || albums.has(a.id)) continue;
+  albums.set(a.id, {id: a.id, title: str(a.title), artistId: artists.has(a.artistId) ? a.artistId : undefined, released: date(a.released), genre: str(a.genre), added: date(a.added), cover: cleanCover(a.cover, a.id), art: artPath(a.art), songIds: arr(a.songIds, LIMITS.songs).filter(id => songs.has(id)), collection: a.collection === true});
+ }
+ for (const s of songs.values()) if (s.albumId !== undefined && !albums.has(s.albumId)) s.albumId = undefined;
+ for (const p of arr(raw.playlists, LIMITS.playlists)) {
+  if (!p || !isId(GROUP_ID, p.id) || playlists.has(p.id)) continue;
+  playlists.set(p.id, {id: p.id, title: str(p.title), cover: cleanCover(p.cover, p.id), songIds: arr(p.songIds, LIMITS.songs).filter(id => songs.has(id))});
+ }
+ const related = Object.create(null);
+ if (raw.related && typeof raw.related === 'object') for (const id of artists.keys()) { const r = raw.related[id]; if (Array.isArray(r)) related[id] = r.filter(x => x !== id && artists.has(x)).slice(0, 50); }
+ return {demo: raw.demo === true, local: raw.local === true, artists: [...artists.values()], albums: [...albums.values()], songs: [...songs.values()], playlists: [...playlists.values()], related};
+}
 function loadLibrary(data) {
  Lib.data = data; Lib.songs.clear(); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
@@ -636,7 +697,7 @@ function save() {
 function coverSvg(c, opts = {}) {
  const [kind, ra, rb, rd, re] = c || ['blank', '#2A2620', '#3A352C', '#4A4438'];
  /* Colour slots come from the host: only a parsable colour reaches the SVG text. */
- const col = v => parseColor(v) ? v : '#2A2620';
+ const col = v => typeof v === 'string' && parseColor(v) ? v : '#2A2620';
  const a = col(ra), b = col(rb), d = col(rd), e = col(re || rd);
  const par = opts.stretch ? 'none' : 'xMidYMid slice';
  let body;
@@ -655,7 +716,9 @@ function coverSvg(c, opts = {}) {
 function fallbackCover(seed) { const h = hashHue(seed); return ['blank', 'hsl(' + h + ',38%,30%)', 'hsl(' + (h + 40) % 360 + ',55%,66%)', 'hsl(' + h + ',38%,22%)']; }
 function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); return a ? {cover: a.cover, art: a.art} : {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; }
 function artHtml(src, cls = '', opts = {}) {
- const img = src && src.art ? '<img alt="" src="' + esc(src.art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
+ // Only same-origin artwork paths of the host's own form become an image; anything else draws the cover.
+ const art = artPath(src && src.art);
+ const img = art ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
  return '<span class="art ' + cls + '">' + img + '</span>';
 }
 let uid = 0;
@@ -665,7 +728,7 @@ const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cov
 const tintCache = new Map();
 function coverTint(src) {
  if (!src) return null;
- if (src.art) return tintCache.get(src.art) || null;
+ if (artPath(src.art)) return tintCache.get(src.art) || null;
  const c = src.cover; if (!c) return null;
  return c[0] === 'avatar' ? c[1] : c[1];
 }
@@ -758,7 +821,7 @@ function played(id) {
 
 /* Actions: one surface for the UI, two engines behind it */
 const A = {
- playList(ids, at = 0, src = null, shuffle = false) {
+ playList(ids, at = 0, src = null, shuffle = false, pick = false) {
   ids = ids.filter(id => song(id)); if (!ids.length) return;
   if (shuffle) at = Math.floor(Math.random() * ids.length);
   if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
@@ -769,13 +832,17 @@ const A = {
   // Albums the host library marks as collections start on the host, which fills the tracks itself.
   const al = src && src.kind === 'album' ? album(src.id) : null;
   if (al && al.collection === true) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
+  // A local library host fills an artist from its albums in library order, each album in track order.
+  // Play starts at the top of that order; a picked song starts at its own place in it.
+  const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
+  if (ar) { const order = hostArtistOrder(ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
   // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
   const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, 60);
   quiet(rest.length, 'added', src ? 'Playing ' + src.title : '');
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
   for (let i = rest.length - 1; i >= 0; i--) { const r = metaOf(rest[i]); if (r) send('playNext', {track: r}); }
  },
- playSong(id, ctx) { if (ctx && ctx.ids) { const i = ctx.ids.indexOf(id); if (i >= 0) return A.playList(ctx.ids, i, ctx.src); } if (!live) return Sim.now(id); const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'}); },
+ playSong(id, ctx) { if (ctx && ctx.ids) { const i = ctx.ids.indexOf(id); if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true); } if (!live) return Sim.now(id); const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'}); },
  queueNext(ids) { ids = ids.filter(id => song(id)); if (!ids.length) return; if (!live) { Sim.next(ids); toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next'); return; } if (ids.length > 1) quiet(Math.min(ids.length, 60), 'added', Math.min(ids.length, 60) + ' songs will play next'); for (let i = Math.min(ids.length, 60) - 1; i >= 0; i--) { const m = metaOf(ids[i]); if (m) send('playNext', {track: m}); } },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
  next() { if (live) send('next'); else Sim.skip(false); },
@@ -796,6 +863,12 @@ const A = {
 /* ---------- Live bridge adapter ---------- */
 const L = {prompt: null, query: 0, results: null};
 function entryOf(v) { const e = v && v.entry; if (!e) return null; const av = v.availability; return {key: e.id, song: songFromMeta(e.track), unavailable: av && typeof av === 'object' && av.unavailable ? (av.unavailable.reason || 'unavailable') : null, checking: av === 'checking'}; }
+/* Queue entry ids are host integers. Anything else gets no data-key, so its buttons stay disabled. */
+const keyOk = k => Number.isSafeInteger(k) && k >= 0;
+const REASONS = {fileMissing: 'File not found', unsupportedFormat: 'This format isn\'t supported', decodeFailed: 'Couldn\'t read this file', outputUnavailable: 'No audio output'};
+const reasonText = r => Object.prototype.hasOwnProperty.call(REASONS, r) ? REASONS[r] : 'Unavailable';
+const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
+function hostArtistOrder(aid) { return [...Lib.albums.values()].filter(a => a.artistId === aid).flatMap(a => a.songIds); }
 function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
@@ -863,21 +936,84 @@ function applyLibrary(data) {
  renderDemoNote();
  lastNPKey = '';
  renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
+ if ($('#settings').open) refreshSettings();
 }
 function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
-/* The desktop drops host replies until the page has finished loading, so a library request sent
-   during script start can be lost. Ask again once host messages arrive, and on two timers, but at
-   most LIB_TRIES times and never again after a library has been applied. */
-const LIB_TRIES = 4, LIB_GAP_MS = 250;
-const LIB = {got: false, left: LIB_TRIES, at: -Infinity, timers: []};
-function requestLibrary() {
- if (!live || LIB.got || LIB.left <= 0 || typeof window.banana.requestLibrary !== 'function') return;
+/* The desktop drops host replies until the page has finished loading, so a request sent during script
+   start can be lost. The library and the settings are each asked for again once host messages arrive,
+   and on two timers, but at most PULL_TRIES times until an answer comes. An applied library refills the
+   tries, so a later re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
+const PULL_TRIES = 4, PULL_GAP_MS = 250;
+const pullState = op => ({op, got: false, left: PULL_TRIES, at: -Infinity});
+const LIB = pullState('requestLibrary'), SET = pullState('requestSettings');
+function pull(P) {
+ if (!live || P.got || P.left <= 0 || typeof window.banana[P.op] !== 'function') return false;
+ if (P === LIB && PG.gen !== null) return false;
  const now = performance.now();
- if (now - LIB.at < LIB_GAP_MS) return;
- LIB.at = now; LIB.left--;
- send('requestLibrary');
+ if (now - P.at < PULL_GAP_MS) return false;
+ P.at = now; P.left--;
+ send(P.op);
+ return true;
 }
-function libraryArrived() { LIB.got = true; LIB.timers.forEach(clearTimeout); LIB.timers = []; }
+const requestLibrary = () => pull(LIB);
+const requestSettings = () => pull(SET);
+function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
+function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
+/* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
+const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
+
+/* Paged library: libraryBegin opens a generation, pages arrive with seq 0..n and the last one swaps
+   the library in. A gap, an unknown generation or a stalled transfer drops the staging and asks again;
+   pages of an older generation are ignored. */
+const PG = {gen: null, demo: false, next: 0, parts: null, applied: null, timer: 0};
+const PAGE_STALL_MS = 3000;
+const u32 = v => Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+function dropStaging() { clearTimeout(PG.timer); PG.gen = null; PG.parts = null; PG.next = 0; }
+function armStall() { clearTimeout(PG.timer); const gen = PG.gen; PG.timer = setTimeout(() => { if (PG.gen === gen) { dropStaging(); reaskLibrary(); } }, PAGE_STALL_MS); }
+function onLibraryBegin(p) {
+ if (!p || !u32(p.gen)) return;
+ if (LIB.got && PG.applied !== null && p.gen <= PG.applied) return;
+ dropStaging();
+ PG.gen = p.gen; PG.demo = p.demo === true; PG.parts = {artists: [], albums: [], songs: [], playlists: []};
+ armStall();
+}
+function onLibraryPage(p) {
+ if (!p || !u32(p.gen)) return;
+ if (PG.gen === null || p.gen !== PG.gen) {
+  if (PG.gen === null ? PG.applied !== null && p.gen <= PG.applied : p.gen < PG.gen) return;
+  dropStaging(); reaskLibrary(); return;
+ }
+ if (p.seq !== PG.next) { dropStaging(); reaskLibrary(); return; }
+ for (const k of ['artists', 'albums', 'songs', 'playlists']) {
+  const add = p[k]; if (add === undefined) continue;
+  if (!Array.isArray(add) || PG.parts[k].length + add.length > LIMITS[k]) { dropStaging(); return; }
+  const to = PG.parts[k]; for (let i = 0; i < add.length; i++) to.push(add[i]);
+ }
+ PG.next++;
+ if (p.last !== true) { armStall(); return; }
+ const raw = {demo: PG.demo, local: !PG.demo, ...PG.parts, related: {}}, gen = PG.gen;
+ dropStaging(); PG.applied = gen;
+ libraryArrived(); applyLibrary(cleanLibrary(raw));
+}
+
+/* Settings the host owns. keepInTray and mediaKeys show the host's value, never a guess. */
+const H = {settings: null};
+const HOST_KEYS = ['keepInTray', 'mediaKeys'];
+const nat = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
+function cleanSettings(p) {
+ if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean') return null;
+ const sc = p.scan && typeof p.scan === 'object' ? p.scan : {}, sk = sc.skipped && typeof sc.skipped === 'object' ? sc.skipped : {};
+ const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap)}} : null;
+ const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, locked: strs(p.locked), folders: strs(p.folders), scan};
+}
+function onSettings(p) {
+ const s = cleanSettings(p); if (!s) return;
+ const prev = H.settings; H.settings = s; SET.got = true;
+ // A finished scan or a switch between the demo and local music means a new library: ask for it.
+ if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning')))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ if ($('#settings').open) refreshSettings();
+}
 function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -887,13 +1023,19 @@ function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
-   case 'library': if (m.payload && Array.isArray(m.payload.songs)) { libraryArrived(); applyLibrary(m.payload); } break;
+   case 'library': if (m.payload && typeof m.payload === 'object' && Array.isArray(m.payload.songs)) { dropStaging(); libraryArrived(); applyLibrary(cleanLibrary(m.payload)); } break;
+   case 'libraryBegin': onLibraryBegin(m.payload); break;
+   case 'libraryPage': onLibraryPage(m.payload); break;
+   case 'settings': onSettings(m.payload); break;
+   // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
+   case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
-   case 'error': if (!Q && !(!LIB.got && performance.now() - LIB.at < 1500)) toast('Banana could not do that. Try again.'); break;
+   case 'error': if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
- // Any host message means delivery works now: ask again if the library has not come yet.
- if (m.op !== 'library' && !LIB.got) requestLibrary();
+ // Any host message means delivery works now: ask again for what has not come yet.
+ if (!['library', 'libraryBegin', 'libraryPage'].includes(m.op) && !LIB.got) requestLibrary();
+ if (m.op !== 'settings' && !SET.got) requestSettings();
 }
 
 /* ---------- Rendering: sidebar ---------- */
@@ -1092,7 +1234,7 @@ function renderNP() {
   body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + (s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + heartBtn(s.id) + '</div>';
  }
  const up = S.up.slice(0, 40);
- const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; return '<div class="uprow" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump" data-key="' + esc(e.key) + '" aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl" style="display:block">' + esc(u.title) + '</span><span class="ar ellipsis" style="display:block">' + esc(artistName(u)) + '</span></span></button>' + (e.unavailable ? '<span class="warn">Unavailable</span><button class="mini" data-act="skipU" data-key="' + esc(e.key) + '">Skip</button><button class="mini" data-act="retryU" data-key="' + esc(e.key) + '">Retry</button>' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
+ const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled'; return '<div class="uprow" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl" style="display:block">' + esc(u.title) + '</span>' + (e.unavailable ? '<span class="ar warn ellipsis" style="display:block">' + esc(reasonText(e.unavailable)) + '</span>' : '<span class="ar ellipsis" style="display:block">' + esc(artistName(u)) + '</span>') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
 }
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
@@ -1146,7 +1288,7 @@ function markPlaying() {
 let lastNPKey = '';
 function onPlayerChange() {
  const s = curSong();
- const key = JSON.stringify([S.cur && S.cur.key, S.cur && S.cur.song, S.up.map(e => e.key + (e.unavailable ? '!' : '')), S.locked]);
+ const key = JSON.stringify([S.cur && S.cur.key, S.cur && S.cur.song, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  renderBar(); markPlaying(); applyAccent();
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';
@@ -1157,14 +1299,22 @@ const SECTIONS = [
  ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
 ];
 let settingsTab = 'playback';
-// The host does not take these yet, so each shows what the app really does and cannot be changed.
+// A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
+// An older host takes none of them, so each shows what the app really does and cannot be changed.
 const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
-const LOCK_NOTE = 'Not adjustable in the demo yet.';
-const isLocked = k => Object.prototype.hasOwnProperty.call(LOCKED, k);
+const LOCK_NOTE = 'Not adjustable in the demo yet.', LATER_NOTE = 'Coming in a later update.';
+const lockOf = k => {
+ if (!Object.prototype.hasOwnProperty.call(LOCKED, k)) return null;
+ if (H.settings) return HOST_KEYS.includes(k) ? null : {value: false, note: LATER_NOTE};
+ return {value: LOCKED[k], note: LOCK_NOTE};
+};
+const isLocked = k => lockOf(k) !== null;
+const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
+const hasOp = op => live && typeof window.banana[op] === 'function';
 const ENGINE_NOTE = '<p class="snote">Saved now. Applies when local file playback arrives.</p>';
 const sw = (k, label, desc, disabled) => {
- const locked = isLocked(k), on = locked ? LOCKED[k] : !!store.settings[k];
- const d = locked ? (desc ? desc + ' ' : '') + LOCK_NOTE : desc;
+ const lock = lockOf(k), locked = !!lock, on = lock ? lock.value : hostOwned(k) ? H.settings[k] : !!store.settings[k];
+ const d = locked ? (desc ? desc + ' ' : '') + lock.note : desc;
  return row(k, label, d, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + on + '" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || locked ? ' disabled' : '') + (locked ? ' data-locked="true"' : '') + '></button>');
 };
 const seg = (k, label, desc, opts, disabled) => row(k, label, desc, '<div class="seg" role="radiogroup" aria-labelledby="lbl-' + k + '">' + opts.map(([v, t]) => '<button role="radio" data-set="' + k + '" data-val="' + v + '" aria-checked="' + (String(store.settings[k]) === v) + '" tabindex="' + (String(store.settings[k]) === v ? 0 : -1) + '"' + (disabled ? ' disabled' : '') + '>' + t + '</button>').join('') + '</div>');
@@ -1193,13 +1343,22 @@ function sectionHtml(id) {
    sw('eq', 'Equalizer', 'Ten-band EQ with presets.'),
    row('eqPreset', 'Preset', '', '<span class="select"><select data-set="eqPreset" aria-labelledby="lbl-eqPreset"' + (st.eq ? '' : ' disabled') + '>' + [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']].map(([v, t]) => '<option value="' + v + '"' + (st.eqPreset === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' + icon('down', 2) + '</span>', st.eq ? '' : 'off')
   ]);
-  case 'library': return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + st.folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
-   row('addFolder', 'Add a folder', 'Banana reads FLAC, ALAC, WAV, MP3, AAC and Opus.', '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>') + '</div></section>' +
-   group('Scanning', [
-    sw('watchFolders', 'Watch folders for changes', 'New files show up without a rescan.'),
-    sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
-    row('rescan', 'Rescan library', st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>')
-   ]);
+  case 'library': {
+   const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
+   const demo = hs ? hs.mode === 'demo' : !(Lib.data && Lib.data.demo === false);
+   const canRemove = !!hs && hasOp('removeFolder');
+   const folders = hs ? hs.folders.map(path => ({path})) : st.folders;
+   const formats = 'Banana plays FLAC, ALAC, WAV, AIFF, MP3, AAC and Ogg Vorbis.';
+   const addBtn = hs && hasOp('addFolder') ? '<button class="btn ghost" data-act="addFolder"' + (scanning ? ' disabled' : '') + '>Add folder</button>' : '<button class="btn ghost" disabled title="Folder picking arrives with local file support">Add folder</button>';
+   const rescanBtn = hs && hasOp('rescan') ? '<button class="btn ghost" data-act="rescan"' + (scanning ? ' disabled' : '') + '>Rescan now</button>' : '<button class="btn ghost" disabled title="Scanning arrives with local file support">Rescan now</button>';
+   return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
+    row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
+    group('Scanning', [
+     sw('watchFolders', 'Watch folders for changes', 'New files show up without a rescan.'),
+     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
+     row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
+    ]);
+  }
   case 'appearance': return group('Look', [
    seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
    seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']])
@@ -1218,10 +1377,21 @@ function sectionHtml(id) {
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
-   row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
  return '';
+}
+/* Plain-text status lines; the caller escapes them. */
+function scanLines(sc) {
+ if (!sc) return ['Not scanned yet'];
+ if (sc.state === 'scanning') return ['Scanning… ' + count(sc.found) + (sc.found === 1 ? ' song found' : ' songs found')];
+ if (sc.state === 'failed') return ['The last scan didn\'t finish. Try Rescan now.'];
+ const k = sc.skipped, out = [count(sc.songs) + (sc.songs === 1 ? ' song in your library' : ' songs in your library')];
+ if (k.unreadable) out.push(count(k.unreadable) + (k.unreadable === 1 ? ' file couldn\'t be read' : ' files couldn\'t be read'));
+ if (k.unsupported) out.push(count(k.unsupported) + (k.unsupported === 1 ? ' file isn\'t supported yet' : ' files aren\'t supported yet'));
+ if (k.overCap) out.push(count(k.overCap) + (k.overCap === 1 ? ' file was over the library limits' : ' files were over the library limits'));
+ return out;
 }
 function outputDevices() { const list = [['default', 'System default']]; for (const d of (Lib.data && Lib.data.outputDevices) || []) if (d && d.id) list.push([String(d.id), String(d.name || d.id)]); return list; }
 function renderSettings(focusTab) {
@@ -1237,17 +1407,24 @@ function renderSettings(focusTab) {
 let settingsOpener = null;
 function openSettings() { const d = $('#settings'); if (d.open) return; settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
-const HOST_SETTINGS = new Set(['keepInTray', 'mediaKeys']);
+/* Re-renders the open dialog and puts focus back on the same control. */
+function refreshSettings() {
+ const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
+ const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
+ renderSettings();
+ if (sel) { const n = $('#settings .sbody ' + sel); if (n && !n.disabled) n.focus({preventScroll: true}); }
+}
+// Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 function setSetting(k, v) {
- if (isLocked(k)) return store.settings;
+ if (isLocked(k) || hostOwned(k)) return store.settings;
  store.settings[k] = v; save();
  const st = store.settings;
  if (k === 'crossfade' || k === 'eq' || k === 'crossfadeSec') renderSettings();
  applySettings();
- // Only the shell settings live in the host, which rejects every other key; the UI applies its own at once.
- if (live && HOST_SETTINGS.has(k) && typeof window.banana.setSetting === 'function') send('setSetting', {key: k, value: v});
  return st;
 }
+// The switch shows the host's value; it changes when the host answers with its settings.
+function setHostSetting(k) { if (hostOwned(k) && hasOp('setSetting')) send('setSetting', {key: k, value: !H.settings[k]}); }
 const mqDark = matchMedia('(prefers-color-scheme: dark)'), mqMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function applySettings() {
  const st = store.settings, root = document.documentElement;
@@ -1394,12 +1571,17 @@ document.addEventListener('click', e => {
   case 'clearQ': A.clear(); break;
   case 'skipU': A.skipUnavailable(+b.dataset.key); break;
   case 'retryU': A.retry(+b.dataset.key); break;
+  case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
+  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
+  case 'rescan': if (hasOp('rescan')) send('rescan'); break;
+  case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
  }
 });
 function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
+ if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
@@ -1504,9 +1686,10 @@ renderView({keepFocus: true});
 onPlayerChange();
 if (live) {
  window.banana.onMessage(onBridge);
- // Hosts that serve a library answer with a "library" message; older hosts lack the op.
- requestLibrary();
- LIB.timers = [500, 1500].map(ms => setTimeout(requestLibrary, ms));
+ // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
+ // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
+ requestLibrary(); requestSettings();
+ [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
