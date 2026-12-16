@@ -857,7 +857,6 @@ fn failed_switch_delete_stays_locked_until_retry_deletes_the_old_account() {
     assert!(store.get(&user_key(&old_account)).unwrap().is_some());
 
     session.wipe_account_state(WipeReason::AccountChanged);
-    session.wipe_account_state(WipeReason::AccountChanged);
     let new_account = fresh_account(2);
     assert_eq!(session.account(), Some(&new_account));
     assert_eq!(session.status(), AuthStatus::Active);
@@ -934,4 +933,49 @@ fn failed_rollback_tracks_the_partial_account_until_deletion_succeeds() {
     assert!(!session.store_cleanup_pending());
     assert!(store.get(&partial).unwrap().is_none());
     assert_eq!(session.status(), AuthStatus::Active);
+}
+
+#[test]
+fn unscheduled_account_change_or_unmatched_wipe_clears_active_session_and_store() {
+    for (reason, delete_fails) in [
+        (WipeReason::AccountChanged, false),
+        (WipeReason::AccountUnmatched, false),
+        (WipeReason::AccountUnmatched, true),
+    ] {
+        let store = ScriptStore::default();
+        let mut session = AuthSession::new(store.clone());
+        session.set_developer_token(valid_token());
+        session
+            .authorize(user_token("listener-token"), evidence("us", Some("hash-a")))
+            .unwrap();
+        assert_eq!(session.status(), AuthStatus::Active);
+        assert!(session.credentials().is_some());
+        let account = session.account().cloned().unwrap();
+        let user = user_key(&account);
+        let developer = developer_key(&account);
+        assert!(store.get(&user).unwrap().is_some());
+        assert!(store.get(&developer).unwrap().is_some());
+        if delete_fails {
+            store.fail_delete_account_on_call(0);
+        }
+
+        session.wipe_account_state(reason);
+
+        assert_eq!(session.status(), AuthStatus::SignedOut);
+        assert!(session.account().is_none());
+        assert!(session.credentials().is_none());
+        assert_eq!(session.store_cleanup_pending(), delete_fails);
+        if delete_fails {
+            assert!(store.get(&user).unwrap().is_some());
+            assert!(store.get(&developer).unwrap().is_some());
+            session.wipe_account_state(reason);
+            assert!(!session.store_cleanup_pending());
+        }
+        assert!(store.get(&user).unwrap().is_none());
+        assert!(store.get(&developer).unwrap().is_none());
+        assert_eq!(
+            store.state.borrow().deleted_accounts.as_slice(),
+            std::slice::from_ref(&account)
+        );
+    }
 }

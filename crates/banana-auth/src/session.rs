@@ -216,6 +216,18 @@ impl<S: CredentialStore> AuthSession<S> {
         self.cleanup_accounts
             .retain(|account| self.store.delete_account(account).is_err());
     }
+
+    fn clear_session_and_delete(&mut self) {
+        self.cleanup_accounts.extend(self.account.take());
+        if let Some(switch) = self.pending_switch.take() {
+            self.cleanup_accounts.insert(switch.account);
+        }
+        self.developer = None;
+        self.user = None;
+        self.evidence = None;
+        self.status = AuthStatus::SignedOut;
+        self.retry_account_deletes();
+    }
 }
 
 impl<S: CredentialStore> AccountScoped for AuthSession<S> {
@@ -229,19 +241,11 @@ impl<S: CredentialStore> AccountScoped for AuthSession<S> {
                         switch.cleanup_failed = true;
                         self.pending_switch = Some(switch);
                     }
+                } else {
+                    self.clear_session_and_delete();
                 }
             }
-            WipeReason::SignOut => {
-                self.cleanup_accounts.extend(self.account.take());
-                if let Some(switch) = self.pending_switch.take() {
-                    self.cleanup_accounts.insert(switch.account);
-                }
-                self.developer = None;
-                self.user = None;
-                self.evidence = None;
-                self.status = AuthStatus::SignedOut;
-                self.retry_account_deletes();
-            }
+            WipeReason::SignOut => self.clear_session_and_delete(),
         }
     }
 }
