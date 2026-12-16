@@ -1,7 +1,7 @@
 //! Settings wire types: what the page may change, and the host's answer.
 //!
 //! The host is the only source of truth. The page sends `setSetting` or
-//! `requestSettings` and renders the `settings` reply, never its own guess.
+//! `setVolume` or `requestSettings` and renders the `settings` reply.
 
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -54,13 +54,15 @@ pub enum ScanStatus {
 }
 
 /// The host's complete answer about settings. Sent for `requestSettings`,
-/// for every `setSetting`, and when a scan finishes.
+/// after settings or volume commands, and when a scan finishes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshot {
     pub mode: LibMode,
     pub keep_in_tray: bool,
     pub media_keys: bool,
+    pub volume: u8,
+    pub muted: bool,
     pub locked: Vec<LockedSetting>,
     /// Folder roots as display text only. Empty until local folders exist.
     pub folders: Vec<PlainText>,
