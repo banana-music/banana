@@ -1,5 +1,11 @@
 use super::*;
+use banana_core::account::WipeReason;
+use banana_core::ids::EntryId;
 use banana_core::player::PlayerCommand;
+use banana_core::queue::Origin;
+use banana_core::session::{Command, QueueSnapshot, Session};
+use banana_host::{HostMode, Router};
+use banana_ipc::{Inbound, IpcError};
 use std::io::Cursor;
 
 const TOGGLE: &[u8] = br#"{"v":1,"id":7,"sender":"ui","op":"togglePlay","payload":{}}"#;
@@ -145,4 +151,86 @@ fn authorized_frame_logs_only_validated_metadata() {
         })
         .unwrap()
     );
+}
+
+const TRACK_A: &str = r#"{"identity":{"catalog":"101"},"libraryId":null,"title":"Alpha","artist":"Artist","album":null,"durationMs":1000}"#;
+const TRACK_B: &str = r#"{"identity":{"catalog":"102"},"libraryId":null,"title":"Bravo","artist":"Artist","album":null,"durationMs":1000}"#;
+
+/// A decoder-ready frame: 4-byte little-endian length, then the JSON body.
+fn wire(sender: &str, id: u32, op: &str, payload: &str) -> Vec<u8> {
+    let body =
+        format!(r#"{{"v":1,"id":{id},"sender":"{sender}","op":"{op}","payload":{payload}}}"#);
+    let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+    frame.extend_from_slice(body.as_bytes());
+    frame
+}
+
+fn current_of(outbound: &[Outbound]) -> Option<(EntryId, Origin)> {
+    outbound.iter().rev().find_map(|message| match message {
+        Outbound::Snapshot(QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        }) => Some((view.entry.id, view.entry.origin.clone())),
+        _ => None,
+    })
+}
+
+fn loads_window(outbound: &[Outbound]) -> bool {
+    outbound
+        .iter()
+        .any(|message| matches!(message, Outbound::Player(PlayerCommand::LoadWindow(_))))
+}
+
+#[test]
+fn activated_session_play_now_rewrites_source_origin_to_pick() {
+    let mut router = Router::new(HostMode::Demo);
+    assert_eq!(router.mode(), HostMode::Demo);
+    let payload = format!(
+        r#"{{"track":{TRACK_A},"origin":{{"source":{{"source":{{"kind":"album","id":"alb1","title":"Album"}},"position":3,"lane_seq":9}}}}}}"#
+    );
+    let outbound = router.handle(Sender::Ui, &wire("ui", 1, "playNow", &payload));
+
+    assert!(loads_window(&outbound), "no LoadWindow in {outbound:?}");
+    let (id, origin) = current_of(&outbound).expect("an open snapshot with a current track");
+    assert_eq!(id, EntryId::from_raw(1));
+    assert_eq!(origin, Origin::Pick);
+}
+
+#[test]
+fn router_tick_advances_the_handoff() {
+    let mut router = Router::new(HostMode::Demo);
+    let now = format!(r#"{{"track":{TRACK_A},"origin":"pick"}}"#);
+    router.handle(Sender::Ui, &wire("ui", 1, "playNow", &now));
+    let next = format!(r#"{{"track":{TRACK_B}}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "playNext", &next));
+    assert!(router.tick(0).is_empty(), "nothing awaits a handoff yet");
+
+    let ended = router.handle(
+        Sender::Player,
+        &wire("player", 3, "playerReport", r#"{"type":"ended","entry":1}"#),
+    );
+    assert!(!ended.is_empty(), "Ended publishes the awaiting state");
+    assert_eq!(current_of(&ended).unwrap().0, EntryId::from_raw(1));
+
+    let advanced = router.tick(1_000);
+    assert!(loads_window(&advanced), "no LoadWindow in {advanced:?}");
+    assert_eq!(current_of(&advanced).unwrap().0, EntryId::from_raw(2));
+    assert!(router.tick(2_000).is_empty(), "the handoff happens once");
+}
+
+#[test]
+fn router_surfaces_wiped_effect_on_sign_out() {
+    let mut router = Router::new(HostMode::Demo);
+    let outbound = router.handle(Sender::Ui, &wire("ui", 1, "signOut", "{}"));
+
+    assert!(
+        matches!(
+            outbound.iter().find(|m| matches!(m, Outbound::Snapshot(_))),
+            Some(Outbound::Snapshot(QueueSnapshot::Locked { .. }))
+        ),
+        "no locked snapshot in {outbound:?}"
+    );
+    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    assert_eq!(router.take_wiped(), vec![WipeReason::SignOut]);
+    assert!(router.take_wiped().is_empty(), "take_wiped drains");
 }
