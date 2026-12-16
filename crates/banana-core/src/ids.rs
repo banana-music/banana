@@ -129,16 +129,73 @@ string_id!(
     SourceId
 );
 
+/// Banana-local file identifier derived from the first 16 bytes of a path digest.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LocalId(String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("local identifier must be l. followed by 32 lowercase hex digits")]
+pub struct LocalIdError;
+
+impl LocalId {
+    pub fn parse(s: &str) -> Result<Self, LocalIdError> {
+        validate_local_id(s)?;
+        Ok(Self(s.to_owned()))
+    }
+
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(format!("l.{:032x}", u128::from_be_bytes(bytes)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn validate_local_id(s: &str) -> Result<(), LocalIdError> {
+    match s.strip_prefix("l.") {
+        Some(hex)
+            if hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            Ok(())
+        }
+        _ => Err(LocalIdError),
+    }
+}
+
+impl TryFrom<String> for LocalId {
+    type Error = LocalIdError;
+
+    fn try_from(s: String) -> Result<Self, LocalIdError> {
+        validate_local_id(&s)?;
+        Ok(Self(s))
+    }
+}
+
+impl From<LocalId> for String {
+    fn from(id: LocalId) -> Self {
+        id.0
+    }
+}
+
+impl fmt::Display for LocalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// How a recording is identified for overlap checks.
 /// Rule: `Catalog` whenever Apple supplies a catalog ID (including library
 /// items that map to the catalog); `LibraryUpload` only when it does not.
 /// Never constructed from titles, artists, durations or row numbers.
-/// JSON: `{"catalog":"123"}` or `{"libraryUpload":"i.AbC"}`.
+/// JSON uses the keys `catalog`, `libraryUpload`, and `local`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackIdentity {
     Catalog(CatalogId),
     LibraryUpload(LibraryId),
+    Local(LocalId),
 }
 
 impl TrackIdentity {

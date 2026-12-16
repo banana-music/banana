@@ -67,6 +67,7 @@ pub enum SourceKind {
     Library,
     Liked,
     Search,
+    Artist,
 }
 
 /// A collection that can fill the "Playing from" lane.

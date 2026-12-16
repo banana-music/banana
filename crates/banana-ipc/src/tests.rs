@@ -2,6 +2,94 @@ use super::*;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use serde_json::json;
 
+#[test]
+fn local_id_validates_all_string_inputs() {
+    use banana_core::ids::LocalId;
+
+    let hex = "0123456789abcdef0011223344556677";
+    let valid = format!("l.{hex}");
+    let id = LocalId::parse(&valid).unwrap();
+    assert_eq!(id.as_str(), valid);
+    assert_eq!(id.to_string(), valid);
+    assert_eq!(LocalId::try_from(valid.clone()).unwrap(), id);
+    for invalid in [
+        hex.to_owned(),
+        format!("l.{}", hex.to_uppercase()),
+        format!("l.{}", &hex[..31]),
+        format!("l.{hex}0"),
+        format!("l.g{}", &hex[1..]),
+        format!("x.{hex}"),
+        format!("{valid} "),
+        format!("l.{}é", &hex[..30]),
+    ] {
+        assert!(LocalId::parse(&invalid).is_err(), "{invalid:?}");
+        assert!(LocalId::try_from(invalid.clone()).is_err(), "{invalid:?}");
+        assert!(
+            serde_json::from_value::<LocalId>(json!(invalid)).is_err(),
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn wave5_types_round_trip_with_exact_json() {
+    use banana_core::ids::{LocalId, TrackIdentity};
+    use banana_core::player::UnavailableReason;
+    use banana_core::track::SourceKind;
+
+    fn round_trip<T>(value: T, wire: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(&value).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<T>(wire).unwrap(), value);
+    }
+
+    let id = LocalId::from_bytes(0x0123456789abcdef0011223344556677_u128.to_be_bytes());
+    round_trip(id.clone(), r#""l.0123456789abcdef0011223344556677""#);
+    round_trip(
+        TrackIdentity::Local(id),
+        r#"{"local":"l.0123456789abcdef0011223344556677"}"#,
+    );
+    assert!(serde_json::from_str::<TrackIdentity>(r#"{"local":"invalid"}"#).is_err());
+    round_trip(SourceKind::Artist, r#""artist""#);
+    for (reason, wire) in [
+        (UnavailableReason::FileMissing, r#""fileMissing""#),
+        (
+            UnavailableReason::UnsupportedFormat,
+            r#""unsupportedFormat""#,
+        ),
+        (UnavailableReason::DecodeFailed, r#""decodeFailed""#),
+        (
+            UnavailableReason::OutputUnavailable,
+            r#""outputUnavailable""#,
+        ),
+    ] {
+        round_trip(reason, wire);
+    }
+}
+
+#[test]
+fn apple_track_identity_preserves_existing_mappings() {
+    use banana_core::ids::{CatalogId, LibraryId, TrackIdentity};
+
+    let catalog = CatalogId::new("123").unwrap();
+    let library = LibraryId::new("i.AbC").unwrap();
+    assert_eq!(
+        TrackIdentity::from_apple(Some(catalog.clone()), Some(library.clone())),
+        Some(TrackIdentity::Catalog(catalog.clone()))
+    );
+    assert_eq!(
+        TrackIdentity::from_apple(Some(catalog.clone()), None),
+        Some(TrackIdentity::Catalog(catalog))
+    );
+    assert_eq!(
+        TrackIdentity::from_apple(None, Some(library.clone())),
+        Some(TrackIdentity::LibraryUpload(library))
+    );
+    assert_eq!(TrackIdentity::from_apple(None, None), None);
+}
+
 fn envelope(sender: &str, op: &str, payload: Value) -> Value {
     json!({ "v": 1, "id": 7, "sender": sender, "op": op, "payload": payload })
 }
