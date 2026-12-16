@@ -1,6 +1,5 @@
-use banana_core::queue::Origin;
-use banana_core::session::{AccountEvent, Command, Effect, Input, Session};
-use banana_ipc::{Inbound, IpcError, OpName, Outbound, PROTOCOL_VERSION, RawEnvelope, Sender};
+use banana_host::{HostMode, Router};
+use banana_ipc::{Inbound, OpName, Outbound, PROTOCOL_VERSION, RawEnvelope, Sender};
 use serde::{Deserialize, de::IgnoredAny};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -34,7 +33,7 @@ fn run(
     mut output: impl Write,
     mut log: impl Write,
 ) -> Result<(), TransportError> {
-    let mut session = Session::default();
+    let mut router = Router::new(HostMode::Live);
     loop {
         let frame = match read_frame(&mut input) {
             Ok(Some(frame)) => frame,
@@ -86,63 +85,10 @@ fn run(
         if matches!(message, Inbound::Quit) {
             return Ok(());
         }
-        relay(&mut session, message, &mut output)?;
-    }
-}
-
-fn relay(
-    session: &mut Session,
-    message: Inbound,
-    output: &mut impl Write,
-) -> Result<(), TransportError> {
-    let (input, needs_snapshot) = match message {
-        Inbound::Command(command) => {
-            // UI metadata never assigns a core lane position.
-            let command = match command {
-                Command::PlayNow { track, .. } => Command::PlayNow {
-                    track,
-                    origin: Origin::Pick,
-                },
-                command => command,
-            };
-            (Input::Command(command), true)
+        for outbound in router.relay(message) {
+            write_message(&mut output, &outbound)?;
         }
-        Inbound::PlayerReport(report) => (Input::Player(report), false),
-        Inbound::SignOut => (Input::Account(AccountEvent::SignedOut), true),
-        Inbound::Activate => return write_message(output, &Outbound::Snapshot(session.snapshot())),
-        Inbound::WindowClosed | Inbound::Quit => return Ok(()),
-        Inbound::Search { .. }
-        | Inbound::Authorized { .. }
-        | Inbound::AuthFailed { .. }
-        | Inbound::RequestDiagnostics
-        | Inbound::TrayAction(_) => {
-            return write_message(
-                output,
-                &Outbound::Error {
-                    code: IpcError::NotAllowed,
-                },
-            );
-        }
-    };
-
-    let mut sent_snapshot = false;
-    for effect in session.handle(input) {
-        let message = match effect {
-            Effect::State(snapshot) => {
-                sent_snapshot = true;
-                Outbound::Snapshot(snapshot)
-            }
-            Effect::Player(command) => Outbound::Player(command),
-            Effect::Prompt(prompt) => Outbound::Prompt(prompt),
-            Effect::Notice(notice) => Outbound::Notice(notice),
-            Effect::Wiped(_) => continue,
-        };
-        write_message(output, &message)?;
     }
-    if needs_snapshot && !sent_snapshot {
-        write_message(output, &Outbound::Snapshot(session.snapshot()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

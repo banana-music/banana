@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::fmt;
 
+pub mod bridge;
+pub use bridge::*;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_QUERY_BYTES: usize = 256;
@@ -448,7 +451,9 @@ pub fn encode_player_configure(developer_token: &Secret) -> Result<Vec<u8>, IpcE
     serde_json::to_writer(&mut body, developer_token.expose_secret())
         .expect("strings serialize to memory");
     body.extend_from_slice(b"}}");
-    frame(&body)
+    let result = frame(&body);
+    body.fill(0);
+    result
 }
 
 #[cfg(test)]
