@@ -650,6 +650,47 @@ fn csp_violations(name: &str, text: &str) -> Vec<String> {
                 }
             }
         }
+        // None ship yet. An SVG is a document that can carry script, handlers, foreign
+        // HTML and links of its own, so it gets the same rules before one ever does.
+        "svg" => {
+            for forbidden in [
+                "<script",
+                "<foreignobject",
+                "<iframe",
+                "<object",
+                "<embed",
+                "<style",
+                "@import",
+            ] {
+                if lower.contains(forbidden) {
+                    add(&format!("{forbidden} in an SVG"));
+                }
+            }
+            if lower.contains("javascript:") {
+                add("a javascript: URL");
+            }
+            if has_event_handler_attribute(text) {
+                add("an on* event-handler attribute");
+            }
+            if has_inline_style_markup(text) || lower.contains(" style=") {
+                add("a style attribute");
+            }
+            // href and xlink:href may only point inside the same SVG.
+            for quote in ['"', '\''] {
+                let attr = format!("href={quote}");
+                for (i, _) in lower.match_indices(&attr) {
+                    if !lower[i + attr.len()..].starts_with('#') {
+                        add("an SVG link that is not a #fragment in the same file");
+                    }
+                }
+            }
+            for (i, _) in lower.match_indices("url(") {
+                let arg = lower[i + 4..].trim_start_matches(['"', '\'', ' ']);
+                if !arg.starts_with('#') {
+                    add("an SVG url() that is not a #fragment in the same file");
+                }
+            }
+        }
         _ => {}
     }
     out
@@ -698,6 +739,31 @@ fn the_scanner_flags_what_the_csp_blocks_and_passes_clean_files() {
     assert!(
         found.contains("@import") && found.contains("url()"),
         "{found}"
+    );
+    let bad_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"x()\"><script>x()</script>\
+                   <foreignObject><b>x</b></foreignObject><style>a{}</style><rect style=\"fill:red\"/>\
+                   <a href=\"https://x.test/\"><use xlink:href='//x.test/a.svg#b'/></a>\
+                   <rect fill=\"url(/art/x.png)\"/><a href=\"javascript:x()\">x</a></svg>";
+    let found = csp_violations("assets/a.svg", bad_svg).join("\n");
+    for expect in [
+        "<script in an SVG",
+        "<foreignobject in an SVG",
+        "<style in an SVG",
+        "event-handler",
+        "style attribute",
+        "SVG link",
+        "SVG url()",
+        "javascript: URL",
+    ] {
+        assert!(found.contains(expect), "missed {expect}:\n{found}");
+    }
+    let good_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><defs>\
+                    <linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#FFD23F\"/></linearGradient></defs>\
+                    <rect fill=\"url(#g)\" width=\"24\" height=\"24\"/><use href=\"#g\"/></svg>";
+    assert!(
+        csp_violations("assets/a.svg", good_svg).is_empty(),
+        "{:?}",
+        csp_violations("assets/a.svg", good_svg)
     );
 
     let good_html = "<!doctype html>\n<link rel=\"stylesheet\" href=\"/styles/a.css\">\n\
