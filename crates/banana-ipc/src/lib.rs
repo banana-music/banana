@@ -11,6 +11,9 @@ pub use bridge::*;
 pub mod library;
 pub use library::*;
 
+pub mod settings;
+pub use settings::*;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_QUERY_BYTES: usize = 256;
@@ -50,6 +53,8 @@ pub enum OpName {
     SignOut,
     RequestDiagnostics,
     RequestLibrary,
+    RequestSettings,
+    SetSetting,
     // Player
     PlayerReport,
     Authorized,
@@ -88,6 +93,11 @@ pub enum Inbound {
     SignOut,
     RequestDiagnostics,
     RequestLibrary,
+    RequestSettings,
+    SetSetting {
+        key: SettingKey,
+        value: bool,
+    },
     Activate,
     WindowClosed,
     Quit,
@@ -113,6 +123,12 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::SignOut => f.write_str("SignOut"),
             Self::RequestLibrary => f.write_str("RequestLibrary"),
+            Self::RequestSettings => f.write_str("RequestSettings"),
+            Self::SetSetting { key, value } => f
+                .debug_struct("SetSetting")
+                .field("key", key)
+                .field("value", value)
+                .finish(),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -165,6 +181,11 @@ pub enum IpcError {
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
     Library(LibrarySnapshot),
+    /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
+    Settings(SettingsSnapshot),
+    /// A settings change could not be written to disk. It still applies for
+    /// this run. The page owns the wording; there is no payload.
+    SettingsSaveFailed,
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -217,6 +238,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SignOut
                 | RequestDiagnostics
                 | RequestLibrary
+                | RequestSettings
+                | SetSetting
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -306,6 +329,13 @@ impl From<StrictSource> for banana_core::track::SourceRef {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SettingPayload {
+    key: SettingKey,
+    value: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EmptyPayload {}
 
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
@@ -351,6 +381,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestLibrary
+        }
+        RequestSettings => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            Inbound::RequestSettings
+        }
+        SetSetting => {
+            let SettingPayload { key, value } = parse(payload)?;
+            Inbound::SetSetting { key, value }
         }
         SignOut | RequestDiagnostics | Activate | WindowClosed | Quit => {
             if !payload.is_null() {

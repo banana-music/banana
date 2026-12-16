@@ -1,3 +1,7 @@
+use crate::files::{
+    FileBackend, LibraryRoots, MAX_LIBRARY_ROOTS, MAX_ROOT_BYTES, MAX_ROOTS_FILE_BYTES, load_roots,
+    roots_backend, save_roots,
+};
 use crate::likes::LocalLikes;
 use crate::prefs::{
     LibrarySyncChoice, MAX_PREFS_BYTES, MemoryPrefsBackend, Preferences, PrefsBackend,
@@ -66,6 +70,7 @@ fn save_then_load_round_trips() {
         library_sync: LibrarySyncChoice::Skipped,
         tour_dismissed: true,
         close_to_tray: false,
+        media_keys: false,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
@@ -172,6 +177,223 @@ fn read_failure_resets_to_defaults_and_write_failure_propagates() {
 
     let mut failing = FailingBackend;
     assert!(save_prefs(&mut failing, &Preferences::default()).is_err());
+}
+
+/// A scratch folder under the system temp dir, removed on drop.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("banana-store-{}-{tag}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn file(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn media_keys_defaults_on_and_a_v1_file_without_it_still_loads() {
+    assert!(Preferences::default().media_keys);
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(
+            br#"{"schema":1,"volume":33,"muted":false,"librarySync":"skipped","tourDismissed":true,"closeToTray":false}"#,
+        )
+        .expect("write works");
+    let (loaded, warning) = load_prefs(&backend);
+    assert_eq!(warning, None);
+    assert_eq!(loaded.schema, 1);
+    assert_eq!(loaded.volume, 33);
+    assert!(!loaded.close_to_tray);
+    assert!(loaded.media_keys, "missing field takes its default");
+
+    let off = Preferences {
+        media_keys: false,
+        ..loaded
+    };
+    save_prefs(&mut backend, &off).expect("save works");
+    let raw =
+        String::from_utf8(backend.read().expect("read works").expect("bytes exist")).expect("utf8");
+    assert!(raw.contains("\"mediaKeys\":false"), "{raw}");
+    assert!(raw.contains("\"schema\":1"), "{raw}");
+}
+
+#[test]
+fn file_backend_round_trips_and_a_missing_file_is_none() {
+    let scratch = Scratch::new("roundtrip");
+    let mut backend = FileBackend::new(scratch.file("prefs.json"));
+    assert_eq!(backend.read().expect("missing file is not an error"), None);
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!((prefs, warning), (Preferences::default(), None));
+
+    let changed = Preferences {
+        volume: 12,
+        close_to_tray: false,
+        media_keys: false,
+        ..Preferences::default()
+    };
+    save_prefs(&mut backend, &changed).expect("save creates the folder and the file");
+    let reopened = FileBackend::new(scratch.file("prefs.json"));
+    assert_eq!(load_prefs(&reopened), (changed, None));
+}
+
+#[test]
+fn file_backend_write_is_atomic_and_leaves_no_temp_file() {
+    let scratch = Scratch::new("atomic");
+    let mut backend = FileBackend::new(scratch.file("prefs.json"));
+    backend.write_atomic(b"{\"first\":1}").expect("first write");
+    backend
+        .write_atomic(b"{\"second\":2}")
+        .expect("overwrite replaces the file");
+    assert_eq!(
+        backend.read().expect("read works").as_deref(),
+        Some(&b"{\"second\":2}"[..])
+    );
+    assert_eq!(scratch.names(), vec!["prefs.json".to_owned()]);
+
+    // A failed write (the target is a directory) removes its temp file too.
+    let blocked = scratch.file("blocked.json");
+    std::fs::create_dir_all(&blocked).expect("make a directory at the target path");
+    let mut blocked_backend = FileBackend::new(&blocked);
+    assert!(blocked_backend.write_atomic(b"{}").is_err());
+    assert_eq!(
+        scratch.names(),
+        vec!["blocked.json".to_owned(), "prefs.json".to_owned()]
+    );
+}
+
+#[test]
+fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
+    let scratch = Scratch::new("bad");
+    let path = scratch.file("prefs.json");
+    std::fs::create_dir_all(&scratch.0).expect("make the folder");
+
+    // Oversize: only MAX_PREFS_BYTES + 1 bytes are ever read.
+    std::fs::write(&path, vec![b' '; MAX_PREFS_BYTES * 4]).expect("write the file");
+    let backend = FileBackend::new(&path);
+    assert_eq!(
+        backend.read().expect("read works").map(|bytes| bytes.len()),
+        Some(MAX_PREFS_BYTES + 1)
+    );
+    assert_eq!(
+        load_prefs(&backend),
+        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+    );
+
+    // Garbage.
+    for garbage in [&b"\xff\xfe\x00 not json"[..], b"{ not json", b""] {
+        std::fs::write(&path, garbage).expect("write the file");
+        assert_eq!(
+            load_prefs(&FileBackend::new(&path)),
+            (Preferences::default(), Some(PrefsWarning::ResetToDefaults)),
+            "{garbage:?}"
+        );
+    }
+
+    // An unreadable path (a directory) is a read error: defaults with a warning.
+    std::fs::remove_file(&path).expect("remove the file");
+    std::fs::create_dir_all(&path).expect("make a directory at the path");
+    assert_eq!(
+        load_prefs(&FileBackend::new(&path)),
+        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+    );
+}
+
+#[test]
+fn library_roots_round_trip_in_their_own_file() {
+    let scratch = Scratch::new("roots");
+    let mut backend = roots_backend(scratch.file("library.json"));
+    assert_eq!(load_roots(&backend), (LibraryRoots::default(), None));
+
+    let roots = LibraryRoots {
+        schema: 1,
+        roots: vec!["D:\\Music".to_owned(), "E:\\More Music".to_owned()],
+    };
+    save_roots(&mut backend, &roots).expect("save works");
+    assert_eq!(
+        load_roots(&roots_backend(scratch.file("library.json"))),
+        (roots, None)
+    );
+    assert_eq!(scratch.names(), vec!["library.json".to_owned()]);
+}
+
+#[test]
+fn library_roots_caps_are_16_folders_and_1024_bytes_each() {
+    let ok = |roots: Vec<String>| LibraryRoots { schema: 1, roots };
+    let at_cap = ok((0..MAX_LIBRARY_ROOTS)
+        .map(|i| format!("D:\\{i:02}{}", "x".repeat(MAX_ROOT_BYTES - 5)))
+        .collect());
+    assert!(at_cap.roots.iter().all(|root| root.len() == MAX_ROOT_BYTES));
+    assert!(at_cap.within_caps());
+
+    let mut backend = MemoryPrefsBackend::default();
+    // 16 roots of 1 KiB are 16 KiB: inside the file cap, and accepted.
+    save_roots(&mut backend, &at_cap).expect("the cap itself is accepted");
+    assert_eq!(load_roots(&backend), (at_cap.clone(), None));
+
+    let too_many = ok((0..=MAX_LIBRARY_ROOTS)
+        .map(|i| format!("D:\\{i}"))
+        .collect());
+    let too_long = ok(vec!["x".repeat(MAX_ROOT_BYTES + 1)]);
+    let empty_root = ok(vec![String::new()]);
+    for bad in [&too_many, &too_long, &empty_root] {
+        assert!(save_roots(&mut MemoryPrefsBackend::default(), bad).is_err());
+        // The same lists found on disk are discarded, not truncated.
+        let mut disk = MemoryPrefsBackend::default();
+        disk.write_atomic(&serde_json::to_vec(bad).unwrap())
+            .expect("write works");
+        assert_eq!(
+            load_roots(&disk),
+            (LibraryRoots::default(), Some(PrefsWarning::ResetToDefaults))
+        );
+    }
+}
+
+#[test]
+fn library_roots_bad_files_load_the_empty_list_with_a_warning() {
+    let scratch = Scratch::new("roots-bad");
+    std::fs::create_dir_all(&scratch.0).expect("make the folder");
+    let path = scratch.file("library.json");
+    let reset = (LibraryRoots::default(), Some(PrefsWarning::ResetToDefaults));
+
+    std::fs::write(&path, vec![b' '; MAX_ROOTS_FILE_BYTES * 2]).expect("write the file");
+    assert_eq!(load_roots(&roots_backend(&path)), reset);
+    for garbage in [
+        &b"not json"[..],
+        br#"{"schema":2,"roots":["D:\\a"]}"#,
+        br#"{"schema":1,"roots":[1,2]}"#,
+        br#"{"schema":1,"roots":"D:\\a"}"#,
+    ] {
+        std::fs::write(&path, garbage).expect("write the file");
+        assert_eq!(load_roots(&roots_backend(&path)), reset, "{garbage:?}");
+    }
+    assert_eq!(load_roots(&FailingBackend), reset);
+    assert!(save_roots(&mut FailingBackend, &LibraryRoots::default()).is_err());
 }
 
 #[test]

@@ -42,6 +42,7 @@ mod desktop {
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, Outbound, UI_ORIGIN, to_ui_script};
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
+    use banana_store::{FileBackend, load_prefs};
     use banana_win32::Win32InstanceGuard;
     use std::{
         borrow::Cow,
@@ -75,11 +76,18 @@ mod desktop {
     enum UserEvent {
         Deliver(Vec<Outbound>),
         Quit,
-        PageLoad { generation: u64, finished: bool },
+        PageLoad {
+            generation: u64,
+            finished: bool,
+        },
         ProbeCallback(u64),
         Activate,
         Tray(TrayAction),
         MediaKey(MediaKey),
+        Settings {
+            keep_in_tray: bool,
+            media_keys: bool,
+        },
     }
 
     // Field order is drop order: media and tray go before the webview and window.
@@ -287,6 +295,21 @@ mod desktop {
         std::fs::create_dir_all(&data_dir)
             .map_err(|_| StartupError::Setup("web view profile folder"))?;
 
+        // Settings load before the window exists, so the first close and the
+        // first media key already follow them. A bad file loads the defaults.
+        let app_dir = config::app_data_directory(
+            Path::new(&local_app_data),
+            std::env::var_os("BANANA_DATA_DIR").as_deref(),
+            cfg!(feature = "cdp-test"),
+        );
+        let prefs_store = FileBackend::new(app_dir.join(config::PREFS_FILE));
+        let (prefs, prefs_warning) = load_prefs(&prefs_store);
+        if prefs_warning.is_some() {
+            log("settings reset to defaults");
+        }
+        let mut keep_in_tray = prefs.close_to_tray;
+        let start_media_keys = prefs.media_keys;
+
         let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
         let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();
         let hook_slot = Rc::clone(&slot);
@@ -319,12 +342,21 @@ mod desktop {
             .map_err(|_| StartupError::Setup("window"))?;
 
         let core_proxy = proxy.clone();
-        let (core, worker) = CoreHandle::spawn(
+        let (core, worker) = CoreHandle::spawn_with_prefs(
             MODE,
+            prefs,
+            Box::new(prefs_store),
             move |event| {
                 core_proxy
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        CoreEvent::Settings {
+                            keep_in_tray,
+                            media_keys,
+                        } => UserEvent::Settings {
+                            keep_in_tray,
+                            media_keys,
+                        },
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -344,7 +376,10 @@ mod desktop {
                     let _ = media_proxy.send_event(UserEvent::MediaKey(key));
                 }),
             ) {
-                Ok(pipeline) => Some(pipeline),
+                Ok(mut pipeline) => {
+                    pipeline.set_keys_enabled(start_media_keys);
+                    Some(pipeline)
+                }
                 Err(_) => {
                     log("media unavailable");
                     None
@@ -448,6 +483,15 @@ mod desktop {
                 Event::UserEvent(UserEvent::Tray(action)) => {
                     view.run_action(action, ready, &mut hidden);
                 }
+                Event::UserEvent(UserEvent::Settings {
+                    keep_in_tray: keep,
+                    media_keys,
+                }) => {
+                    keep_in_tray = keep;
+                    if let Some(media) = view.media.as_mut() {
+                        media.set_keys_enabled(media_keys);
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -480,7 +524,7 @@ mod desktop {
                     ..
                 } => {
                     let _ = view.core.window_closed();
-                    match close_action(view.tray.is_some()) {
+                    match close_action(view.tray.is_some(), keep_in_tray) {
                         CloseOutcome::HideToTray => {
                             hidden = true;
                             view.window.set_visible(false);

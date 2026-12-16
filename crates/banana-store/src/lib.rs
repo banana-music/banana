@@ -1,11 +1,16 @@
 //! banana-store: preferences and bounded in-memory search index. Lane: Orca.
 
+mod files;
 mod likes;
 mod prefs;
 mod search;
 #[cfg(test)]
 mod tests;
 
+pub use files::{
+    FileBackend, LibraryRoots, MAX_LIBRARY_ROOTS, MAX_ROOT_BYTES, MAX_ROOTS_FILE_BYTES, load_roots,
+    roots_backend, save_roots,
+};
 pub use likes::LocalLikes;
 pub use prefs::{
     LibrarySyncChoice, MAX_PREFS_BYTES, MemoryPrefsBackend, Preferences, PrefsBackend,

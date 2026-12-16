@@ -48,9 +48,11 @@ impl StartupError {
     }
 }
 
-/// What the shell does with the window when the user closes it.
-pub fn close_action(tray_present: bool) -> CloseOutcome {
-    on_window_close(tray_present)
+/// What the shell does with the window when the user closes it. Closing hides
+/// the window only when a tray icon exists to bring it back and the "Keep in
+/// tray" setting is on; otherwise the session ends.
+pub fn close_action(tray_present: bool, keep_in_tray: bool) -> CloseOutcome {
+    on_window_close(tray_present && keep_in_tray)
 }
 
 #[cfg(windows)]
@@ -108,6 +110,9 @@ mod windows_only {
         playing: bool,
         demo_mode: bool,
         reported: [bool; 4],
+        /// The "Media keys" setting. Off drops every key before routing. The
+        /// controls stay attached and keep showing metadata.
+        keys_enabled: bool,
     }
 
     impl<C: MediaControls> MediaPipeline<C> {
@@ -126,7 +131,14 @@ mod windows_only {
                 playing: false,
                 demo_mode,
                 reported: [false; 4],
+                keys_enabled: true,
             })
+        }
+
+        /// Turns key handling on or off. Never detaches the controls: the
+        /// system panel cannot be detached twice safely.
+        pub fn set_keys_enabled(&mut self, enabled: bool) {
+            self.keys_enabled = enabled;
         }
 
         /// Pushes what changed to the system panel and remembers the playing
@@ -150,6 +162,10 @@ mod windows_only {
 
         /// Filters a pressed key and maps it to the tray action for the core.
         pub fn on_key(&mut self, key: MediaKey, now_ms: u64) -> Option<TrayAction> {
+            // Off means off: the filter does not even see the key.
+            if !self.keys_enabled {
+                return None;
+            }
             if self.gate.should_forward(key, self.playing, now_ms) {
                 media_key_to_tray_action(key)
             } else {
@@ -314,9 +330,20 @@ mod tests {
     }
 
     #[test]
-    fn t_close_goes_to_the_tray_only_when_a_tray_exists() {
-        assert_eq!(close_action(true), CloseOutcome::HideToTray);
-        assert_eq!(close_action(false), CloseOutcome::EndSession);
+    fn t_close_hides_only_with_a_tray_and_keep_in_tray_on() {
+        // (tray present, keep in tray) -> outcome
+        for (tray, keep, expected) in [
+            (true, true, CloseOutcome::HideToTray),
+            (true, false, CloseOutcome::EndSession),
+            (false, true, CloseOutcome::EndSession),
+            (false, false, CloseOutcome::EndSession),
+        ] {
+            assert_eq!(
+                close_action(tray, keep),
+                expected,
+                "tray={tray} keep={keep}"
+            );
+        }
     }
 
     #[test]
@@ -414,5 +441,61 @@ mod tests {
             Some(TrayAction::Previous)
         );
         assert_eq!(pipeline.on_key(MediaKey::Stop, 6000), None);
+    }
+
+    #[test]
+    fn t_media_keys_off_drops_every_key_before_routing() {
+        let metadata = Arc::new(Mutex::new(Vec::new()));
+        let playback = Arc::new(Mutex::new(Vec::new()));
+        let mut pipeline = pipeline(Recorder {
+            metadata: Arc::clone(&metadata),
+            playback: Arc::clone(&playback),
+            ..Recorder::default()
+        });
+        pipeline.on_snapshot(&open(false, 0), 100);
+        // Paused, so these keys all route while on: (key, expected action).
+        let keys = [
+            (MediaKey::Play, TrayAction::PlayPause),
+            (MediaKey::Toggle, TrayAction::PlayPause),
+            (MediaKey::Next, TrayAction::Next),
+            (MediaKey::Previous, TrayAction::Previous),
+        ];
+        pipeline.set_keys_enabled(false);
+        for (i, key) in [
+            MediaKey::Play,
+            MediaKey::Pause,
+            MediaKey::Toggle,
+            MediaKey::Next,
+            MediaKey::Previous,
+            MediaKey::Stop,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                pipeline.on_key(key, 1000 + i as u64 * 1000),
+                None,
+                "{key:?} off"
+            );
+        }
+        // Still attached and still pushing metadata while keys are off.
+        let pushed_before = playback.lock().unwrap().len();
+        pipeline.on_snapshot(&open(true, 5000), 9000);
+        assert!(
+            playback.lock().unwrap().len() > pushed_before,
+            "the system panel keeps following playback"
+        );
+        assert!(!metadata.lock().unwrap().is_empty());
+
+        // Back on: the same keys route again (spaced apart, past the dedupe window).
+        pipeline.set_keys_enabled(true);
+        pipeline.on_snapshot(&open(false, 5000), 9500);
+        for (i, (key, action)) in keys.iter().enumerate() {
+            assert_eq!(
+                pipeline.on_key(*key, 20_000 + i as u64 * 1000),
+                Some(*action),
+                "{key:?} on"
+            );
+        }
     }
 }

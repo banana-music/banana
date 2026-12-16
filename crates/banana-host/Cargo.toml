@@ -14,6 +14,7 @@ banana-api.workspace = true
 banana-core.workspace = true
 banana-ipc.workspace = true
 banana-playback.workspace = true
+banana-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

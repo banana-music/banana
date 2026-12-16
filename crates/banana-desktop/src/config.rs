@@ -9,7 +9,7 @@ pub const WINDOW_TITLE: &str = "Banana";
 pub const EMBEDDED_UI_HTML: &str = include_str!("../../../ui/banana.html");
 
 pub const CSP_HEADER: &str = concat!(
-    "default-src 'none'; script-src 'sha256-AqLBQYyru6NEU4ufGNsnIvnBWTKPHTGOQWjajaP45Cg='; ",
+    "default-src 'none'; script-src 'sha256-UZFKDQPM04gc34uuhav+D/ZluMEIz5zHWLo2pdS30Z8='; ",
     "style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; ",
     "font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; ",
     "form-action 'none'; frame-ancestors 'none'"
@@ -107,6 +107,24 @@ where
     }
     Ok(())
 }
+
+/// Where Banana keeps its own files (`prefs.json`, `library.json`):
+/// `%LOCALAPPDATA%\Banana`. Test builds (`allow_override`, the `cdp-test`
+/// feature) may point `BANANA_DATA_DIR` at another absolute folder so a test
+/// run never touches the real settings. A relative override is ignored.
+pub fn app_data_directory(
+    local_app_data: &Path,
+    override_dir: Option<&std::ffi::OsStr>,
+    allow_override: bool,
+) -> PathBuf {
+    match override_dir.map(Path::new) {
+        Some(dir) if allow_override && dir.is_absolute() => dir.to_path_buf(),
+        _ => local_app_data.join("Banana"),
+    }
+}
+
+pub const PREFS_FILE: &str = "prefs.json";
+pub const LIBRARY_FILE: &str = "library.json";
 
 pub fn ui_data_directory(local_app_data: &Path) -> PathBuf {
     local_app_data.join("Banana").join("WebView2").join("ui")

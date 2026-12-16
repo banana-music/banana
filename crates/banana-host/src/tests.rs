@@ -792,3 +792,149 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
         assert_eq!(ids, expected);
     }
 }
+
+fn settings_of(reply: &[Outbound]) -> serde_json::Value {
+    let [message @ Outbound::Settings(_)] = reply else {
+        panic!("expected one settings message, got {reply:?}");
+    };
+    let frame = banana_ipc::encode(message).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&frame[4..]).unwrap();
+    assert_eq!(json["op"], "settings");
+    json["payload"].clone()
+}
+
+#[test]
+fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
+    let request = wire("ui", 50, "requestSettings", "{}");
+    for mode in [HostMode::Demo, HostMode::HeadlessTest, HostMode::Live] {
+        let mut router = Router::new(mode);
+        let settings = settings_of(&router.handle(Sender::Ui, &request));
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "mode": "demo",
+                "keepInTray": true,
+                "mediaKeys": true,
+                "locked": ["openAtStartup", "discord", "autoUpdate"],
+                "folders": [],
+                "scan": {"state": "idle", "songs": 0,
+                         "skipped": {"unsupported": 0, "unreadable": 0, "overCap": 0}}
+            }),
+            "{mode:?}"
+        );
+        // Asking changes nothing and saves nothing.
+        assert!(router.take_prefs_to_save().is_none());
+    }
+}
+
+#[test]
+fn set_setting_updates_replies_with_the_new_snapshot_and_marks_one_save() {
+    let mut router = Router::new(HostMode::Demo);
+    let off = |key: &str| {
+        wire(
+            "ui",
+            51,
+            "setSetting",
+            &format!(r#"{{"key":"{key}","value":false}}"#),
+        )
+    };
+
+    let settings = settings_of(&router.handle(Sender::Ui, &off("keepInTray")));
+    assert_eq!(settings["keepInTray"], false);
+    assert_eq!(settings["mediaKeys"], true);
+    let saved = router.take_prefs_to_save().expect("a change is saved");
+    assert!(!saved.close_to_tray && saved.media_keys);
+    assert!(router.take_prefs_to_save().is_none(), "one save per change");
+
+    let settings = settings_of(&router.handle(Sender::Ui, &off("mediaKeys")));
+    assert_eq!(
+        (
+            settings["keepInTray"].clone(),
+            settings["mediaKeys"].clone()
+        ),
+        (false.into(), false.into())
+    );
+    let saved = router.take_prefs_to_save().expect("second change is saved");
+    assert!(!saved.close_to_tray && !saved.media_keys);
+
+    // Setting the same value again answers but does not ask for another save.
+    let settings = settings_of(&router.handle(Sender::Ui, &off("mediaKeys")));
+    assert_eq!(settings["mediaKeys"], false);
+    assert!(router.take_prefs_to_save().is_none());
+
+    // The router also stays out of the queue: a setting never emits a snapshot.
+    let on = wire(
+        "ui",
+        52,
+        "setSetting",
+        r#"{"key":"keepInTray","value":true}"#,
+    );
+    let reply = router.handle(Sender::Ui, &on);
+    assert!(matches!(reply.as_slice(), [Outbound::Settings(_)]));
+    assert!(router.preferences().close_to_tray);
+}
+
+#[test]
+fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
+    for mode in [HostMode::Demo, HostMode::HeadlessTest, HostMode::Live] {
+        let mut router = Router::new(mode);
+        let ok = wire(
+            "ui",
+            53,
+            "setSetting",
+            r#"{"key":"mediaKeys","value":false}"#,
+        );
+        assert_eq!(
+            settings_of(&router.handle(Sender::Ui, &ok))["mediaKeys"],
+            false
+        );
+        assert!(router.take_prefs_to_save().is_some());
+
+        for key in ["openAtStartup", "discord", "autoUpdate", "volume"] {
+            let bad = wire(
+                "ui",
+                54,
+                "setSetting",
+                &format!(r#"{{"key":"{key}","value":true}}"#),
+            );
+            assert_eq!(
+                error_code(&router.handle(Sender::Ui, &bad)),
+                Some(IpcError::Schema),
+                "{key}"
+            );
+        }
+        for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+            for op in ["setSetting", "requestSettings"] {
+                let frame = wire(name, 55, op, r#"{"key":"keepInTray","value":false}"#);
+                assert_eq!(
+                    error_code(&router.handle(sender, &frame)),
+                    Some(IpcError::NotAllowed),
+                    "{name} {op}"
+                );
+            }
+        }
+        // None of the rejected frames changed or dirtied anything.
+        assert!(router.take_prefs_to_save().is_none());
+        assert!(router.preferences().close_to_tray);
+    }
+}
+
+#[test]
+fn loaded_preferences_show_in_the_snapshot_without_being_saved_back() {
+    let mut router = Router::new(HostMode::Demo);
+    router.set_preferences(banana_store::Preferences {
+        close_to_tray: false,
+        media_keys: false,
+        ..banana_store::Preferences::default()
+    });
+    assert!(router.take_prefs_to_save().is_none());
+    let settings =
+        settings_of(&router.handle(Sender::Ui, &wire("ui", 56, "requestSettings", "{}")));
+    assert_eq!(
+        (
+            settings["keepInTray"].clone(),
+            settings["mediaKeys"].clone()
+        ),
+        (false.into(), false.into())
+    );
+}

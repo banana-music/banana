@@ -9,9 +9,11 @@ use banana_core::queue::Origin;
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
 use banana_core::track::{SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LibrarySnapshot, MAX_QUERY_BYTES, Outbound, Sender, TrayActionWire,
+    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, MAX_QUERY_BYTES, Outbound,
+    ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
+use banana_store::Preferences;
 
 use std::collections::HashSet;
 
@@ -53,6 +55,10 @@ pub struct Router {
     wiped: Vec<WipeReason>,
     quit: bool,
     log: Vec<String>,
+    /// Device preferences. The router does no I/O: the app hands in what it
+    /// loaded and takes the changes back to save.
+    prefs: Preferences,
+    prefs_dirty: bool,
 }
 
 impl Router {
@@ -89,6 +95,8 @@ impl Router {
             wiped: Vec::new(),
             quit: false,
             log: Vec::new(),
+            prefs: Preferences::default(),
+            prefs_dirty: false,
         };
         if mode != HostMode::Live {
             // The setup effects are not part of any client conversation, but
@@ -111,6 +119,51 @@ impl Router {
     /// True once a tray Quit or a Shell `quit` arrived. The core loop exits on it.
     pub fn quit_requested(&self) -> bool {
         self.quit
+    }
+
+    /// Hands in the preferences the app loaded at startup. Not a change: they
+    /// are not saved back.
+    pub fn set_preferences(&mut self, prefs: Preferences) {
+        self.prefs = prefs;
+        self.prefs_dirty = false;
+    }
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.prefs
+    }
+
+    /// The preferences to write to disk, once per change. `None` when nothing
+    /// changed since the last call.
+    pub fn take_prefs_to_save(&mut self) -> Option<Preferences> {
+        std::mem::take(&mut self.prefs_dirty).then(|| self.prefs.clone())
+    }
+
+    /// The authoritative settings the page renders. Both modes persist the two
+    /// shell settings. `mode` is always `Demo` until local folders exist.
+    pub fn settings_snapshot(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            mode: LibMode::Demo,
+            keep_in_tray: self.prefs.close_to_tray,
+            media_keys: self.prefs.media_keys,
+            locked: LOCKED_SETTINGS.to_vec(),
+            folders: Vec::new(),
+            scan: ScanStatus::Idle {
+                songs: 0,
+                skipped: Skipped::default(),
+            },
+        }
+    }
+
+    fn set_setting(&mut self, key: SettingKey, value: bool) -> Vec<Outbound> {
+        let slot = match key {
+            SettingKey::KeepInTray => &mut self.prefs.close_to_tray,
+            SettingKey::MediaKeys => &mut self.prefs.media_keys,
+        };
+        if *slot != value {
+            *slot = value;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     /// Log lines since the last call: names only, never payloads.
@@ -155,6 +208,10 @@ impl Router {
                     },
                 }];
             }
+            Inbound::RequestSettings => {
+                return vec![Outbound::Settings(self.settings_snapshot())];
+            }
+            Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::Search { query } if demo => return vec![self.search(id, &query)],
             Inbound::TrayAction(action) if demo => match action {
                 TrayActionWire::PlayPause => (Input::Command(Command::TogglePlay), true),
