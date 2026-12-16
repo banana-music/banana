@@ -262,8 +262,16 @@ fn redact_emails(input: &str) -> String {
 
 /// A profile component ends at a separator, a closing quote, or the end of
 /// the line. A terminal unquoted path is ambiguous, so redact through the line.
-/// Inside a single-quoted path, an apostrophe between two alphabetic characters
-/// belongs to the profile name and does not close the quote.
+///
+/// Inside a single-quoted path, an apostrophe belongs to the profile name when
+/// it sits after a letter and either:
+/// - is followed directly by a letter (`Zoë d'Arcy`, `Sean O'Connor`), or
+/// - is possessive, meaning it is followed by a space, a letter, and one word
+///   that runs straight to a path separator, a closing single quote, or the end
+///   of input (`Chris Jones' Laptop\...`, `Chris Jones' Laptop'`, EOF).
+///
+/// Otherwise the apostrophe closes the quote, so prose after a quoted name such
+/// as `single 'D:\Users\Chris' and keep this` stays visible.
 fn profile_name_end(input: &str, start: usize, quote: Option<char>) -> Option<usize> {
     let tail = &input[start..];
     for (offset, ch) in tail.char_indices() {
@@ -271,21 +279,50 @@ fn profile_name_end(input: &str, start: usize, quote: Option<char>) -> Option<us
             return (offset > 0).then_some(start + offset);
         }
         if Some(ch) == quote {
-            let internal_apostrophe = ch == '\''
-                && tail[..offset]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_alphabetic)
-                && tail[offset + ch.len_utf8()..]
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_alphabetic);
+            let internal_apostrophe = ch == '\'' && apostrophe_is_internal(tail, offset);
             if !internal_apostrophe {
                 return (offset > 0).then_some(start + offset);
             }
         }
     }
     (!tail.is_empty()).then_some(start + tail.len())
+}
+
+/// Whether the apostrophe at `offset` in `tail` stays inside a single-quoted
+/// profile name. See [`profile_name_end`] for the rule.
+fn apostrophe_is_internal(tail: &str, offset: usize) -> bool {
+    let Some(previous) = tail[..offset].chars().next_back() else {
+        return false;
+    };
+    if !previous.is_alphabetic() {
+        return false;
+    }
+    // The apostrophe is ASCII, so its UTF-8 length is one byte.
+    let after = &tail[offset + 1..];
+    let mut chars = after.chars();
+    match chars.next() {
+        Some(next) if next.is_alphabetic() => true,
+        Some(' ') => {
+            let Some(first) = chars.next() else {
+                return false;
+            };
+            if !first.is_alphabetic() {
+                return false;
+            }
+            let word_tail = &after[' '.len_utf8() + first.len_utf8()..];
+            let Some((word_end, _)) = word_tail
+                .char_indices()
+                .find(|&(_, ch)| ch.is_whitespace() || matches!(ch, '\\' | '/' | '\''))
+            else {
+                return true;
+            };
+            matches!(
+                word_tail[word_end..].chars().next(),
+                Some('\\' | '/' | '\'')
+            )
+        }
+        _ => false,
+    }
 }
 
 fn redact_paths(input: &str) -> String {
