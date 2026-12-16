@@ -33,7 +33,7 @@ fn run(
     mut output: impl Write,
     mut log: impl Write,
 ) -> Result<(), TransportError> {
-    let mut router = Router::new(HostMode::Live);
+    let mut router = Router::new(HostMode::HeadlessTest);
     loop {
         let frame = match read_frame(&mut input) {
             Ok(Some(frame)) => frame,
@@ -82,11 +82,14 @@ fn run(
         };
         drop(frame);
         let _ = writeln!(log, "{}", banana_ipc::log_line(&envelope, body_len));
-        if matches!(message, Inbound::Quit) {
-            return Ok(());
-        }
-        for outbound in router.relay(message) {
+        for outbound in router.relay_with_id(id, message) {
             write_message(&mut output, &outbound)?;
+        }
+        for line in router.drain_log() {
+            let _ = writeln!(log, "{line}");
+        }
+        if router.quit_requested() {
+            return Ok(());
         }
     }
 }

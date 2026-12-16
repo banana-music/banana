@@ -1,9 +1,9 @@
 use super::*;
-use banana_core::account::WipeReason;
+use banana_core::account::{AccountMatch, WipeReason};
 use banana_core::ids::EntryId;
 use banana_core::player::PlayerCommand;
 use banana_core::queue::Origin;
-use banana_core::session::{Command, QueueSnapshot, Session};
+use banana_core::session::{AccountEvent, Command, Input, QueueSnapshot, Session};
 use banana_host::{HostMode, Router};
 use banana_ipc::{Inbound, IpcError};
 use std::io::Cursor;
@@ -116,9 +116,13 @@ fn channel_mismatch_cannot_relay_to_core_and_ui_commands_get_a_snapshot() {
     );
     let snapshot = read_frame(&mut frames).unwrap().unwrap();
     assert_eq!(snapshot.sender, Sender::Ui);
+    let mut session = Session::default();
+    session.handle(Input::Account(AccountEvent::Reauthorized {
+        result: AccountMatch::Confirmed,
+    }));
     assert_eq!(
         snapshot.bytes.as_slice(),
-        banana_ipc::encode(&Outbound::Snapshot(Session::default().snapshot())).unwrap()
+        banana_ipc::encode(&Outbound::Snapshot(session.snapshot())).unwrap()
     );
     assert!(read_frame(&mut frames).unwrap().is_none());
     assert_eq!(
@@ -155,6 +159,42 @@ fn authorized_frame_logs_only_validated_metadata() {
 
 const TRACK_A: &str = r#"{"identity":{"catalog":"101"},"libraryId":null,"title":"Alpha","artist":"Artist","album":null,"durationMs":1000}"#;
 const TRACK_B: &str = r#"{"identity":{"catalog":"102"},"libraryId":null,"title":"Bravo","artist":"Artist","album":null,"durationMs":1000}"#;
+
+#[test]
+fn stdio_routes_to_the_external_player_and_stops_on_shell_quit() {
+    let play = format!(
+        r#"{{"v":1,"id":1,"sender":"ui","op":"playNow","payload":{{"track":{TRACK_A},"origin":"pick"}}}}"#
+    );
+    let quit = br#"{"v":1,"id":2,"sender":"shell","op":"quit","payload":{}}"#;
+    let input = [
+        tagged(1, play.as_bytes()),
+        tagged(3, quit),
+        tagged(1, TOGGLE),
+    ]
+    .concat();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run(input.as_slice(), &mut stdout, &mut stderr).unwrap();
+
+    let mut frames = stdout.as_slice();
+    let mut has_player_frame = false;
+    while let Some(frame) = read_frame(&mut frames).unwrap() {
+        has_player_frame |= frame.sender == Sender::Player;
+    }
+    assert!(
+        has_player_frame,
+        "stdio did not send an external player frame"
+    );
+    assert_eq!(
+        stderr,
+        format!(
+            "v1 id=1 sender=ui op=playNow bytes={}\nv1 id=2 sender=shell op=quit bytes={}\n",
+            play.len(),
+            quit.len()
+        )
+        .as_bytes()
+    );
+}
 
 /// A decoder-ready frame: 4-byte little-endian length, then the JSON body.
 fn wire(sender: &str, id: u32, op: &str, payload: &str) -> Vec<u8> {
