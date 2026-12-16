@@ -6,6 +6,11 @@
  --track-off:#2C2820;--knob-off:#D8D2C4;--knob-on:#1A1813;
  --display:'Space Grotesk',Inter,'Segoe UI',system-ui,sans-serif;--ui:Inter,'Segoe UI',system-ui,sans-serif;
  --sidebar:240px;--np:340px;--bar:88px;--pad:40px;
+ /* Shell regions and chrome, measured from the HANDOFF 1920x1080 stills */
+ --side-bg:var(--bg);--np-bg:var(--s2);--bar-bg:var(--s3);--bar-line:var(--b2);
+ --nav-text:#C9C2B1;--nav-on:#221F17;
+ --circle:#0A0908;--circle-off:#5E584A;--circle-off-o:1;
+ --field:#181613;--field-line:#292520;--placeholder:var(--faint);--kbd-bg:transparent;--kbd-line:var(--b3);
  --ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;
  color-scheme:dark
 }
@@ -15,5 +20,10 @@
  --accent-text:#7A5C00;--accent-soft:rgba(255,210,63,.28);
  --hover:rgba(26,24,19,.05);--hover2:rgba(26,24,19,.08);--scrim:rgba(247,243,234,.9);--shadow:0 18px 50px rgba(60,48,20,.18);
  --track-off:#D8D0BF;--knob-off:#FFFFFF;
+ /* The HANDOFF has no light stills: the light shell keeps its shipped look */
+ --side-bg:var(--s1);--np-bg:var(--s1);--bar-bg:var(--s1);--bar-line:var(--b1);
+ --nav-text:var(--text);--nav-on:var(--s5);
+ --circle:var(--s3);--circle-off:var(--text);--circle-off-o:.45;
+ --field:var(--s3);--field-line:var(--b2);--placeholder:var(--text2);--kbd-bg:var(--s4);--kbd-line:var(--b2);
  color-scheme:light
 }

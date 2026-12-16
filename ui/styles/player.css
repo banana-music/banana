@@ -1,5 +1,5 @@
 /* Now playing panel */
-.np{grid-area:np;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--s1);border-left:1px solid var(--b1);padding:0 24px 0 25px}
+.np{grid-area:np;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 24px 0 25px}
 .nphead{display:flex;align-items:center;justify-content:space-between;height:82px;flex:none}
 .nphead h2{font:500 14px/1 var(--ui);color:var(--text2)}
 .np .iconbtn{color:var(--text2)}
@@ -31,7 +31,7 @@
 .upempty{color:var(--faint);font-size:13px;padding:6px 0}
 
 /* Player bar */
-.bar{grid-area:bar;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 640px minmax(0,1fr);align-items:center;padding:0 24px;background:var(--s1);border-top:1px solid var(--b1)}
+.bar{grid-area:bar;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 640px minmax(0,1fr);align-items:center;padding:0 24px}
 .now{display:flex;align-items:center;gap:14px;min-width:0}
 .now .art{width:56px;height:56px;border-radius:6px}
 .now .tl{font-size:15px;font-weight:600;line-height:20px}
