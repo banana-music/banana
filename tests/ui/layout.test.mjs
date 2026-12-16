@@ -111,3 +111,65 @@ test('the desktop window minimum leaves the main area usable beside the fixed si
   // The flexible bar tier (960px and below) is the one that applies at the minimum width.
   assert.ok(+min[1] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), 'the narrow bar tier covers the minimum width');
 });
+
+// R1 shell (HANDOFF "Layout" and "Visual rules", measured on the 1920x1080 stills).
+const tokens = sel => Object.fromEntries([...(all.find(([m, s]) => m === null && s.length === 1 && s[0] === sel)?.[2] ?? '').matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)].map(([, k, v]) => [k, v.trim()]));
+const dark = tokens(':root'), light = tokens(':root.light');
+
+test('the shell grid is 240px sidebar, flexible main, 340px Now playing and an 88px bar', () => {
+  assert.equal(dark['--sidebar'], '240px');
+  assert.equal(dark['--np'], '340px');
+  assert.equal(dark['--bar'], '88px');
+  assert.equal(find('.app', 'grid-template-columns'), 'var(--sidebar) minmax(0,1fr) var(--np)');
+  assert.equal(find('.app', 'grid-template-rows'), 'minmax(0,1fr) var(--bar)');
+  assert.equal(find('.app', 'grid-template-areas'), '"side main np" "bar bar bar"');
+  // Turning the panel off gives main its space.
+  assert.equal(find('.app.no-np', 'grid-template-columns'), 'var(--sidebar) minmax(0,1fr) 0');
+  assert.ok(all.some(([m, s, b]) => m === null && s.includes('.app.no-np .np') && decl(b, 'display') === 'none'));
+});
+
+test('only the main area scrolls', () => {
+  assert.equal(find('.main', 'overflow-y'), 'auto');
+  assert.equal(find('.app', 'overflow'), 'hidden');
+  assert.equal(find('.side', 'overflow'), 'hidden');
+  assert.equal(find('.np', 'overflow'), 'hidden');
+  assert.equal(find('.bar', 'overflow'), 'hidden');
+  assert.match(css['base.css'], /html,body\{[^}]*overflow:hidden/);
+  // No other rule lets a shell region scroll, at any width.
+  for (const [m, sels, b] of all) for (const s of ['.app', '.side', '.np', '.bar', 'html', 'body']) if (sels.includes(s)) for (const p of ['overflow', 'overflow-y']) assert.ok(!/auto|scroll/.test(decl(b, p) || ''), s + ' ' + p + ' at ' + m);
+});
+
+test('each shell region takes its HANDOFF surface from a token, set in one place', () => {
+  assert.equal(dark['--bg'], '#0E0D0B');
+  assert.equal(dark['--side-bg'], 'var(--bg)');
+  assert.equal(dark['--np-bg'], 'var(--s2)');
+  assert.equal(dark['--s2'], '#14120F');
+  assert.equal(dark['--bar-bg'], 'var(--s3)');
+  assert.equal(dark['--s3'], '#161410');
+  assert.equal(dark['--bar-line'], 'var(--b2)');
+  assert.equal(dark['--b2'], '#24211A');
+  assert.equal(find('.side', 'background'), 'var(--side-bg)');
+  assert.equal(find('.np', 'background'), 'var(--np-bg)');
+  assert.equal(find('.bar', 'background'), 'var(--bar-bg)');
+  assert.equal(find('.bar', 'border-top'), '1px solid var(--bar-line)');
+  // The frames are drawn by layout.css only, so restyling a region's contents cannot repaint the frame.
+  for (const [f, src] of Object.entries(css)) if (f !== 'layout.css') for (const [, sels, b] of rules(src)) for (const s of ['.side', '.np', '.bar']) if (sels.includes(s)) assert.equal(decl(b, 'background'), null, s + ' background in ' + f);
+});
+
+test('every shell token has a light value', () => {
+  const shell = ['--side-bg', '--np-bg', '--bar-bg', '--bar-line', '--nav-text', '--nav-on', '--circle', '--circle-off', '--circle-off-o', '--field', '--field-line', '--placeholder', '--kbd-bg', '--kbd-line'];
+  for (const k of shell) { assert.ok(dark[k], k + ' in :root'); assert.ok(light[k], k + ' in :root.light'); }
+  for (const k of Object.keys(light)) assert.ok(k in dark, k + ' is only defined for light');
+});
+
+test('the search placeholder keeps 4.5:1 contrast on its field', () => {
+  const hex = v => { const m = /^#([0-9A-F]{6})$/i.exec(v); return m ? [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  const res = (t, v) => { let x = t[v]; for (let i = 0; i < 4 && x && x.startsWith('var('); i++) x = t[x.slice(4, -1)] ?? dark[x.slice(4, -1)]; return x; };
+  const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  for (const [name, t] of [['dark', dark], ['light', { ...dark, ...light }]]) {
+    const fg = hex(res(t, '--placeholder')), bg = hex(res(t, '--field'));
+    assert.ok(fg && bg, name + ' placeholder and field are plain colours');
+    const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+    assert.ok((hi + 0.05) / (lo + 0.05) >= 4.5, name + ' placeholder contrast ' + ((hi + 0.05) / (lo + 0.05)).toFixed(2));
+  }
+});
