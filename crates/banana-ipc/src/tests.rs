@@ -250,7 +250,7 @@ fn typed_player_report_and_tray_action_decode() {
 fn only_player_configure_serializes_the_secret_and_json_escaping_is_correct() {
     let raw = "quoted\"\\token";
     let token = Secret::new(raw.into());
-    let bytes = encode_player_configure(&token);
+    let bytes = encode_player_configure(&token).unwrap();
     let body: Value = serde_json::from_slice(&bytes[4..]).unwrap();
     assert_eq!(
         body,
@@ -272,5 +272,14 @@ fn only_player_configure_serializes_the_secret_and_json_escaping_is_correct() {
     assert_eq!(
         serde_json::from_slice::<Value>(&error[4..]).unwrap(),
         json!({"op":"error","payload":{"code":"senderMismatch"}})
+    );
+}
+
+#[test]
+fn player_configure_rejects_oversize_developer_token() {
+    let oversize = Secret::new("a".repeat(MAX_FRAME_BYTES));
+    assert_eq!(
+        encode_player_configure(&oversize).unwrap_err(),
+        IpcError::TooLarge
     );
 }

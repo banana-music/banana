@@ -443,12 +443,12 @@ pub fn encode(msg: &Outbound) -> Result<Vec<u8>, IpcError> {
 }
 
 /// The returned frame contains a credential and belongs on the Player channel.
-pub fn encode_player_configure(developer_token: &Secret) -> Vec<u8> {
+pub fn encode_player_configure(developer_token: &Secret) -> Result<Vec<u8>, IpcError> {
     let mut body = br#"{"op":"configure","payload":{"developerToken":"#.to_vec();
     serde_json::to_writer(&mut body, developer_token.expose_secret())
         .expect("strings serialize to memory");
     body.extend_from_slice(b"}}");
-    frame(&body).unwrap_or_default()
+    frame(&body)
 }
 
 #[cfg(test)]
