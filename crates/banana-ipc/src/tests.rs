@@ -15,7 +15,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics",
+            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -482,6 +482,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::SetVolume,
         OpName::SignOut,
         OpName::RequestDiagnostics,
+        OpName::RequestLibrary,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -495,7 +496,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 22);
+    assert_eq!(actual.len(), 23);
     assert_eq!(
         actual
             .into_iter()
@@ -510,4 +511,36 @@ fn bridge_player_configure_keeps_exact_wire_bytes() {
     let token = Secret::new("quoted\"\\token".into());
     let body = br#"{"op":"configure","payload":{"developerToken":"quoted\"\\token"}}"#;
     assert_eq!(encode_player_configure(&token), frame(body));
+}
+
+#[test]
+fn request_library_accepts_only_ui_and_an_empty_payload() {
+    let request = |sender, payload| input(&envelope(sender, "requestLibrary", payload));
+    for payload in [json!({}), Value::Null] {
+        assert!(matches!(
+            decode(&request("ui", payload), Sender::Ui),
+            Ok((7, Inbound::RequestLibrary))
+        ));
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&request(name, json!({})), sender).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+    for payload in [json!({"extra": true}), json!([]), json!("")] {
+        assert_eq!(
+            decode(&request("ui", payload), Sender::Ui).unwrap_err(),
+            IpcError::Schema
+        );
+    }
+
+    let empty_ops = BRIDGE_INIT_SCRIPT
+        .split_once("const emptyOps = new Set([")
+        .unwrap()
+        .1
+        .split_once("]);")
+        .unwrap()
+        .0;
+    assert!(empty_ops.contains("\"requestLibrary\""));
 }

@@ -8,6 +8,9 @@ use std::fmt;
 pub mod bridge;
 pub use bridge::*;
 
+pub mod library;
+pub use library::*;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_QUERY_BYTES: usize = 256;
@@ -46,6 +49,7 @@ pub enum OpName {
     SetVolume,
     SignOut,
     RequestDiagnostics,
+    RequestLibrary,
     // Player
     PlayerReport,
     Authorized,
@@ -83,6 +87,7 @@ pub enum Inbound {
     },
     SignOut,
     RequestDiagnostics,
+    RequestLibrary,
     Activate,
     WindowClosed,
     Quit,
@@ -107,6 +112,7 @@ impl fmt::Debug for Inbound {
                 .field("reason", reason)
                 .finish(),
             Self::SignOut => f.write_str("SignOut"),
+            Self::RequestLibrary => f.write_str("RequestLibrary"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -158,6 +164,7 @@ pub enum IpcError {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
+    Library(LibrarySnapshot),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -209,6 +216,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetVolume
                 | SignOut
                 | RequestDiagnostics
+                | RequestLibrary
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -335,6 +343,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         TrayAction => {
             let TrayPayload { action } = parse(payload)?;
             Inbound::TrayAction(action)
+        }
+        RequestLibrary => {
+            match payload {
+                Value::Null => {}
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            Inbound::RequestLibrary
         }
         SignOut | RequestDiagnostics | Activate | WindowClosed | Quit => {
             if !payload.is_null() {

@@ -643,3 +643,149 @@ fn live_mode_keeps_search_and_tray_not_allowed() {
         );
     }
 }
+
+#[test]
+fn only_demo_serves_a_valid_bounded_library() {
+    let request = wire("ui", 45, "requestLibrary", "{}");
+    for mode in [HostMode::HeadlessTest, HostMode::Live] {
+        let reply = Router::new(mode).handle(Sender::Ui, &request);
+        assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
+    }
+
+    let reply = Router::new(HostMode::Demo).handle(Sender::Ui, &request);
+    let [message @ Outbound::Library(library)] = reply.as_slice() else {
+        panic!("expected library, got {reply:?}");
+    };
+    let frame = banana_ipc::encode(message).unwrap();
+    let body = &frame[4..];
+    assert!(body.len() < 48 * 1024 && body.len() < banana_ipc::MAX_FRAME_BYTES);
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(json["op"], "library");
+    assert_eq!(json["payload"]["demo"], true);
+    assert_eq!(json["payload"]["songs"][0]["durationMs"], 222_000);
+    assert_eq!(json["payload"]["albums"][0]["artistId"], "ar.north-hall");
+    assert_eq!(json["payload"]["albums"][0]["songIds"][0], "c001");
+    assert!(json["payload"].get("seed").is_none());
+
+    let has_artist = |id: &str| library.artists.iter().any(|artist| artist.id == id);
+    let find_song = |id: &str| library.songs.iter().find(|song| song.id == id);
+    let check_colour = |value: &str| {
+        assert_eq!(value.len(), 7, "{value}");
+        assert!(value.starts_with('#'), "{value}");
+        assert!(
+            value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit),
+            "{value}"
+        );
+    };
+    let check_cover = |cover: &[String]| {
+        let count = match cover[0].as_str() {
+            "bands" => 5,
+            "sunset" | "arch" | "orb" | "slope" => 4,
+            kind => panic!("unsupported cover kind: {kind}"),
+        };
+        assert_eq!(cover.len(), count);
+        for colour in &cover[1..] {
+            check_colour(colour);
+        }
+    };
+    for artist in &library.artists {
+        for colour in &artist.avatar {
+            check_colour(colour);
+        }
+        if let Some(banner) = &artist.banner {
+            for colour in [&banner.sky, &banner.sun, &banner.hill] {
+                check_colour(colour);
+            }
+        }
+    }
+    for (artist, related) in &library.related {
+        assert!(has_artist(artist));
+        assert!(related.iter().all(|id| has_artist(id) && id != artist));
+    }
+    for album in &library.albums {
+        assert!(album.collection);
+        assert!(has_artist(&album.artist_id));
+        check_cover(&album.cover);
+        for id in &album.song_ids {
+            let song = find_song(id).unwrap();
+            assert_eq!(song.album_id, album.id);
+            assert_eq!(song.artist_id, album.artist_id);
+        }
+    }
+    for song in &library.songs {
+        assert!(has_artist(&song.artist_id));
+        assert!(
+            library
+                .albums
+                .iter()
+                .any(|album| { album.id == song.album_id && album.song_ids.contains(&song.id) })
+        );
+    }
+    for playlist in &library.playlists {
+        check_cover(&playlist.cover);
+        assert!(playlist.song_ids.iter().all(|id| find_song(id).is_some()));
+    }
+}
+
+#[test]
+fn demo_starts_an_album_in_library_order() {
+    let mut router = Router::new(HostMode::Demo);
+    let reply = router.handle(
+        Sender::Ui,
+        &wire(
+            "ui",
+            46,
+            "startCollection",
+            r#"{"source":{"kind":"album","id":"al.shoreline","title":"Shoreline"},"startAt":0}"#,
+        ),
+    );
+    let snapshot = reply.iter().rev().find_map(|message| match message {
+        Outbound::Snapshot(QueueSnapshot::Open {
+            current: Some(current),
+            lane,
+            ..
+        }) => Some((current, lane)),
+        _ => None,
+    });
+    let (current, lane) = snapshot.expect("album should be playing");
+    assert_eq!(current.entry.track.title.as_str(), "Low Tide");
+    assert_eq!(lane.len(), 6);
+    assert_eq!(lane[0].entry.track.title.as_str(), "Salt Lines");
+}
+
+#[test]
+fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
+    let mut router = Router::new(HostMode::Demo);
+    for (query, expected) in [
+        ("bReAkWaTeR", vec!["d102", "d111"]),
+        ("harbor", vec!["c003", "c007"]),
+    ] {
+        let reply = router.handle(
+            Sender::Ui,
+            &wire(
+                "ui",
+                47,
+                "search",
+                &serde_json::json!({"query": query}).to_string(),
+            ),
+        );
+        let [
+            Outbound::SearchResults {
+                query_id: 47,
+                tracks,
+            },
+        ] = reply.as_slice()
+        else {
+            panic!("expected search results, got {reply:?}");
+        };
+        let mut ids: Vec<_> = tracks
+            .iter()
+            .map(|track| match &track.identity {
+                banana_core::ids::TrackIdentity::Catalog(id) => id.as_str(),
+                identity => panic!("unexpected identity: {identity:?}"),
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, expected);
+    }
+}
