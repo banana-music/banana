@@ -1,7 +1,7 @@
 import {newPlaylist, songMenu, toggleLike} from './actions.js';
 import {applySettings, mqDark, mqMotion} from './appearance.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, live, onBridge, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {back, fwd, go, route} from './router.js';
@@ -12,7 +12,7 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, hasOp, openSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, openSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
@@ -156,6 +156,7 @@ mqDark.addEventListener('change', applySettings);
 mqMotion.addEventListener('change', applySettings);
 
 /* ---------- Start ---------- */
+try {
 $('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = icon('sort'); $('#plNewBtn').innerHTML = icon('plus');
 $('#settingsBtn').innerHTML = icon('settings') + '<span>Settings</span>';
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
@@ -170,7 +171,7 @@ applySettings();
 renderView({keepFocus: true});
 onPlayerChange();
 if (live) {
- window.banana.onMessage(onBridge);
+ connectHost();
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
@@ -178,3 +179,7 @@ if (live) {
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
+} finally {
+ // The shell stays hidden until now (layout.css), so the first painted frame is the built page.
+ document.documentElement.classList.add('ready');
+}

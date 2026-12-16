@@ -2,3 +2,8 @@
 .app{display:grid;height:100vh;overflow:hidden;grid-template-columns:var(--sidebar) minmax(0,1fr) var(--np);grid-template-rows:minmax(0,1fr) var(--bar);grid-template-areas:"side main np" "bar bar bar"}
 .app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}
 .app.no-np .np{display:none}
+
+/* Startup: hidden until main.js has built the page (html.ready), so no half-built frame is painted.
+   visibility keeps the layout, so the page measures itself as usual while it builds. */
+html:not(.ready) #app{visibility:hidden;animation:boot-reveal 0s 3s forwards!important}
+@keyframes boot-reveal{to{visibility:visible}}

@@ -273,3 +273,7 @@ export function onBridge(m) {
  if (!['library', 'libraryBegin', 'libraryPage'].includes(m.op) && !LIB.got) requestLibrary();
  if (m.op !== 'settings' && !SET.got) requestSettings();
 }
+
+export const hasOp = op => live && typeof window.banana[op] === 'function';
+// Host messages reach the page through here only.
+export function connectHost() { window.banana.onMessage(onBridge); }

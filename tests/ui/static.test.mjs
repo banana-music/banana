@@ -44,12 +44,31 @@ test('index.html loads one module script and only local stylesheets, with no CSP
   assert.doesNotMatch(html, /http-equiv/i, 'the desktop CSP header is the only policy');
   const links = [...html.matchAll(/<link\b([^>]*)>/g)].map(m => m[1]);
   assert.ok(links.length >= 1);
+  const preloaded = [];
   for (const l of links) {
     const href = /href="([^"]+)"/.exec(l)[1];
-    assert.match(l, /^ rel="stylesheet" href="\/styles\/[a-z-]+\.css"$/, l);
+    assert.match(l, /^ rel="(stylesheet" href="\/styles\/[a-z-]+\.css|modulepreload" href="\/js\/[a-zA-Z/]+\.js)"$/, l);
     assert.ok(existsSync(join(UI, href)), href + ' exists');
+    if (l.includes('modulepreload')) preloaded.push(href);
   }
   assert.ok(existsSync(join(UI, 'js/main.js')));
+  // The whole module graph is preloaded so it loads in parallel; the entry comes from the script tag.
+  const modules = text.filter(([n]) => n.endsWith('.js') && n !== 'js/main.js').map(([n]) => '/' + n).sort();
+  assert.deepEqual(preloaded.slice().sort(), modules);
+  assert.equal(new Set(preloaded).size, preloaded.length, 'no duplicate preloads');
+});
+
+test('only host.js talks to the desktop bridge', () => {
+  const users = text.filter(([n, s]) => n.endsWith('.js') && /window\s*\.\s*banana\b|\bwindow\s*\[\s*['"]banana/.test(s)).map(([n]) => n);
+  assert.deepEqual(users, ['js/host.js']);
+});
+
+test('the shell stays hidden until main.js has built the page, with a timed fallback', () => {
+  const layout = readFileSync(join(UI, 'styles/layout.css'), 'utf8');
+  assert.match(layout, /html:not\(\.ready\) #app\{visibility:hidden;animation:boot-reveal 0s 3s forwards!important\}/);
+  assert.match(layout, /@keyframes boot-reveal\{to\{visibility:visible\}\}/);
+  const main = readFileSync(join(UI, 'js/main.js'), 'utf8');
+  assert.match(main, /\} finally \{\n[^\n]*\n document\.documentElement\.classList\.add\('ready'\);\n\}\n$/, 'ready is set last, even if starting fails');
 });
 
 test('every import is a static relative path to a page module that exists', () => {

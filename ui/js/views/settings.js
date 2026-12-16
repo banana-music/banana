@@ -1,5 +1,5 @@
 import {applySettings} from '../appearance.js';
-import {live, send} from '../host.js';
+import {hasOp, send} from '../host.js';
 import {scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
 import {H, HOST_KEYS, Lib, save, store} from '../state.js';
@@ -28,7 +28,6 @@ export const lockOf = k => {
 };
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
-export const hasOp = op => live && typeof window.banana[op] === 'function';
 // The playback engines take none of these yet: they are kept in this window only.
 export const ENGINE_NOTE = '<p class="snote">Saved for later. Banana doesn\'t use these settings yet.</p>';
 export const sw = (k, label, desc, disabled) => {
