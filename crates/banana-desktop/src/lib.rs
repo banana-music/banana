@@ -6,6 +6,7 @@ pub mod config;
 pub mod core_thread;
 #[cfg(windows)]
 pub mod media;
+pub mod shell;
 #[cfg(windows)]
 pub mod tray;
 

@@ -1,10 +1,10 @@
 use banana_host::{HostMode, Router};
 use banana_ipc::{
-    Inbound, IpcError, Outbound, Sender, TrayActionWire, decode, encode_shell_activate,
-    encode_shell_quit, encode_shell_tray_action, encode_shell_window_closed,
+    IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
+    encode_shell_tray_action, encode_shell_window_closed,
 };
 use std::{
-    io,
+    io::{self, Write},
     sync::{
         Arc,
         mpsc::{self, RecvTimeoutError},
@@ -37,14 +37,17 @@ pub struct CoreHandle {
 }
 
 impl CoreHandle {
+    /// Starts the core worker. `mode` picks the Router mode; the desktop app
+    /// passes `HostMode::Demo`.
     pub fn spawn(
+        mode: HostMode,
         sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
         on_tick: impl FnMut(u64) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("banana-core".into())
-            .spawn(move || run(rx, sink, on_tick))?;
+            .spawn(move || run(mode, rx, sink, on_tick))?;
         Ok((
             Self {
                 tx,
@@ -88,26 +91,43 @@ impl CoreHandle {
     }
 }
 
+/// Drops `Outbound::Error` replies to Shell frames. Tray and media keys are
+/// fire and forget, so a `NotAllowed` reply (Live mode, for example) must not
+/// reach the page.
+pub fn drop_shell_errors(sender: Sender, messages: &mut Vec<Outbound>) {
+    if sender == Sender::Shell {
+        messages.retain(|message| !matches!(message, Outbound::Error { .. }));
+    }
+}
+
+/// Writes the router log lines to stderr. Lines carry error names only.
+fn drain_log(router: &mut Router) {
+    for line in router.drain_log() {
+        let _ = writeln!(io::stderr().lock(), "core {line}");
+    }
+}
+
 fn run(
+    mode: HostMode,
     rx: mpsc::Receiver<CoreMsg>,
     mut sink: impl FnMut(CoreEvent) -> bool,
     mut on_tick: impl FnMut(u64),
 ) {
-    let mut router = Router::new(HostMode::Demo);
+    // live slice: take_wiped
+    let mut router = Router::new(mode);
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
     loop {
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
-                // The router decodes the frame, but it does not own the app's shutdown.
-                let quit = sender == Sender::Shell
-                    && matches!(decode(&bytes, sender), Ok((_, Inbound::Quit)));
-                let messages = router.handle(sender, &bytes);
+                let mut messages = router.handle(sender, &bytes);
+                drop_shell_errors(sender, &mut messages);
+                drain_log(&mut router);
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                     break;
                 }
-                if quit {
+                if router.quit_requested() {
                     let _ = sink(CoreEvent::Quit);
                     break;
                 }
@@ -129,9 +149,14 @@ fn run(
                 .try_into()
                 .unwrap_or(u64::MAX);
             let messages = router.tick(now_ms);
+            drain_log(&mut router);
             on_tick(now_ms);
             next_tick = now + TICK_INTERVAL;
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
+                break;
+            }
+            if router.quit_requested() {
+                let _ = sink(CoreEvent::Quit);
                 break;
             }
         }

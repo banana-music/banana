@@ -1,4 +1,4 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -6,16 +6,21 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
-        Err(message) => {
+        Err(error) => {
+            let message = error.message();
             let _ = writeln!(io::stderr().lock(), "{message}");
-            ExitCode::FAILURE
+            #[cfg(windows)]
+            banana_win32::message_box("Banana", &message);
+            ExitCode::from(error.exit_code())
         }
     }
 }
 
 #[cfg(not(windows))]
-fn run() -> Result<u8, String> {
-    Err("Banana Desktop requires Windows.".into())
+fn run() -> Result<u8, banana_desktop::shell::StartupError> {
+    Err(banana_desktop::shell::StartupError::Setup(
+        "Banana Desktop requires Windows",
+    ))
 }
 
 #[cfg(windows)]
@@ -27,11 +32,21 @@ mod desktop {
         bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
         config,
         core_thread::{CoreEvent, CoreHandle},
+        media::SystemMediaControls,
+        shell::{
+            EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
+            route_tray,
+        },
+        tray::Tray,
     };
+    use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, Outbound, UI_ORIGIN, to_ui_script};
+    use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
+    use banana_win32::Win32InstanceGuard;
     use std::{
         borrow::Cow,
-        cell::Cell,
+        cell::{Cell, OnceCell},
+        ffi::c_void,
         io::{self, Write},
         path::Path,
         rc::Rc,
@@ -41,7 +56,10 @@ mod desktop {
         dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-        platform::{run_return::EventLoopExtRunReturn, windows::WindowBuilderExtWindows},
+        platform::{
+            run_return::EventLoopExtRunReturn,
+            windows::{WindowBuilderExtWindows, WindowExtWindows},
+        },
         window::{Window, WindowBuilder},
     };
     use wry::{
@@ -51,15 +69,23 @@ mod desktop {
 
     const BACKGROUND: (u8, u8, u8, u8) = (16, 16, 18, 255);
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+    /// The desktop app runs the demo engine until the live slice lands.
+    const MODE: HostMode = HostMode::Demo;
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
         Quit,
         PageLoad { generation: u64, finished: bool },
         ProbeCallback(u64),
+        Activate,
+        Tray(TrayAction),
+        MediaKey(MediaKey),
     }
 
+    // Field order is drop order: media and tray go before the webview and window.
     struct DesktopView {
+        media: Option<MediaPipeline<SystemMediaControls>>,
+        tray: Option<Tray>,
         webview: Option<WebView>,
         context: WebContext,
         window: Window,
@@ -163,6 +189,50 @@ mod desktop {
                 });
             }
         }
+
+        /// Pushes every snapshot in `messages` to the system media panel, even
+        /// when the page is not ready. Each error kind is logged once, by name.
+        fn update_media(&mut self, messages: &[Outbound], now_ms: u64) {
+            let Some(media) = self.media.as_mut() else {
+                return;
+            };
+            for message in messages {
+                if let Outbound::Snapshot(snapshot) = message
+                    && let Some(error) = media.on_snapshot(snapshot, now_ms)
+                {
+                    let _ = writeln!(io::stderr().lock(), "media error {error:?}");
+                }
+            }
+        }
+
+        /// Shows, restores and focuses the window, then resyncs the page.
+        fn show_window(&self) {
+            self.window.set_visible(true);
+            self.window.set_minimized(false);
+            self.window.set_focus();
+            if let Some(webview) = &self.webview {
+                let _ = webview.focus();
+            }
+            let _ = self.core.activate();
+        }
+
+        fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
+            match route_tray(action) {
+                TrayRoute::ShowWindow => {
+                    // Before the first page load the window stays hidden, so no blank frame shows.
+                    if ready {
+                        *hidden = false;
+                        self.show_window();
+                    }
+                }
+                TrayRoute::Quit => {
+                    let _ = self.core.quit();
+                }
+                TrayRoute::Core(wire) => {
+                    let _ = self.core.tray_action(wire);
+                }
+            }
+        }
     }
 
     fn is_ui_page(url: &str) -> bool {
@@ -176,42 +246,72 @@ mod desktop {
         }
     }
 
-    pub(super) fn run() -> Result<u8, String> {
+    fn elapsed_ms(clock: Instant) -> u64 {
+        clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+    }
+
+    fn log(line: &str) {
+        let _ = writeln!(io::stderr().lock(), "{line}");
+    }
+
+    pub(super) fn run() -> Result<u8, StartupError> {
         for (name, _) in std::env::vars_os() {
             // Match the name even when the value contains invalid Unicode.
-            config::check_webview2_env(
-                [(name.to_string_lossy().as_ref(), "")],
-                cfg!(feature = "cdp-test"),
-            )?;
+            let name = name.to_string_lossy();
+            if config::check_webview2_env([(name.as_ref(), "")], cfg!(feature = "cdp-test"))
+                .is_err()
+            {
+                return Err(StartupError::Env(name.into_owned()));
+            }
+        }
+
+        // Bound first, so it drops last and holds the instance mutex for the whole run.
+        let mut guard = Win32InstanceGuard::new();
+        match guard.acquire(INSTANCE_APP_ID) {
+            Ok(InstanceOutcome::Primary) => {}
+            Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
+            Err(_) => return Err(StartupError::Setup("single instance check")),
         }
 
         let local_app_data = std::env::var_os("LOCALAPPDATA")
             .filter(|path| Path::new(path).is_absolute())
-            .ok_or("Banana needs an absolute LOCALAPPDATA path.")?;
+            .ok_or(StartupError::Setup("local app data folder"))?;
         let data_dir = config::ui_data_directory(Path::new(&local_app_data));
         if wry::webview_version().is_err() {
-            return Err(concat!(
-                "Banana needs the Microsoft Edge WebView2 Runtime. ",
-                "https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
-            )
-            .into());
+            return Err(StartupError::WebView2Missing);
         }
         std::fs::create_dir_all(&data_dir)
-            .map_err(|_| "Banana could not create its WebView2 profile directory.")?;
+            .map_err(|_| StartupError::Setup("web view profile folder"))?;
 
-        let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+        let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
+        let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();
+        let hook_slot = Rc::clone(&slot);
+        banana_win32::install_activation_hook(
+            &mut builder,
+            banana_win32::activate_message_id(),
+            move || {
+                if let Some(proxy) = hook_slot.get() {
+                    let _ = proxy.send_event(UserEvent::Activate);
+                }
+            },
+        );
+        let mut event_loop = builder.build();
+        let proxy = event_loop.create_proxy();
+        let _ = slot.set(proxy.clone());
+
         let window = WindowBuilder::new()
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
             .with_min_inner_size(LogicalSize::new(320.0, 480.0))
             .with_inner_size(LogicalSize::new(1366.0, 860.0))
             .with_background_color(BACKGROUND)
+            .with_visible(false)
             .build(&event_loop)
-            .map_err(|_| "Banana could not open its window.")?;
+            .map_err(|_| StartupError::Setup("window"))?;
 
-        let proxy = event_loop.create_proxy();
         let core_proxy = proxy.clone();
-        let (core, _worker) = CoreHandle::spawn(
+        let (core, worker) = CoreHandle::spawn(
+            MODE,
             move |event| {
                 core_proxy
                     .send_event(match event {
@@ -222,9 +322,46 @@ mod desktop {
             },
             |_| {},
         )
-        .map_err(|_| "Banana could not start its core thread.")?;
+        .map_err(|_| StartupError::Setup("core thread"))?;
+
+        // Media controls attach once, before the first snapshot. A failure only
+        // disables media keys.
+        let media_proxy = proxy.clone();
+        let media = match SystemMediaControls::new(window.hwnd() as *mut c_void) {
+            Ok(controls) => match MediaPipeline::attach(
+                controls,
+                matches!(MODE, HostMode::Demo),
+                Box::new(move |key| {
+                    let _ = media_proxy.send_event(UserEvent::MediaKey(key));
+                }),
+            ) {
+                Ok(pipeline) => Some(pipeline),
+                Err(_) => {
+                    log("media unavailable");
+                    None
+                }
+            },
+            Err(_) => {
+                log("media unavailable");
+                None
+            }
+        };
+
+        // Built once, on this thread: the tray handler slot accepts one registration.
+        let tray_proxy = proxy.clone();
+        let tray = match Tray::new(move |action| {
+            let _ = tray_proxy.send_event(UserEvent::Tray(action));
+        }) {
+            Ok(tray) => Some(tray),
+            Err(_) => {
+                log("tray unavailable");
+                None
+            }
+        };
 
         let mut view = DesktopView {
+            media,
+            tray,
             webview: None,
             context: WebContext::new(Some(data_dir)),
             window,
@@ -233,48 +370,48 @@ mod desktop {
             core,
             proxy,
         };
+        let clock = Instant::now();
         let mut probe = Probe::default();
         view.rebuild(probe.generation())
-            .map_err(|_| "Banana could not initialize WebView2.")?;
+            .map_err(|_| StartupError::Setup("web view"))?;
+        probe.expect_load(elapsed_ms(clock));
 
-        let clock = Instant::now();
         let mut next_probe = clock + PROBE_INTERVAL;
         let mut ready = false;
+        // True while the user has the window hidden in the tray.
+        let mut hidden = false;
         let status = event_loop.run_return(|event, _, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
-                    let now_ms = now
-                        .duration_since(clock)
-                        .as_millis()
-                        .try_into()
-                        .unwrap_or(u64::MAX);
+                    let now_ms = elapsed_ms(clock);
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
                     match probe.deadline(now_ms) {
                         ProbeAction::Send(generation) => view.probe(generation),
                         ProbeAction::Rebuild { generation, count } => {
                             ready = false;
-                            let _ = writeln!(io::stderr().lock(), "webview rebuild count={count}");
+                            log(&format!("webview rebuild count={count}"));
                             if view.rebuild(generation).is_err() {
-                                let _ = writeln!(
-                                    io::stderr().lock(),
-                                    "webview rebuild failed count={count}"
-                                );
-                                *control_flow = ControlFlow::ExitWithCode(7);
+                                log(&format!("webview rebuild failed count={count}"));
+                                *control_flow = ControlFlow::ExitWithCode(EXIT_FATAL.into());
+                            } else {
+                                probe.expect_load(now_ms);
                             }
                         }
                         ProbeAction::Fatal { count } => {
-                            let _ = writeln!(
-                                io::stderr().lock(),
-                                "webview rebuild limit reached count={count}"
-                            );
-                            *control_flow = ControlFlow::ExitWithCode(7);
+                            log(&format!("webview rebuild limit reached count={count}"));
+                            *control_flow = ControlFlow::ExitWithCode(EXIT_FATAL.into());
                         }
                     }
                 }
-                Event::UserEvent(UserEvent::Deliver(messages)) if ready => view.deliver(messages),
+                Event::UserEvent(UserEvent::Deliver(messages)) => {
+                    view.update_media(&messages, elapsed_ms(clock));
+                    if ready {
+                        view.deliver(messages);
+                    }
+                }
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,
                 Event::UserEvent(UserEvent::ProbeCallback(generation)) => {
                     probe.callback(generation)
@@ -285,8 +422,30 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
-                        view.window.set_visible(true);
+                        probe.page_loaded(generation);
+                        // A rebuild while the window sits in the tray must not pop it open.
+                        if !hidden {
+                            view.window.set_visible(true);
+                        }
                         let _ = view.core.activate();
+                    }
+                }
+                Event::UserEvent(UserEvent::Activate) => {
+                    if ready {
+                        hidden = false;
+                        view.show_window();
+                    }
+                }
+                Event::UserEvent(UserEvent::Tray(action)) => {
+                    view.run_action(action, ready, &mut hidden);
+                }
+                Event::UserEvent(UserEvent::MediaKey(key)) => {
+                    let action = view
+                        .media
+                        .as_mut()
+                        .and_then(|media| media.on_key(key, elapsed_ms(clock)));
+                    if let Some(action) = action {
+                        view.run_action(action, ready, &mut hidden);
                     }
                 }
                 Event::WindowEvent {
@@ -300,18 +459,49 @@ mod desktop {
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {
+                    event: WindowEvent::Focused(true),
+                    ..
+                } => {
+                    if let Some(webview) = &view.webview {
+                        let _ = webview.focus();
+                    }
+                }
+                Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
                     let _ = view.core.window_closed();
-                    let _ = view.core.quit();
-                    *control_flow = ControlFlow::Exit;
+                    match close_action(view.tray.is_some()) {
+                        CloseOutcome::HideToTray => {
+                            hidden = true;
+                            view.window.set_visible(false);
+                        }
+                        CloseOutcome::EndSession => {
+                            let _ = view.core.quit();
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
                 }
                 _ => {}
             }
         });
 
         let _ = view.core.shutdown();
+        let _ = worker.join();
+        // Release in order: media detaches while the window exists, then the tray
+        // icon goes, then the webview and window, and the instance mutex last.
+        drop(view.media.take());
+        drop(view.tray.take());
+        drop(view.webview.take());
+        drop(view);
+        drop(guard);
+
+        if status == i32::from(EXIT_FATAL) {
+            banana_win32::message_box(
+                "Banana",
+                "Banana stopped because its web view kept failing. Start Banana again.",
+            );
+        }
         Ok(u8::try_from(status).unwrap_or(1))
     }
 }
