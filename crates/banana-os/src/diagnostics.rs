@@ -262,12 +262,30 @@ fn redact_emails(input: &str) -> String {
 
 /// A profile component ends at a separator, a closing quote, or the end of
 /// the line. A terminal unquoted path is ambiguous, so redact through the line.
+/// Inside a single-quoted path, an apostrophe between two alphabetic characters
+/// belongs to the profile name and does not close the quote.
 fn profile_name_end(input: &str, start: usize, quote: Option<char>) -> Option<usize> {
     let tail = &input[start..];
-    let end = tail
-        .find(|ch: char| matches!(ch, '\\' | '/' | '"') || ch.is_control() || Some(ch) == quote)
-        .unwrap_or(tail.len());
-    (end > 0).then_some(start + end)
+    for (offset, ch) in tail.char_indices() {
+        if matches!(ch, '\\' | '/' | '"') || ch.is_control() {
+            return (offset > 0).then_some(start + offset);
+        }
+        if Some(ch) == quote {
+            let internal_apostrophe = ch == '\''
+                && tail[..offset]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphabetic)
+                && tail[offset + ch.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphabetic);
+            if !internal_apostrophe {
+                return (offset > 0).then_some(start + offset);
+            }
+        }
+    }
+    (!tail.is_empty()).then_some(start + tail.len())
 }
 
 fn redact_paths(input: &str) -> String {

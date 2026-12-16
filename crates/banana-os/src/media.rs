@@ -157,8 +157,10 @@ impl KeyDeduper {
     }
 }
 
-/// Flags the Electron shell MUST pass so Chromium registers no media session
-/// or hardware key handler of its own (no duplicate SMTC/MPRIS entry).
+/// Features the desktop shell passes to WebView2 in `AdditionalBrowserArguments`
+/// as `--disable-features=HardwareMediaKeyHandling,MediaSessionService`, so the
+/// web engine registers no media session or hardware key handler of its own
+/// (no duplicate SMTC/MPRIS entry).
 pub const CHROMIUM_DISABLE_MEDIA_FEATURES: &str = "HardwareMediaKeyHandling,MediaSessionService";
 
 /// Tray menu actions.
