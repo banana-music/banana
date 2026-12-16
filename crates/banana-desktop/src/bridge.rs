@@ -136,6 +136,10 @@ pub struct Probe {
 
 /// A page that has not finished loading after this long is rebuilt.
 pub const PAGE_LOAD_DEADLINE_MS: u64 = 15_000;
+/// The first load of the process gets a longer budget: a cold WebView2 profile
+/// on a slow disk can take well over 15 s, and three short rebuilds inside a
+/// minute would end in a fatal exit before the page ever appears.
+pub const FIRST_LOAD_DEADLINE_MS: u64 = 60_000;
 
 impl Probe {
     pub fn generation(&self) -> u64 {
@@ -163,9 +167,14 @@ impl Probe {
     }
 
     pub fn deadline(&mut self, now_ms: u64) -> ProbeAction {
+        let budget = if self.rebuilds == 0 {
+            FIRST_LOAD_DEADLINE_MS
+        } else {
+            PAGE_LOAD_DEADLINE_MS
+        };
         let load_expired = self
             .load_started
-            .is_some_and(|at| now_ms.saturating_sub(at) >= PAGE_LOAD_DEADLINE_MS);
+            .is_some_and(|at| now_ms.saturating_sub(at) >= budget);
         if self.pending {
             self.misses += 1;
         }

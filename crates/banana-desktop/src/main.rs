@@ -226,7 +226,11 @@ mod desktop {
                     }
                 }
                 TrayRoute::Quit => {
-                    let _ = self.core.quit();
+                    // If the core thread is gone, nothing would answer the quit
+                    // request and the hidden process would stay. Quit directly.
+                    if self.core.quit().is_err() {
+                        let _ = self.proxy.send_event(UserEvent::Quit);
+                    }
                 }
                 TrayRoute::Core(wire) => {
                     let _ = self.core.tray_action(wire);

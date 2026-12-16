@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-kWSwBLmP757sEI3iXxYVc+pLOvtGeveF0m2yAETXIxI='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-AqLBQYyru6NEU4ufGNsnIvnBWTKPHTGOQWjajaP45Cg='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -634,7 +634,10 @@ function save() {
 
 /* ---------- Cover art ---------- */
 function coverSvg(c, opts = {}) {
- const [kind, a, b, d, e] = c || ['blank', '#2A2620', '#3A352C', '#4A4438'];
+ const [kind, ra, rb, rd, re] = c || ['blank', '#2A2620', '#3A352C', '#4A4438'];
+ /* Colour slots come from the host: only a parsable colour reaches the SVG text. */
+ const col = v => parseColor(v) ? v : '#2A2620';
+ const a = col(ra), b = col(rb), d = col(rd), e = col(re || rd);
  const par = opts.stretch ? 'none' : 'xMidYMid slice';
  let body;
  switch (kind) {
@@ -1089,7 +1092,7 @@ function renderNP() {
   body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + (s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + heartBtn(s.id) + '</div>';
  }
  const up = S.up.slice(0, 40);
- const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; return '<div class="uprow" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump" data-key="' + e.key + '" aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl" style="display:block">' + esc(u.title) + '</span><span class="ar ellipsis" style="display:block">' + esc(artistName(u)) + '</span></span></button>' + (e.unavailable ? '<span class="warn">Unavailable</span><button class="mini" data-act="skipU" data-key="' + e.key + '">Skip</button><button class="mini" data-act="retryU" data-key="' + e.key + '">Retry</button>' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
+ const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; return '<div class="uprow" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump" data-key="' + esc(e.key) + '" aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl" style="display:block">' + esc(u.title) + '</span><span class="ar ellipsis" style="display:block">' + esc(artistName(u)) + '</span></span></button>' + (e.unavailable ? '<span class="warn">Unavailable</span><button class="mini" data-act="skipU" data-key="' + esc(e.key) + '">Skip</button><button class="mini" data-act="retryU" data-key="' + esc(e.key) + '">Retry</button>' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
 }
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
