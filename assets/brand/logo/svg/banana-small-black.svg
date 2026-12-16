@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 24 100 56" role="img" aria-label="Banana">
+<title>Banana</title>
+<g fill="#000000">
+<rect x="14" y="54" width="12" height="22" rx="6"/>
+<rect x="34" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="54" y="28" width="12" height="34" rx="6"/>
+<rect x="74" y="40.2" width="12" height="27.3" rx="6"/>
+<rect x="94" y="54" width="12" height="22" rx="6"/>
+</g>
+</svg>
