@@ -1,0 +1,330 @@
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use banana_core::player::UnavailableReason::{self, DecodeFailed, FileMissing, UnsupportedFormat};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{
+    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
+};
+use symphonia::core::codecs::audio::AudioDecoder;
+use symphonia::core::common::Limit;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Time, TimeBase, Timestamp};
+
+use crate::output::Format;
+
+const CHUNK: usize = 512;
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PACKET_FRAMES: usize = 65_536;
+const MAX_PACKET_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CHANNELS: usize = 32;
+
+pub(crate) struct Decoder {
+    reader: Box<dyn FormatReader>,
+    codec: Box<dyn AudioDecoder>,
+    track_id: u32,
+    time_base: Option<TimeBase>,
+    seek_target: Option<Timestamp>,
+    samples: Vec<f32>,
+    input: VecDeque<f32>,
+    resample: Option<Conversion>,
+    source_rate: Option<u32>,
+    eof: bool,
+}
+
+impl Decoder {
+    pub(crate) fn open(path: &Path) -> Result<Self, UnavailableReason> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
+        {
+            return Err(UnsupportedFormat);
+        }
+        let metadata = path.symlink_metadata().map_err(open_reason)?;
+        if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+            return Err(UnsupportedFormat);
+        }
+        let file = File::open(path).map_err(open_reason)?;
+        if file.metadata().map_err(open_reason)?.len() > MAX_FILE_BYTES {
+            return Err(UnsupportedFormat);
+        }
+        let metadata_options = MetadataOptions::default()
+            .limit_tag_bytes(Limit::Maximum(0))
+            .limit_visual_bytes(Limit::Maximum(0));
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let reader = symphonia::default::get_probe()
+            .probe(&Hint::new(), stream, Default::default(), metadata_options)
+            .map_err(|_| UnsupportedFormat)?;
+        let track = reader
+            .default_track(TrackType::Audio)
+            .ok_or(UnsupportedFormat)?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|params| params.audio())
+            .ok_or(UnsupportedFormat)?;
+        let codecs = symphonia::default::get_codecs();
+        if codecs.get_audio_decoder(params.codec).is_none() {
+            return Err(UnsupportedFormat);
+        }
+        if params
+            .max_frames_per_packet
+            .is_some_and(|frames| frames > MAX_PACKET_FRAMES as u64)
+            || params
+                .channels
+                .as_ref()
+                .is_some_and(|channels| channels.count() > MAX_CHANNELS)
+        {
+            return Err(DecodeFailed);
+        }
+        let codec = codecs
+            .make_audio_decoder(params, &Default::default())
+            .map_err(|_| DecodeFailed)?;
+
+        Ok(Self {
+            track_id: track.id,
+            time_base: track.time_base,
+            reader,
+            codec,
+            seek_target: None,
+            samples: Vec::new(),
+            input: VecDeque::new(),
+            resample: None,
+            source_rate: None,
+            eof: false,
+        })
+    }
+
+    pub(crate) fn seek(&mut self, position_ms: u32) -> Result<(), UnavailableReason> {
+        let result = self
+            .reader
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::from_millis_u64(u64::from(position_ms)),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|_| DecodeFailed)?;
+        self.codec.reset();
+        self.seek_target = Some(result.required_ts);
+        self.input.clear();
+        self.resample = None;
+        self.source_rate = None;
+        self.eof = false;
+        Ok(())
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        output: Format,
+        samples: &mut Vec<f32>,
+    ) -> Result<bool, UnavailableReason> {
+        let channels = output.channels;
+        let block = CHUNK * channels;
+        for _ in 0..32 {
+            if self.input.len() >= block || self.eof {
+                break;
+            }
+            self.read_packet(output)?;
+        }
+
+        samples.clear();
+        if self.input.len() < block && !self.eof {
+            return Ok(false);
+        }
+        if let Some(conversion) = &mut self.resample {
+            conversion.read(&mut self.input, channels, output.rate, self.eof, samples)?;
+        } else {
+            let available = self.input.len().min(block);
+            samples.extend(self.input.drain(..available));
+        }
+        Ok(
+            self.eof
+                && self.input.is_empty()
+                && self.resample.as_ref().is_none_or(Conversion::done),
+        )
+    }
+
+    fn read_packet(&mut self, output: Format) -> Result<(), UnavailableReason> {
+        let packet = match self.reader.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => {
+                self.eof = true;
+                return Ok(());
+            }
+            Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+                self.eof = true;
+                return Ok(());
+            }
+            Err(_) => return Err(DecodeFailed),
+        };
+        if packet.track_id != self.track_id {
+            return Ok(());
+        }
+        if packet.data.len() > MAX_PACKET_BYTES {
+            return Err(DecodeFailed);
+        }
+        let audio = self.codec.decode(&packet).map_err(|_| DecodeFailed)?;
+        let rate = audio.spec().rate();
+        let source_channels = audio.spec().channels().count();
+        if !(8_000..=384_000).contains(&rate)
+            || !(1..=MAX_CHANNELS).contains(&source_channels)
+            || audio.samples_interleaved() / source_channels > MAX_PACKET_FRAMES
+        {
+            return Err(DecodeFailed);
+        }
+        match self.source_rate {
+            Some(old) if old != rate => return Err(DecodeFailed),
+            None => {
+                self.source_rate = Some(rate);
+                if rate != output.rate {
+                    self.resample = Some(Conversion::new(rate, output)?);
+                }
+            }
+            Some(_) => {}
+        }
+        self.samples.resize(audio.samples_interleaved(), 0.0);
+        audio.copy_to_slice_interleaved(&mut self.samples);
+        let frames = self.samples.len() / source_channels;
+        let skip = self.seek_target.map_or(0, |target| {
+            let delta = target.get().saturating_sub(packet.pts.get()).max(0);
+            self.time_base
+                .and_then(|base| base.calc_time(Timestamp::from(delta)))
+                .map_or(0, |time| {
+                    (time.as_secs_f64() * f64::from(rate)).round() as usize
+                })
+        });
+        if skip >= frames {
+            return Ok(());
+        }
+        self.seek_target = None;
+        for frame in self.samples.chunks_exact(source_channels).skip(skip) {
+            if output.channels == 1 && source_channels > 1 {
+                self.input
+                    .push_back(frame.iter().sum::<f32>() / source_channels as f32);
+            } else if source_channels == 1 {
+                self.input
+                    .extend(std::iter::repeat_n(frame[0], output.channels.min(2)));
+                self.input
+                    .extend(std::iter::repeat_n(0.0, output.channels.saturating_sub(2)));
+            } else {
+                self.input
+                    .extend((0..output.channels).map(|i| frame.get(i).copied().unwrap_or(0.0)));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn open_reason(err: std::io::Error) -> UnavailableReason {
+    if err.kind() == ErrorKind::NotFound {
+        FileMissing
+    } else {
+        DecodeFailed
+    }
+}
+
+struct Conversion {
+    resampler: Async<f32>,
+    source_rate: u32,
+    fed: u64,
+    sent: u64,
+    target: Option<u64>,
+    discard: usize,
+    input: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl Conversion {
+    fn new(source_rate: u32, format: Format) -> Result<Self, UnavailableReason> {
+        let resampler = Async::new_sinc(
+            f64::from(format.rate) / f64::from(source_rate),
+            1.0,
+            &SincInterpolationParameters {
+                sinc_len: 128,
+                f_cutoff: None,
+                interpolation: SincInterpolationType::Linear,
+                oversampling_factor: 64,
+                window: WindowFunction::BlackmanHarris2,
+            },
+            CHUNK,
+            format.channels,
+            FixedAsync::Input,
+        )
+        .map_err(|_| DecodeFailed)?;
+        Ok(Self {
+            input: Vec::with_capacity(CHUNK * format.channels),
+            output: vec![0.0; resampler.output_frames_max() * format.channels],
+            discard: resampler.output_delay(),
+            resampler,
+            source_rate,
+            fed: 0,
+            sent: 0,
+            target: None,
+        })
+    }
+
+    fn done(&self) -> bool {
+        self.target == Some(self.sent)
+    }
+
+    fn read(
+        &mut self,
+        queue: &mut VecDeque<f32>,
+        channels: usize,
+        rate: u32,
+        eof: bool,
+        samples: &mut Vec<f32>,
+    ) -> Result<(), UnavailableReason> {
+        if eof && self.target.is_none() {
+            let total = self.fed + (queue.len() / channels) as u64;
+            self.target = Some(
+                (total * u64::from(rate) + u64::from(self.source_rate / 2))
+                    / u64::from(self.source_rate),
+            );
+        }
+        if self.done() {
+            queue.clear();
+            return Ok(());
+        }
+        let available = self
+            .resampler
+            .input_frames_next()
+            .min(queue.len() / channels);
+        self.input.clear();
+        self.input.extend(queue.drain(..available * channels));
+        self.fed += available as u64;
+        let input =
+            InterleavedSlice::new(&self.input, channels, available).map_err(|_| DecodeFailed)?;
+        let capacity = self.output.len() / channels;
+        let mut output = InterleavedSlice::new_mut(&mut self.output, channels, capacity)
+            .map_err(|_| DecodeFailed)?;
+        let (_, written) = self
+            .resampler
+            .process_into_buffer(
+                &input,
+                &mut output,
+                Some(&Indexing::new().partial_len(available)),
+            )
+            .map_err(|_| DecodeFailed)?;
+        let discard = written.min(self.discard);
+        self.discard -= discard;
+        let frames = (written - discard) as u64;
+        let keep = self.target.map_or(frames, |target| {
+            frames.min(target.saturating_sub(self.sent))
+        });
+        samples.extend_from_slice(
+            &self.output[discard * channels..(discard + keep as usize) * channels],
+        );
+        self.sent += keep;
+        Ok(())
+    }
+}
