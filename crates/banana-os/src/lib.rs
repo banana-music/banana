@@ -9,8 +9,10 @@ mod tests;
 pub use diagnostics::{DiagnosticsBuilder, DiagnosticsBundle};
 pub use instance::{InstanceGuard, InstanceOutcome, MockInstanceGuard};
 pub use media::{
-    CHROMIUM_DISABLE_MEDIA_FEATURES, CloseOutcome, KeyDeduper, MediaControls, MediaKey,
-    MediaPlayback, MockMediaControls, NowPlayingMeta, TrayAction, on_window_close,
+    CHROMIUM_DISABLE_MEDIA_FEATURES, CloseOutcome, DEMO_ALBUM_TITLE, KeyDeduper, MediaControls,
+    MediaKey, MediaPlayback, MockMediaControls, NowPlayingMeta, TRAY_MENU_ITEMS, TrayAction,
+    accept_media_key_action, media_key_to_tray_action, on_window_close, snapshot_to_media,
+    tray_menu_id_to_action,
 };
 
 /// Platform integration failures. Display strings carry no payload values.
