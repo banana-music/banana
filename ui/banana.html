@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OnFJVS6IsOiltZy3Iq5Jp1KZZhVIAIpX05/xIxNjovU='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
+<!doctype html><html lang="en"><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-kWSwBLmP757sEI3iXxYVc+pLOvtGeveF0m2yAETXIxI='; style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name=viewport content="width=device-width, initial-scale=1"><meta name=color-scheme content="dark light"><title>Banana</title>
 <style>
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:Inter;font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
@@ -862,6 +862,19 @@ function applyLibrary(data) {
  renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
 }
 function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
+/* The desktop drops host replies until the page has finished loading, so a library request sent
+   during script start can be lost. Ask again once host messages arrive, and on two timers, but at
+   most LIB_TRIES times and never again after a library has been applied. */
+const LIB_TRIES = 4, LIB_GAP_MS = 250;
+const LIB = {got: false, left: LIB_TRIES, at: -Infinity, timers: []};
+function requestLibrary() {
+ if (!live || LIB.got || LIB.left <= 0 || typeof window.banana.requestLibrary !== 'function') return;
+ const now = performance.now();
+ if (now - LIB.at < LIB_GAP_MS) return;
+ LIB.at = now; LIB.left--;
+ send('requestLibrary');
+}
+function libraryArrived() { LIB.got = true; LIB.timers.forEach(clearTimeout); LIB.timers = []; }
 function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -871,10 +884,13 @@ function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
-   case 'library': if (m.payload && Array.isArray(m.payload.songs)) applyLibrary(m.payload); break;
-   case 'error': if (!Q) toast('Banana could not do that. Try again.'); break;
+   case 'library': if (m.payload && Array.isArray(m.payload.songs)) { libraryArrived(); applyLibrary(m.payload); } break;
+   // A host without a library answers the request with an error; that is not the user's doing.
+   case 'error': if (!Q && !(!LIB.got && performance.now() - LIB.at < 1500)) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
+ // Any host message means delivery works now: ask again if the library has not come yet.
+ if (m.op !== 'library' && !LIB.got) requestLibrary();
 }
 
 /* ---------- Rendering: sidebar ---------- */
@@ -1485,7 +1501,8 @@ onPlayerChange();
 if (live) {
  window.banana.onMessage(onBridge);
  // Hosts that serve a library answer with a "library" message; older hosts lack the op.
- if (typeof window.banana.requestLibrary === 'function') send('requestLibrary');
+ requestLibrary();
+ LIB.timers = [500, 1500].map(ms => setTimeout(requestLibrary, ms));
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
