@@ -41,7 +41,7 @@ mod desktop {
         dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-        platform::run_return::EventLoopExtRunReturn,
+        platform::{run_return::EventLoopExtRunReturn, windows::WindowBuilderExtWindows},
         window::{Window, WindowBuilder},
     };
     use wry::{
@@ -81,14 +81,16 @@ mod desktop {
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(BACKGROUND)
                 .with_incognito(true)
-                .with_devtools(cfg!(debug_assertions))
+                .with_devtools(false)
+                .with_browser_accelerator_keys(false)
                 .with_default_context_menus(false)
                 .with_download_started_handler(|_, _| false)
                 .with_additional_browser_args(config::browser_arguments())
                 .with_https_scheme(true)
                 .with_custom_protocol(config::CUSTOM_SCHEME.into(), |_, request| {
+                    let uri = request.uri().to_string();
                     let (status, headers, body) =
-                        config::serve_ui_asset(&request.uri().to_string());
+                        config::serve_ui_asset(request.method().as_str(), &uri);
                     let mut response = wry::http::Response::builder().status(status);
                     for &(name, value) in headers {
                         response = response.header(name, value);
@@ -199,7 +201,8 @@ mod desktop {
 
         let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
         let window = WindowBuilder::new()
-            .with_title("Banana")
+            .with_title(config::WINDOW_TITLE)
+            .with_window_classname(config::WINDOW_CLASS)
             .with_min_inner_size(LogicalSize::new(320.0, 480.0))
             .with_inner_size(LogicalSize::new(1366.0, 860.0))
             .with_background_color(BACKGROUND)
@@ -237,11 +240,10 @@ mod desktop {
         let clock = Instant::now();
         let mut next_probe = clock + PROBE_INTERVAL;
         let mut ready = false;
-        let mut closing = false;
         let status = event_loop.run_return(|event, _, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
-                Event::NewEvents(_) if !closing && Instant::now() >= next_probe => {
+                Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = now
                         .duration_since(clock)
@@ -272,9 +274,7 @@ mod desktop {
                         }
                     }
                 }
-                Event::UserEvent(UserEvent::Deliver(messages)) if ready && !closing => {
-                    view.deliver(messages)
-                }
+                Event::UserEvent(UserEvent::Deliver(messages)) if ready => view.deliver(messages),
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,
                 Event::UserEvent(UserEvent::ProbeCallback(generation)) => {
                     probe.callback(generation)
@@ -282,7 +282,7 @@ mod desktop {
                 Event::UserEvent(UserEvent::PageLoad {
                     generation,
                     finished,
-                }) if generation == probe.generation() && !closing => {
+                }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
                         view.window.set_visible(true);
@@ -302,12 +302,10 @@ mod desktop {
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     ..
-                } if !closing => {
-                    closing = true;
+                } => {
                     let _ = view.core.window_closed();
-                    if view.core.quit().is_err() {
-                        *control_flow = ControlFlow::Exit;
-                    }
+                    let _ = view.core.quit();
+                    *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
             }

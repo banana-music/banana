@@ -1,13 +1,20 @@
-use crate::OsError;
 use crate::diagnostics::{DiagnosticsBuilder, REDACTED};
 use crate::instance::{InstanceGuard, InstanceOutcome, MockInstanceGuard};
 use crate::media::{
     CHROMIUM_DISABLE_MEDIA_FEATURES, CloseOutcome, KeyDeduper, MediaControls, MediaKey,
     MediaPlayback, MockMediaControls, NowPlayingMeta, TrayAction, on_window_close,
 };
+use crate::{
+    DEMO_ALBUM_TITLE, OsError, TRAY_MENU_ITEMS, accept_media_key_action, media_key_to_tray_action,
+    snapshot_to_media, tray_menu_id_to_action,
+};
 use banana_core::account::{AccountScoped, WipeReason};
+use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
+use banana_core::player::Availability;
+use banana_core::queue::{Entry, Origin, RepeatMode};
 use banana_core::secret::Secret;
-use banana_core::track::PlainText;
+use banana_core::session::{EntryView, QueueSnapshot};
+use banana_core::track::{PlainText, TrackMeta};
 use std::sync::{Mutex, mpsc};
 
 static MEDIA_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -18,6 +25,50 @@ fn meta() -> NowPlayingMeta {
         artist: PlainText::sanitize("North Hall"),
         album: Some(PlainText::sanitize("Shoreline")),
         duration_ms: Some(188_000),
+    }
+}
+
+fn media_track(
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    duration_ms: Option<u32>,
+) -> TrackMeta {
+    TrackMeta {
+        identity: TrackIdentity::Catalog(CatalogId::new("c001").expect("valid catalog id")),
+        library_id: None,
+        title: PlainText::sanitize(title),
+        artist: PlainText::sanitize(artist),
+        album: album.map(PlainText::sanitize),
+        duration_ms,
+    }
+}
+
+fn open_snapshot(current: Option<TrackMeta>, playing: bool, position_ms: u32) -> QueueSnapshot {
+    QueueSnapshot::Open {
+        rev: 1,
+        current: current.map(|track| EntryView {
+            entry: Entry {
+                id: EntryId::from_raw(1),
+                track,
+                origin: Origin::Pick,
+            },
+            availability: Availability::Confirmed,
+        }),
+        playing,
+        position_ms,
+        picks: Vec::new(),
+        lane: Vec::new(),
+        lane_source: None,
+        upcoming_count: 0,
+        next_two_confirmed: false,
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        undo: None,
+        can_next: false,
+        can_edit: false,
+        has_history: false,
+        ever_advanced: false,
     }
 }
 
@@ -334,6 +385,141 @@ fn diagnostics_redact_single_quoted_profile_names_with_internal_apostrophes() {
             "child '[REDACTED]\\AppData\\Roaming\\Banana'\n",
             "unix '[REDACTED]/.config/banana'\n",
             "eof '[REDACTED]'\n\n",
+        )
+    );
+}
+
+#[test]
+fn snapshot_to_media_maps_demo_live_no_current_and_locked() {
+    assert_eq!(DEMO_ALBUM_TITLE, "Silent demo");
+    let track = media_track("Harbor", "North Hall", Some("Shoreline"), Some(188_000));
+    let expected_demo_meta = NowPlayingMeta {
+        title: PlainText::sanitize("Harbor"),
+        artist: PlainText::sanitize("North Hall"),
+        album: Some(PlainText::sanitize("Silent demo")),
+        duration_ms: Some(188_000),
+    };
+    assert_eq!(
+        snapshot_to_media(&open_snapshot(Some(track.clone()), true, 1_234), true),
+        (
+            Some(expected_demo_meta),
+            MediaPlayback::Playing { position_ms: 1_234 }
+        )
+    );
+    let expected_live_meta = NowPlayingMeta {
+        title: PlainText::sanitize("Harbor"),
+        artist: PlainText::sanitize("North Hall"),
+        album: Some(PlainText::sanitize("Shoreline")),
+        duration_ms: Some(188_000),
+    };
+    assert_eq!(
+        snapshot_to_media(&open_snapshot(Some(track), false, 4_321), false),
+        (
+            Some(expected_live_meta),
+            MediaPlayback::Paused { position_ms: 4_321 }
+        )
+    );
+    assert_eq!(
+        snapshot_to_media(&open_snapshot(None, true, 900), true),
+        (None, MediaPlayback::Stopped)
+    );
+    assert_eq!(
+        snapshot_to_media(&QueueSnapshot::Locked { rev: 7 }, true),
+        (None, MediaPlayback::Stopped)
+    );
+}
+
+#[test]
+fn deduped_media_keys_map_to_tray_actions() {
+    assert_eq!(
+        media_key_to_tray_action(MediaKey::Play),
+        Some(TrayAction::PlayPause)
+    );
+    assert_eq!(
+        media_key_to_tray_action(MediaKey::Pause),
+        Some(TrayAction::PlayPause)
+    );
+    assert_eq!(
+        media_key_to_tray_action(MediaKey::Toggle),
+        Some(TrayAction::PlayPause)
+    );
+    assert_eq!(
+        media_key_to_tray_action(MediaKey::Next),
+        Some(TrayAction::Next)
+    );
+    assert_eq!(
+        media_key_to_tray_action(MediaKey::Previous),
+        Some(TrayAction::Previous)
+    );
+    assert_eq!(media_key_to_tray_action(MediaKey::Stop), None);
+
+    let mut deduper = KeyDeduper::default();
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Toggle, 1_000),
+        Some(TrayAction::PlayPause)
+    );
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Toggle, 1_100),
+        None
+    );
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Toggle, 1_249),
+        None
+    );
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Toggle, 1_250),
+        Some(TrayAction::PlayPause)
+    );
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Stop, 2_000),
+        None
+    );
+    assert_eq!(
+        accept_media_key_action(&mut deduper, MediaKey::Next, 2_000),
+        Some(TrayAction::Next)
+    );
+}
+
+#[test]
+fn tray_menu_ids_map_to_expected_actions() {
+    assert_eq!(
+        TRAY_MENU_ITEMS,
+        [
+            ("show", "Show", TrayAction::ShowWindow),
+            ("play_pause", "Play/Pause", TrayAction::PlayPause),
+            ("next", "Next", TrayAction::Next),
+            ("previous", "Previous", TrayAction::Previous),
+            ("quit", "Quit", TrayAction::Quit),
+        ]
+    );
+    for (id, _label, action) in TRAY_MENU_ITEMS {
+        assert_eq!(tray_menu_id_to_action(id), Some(action), "id {id}");
+    }
+    assert_eq!(tray_menu_id_to_action("unknown"), None);
+    assert_eq!(tray_menu_id_to_action(""), None);
+}
+
+#[test]
+fn diagnostics_redact_possessive_single_quoted_profile_names() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section(
+        "profiles",
+        concat!(
+            "child 'D:\\Users\\Chris Jones' Laptop\\AppData\\Roaming\\Banana'\n",
+            "root 'D:\\Users\\Chris Jones' Laptop'\n",
+            "plain single 'D:\\Users\\Chris' and keep this",
+        ),
+    );
+    let text = builder.build().expect("bundle builds").text;
+    assert!(!text.contains("Laptop"), "leaked in: {text}");
+    assert!(!text.contains("Chris"), "leaked in: {text}");
+    assert_eq!(
+        text,
+        concat!(
+            "[profiles]\n",
+            "child '[REDACTED]\\AppData\\Roaming\\Banana'\n",
+            "root '[REDACTED]'\n",
+            "plain single '[REDACTED]' and keep this\n\n",
         )
     );
 }
