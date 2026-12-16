@@ -9,7 +9,7 @@ pub const WINDOW_TITLE: &str = "Banana";
 pub const EMBEDDED_UI_HTML: &str = include_str!("../../../ui/banana.html");
 
 pub const CSP_HEADER: &str = concat!(
-    "default-src 'none'; script-src 'sha256-T95/F0HhpVkRBbOtbK4CQFhLrXfM7B69+HIO3k1P2gU='; ",
+    "default-src 'none'; script-src 'sha256-OnFJVS6IsOiltZy3Iq5Jp1KZZhVIAIpX05/xIxNjovU='; ",
     "style-src 'unsafe-inline'; img-src 'self'; connect-src 'none'; media-src 'none'; ",
     "font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; ",
     "form-action 'none'; frame-ancestors 'none'"
