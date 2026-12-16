@@ -134,6 +134,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "banana-win32"
+version = "0.0.0"
+dependencies = [
+ "banana-os",
+ "windows",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
