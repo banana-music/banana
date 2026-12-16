@@ -652,12 +652,15 @@ impl Router {
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         for effect in self.session.handle(input) {
-            if let Effect::Player(PlayerCommand::SetVolume { percent, muted }) = &effect
-                && (self.prefs.volume, self.prefs.muted) != (*percent, *muted)
-            {
-                self.prefs.volume = *percent;
-                self.prefs.muted = *muted;
-                self.prefs_dirty = true;
+            match &effect {
+                Effect::Player(PlayerCommand::SetVolume { percent, muted })
+                    if embedded && (self.prefs.volume, self.prefs.muted) != (*percent, *muted) =>
+                {
+                    self.prefs.volume = *percent;
+                    self.prefs.muted = *muted;
+                    self.prefs_dirty = true;
+                }
+                _ => {}
             }
             outbound.push(match effect {
                 Effect::State(snapshot) => {

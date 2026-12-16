@@ -1565,6 +1565,25 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
 }
 
 #[test]
+fn headless_volume_forwards_without_changing_preferences() {
+    let mut router = Router::new(HostMode::HeadlessTest);
+    let frame = wire("ui", 57, "setVolume", r#"{"percent":42,"muted":true}"#);
+    let reply = router.handle(Sender::Ui, &frame);
+    assert!(reply.iter().any(|message| matches!(
+        message,
+        Outbound::Player(PlayerCommand::SetVolume {
+            percent: 42,
+            muted: true
+        })
+    )));
+    assert!(router.take_prefs_to_save().is_none());
+    assert_eq!(
+        (router.preferences().volume, router.preferences().muted),
+        (70, false)
+    );
+}
+
+#[test]
 fn loaded_preferences_show_in_the_snapshot_without_being_saved_back() {
     let mut router = Router::new(HostMode::Demo);
     router.set_preferences(banana_store::Preferences {
