@@ -782,7 +782,10 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
             .iter()
             .map(|track| match &track.identity {
                 banana_core::ids::TrackIdentity::Catalog(id) => id.as_str(),
-                identity => panic!("unexpected identity: {identity:?}"),
+                identity @ (banana_core::ids::TrackIdentity::LibraryUpload(_)
+                | banana_core::ids::TrackIdentity::Local(_)) => {
+                    panic!("unexpected identity: {identity:?}")
+                }
             })
             .collect();
         ids.sort_unstable();

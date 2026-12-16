@@ -55,6 +55,10 @@ pub enum UnavailableReason {
     AuthorizationExpired,
     Connection,
     Unknown,
+    FileMissing,
+    UnsupportedFormat,
+    DecodeFailed,
+    OutputUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

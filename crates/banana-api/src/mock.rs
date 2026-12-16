@@ -231,6 +231,7 @@ impl IdentityKey for TrackIdentity {
         match self {
             TrackIdentity::Catalog(id) => format!("catalog:{}", id.as_str()),
             TrackIdentity::LibraryUpload(id) => format!("upload:{}", id.as_str()),
+            TrackIdentity::Local(id) => format!("local:{}", id.as_str()),
         }
     }
 }
