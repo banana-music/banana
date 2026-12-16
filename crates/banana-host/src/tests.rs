@@ -183,8 +183,8 @@ fn loads_window(outbound: &[Outbound]) -> bool {
 
 #[test]
 fn activated_session_play_now_rewrites_source_origin_to_pick() {
-    let mut router = Router::new(HostMode::Demo);
-    assert_eq!(router.mode(), HostMode::Demo);
+    let mut router = Router::new(HostMode::HeadlessTest);
+    assert_eq!(router.mode(), HostMode::HeadlessTest);
     let payload = format!(
         r#"{{"track":{TRACK_A},"origin":{{"source":{{"source":{{"kind":"album","id":"alb1","title":"Album"}},"position":3,"lane_seq":9}}}}}}"#
     );
@@ -198,7 +198,7 @@ fn activated_session_play_now_rewrites_source_origin_to_pick() {
 
 #[test]
 fn router_tick_advances_the_handoff() {
-    let mut router = Router::new(HostMode::Demo);
+    let mut router = Router::new(HostMode::HeadlessTest);
     let now = format!(r#"{{"track":{TRACK_A},"origin":"pick"}}"#);
     router.handle(Sender::Ui, &wire("ui", 1, "playNow", &now));
     let next = format!(r#"{{"track":{TRACK_B}}}"#);
@@ -233,4 +233,373 @@ fn router_surfaces_wiped_effect_on_sign_out() {
     assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
     assert_eq!(router.take_wiped(), vec![WipeReason::SignOut]);
     assert!(router.take_wiped().is_empty(), "take_wiped drains");
+}
+
+// Demo mode: catalog, fake engine and tray mapping.
+
+const GOLDEN_HOUR: &str =
+    r#"{"source":{"kind":"playlist","id":"pl.golden-hour","title":"Golden Hour"},"startAt":0}"#;
+
+struct Open {
+    current: Option<u64>,
+    playing: bool,
+    position_ms: u32,
+    lane: usize,
+    lane_source: Option<String>,
+}
+
+fn last_open(outbound: &[Outbound]) -> Option<Open> {
+    outbound.iter().rev().find_map(|message| match message {
+        Outbound::Snapshot(snapshot) => open_of(snapshot),
+        _ => None,
+    })
+}
+
+fn open_of(snapshot: &QueueSnapshot) -> Option<Open> {
+    match snapshot {
+        QueueSnapshot::Open {
+            current,
+            playing,
+            position_ms,
+            lane,
+            lane_source,
+            ..
+        } => Some(Open {
+            current: current.as_ref().map(|view| view.entry.id.get()),
+            playing: *playing,
+            position_ms: *position_ms,
+            lane: lane.len(),
+            lane_source: lane_source.as_ref().map(|s| s.id.as_str().to_owned()),
+        }),
+        QueueSnapshot::Locked { .. } => None,
+    }
+}
+
+fn state(router: &Router) -> Open {
+    open_of(&router.snapshot()).expect("demo session is open")
+}
+
+fn no_player(outbound: &[Outbound]) -> bool {
+    !outbound.iter().any(|m| matches!(m, Outbound::Player(_)))
+}
+
+fn error_code(outbound: &[Outbound]) -> Option<IpcError> {
+    match outbound {
+        [Outbound::Error { code }] => Some(*code),
+        _ => None,
+    }
+}
+
+/// Ticks in 250 ms steps from `from_ms` up to and including `to_ms`.
+fn tick_range(router: &mut Router, from_ms: u64, to_ms: u64) -> Vec<Outbound> {
+    let mut all = Vec::new();
+    let mut now = from_ms;
+    while now <= to_ms {
+        all.extend(router.tick(now));
+        now += 250;
+    }
+    all
+}
+
+fn tray(router: &mut Router, id: u32, action: &str) -> Vec<Outbound> {
+    router.handle(
+        Sender::Shell,
+        &wire(
+            "shell",
+            id,
+            "trayAction",
+            &format!(r#"{{"action":"{action}"}}"#),
+        ),
+    )
+}
+
+/// Plays A (1 s long), then queues B (1 s long) as the next pick.
+fn demo_with_two_picks() -> (Router, Vec<Outbound>) {
+    let mut router = Router::new(HostMode::Demo);
+    let mut all = router.handle(
+        Sender::Ui,
+        &wire(
+            "ui",
+            1,
+            "playNow",
+            &format!(r#"{{"track":{TRACK_A},"origin":"pick"}}"#),
+        ),
+    );
+    all.extend(router.handle(
+        Sender::Ui,
+        &wire("ui", 2, "playNext", &format!(r#"{{"track":{TRACK_B}}}"#)),
+    ));
+    (router, all)
+}
+
+#[test]
+fn demo_search_returns_both_harbor_tracks_under_the_envelope_id() {
+    let mut router = Router::new(HostMode::Demo);
+    let outbound = router.handle(
+        Sender::Ui,
+        &wire("ui", 41, "search", r#"{"query":"harbor"}"#),
+    );
+    match outbound.as_slice() {
+        [Outbound::SearchResults { query_id, tracks }] => {
+            assert_eq!(*query_id, 41);
+            let titles: Vec<&str> = tracks.iter().map(|t| t.title.as_str()).collect();
+            assert_eq!(titles.len(), 2, "{titles:?}");
+            assert!(titles.contains(&"Harbor") && titles.contains(&"Harbor (Live)"));
+        }
+        other => panic!("expected search results, got {other:?}"),
+    }
+}
+
+#[test]
+fn search_over_the_query_bound_is_a_bounds_error() {
+    let mut router = Router::new(HostMode::Demo);
+    let long = "h".repeat(banana_ipc::MAX_QUERY_BYTES + 1);
+    let outbound = router.handle(
+        Sender::Ui,
+        &wire("ui", 3, "search", &format!(r#"{{"query":"{long}"}}"#)),
+    );
+    assert_eq!(error_code(&outbound), Some(IpcError::Bounds));
+}
+
+#[test]
+fn demo_start_collection_opens_the_golden_hour_lane_with_nine_tracks() {
+    let mut router = Router::new(HostMode::Demo);
+    let outbound = router.handle(Sender::Ui, &wire("ui", 5, "startCollection", GOLDEN_HOUR));
+    assert!(no_player(&outbound), "{outbound:?}");
+    let open = last_open(&outbound).expect("an open snapshot");
+    assert_eq!(open.lane_source.as_deref(), Some("pl.golden-hour"));
+    assert_eq!(usize::from(open.current.is_some()) + open.lane, 9);
+    assert!(open.playing);
+}
+
+#[test]
+fn demo_unknown_collection_is_not_allowed_and_leaves_the_queue_alone() {
+    let mut router = Router::new(HostMode::Demo);
+    let outbound = router.handle(
+        Sender::Ui,
+        &wire(
+            "ui",
+            6,
+            "startCollection",
+            r#"{"source":{"kind":"playlist","id":"pl.missing","title":"Missing"},"startAt":0}"#,
+        ),
+    );
+    assert_eq!(error_code(&outbound), Some(IpcError::NotAllowed));
+    assert_eq!(state(&router).current, None);
+}
+
+#[test]
+fn demo_scripted_run_never_emits_player_commands_and_the_engine_drives_state() {
+    let (mut router, mut all) = demo_with_two_picks();
+    all.extend(tick_range(&mut router, 0, 500));
+    let playing = state(&router);
+    assert!(playing.playing);
+    assert!(playing.position_ms > 0, "position stays at 0");
+
+    for (id, op) in [
+        (10, "next"),
+        (11, "previous"),
+        (12, "togglePlay"),
+        (13, "togglePlay"),
+    ] {
+        all.extend(router.handle(Sender::Ui, &wire("ui", id, op, "{}")));
+        // 100 ms steps keep each 1 s fixture track from running out.
+        let now = 500 + u64::from(id - 9) * 100;
+        all.extend(router.tick(now));
+        let after = state(&router);
+        if op == "next" {
+            assert_eq!(after.current, Some(2), "next did not move to B");
+        }
+        if op == "previous" {
+            assert_eq!(after.current, Some(1), "previous did not return to A");
+        }
+    }
+    assert!(no_player(&all), "Outbound::Player leaked: {all:?}");
+    let last = state(&router);
+    assert!(last.playing);
+    assert!(last.position_ms > 0, "position did not move after resume");
+}
+
+#[test]
+fn demo_tick_moves_position_and_pause_holds_it() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "playNow", r#"{"track":{"identity":{"catalog":"c001"},"libraryId":null,"title":"Low Tide","artist":"North Hall","album":"Shoreline","durationMs":222000},"origin":"pick"}"#));
+    tick_range(&mut router, 0, 1_000);
+    let first = state(&router).position_ms;
+    tick_range(&mut router, 1_250, 2_000);
+    let second = state(&router).position_ms;
+    assert!(first > 0 && second > first, "{first} then {second}");
+
+    router.handle(Sender::Ui, &wire("ui", 2, "togglePlay", "{}"));
+    let paused = state(&router);
+    assert!(!paused.playing);
+    tick_range(&mut router, 2_250, 4_000);
+    assert_eq!(state(&router).position_ms, paused.position_ms);
+}
+
+#[test]
+fn demo_track_auto_advances_at_its_end() {
+    let (mut router, _) = demo_with_two_picks();
+    assert_eq!(state(&router).current, Some(1));
+    let outbound = tick_range(&mut router, 0, 2_000);
+    assert!(no_player(&outbound));
+    let after = state(&router);
+    assert_eq!(after.current, Some(2), "B did not take over");
+}
+
+#[test]
+fn demo_tick_gap_is_capped_at_five_seconds() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "playNow", r#"{"track":{"identity":{"catalog":"c001"},"libraryId":null,"title":"Low Tide","artist":"North Hall","album":"Shoreline","durationMs":222000},"origin":"pick"}"#));
+    router.tick(0);
+    router.tick(60_000);
+    let position = state(&router).position_ms;
+    assert!(position > 0 && position <= 5_000, "{position}");
+}
+
+#[test]
+fn demo_tray_play_pause_next_previous_and_show_window() {
+    let (mut router, _) = demo_with_two_picks();
+    tick_range(&mut router, 0, 500);
+
+    let paused = tray(&mut router, 20, "playPause");
+    assert!(!last_open(&paused).expect("a snapshot").playing);
+    let resumed = tray(&mut router, 21, "playPause");
+    assert!(last_open(&resumed).expect("a snapshot").playing);
+
+    tray(&mut router, 22, "next");
+    assert_eq!(state(&router).current, Some(2));
+    tray(&mut router, 23, "previous");
+    assert_eq!(state(&router).current, Some(1));
+
+    let shown = tray(&mut router, 24, "showWindow");
+    assert!(
+        matches!(shown.as_slice(), [Outbound::Snapshot(_)]),
+        "{shown:?}"
+    );
+    assert!(no_player(&shown));
+}
+
+#[test]
+fn demo_tray_quit_sets_quit_requested_and_shell_quit_does_too() {
+    let mut router = Router::new(HostMode::Demo);
+    assert!(!router.quit_requested());
+    assert!(tray(&mut router, 30, "quit").is_empty());
+    assert!(router.quit_requested());
+
+    let mut shell = Router::new(HostMode::Demo);
+    assert!(shell.relay(Inbound::Quit).is_empty());
+    assert!(shell.quit_requested());
+}
+
+#[test]
+fn demo_catalog_errors_map_to_not_allowed_and_are_logged_by_name() {
+    let mut catalog = banana_api::MockAppleCatalog::demo();
+    catalog.fail_next(banana_api::ApiError::Offline);
+    catalog.fail_next(banana_api::ApiError::Server { status: 503 });
+    let mut router = Router::with_demo_fixtures(catalog, banana_playback::FakeScript::default());
+
+    let search = router.handle(
+        Sender::Ui,
+        &wire("ui", 1, "search", r#"{"query":"harbor"}"#),
+    );
+    assert_eq!(error_code(&search), Some(IpcError::NotAllowed));
+    let lane = router.handle(Sender::Ui, &wire("ui", 2, "startCollection", GOLDEN_HOUR));
+    assert_eq!(error_code(&lane), Some(IpcError::NotAllowed));
+    assert_eq!(state(&router).current, None);
+    let log = router.drain_log();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log.iter().all(|line| !line.contains("harbor")), "{log:?}");
+
+    let retry = router.handle(
+        Sender::Ui,
+        &wire("ui", 3, "search", r#"{"query":"harbor"}"#),
+    );
+    assert!(matches!(
+        retry.as_slice(),
+        [Outbound::SearchResults { query_id: 3, .. }]
+    ));
+}
+
+#[test]
+fn demo_play_now_still_rewrites_the_origin_to_pick_without_player_output() {
+    let mut router = Router::new(HostMode::Demo);
+    let payload = format!(
+        r#"{{"track":{TRACK_A},"origin":{{"source":{{"source":{{"kind":"album","id":"alb1","title":"Album"}},"position":3,"lane_seq":9}}}}}}"#
+    );
+    let outbound = router.handle(Sender::Ui, &wire("ui", 1, "playNow", &payload));
+    assert!(no_player(&outbound), "{outbound:?}");
+    let (id, origin) = current_of(&outbound).expect("an open snapshot with a current track");
+    assert_eq!(id, EntryId::from_raw(1));
+    assert_eq!(origin, Origin::Pick);
+}
+
+#[test]
+fn relay_without_an_envelope_uses_query_id_zero() {
+    let mut router = Router::new(HostMode::Demo);
+    let outbound = router.relay(Inbound::Search {
+        query: "harbor".to_owned(),
+    });
+    assert!(matches!(
+        outbound.as_slice(),
+        [Outbound::SearchResults { query_id: 0, .. }]
+    ));
+    let with_id = router.relay_with_id(
+        9,
+        Inbound::Search {
+            query: "harbor".to_owned(),
+        },
+    );
+    assert!(matches!(
+        with_id.as_slice(),
+        [Outbound::SearchResults { query_id: 9, .. }]
+    ));
+}
+
+#[test]
+fn diagnostics_stay_not_allowed_in_every_mode() {
+    for mode in [HostMode::Demo, HostMode::HeadlessTest, HostMode::Live] {
+        let mut router = Router::new(mode);
+        assert_eq!(
+            error_code(&router.relay(Inbound::RequestDiagnostics)),
+            Some(IpcError::NotAllowed),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn headless_test_mode_keeps_search_and_tray_not_allowed() {
+    let mut router = Router::new(HostMode::HeadlessTest);
+    let search = router.handle(
+        Sender::Ui,
+        &wire("ui", 1, "search", r#"{"query":"harbor"}"#),
+    );
+    assert_eq!(error_code(&search), Some(IpcError::NotAllowed));
+    assert_eq!(
+        error_code(&tray(&mut router, 2, "playPause")),
+        Some(IpcError::NotAllowed)
+    );
+}
+
+#[test]
+fn router_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Router>();
+}
+
+#[test]
+fn live_mode_keeps_search_and_tray_not_allowed() {
+    let mut router = Router::new(HostMode::Live);
+    let search = router.handle(
+        Sender::Ui,
+        &wire("ui", 1, "search", r#"{"query":"harbor"}"#),
+    );
+    assert_eq!(error_code(&search), Some(IpcError::NotAllowed));
+    for action in ["playPause", "next", "previous", "showWindow", "quit"] {
+        assert_eq!(
+            error_code(&tray(&mut router, 2, action)),
+            Some(IpcError::NotAllowed)
+        );
+    }
 }

@@ -90,8 +90,10 @@ dependencies = [
 name = "banana-host"
 version = "0.0.0"
 dependencies = [
+ "banana-api",
  "banana-core",
  "banana-ipc",
+ "banana-playback",
  "serde",
  "serde_json",
  "zeroize",
