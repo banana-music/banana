@@ -36,8 +36,14 @@ export function curFixButtons() {
  return '<button class="mini" data-act="skipCur"' + (S.canNext ? '' : ' disabled') + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>';
 }
 export function nowHtml(s) {
- const un = s && S.cur && S.cur.unavailable;
- return s ? '<div class="now" id="barNow">' + (s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id))) + '<div class="ellipsis"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + (un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + '</div></div>' + (un ? curFixButtons() : '') + '</div>' : '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
+ if (!s) return '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
+ const un = S.cur && S.cur.unavailable;
+ const art = s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id));
+ const text = '<div class="ellipsis"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + (un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + '</div></div>';
+ if (!un) return '<div class="now" id="barNow">' + art + text + '</div>';
+ // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
+ // buttons would squeeze the title out. player.css sizes it by the width .now really gets.
+ return '<div class="now un" id="barNow"><div class="nowin">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
 }
 export function renderVolume() {
  const v = $('#vol'); if (!v) return;

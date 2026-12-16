@@ -37,6 +37,22 @@
 .now .tl{font-size:15px;font-weight:600;line-height:20px}
 .now .ar{font-size:13px;color:var(--text2);line-height:18px}
 .now .open{border-radius:6px}
+/* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
+   windows and just past the 960px and 1180px steps), title and reason stack beside the art with Skip and
+   Retry under them; under 170px the art leaves too. Sized by .now itself, so every bar tier is covered. */
+.now.un{container:barnow/inline-size}
+.nowin{display:flex;align-items:center;gap:14px;flex:1 1 auto;min-width:0}
+.nowfix{display:contents}
+@container barnow (max-width:299px){
+ .nowin{display:grid;grid-template-columns:56px minmax(0,1fr);grid-template-areas:"art tx" "art fix";column-gap:12px;row-gap:4px}
+ .nowin>.open,.nowin>.art{grid-area:art}
+ .nowin>.ellipsis{grid-area:tx}
+ .nowin>.nowfix{grid-area:fix;display:flex;gap:6px;min-width:0}
+}
+@container barnow (max-width:169px){
+ .nowin{grid-template-columns:minmax(0,1fr);grid-template-areas:"tx" "fix"}
+ .nowin>.open,.nowin>.art{display:none}
+}
 .center{display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:4px}
 .ctrls{display:flex;align-items:center;gap:19px}
 .ctl{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;color:var(--text);transition:color var(--t-fast),background var(--t-fast)}

@@ -59,6 +59,7 @@ test('host text is escaped in every view, panel and dialog', () => {
   renderPlaylists(); assertEscaped(env.el('#pllist').innerHTML, 'sidebar playlists');
   renderNP(); assertEscaped(env.el('#np').innerHTML, 'Now playing');
   assertEscaped(nowHtml(Lib.songs.get(S.cur.song)), 'player bar');
+  assert.doesNotMatch(nowHtml(Lib.songs.get(S.cur.song)), /nowin|nowfix|class="now un"/, 'an available song keeps the shipped bar markup');
   assertEscaped(sectionHtml('library'), 'settings folders');
   toast(BAD); assertEscaped(env.el('#toast').innerHTML, 'toast');
   onBridge({ op: 'prompt', payload: { id: 9, source: { title: BAD }, total: 2, already_queued: 1, surviving_picks: 0 } });
@@ -73,6 +74,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
   const bar = nowHtml(Lib.songs.get(S.cur.song));
   assert.match(bar, /<span class="warn">File not found<\/span>/);
   assert.match(bar, /<button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="7">Retry<\/button>/);
+  // One inner row the bar can restack in narrow windows; the buttons stay together after the text.
+  assert.match(bar, /^<div class="now un" id="barNow"><div class="nowin">.*<div class="ar ellipsis"><span class="warn">File not found<\/span><\/div><\/div><span class="nowfix"><button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="7">Retry<\/button><\/span><\/div><\/div>$/);
   renderNP();
   assert.match(env.el('#np').innerHTML, /<div class="npwarn"><span class="warn" role="status">File not found<\/span><button class="mini" data-act="skipCur">Skip/);
   onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 7, track: track(1) }, availability: { state: 'unavailable', reason: 'decodeFailed' } }, lane: [], picks: [], can_next: false } });

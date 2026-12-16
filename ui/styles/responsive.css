@@ -19,8 +19,8 @@
  #npBtn,.right .vol{display:none}
 }
 @media (max-width:420px){
- #shufBtn,#repBtn,.now>.open,.now>.art{display:none}
- .now{gap:8px}
+ #shufBtn,#repBtn,.now>.open,.now>.art,.nowin>.open,.nowin>.art{display:none}
+ .now,.nowin{gap:8px}
  .now .mini{padding:4px 6px}
 }
 @container main (max-width:1000px){
