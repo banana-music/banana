@@ -223,9 +223,17 @@ fn an_unlisted_key_or_a_wrong_type_gets_the_existing_404() {
 fn non_art_requests_keep_their_inline_answers() {
     let (status, headers, body) = response_parts("GET", "banana://localhost/", None);
     assert_eq!(status, 200);
-    assert_eq!(body.as_ref(), crate::config::EMBEDDED_UI_HTML.as_bytes());
+    let root = crate::config::UI_ASSETS
+        .iter()
+        .find(|(url, _, _)| *url == "banana://localhost/")
+        .expect("the root is in the table");
+    assert_eq!(body.as_ref(), root.2);
     assert!(headers.contains(&("Cache-Control", "no-store")));
-    let font = crate::config::UI_FONTS[0].0;
+    let font = crate::config::UI_ASSETS
+        .iter()
+        .find(|(url, _, _)| url.ends_with(".woff2"))
+        .expect("a font is in the table")
+        .0;
     assert_eq!(response_parts("GET", font, None).0, 200);
 }
 
