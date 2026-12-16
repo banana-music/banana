@@ -28,3 +28,7 @@ tao.workspace = true
 wry.workspace = true
 tray-icon.workspace = true
 souvlaki.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+# embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.
+embed-resource = "3.0.12"

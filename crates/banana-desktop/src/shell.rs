@@ -8,6 +8,11 @@ use banana_os::{CloseOutcome, on_window_close};
 /// because the second instance finds the first by its window class.
 pub const INSTANCE_APP_ID: &str = "Banana.Main";
 
+/// Icon resource ordinals in `banana.rc`: 1 is the yellow app icon (window and
+/// taskbar), 2 is the dark tile for the tray.
+pub const APP_ICON_ORDINAL: u16 = 1;
+pub const TRAY_ICON_ORDINAL: u16 = 2;
+
 /// The webview kept failing (rebuild limit or a load that never finished).
 pub const EXIT_FATAL: u8 = 7;
 
@@ -260,6 +265,52 @@ mod tests {
     #[test]
     fn t_instance_app_id_equals_the_window_class() {
         assert_eq!(INSTANCE_APP_ID, crate::config::WINDOW_CLASS);
+    }
+
+    /// Sizes of the images inside an ICO file, read from its directory.
+    fn ico_sizes(bytes: &[u8]) -> Vec<u32> {
+        assert_eq!(&bytes[..4], &[0, 0, 1, 0], "not an ICO file");
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        (0..count)
+            .map(|i| {
+                // A width byte of 0 means 256.
+                match bytes[6 + i * 16] {
+                    0 => 256,
+                    w => u32::from(w),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn t_icon_resources_point_at_the_brand_icons_by_ordinal() {
+        let rc = include_str!("../banana.rc");
+        let yellow = format!(
+            "{APP_ICON_ORDINAL} ICON \"../../assets/brand/app-icons/windows/icon-yellow.ico\""
+        );
+        let dark = format!(
+            "{TRAY_ICON_ORDINAL} ICON \"../../assets/brand/app-icons/windows/icon-dark.ico\""
+        );
+        assert!(rc.lines().any(|line| line.trim() == yellow), "{rc}");
+        assert!(rc.lines().any(|line| line.trim() == dark), "{rc}");
+    }
+
+    #[test]
+    fn t_brand_icons_are_valid_ico_files_with_the_sizes_the_ui_asks_for() {
+        let yellow = ico_sizes(include_bytes!(
+            "../../../assets/brand/app-icons/windows/icon-yellow.ico"
+        ));
+        let dark = ico_sizes(include_bytes!(
+            "../../../assets/brand/app-icons/windows/icon-dark.ico"
+        ));
+        // The window, taskbar and Explorer pick from these; the tray reads 16.
+        for size in [16, 32, 48, 256] {
+            assert!(
+                yellow.contains(&size),
+                "yellow icon lacks {size}: {yellow:?}"
+            );
+        }
+        assert!(dark.contains(&16), "dark icon lacks 16: {dark:?}");
     }
 
     #[test]

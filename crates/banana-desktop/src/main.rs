@@ -34,8 +34,8 @@ mod desktop {
         core_thread::{CoreEvent, CoreHandle},
         media::SystemMediaControls,
         shell::{
-            EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
-            route_tray,
+            APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
+            close_action, route_tray,
         },
         tray::Tray,
     };
@@ -58,9 +58,9 @@ mod desktop {
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
         platform::{
             run_return::EventLoopExtRunReturn,
-            windows::{WindowBuilderExtWindows, WindowExtWindows},
+            windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
         },
-        window::{Window, WindowBuilder},
+        window::{Icon, Window, WindowBuilder},
     };
     use wry::{
         NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
@@ -299,7 +299,12 @@ mod desktop {
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
 
+        // Resource 1 is the yellow app icon from banana.rc. A missing resource
+        // is not fatal: Windows then shows its default icon.
+        let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let window = WindowBuilder::new()
+            .with_window_icon(app_icon.clone())
+            .with_taskbar_icon(app_icon)
             .with_title(config::WINDOW_TITLE)
             .with_window_classname(config::WINDOW_CLASS)
             .with_min_inner_size(LogicalSize::new(320.0, 480.0))
