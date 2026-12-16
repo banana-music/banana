@@ -13,7 +13,12 @@ pub enum InstanceOutcome {
 
 /// Single-instance boundary.
 pub trait InstanceGuard {
-    /// Second instance: sends Activate to the primary over the private pipe and exits.
+    /// Acquires the Windows per-session `Local\` mutex for `app_id`. The primary
+    /// returns `Primary`. A second instance posts a registered window message
+    /// carrying no data to the primary's top-level window; the primary shows
+    /// and focuses itself, tells the core to activate, and the second instance
+    /// returns `ForwardedToPrimary` and exits. No pipe or payload crosses
+    /// instances.
     fn acquire(&mut self, app_id: &str) -> Result<InstanceOutcome, OsError>;
 }
 

@@ -72,6 +72,7 @@ fn mock_media_controls_accept_one_handler_and_deliver_presses() {
         .attach(Box::new(|_| {}))
         .expect("attach works again after detach");
     assert!(controls.attach(Box::new(|_| {})).is_err());
+    controls.detach();
 }
 
 #[test]
@@ -140,9 +141,9 @@ fn mock_media_handler_ownership_crosses_threads() {
     .join()
     .unwrap();
 
-    MockMediaControls::default()
-        .attach(Box::new(|_| {}))
-        .unwrap();
+    let mut controls = MockMediaControls::default();
+    controls.attach(Box::new(|_| {})).unwrap();
+    controls.detach();
 }
 
 #[test]
@@ -306,6 +307,33 @@ fn diagnostics_redact_complete_terminal_profile_names() {
             "\n",
             "child [REDACTED]/AppData/preferences.json\n",
             "unix [REDACTED]\n\n",
+        )
+    );
+}
+
+#[test]
+fn diagnostics_redact_single_quoted_profile_names_with_internal_apostrophes() {
+    let mut builder = DiagnosticsBuilder::new();
+    builder.section(
+        "profiles",
+        concat!(
+            "single 'D:\\Users\\Zoë d'Arcy' and keep this\n",
+            "child 'D:\\Users\\Zoë d'Arcy\\AppData\\Roaming\\Banana'\n",
+            "unix '/home/Sean O'Connor/.config/banana'\n",
+            "eof 'D:\\Users\\O'Connor'",
+        ),
+    );
+    let text = builder.build().expect("bundle builds").text;
+    assert!(!text.contains("Arcy"), "leaked in: {text}");
+    assert!(!text.contains("Connor"), "leaked in: {text}");
+    assert_eq!(
+        text,
+        concat!(
+            "[profiles]\n",
+            "single '[REDACTED]' and keep this\n",
+            "child '[REDACTED]\\AppData\\Roaming\\Banana'\n",
+            "unix '[REDACTED]/.config/banana'\n",
+            "eof '[REDACTED]'\n\n",
         )
     );
 }
