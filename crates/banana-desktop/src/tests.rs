@@ -94,21 +94,15 @@ fn t_csp_matches_embedded_html_script_hash_and_lockdown_directives() {
         "CRLF would change the hash"
     );
     let hash = sha256_base64(script.as_bytes());
-    assert!(meta_csp.contains(&format!("script-src 'sha256-{hash}'")));
-    for directive in [
-        "default-src 'none'",
-        "img-src 'self'",
-        "font-src 'self'",
-        "connect-src 'none'",
-        "media-src 'none'",
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'none'",
-    ] {
-        assert!(meta_csp.contains(directive), "{directive}");
-    }
-    assert!(!meta_csp.contains("unsafe-eval"));
-    assert!(!meta_csp.contains("script-src 'unsafe-inline'"));
+    // The whole policy, exactly. Loosening any directive has to edit this string.
+    assert_eq!(
+        meta_csp,
+        format!(
+            "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; \
+             img-src 'self'; connect-src 'none'; media-src 'none'; font-src 'self'; \
+             object-src 'none'; base-uri 'none'; form-action 'none'"
+        )
+    );
     assert_eq!(
         CSP_HEADER,
         format!("{meta_csp}; frame-ancestors 'none'")
@@ -535,26 +529,32 @@ fn bridge_probe_rebuilds_when_the_page_does_not_load_within_the_deadline() {
     use crate::bridge::{Probe, ProbeAction};
 
     let mut probe = Probe::default();
+    // The first load has the long budget, so the short one does not fire.
     probe.expect_load(1000);
     assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
     probe.callback(0);
-    assert_eq!(probe.deadline(14000), ProbeAction::Send(0));
+    assert_eq!(probe.deadline(16000), ProbeAction::Send(0));
+    probe.callback(0);
+    assert_eq!(probe.deadline(60000), ProbeAction::Send(0));
     probe.callback(0);
     assert_eq!(
-        probe.deadline(16000),
+        probe.deadline(61000),
         ProbeAction::Rebuild {
             generation: 1,
             count: 1
         }
     );
 
-    // A stale load marker never satisfies the new generation.
-    probe.expect_load(16000);
+    // Later loads keep the 15 s budget. A stale load marker never satisfies
+    // the new generation.
+    probe.expect_load(61000);
     probe.page_loaded(0);
-    assert_eq!(probe.deadline(18000), ProbeAction::Send(1));
+    assert_eq!(probe.deadline(63000), ProbeAction::Send(1));
+    probe.callback(1);
+    assert_eq!(probe.deadline(75000), ProbeAction::Send(1));
     probe.callback(1);
     assert_eq!(
-        probe.deadline(31000),
+        probe.deadline(76000),
         ProbeAction::Rebuild {
             generation: 2,
             count: 2
@@ -562,16 +562,83 @@ fn bridge_probe_rebuilds_when_the_page_does_not_load_within_the_deadline() {
     );
 
     // A loaded page stops the load clock for good.
-    probe.expect_load(31000);
+    probe.expect_load(76000);
     probe.page_loaded(2);
-    assert_eq!(probe.deadline(33000), ProbeAction::Send(2));
+    assert_eq!(probe.deadline(78000), ProbeAction::Send(2));
     probe.callback(2);
-    assert_eq!(probe.deadline(60000), ProbeAction::Send(2));
+    assert_eq!(probe.deadline(105000), ProbeAction::Send(2));
     probe.callback(2);
 
     // Load timeouts count toward the rolling rebuild limit.
-    probe.expect_load(60000);
-    assert_eq!(probe.deadline(75000), ProbeAction::Fatal { count: 3 });
+    probe.expect_load(105000);
+    assert_eq!(probe.deadline(120000), ProbeAction::Fatal { count: 3 });
+}
+
+#[test]
+fn bridge_probe_first_load_finishing_at_40_seconds_never_rebuilds() {
+    use crate::bridge::{Probe, ProbeAction};
+
+    let mut probe = Probe::default();
+    probe.expect_load(0);
+    // A healthy but slow cold start: the probe answers, the page loads at 40 s.
+    for now in (2000..40_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        probe.callback(0);
+    }
+    probe.page_loaded(0);
+    for now in (40_000..300_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        probe.callback(0);
+    }
+}
+
+#[test]
+fn bridge_probe_first_load_that_never_finishes_rebuilds_after_the_long_budget() {
+    use crate::bridge::{FIRST_LOAD_DEADLINE_MS, PAGE_LOAD_DEADLINE_MS, Probe, ProbeAction};
+
+    assert_eq!(FIRST_LOAD_DEADLINE_MS, 60_000);
+    assert_eq!(PAGE_LOAD_DEADLINE_MS, 15_000);
+    let mut probe = Probe::default();
+    probe.expect_load(0);
+    for now in (2000..FIRST_LOAD_DEADLINE_MS).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        probe.callback(0);
+    }
+    assert_eq!(
+        probe.deadline(FIRST_LOAD_DEADLINE_MS),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1
+        }
+    );
+    // The rebuilt page is back on the short budget.
+    probe.expect_load(FIRST_LOAD_DEADLINE_MS);
+    assert_eq!(
+        probe.deadline(FIRST_LOAD_DEADLINE_MS + PAGE_LOAD_DEADLINE_MS - 1),
+        ProbeAction::Send(1)
+    );
+    probe.callback(1);
+    assert_eq!(
+        probe.deadline(FIRST_LOAD_DEADLINE_MS + PAGE_LOAD_DEADLINE_MS),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2
+        }
+    );
+}
+
+#[test]
+fn bridge_core_quit_returns_err_once_the_core_thread_is_gone() {
+    use crate::core_thread::CoreHandle;
+    use banana_host::HostMode;
+
+    let (core, worker) = CoreHandle::spawn(HostMode::Demo, |_| true, |_| {}).unwrap();
+    assert!(core.quit().is_ok());
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    // The tray Quit fallback relies on this Err to exit the event loop itself.
+    assert!(core.quit().is_err());
+    assert!(core.shutdown().is_err());
 }
 
 #[test]
