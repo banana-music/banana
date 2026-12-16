@@ -1,12 +1,30 @@
 //! System media controls (Windows SMTC) behind the `banana_os::MediaControls` boundary.
 //!
 //! The pure parts (event mapping, metadata and playback conversion, snapshot
-//! application) are tested on a recording fake. Only [`SystemMediaControls`]
-//! touches souvlaki, and it is never created in unit tests.
+//! application, key gating, push caching) are tested on a recording fake. Only
+//! [`SystemMediaControls`] touches souvlaki, and it is never created in unit tests.
+//!
+//! Integration rules for `main.rs`:
+//!
+//! 1. Create [`SystemMediaControls`] on the main thread after the window exists,
+//!    and call `attach` before the first snapshot push. souvlaki enables the
+//!    buttons and sets the Music display type only inside `attach`.
+//! 2. The `attach` handler runs on an operating system thread pool thread. It
+//!    must only forward the raw key through the event loop proxy, must never
+//!    panic, and must ignore the proxy send result (the loop may be gone while
+//!    the app exits). souvlaki calls it under a lock and unwraps that lock.
+//! 3. Windows media keys never arrive as `Toggle`: the play/pause key comes as
+//!    `Play` or `Pause` according to the last pushed state. On the main thread,
+//!    pass every key through [`KeyGate`] before acting on it.
+//! 4. Push snapshots through [`MediaSync`], not `apply_snapshot` directly, so
+//!    position-only snapshots do not churn the system panel.
+//! 5. Drop [`SystemMediaControls`] before the tao window is destroyed.
+//! 6. Attach once per process. Re-attach after `detach` is not supported
+//!    (see [`AttachOnce`]).
 
 use banana_core::session::QueueSnapshot;
 use banana_os::{
-    MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, snapshot_to_media,
+    KeyDeduper, MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, snapshot_to_media,
 };
 use souvlaki::{MediaControlEvent, MediaPosition, PlatformConfig};
 use std::ffi::c_void;
@@ -14,8 +32,76 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// Attach-once state. A claim is released only when the attach call itself
+/// failed. It is never released on `detach`: souvlaki's `detach` can stop early
+/// and never removes the position handler, so a second attach could double
+/// events.
+#[derive(Debug)]
+pub struct AttachOnce(AtomicBool);
+
+impl AttachOnce {
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// Claims the single attach. A second claim is a duplicate handler.
+    pub fn claim(&self) -> Result<(), OsError> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| OsError::DuplicateHandler)
+    }
+
+    /// Gives the claim back after an attach call that failed.
+    pub fn release_after_failed_attach(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    pub fn is_claimed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Default for AttachOnce {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// One media key handler per process, matching the `MediaControls` contract.
-static HANDLER_ATTACHED: AtomicBool = AtomicBool::new(false);
+static HANDLER_ATTACHED: AttachOnce = AttachOnce::new();
+
+/// Main-thread gate for media keys coming from the operating system.
+///
+/// `playing` is the last playback state that Banana pushed to the system panel.
+/// `Play` is dropped when already playing and `Pause` when not playing, because
+/// the key direction follows the panel state and a late or doubled key would
+/// otherwise flip playback the wrong way. `Play` and `Pause` share one dedupe
+/// slot (with `Toggle`), so a quick double press acts once. `Next`, `Previous`
+/// and `Stop` use the per-key dedupe window.
+#[derive(Debug, Default)]
+pub struct KeyGate {
+    deduper: KeyDeduper,
+}
+
+impl KeyGate {
+    /// Returns true when the key should be forwarded to the shell.
+    pub fn should_forward(&mut self, key: MediaKey, playing: bool, now_ms: u64) -> bool {
+        match key {
+            MediaKey::Play if playing => false,
+            MediaKey::Pause if !playing => false,
+            MediaKey::Play | MediaKey::Pause | MediaKey::Toggle => {
+                self.deduper.accept(MediaKey::Toggle, now_ms)
+            }
+            MediaKey::Next | MediaKey::Previous | MediaKey::Stop => {
+                self.deduper.accept(key, now_ms)
+            }
+        }
+    }
+}
+
+/// Position drift, in milliseconds, that still counts as normal playback.
+pub const POSITION_TOLERANCE_MS: i64 = 1_500;
 
 /// Maps an operating system media event to a Banana media key.
 /// Seek, volume, open and raise events are ignored.
@@ -91,7 +177,84 @@ pub fn apply_snapshot(
     metadata.and(state)
 }
 
+/// What was last pushed to the system panel, so repeat snapshots cost nothing.
+#[derive(Debug, Default)]
+pub struct MediaSync {
+    metadata: Option<Option<NowPlayingMeta>>,
+    playback: Option<(MediaPlayback, u64)>,
+}
+
+impl MediaSync {
+    /// Like [`apply_snapshot`], but only pushes what changed.
+    ///
+    /// Metadata is pushed when title, artist, album or duration changed, or
+    /// nothing was pushed yet. Playback is pushed when the state kind changed,
+    /// when metadata was pushed (track change), when the position moved more
+    /// than [`POSITION_TOLERANCE_MS`] away from where normal playback would
+    /// have put it (a seek), or when nothing was pushed yet. `now_ms` is any
+    /// monotonic clock in milliseconds. A failed push is not cached, so the
+    /// next snapshot retries it. Both pushes always run and the first error
+    /// is returned.
+    pub fn apply(
+        &mut self,
+        controls: &mut dyn MediaControls,
+        snapshot: &QueueSnapshot,
+        demo_mode: bool,
+        now_ms: u64,
+    ) -> Result<(), OsError> {
+        let (meta, playback) = snapshot_to_media(snapshot, demo_mode);
+        let metadata_changed = self.metadata.as_ref() != Some(&meta);
+        let metadata_result = if metadata_changed {
+            let result = controls.set_metadata(meta.as_ref());
+            if result.is_ok() {
+                self.metadata = Some(meta);
+            }
+            result
+        } else {
+            Ok(())
+        };
+        let playback_changed = metadata_changed
+            || match self.playback {
+                None => true,
+                Some((last, pushed_at)) => playback_needs_push(last, pushed_at, playback, now_ms),
+            };
+        let playback_result = if playback_changed {
+            let result = controls.set_playback(playback);
+            if result.is_ok() {
+                self.playback = Some((playback, now_ms));
+            }
+            result
+        } else {
+            Ok(())
+        };
+        metadata_result.and(playback_result)
+    }
+}
+
+fn playback_needs_push(
+    last: MediaPlayback,
+    pushed_at_ms: u64,
+    next: MediaPlayback,
+    now_ms: u64,
+) -> bool {
+    let elapsed = i64::try_from(now_ms.saturating_sub(pushed_at_ms)).unwrap_or(i64::MAX);
+    let (expected, actual) = match (last, next) {
+        (MediaPlayback::Stopped, MediaPlayback::Stopped) => return false,
+        (MediaPlayback::Paused { position_ms: a }, MediaPlayback::Paused { position_ms: b }) => {
+            (i64::from(a), i64::from(b))
+        }
+        (MediaPlayback::Playing { position_ms: a }, MediaPlayback::Playing { position_ms: b }) => {
+            (i64::from(a).saturating_add(elapsed), i64::from(b))
+        }
+        _ => return true,
+    };
+    (actual - expected).abs() > POSITION_TOLERANCE_MS
+}
+
 /// Windows System Media Transport Controls through souvlaki.
+///
+/// Main-thread object. Drop it before the tao window is destroyed; `Drop`
+/// detaches the handler.
 pub struct SystemMediaControls {
     inner: souvlaki::MediaControls,
     attached: bool,
@@ -124,11 +287,12 @@ impl SystemMediaControls {
 
 impl MediaControls for SystemMediaControls {
     /// The handler runs on an operating system thread, not on the UI thread.
-    /// It must only forward the key (for example through the event loop proxy).
+    /// It must only forward the raw key (for example through the event loop
+    /// proxy), must never panic, and must ignore the send result. Call this
+    /// before the first `set_metadata` or `set_playback`. Attach works once per
+    /// process: a second call, also after `detach`, returns `DuplicateHandler`.
     fn attach(&mut self, handler: Box<dyn FnMut(MediaKey) + Send>) -> Result<(), OsError> {
-        HANDLER_ATTACHED
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map_err(|_| OsError::DuplicateHandler)?;
+        HANDLER_ATTACHED.claim()?;
         let handler = Mutex::new(handler);
         let result = self.inner.attach(move |event| {
             if let Some(key) = event_to_key(&event)
@@ -143,7 +307,7 @@ impl MediaControls for SystemMediaControls {
                 Ok(())
             }
             Err(_) => {
-                HANDLER_ATTACHED.store(false, Ordering::Release);
+                HANDLER_ATTACHED.release_after_failed_attach();
                 Err(OsError::Unavailable)
             }
         }
@@ -170,9 +334,9 @@ impl MediaControls for SystemMediaControls {
 
     fn detach(&mut self) {
         if self.attached {
+            // The attach claim stays set: attach once per process, no re-attach.
             let _ = self.inner.detach();
             self.attached = false;
-            HANDLER_ATTACHED.store(false, Ordering::Release);
         }
     }
 }
@@ -417,5 +581,216 @@ mod tests {
                 TrayAction::PlayPause
             ]
         );
+    }
+
+    fn gate_forwards(key: MediaKey, playing: bool) -> bool {
+        KeyGate::default().should_forward(key, playing, 1_000)
+    }
+
+    #[test]
+    fn t_gate_drops_play_while_playing_and_pause_while_paused() {
+        assert!(!gate_forwards(MediaKey::Play, true), "Play while playing");
+        assert!(gate_forwards(MediaKey::Play, false), "Play while paused");
+        assert!(gate_forwards(MediaKey::Pause, true), "Pause while playing");
+        assert!(!gate_forwards(MediaKey::Pause, false), "Pause while paused");
+    }
+
+    #[test]
+    fn t_gate_lets_toggle_next_previous_and_stop_through_in_either_state() {
+        for playing in [true, false] {
+            for key in [
+                MediaKey::Toggle,
+                MediaKey::Next,
+                MediaKey::Previous,
+                MediaKey::Stop,
+            ] {
+                assert!(gate_forwards(key, playing), "{key:?} playing={playing}");
+            }
+        }
+    }
+
+    #[test]
+    fn t_gate_dedupes_a_repeat_inside_the_window_and_allows_it_after() {
+        for key in [
+            MediaKey::Toggle,
+            MediaKey::Next,
+            MediaKey::Previous,
+            MediaKey::Stop,
+        ] {
+            let mut gate = KeyGate::default();
+            assert!(gate.should_forward(key, true, 1_000), "{key:?} first");
+            assert!(!gate.should_forward(key, true, 1_100), "{key:?} repeat");
+            assert!(
+                gate.should_forward(key, true, 1_300),
+                "{key:?} after window"
+            );
+        }
+    }
+
+    #[test]
+    fn t_gate_shares_one_slot_for_play_and_pause() {
+        // Play from paused acts. A Pause right after it, before the panel state
+        // updates, would not be a real press: it is dropped by state, and a
+        // Pause once the state flipped is dropped by the shared slot.
+        let mut gate = KeyGate::default();
+        assert!(gate.should_forward(MediaKey::Play, false, 1_000));
+        assert!(!gate.should_forward(MediaKey::Pause, false, 1_050));
+        assert!(!gate.should_forward(MediaKey::Pause, true, 1_100));
+        assert!(!gate.should_forward(MediaKey::Toggle, true, 1_150));
+        assert!(gate.should_forward(MediaKey::Pause, true, 1_300));
+    }
+
+    #[test]
+    fn t_gate_dropped_keys_do_not_open_the_dedupe_window() {
+        let mut gate = KeyGate::default();
+        assert!(!gate.should_forward(MediaKey::Play, true, 1_000));
+        assert!(gate.should_forward(MediaKey::Pause, true, 1_010));
+    }
+
+    fn with_title(mut snapshot: QueueSnapshot, title: &str) -> QueueSnapshot {
+        if let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = &mut snapshot
+        {
+            view.entry.track.title = PlainText::sanitize(title);
+        }
+        snapshot
+    }
+
+    fn pushes(recorder: &Recorder) -> (usize, usize) {
+        (recorder.metadata.len(), recorder.playback.len())
+    }
+
+    #[test]
+    fn t_sync_first_snapshot_pushes_both() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 0), true, 0)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (1, 1));
+    }
+
+    #[test]
+    fn t_sync_same_metadata_repeat_pushes_nothing() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 0), true, 0)
+            .expect("apply");
+        sync.apply(&mut recorder, &open(true, true, 0), true, 0)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (1, 1));
+    }
+
+    #[test]
+    fn t_sync_position_ticks_within_tolerance_push_nothing() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 10_000), true, 5_000)
+            .expect("apply");
+        for tick in 1..=20_u32 {
+            let elapsed = tick * 250;
+            sync.apply(
+                &mut recorder,
+                &open(true, true, 10_000 + elapsed),
+                true,
+                5_000 + u64::from(elapsed),
+            )
+            .expect("apply");
+        }
+        assert_eq!(pushes(&recorder), (1, 1));
+        // A paused position that barely moved also stays quiet.
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, false, 10_000), true, 0)
+            .expect("apply");
+        sync.apply(&mut recorder, &open(true, false, 10_300), true, 250)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (1, 1));
+    }
+
+    #[test]
+    fn t_sync_seek_pushes_playback_only() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 10_000), true, 0)
+            .expect("apply");
+        sync.apply(&mut recorder, &open(true, true, 90_000), true, 250)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (1, 2));
+        assert_eq!(
+            recorder.playback[1],
+            MediaPlayback::Playing {
+                position_ms: 90_000
+            }
+        );
+    }
+
+    #[test]
+    fn t_sync_play_pause_change_pushes_playback_only() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 10_000), true, 0)
+            .expect("apply");
+        sync.apply(&mut recorder, &open(true, false, 10_250), true, 250)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (1, 2));
+        assert_eq!(
+            recorder.playback[1],
+            MediaPlayback::Paused {
+                position_ms: 10_250
+            }
+        );
+    }
+
+    #[test]
+    fn t_sync_track_change_pushes_both() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 0), true, 0)
+            .expect("apply");
+        let next = with_title(open(true, true, 0), "Lighthouse");
+        sync.apply(&mut recorder, &next, true, 250).expect("apply");
+        assert_eq!(pushes(&recorder), (2, 2));
+    }
+
+    #[test]
+    fn t_sync_cleared_metadata_pushes_once_and_failures_are_retried() {
+        let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+        sync.apply(&mut recorder, &open(true, true, 0), true, 0)
+            .expect("apply");
+        let locked = QueueSnapshot::Locked { rev: 2 };
+        sync.apply(&mut recorder, &locked, true, 250)
+            .expect("apply");
+        sync.apply(&mut recorder, &locked, true, 500)
+            .expect("apply");
+        assert_eq!(pushes(&recorder), (2, 2));
+        assert_eq!(recorder.metadata[1], None);
+        assert_eq!(recorder.playback[1], MediaPlayback::Stopped);
+
+        let mut failing = Recorder {
+            fail_metadata: true,
+            ..Recorder::default()
+        };
+        let mut sync = MediaSync::default();
+        let snapshot = open(true, true, 0);
+        assert_eq!(
+            sync.apply(&mut failing, &snapshot, true, 0),
+            Err(OsError::Unavailable)
+        );
+        assert_eq!(
+            sync.apply(&mut failing, &snapshot, true, 250),
+            Err(OsError::Unavailable)
+        );
+        assert_eq!(failing.metadata.len(), 2, "failed push is retried");
+    }
+
+    #[test]
+    fn t_attach_once_claims_once_and_never_releases_on_detach() {
+        let once = AttachOnce::new();
+        assert!(!once.is_claimed());
+        once.claim().expect("first claim");
+        assert!(once.is_claimed());
+        assert_eq!(once.claim(), Err(OsError::DuplicateHandler));
+        // Detach has no release path: the claim stays set.
+        assert!(once.is_claimed());
+        assert_eq!(once.claim(), Err(OsError::DuplicateHandler));
+        // Only a failed attach call gives the claim back.
+        once.release_after_failed_attach();
+        assert!(!once.is_claimed());
+        once.claim().expect("claim after failed attach");
     }
 }

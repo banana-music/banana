@@ -12,7 +12,15 @@
 //!    the icon.
 //! 3. `dispatch` runs on the main thread, inside the window procedure of the
 //!    tray's hidden window, so it must be cheap and must not block. Forward
-//!    the action through the event loop proxy.
+//!    the action through the event loop proxy, and ignore the send result.
+//!    The closure must never panic.
+//! 4. [`Tray`] is not `Send` (it holds an `Rc`), so it lives on the main thread
+//!    for its whole life and must not be moved into the core thread or the
+//!    bridge. The only thing that leaves the main thread is the proxy.
+//!
+//! Failure policy: a tray failure is non-fatal. If [`Tray::new`] returns an
+//! error, log the error text by name (no secrets are involved), continue
+//! without a tray icon and keep the window usable. There is no tray exit code.
 //!
 //! `MenuEvent::set_event_handler` replaces any earlier handler. The
 //! `TrayIconEvent::set_event_handler` slot is a `OnceLock`: only the first
@@ -41,7 +49,8 @@ impl std::fmt::Debug for Tray {
 impl Tray {
     /// Registers the event handlers, then builds the icon with its menu.
     /// Left clicks on the icon map to [`TrayAction::ShowWindow`]. The menu opens
-    /// on right click.
+    /// on right click. An `Err` is non-fatal for the app: log it and run without
+    /// a tray icon (see the module docs).
     pub fn new(dispatch: impl Fn(TrayAction) + Send + Sync + 'static) -> Result<Self, String> {
         let dispatch = Arc::new(dispatch);
 
