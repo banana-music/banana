@@ -1,0 +1,174 @@
+use crate::{ArtIndex, Failure, LocalLibrary, PathIndex, Skipped, media::Track, snapshot};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
+};
+
+const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const CACHE_VERSION: u32 = 1;
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stamp {
+    size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    pub(crate) fn from_metadata(metadata: &Metadata) -> Self {
+        Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub stamp: Stamp,
+    pub track: Result<Track, Failure>,
+    pub folder_art: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanCache {
+    version: u32,
+    pub(crate) roots: Vec<PathBuf>,
+    pub(crate) records: BTreeMap<PathBuf, Record>,
+    pub(crate) skipped: Skipped,
+}
+
+impl Default for ScanCache {
+    fn default() -> Self {
+        Self {
+            version: CACHE_VERSION,
+            roots: Vec::new(),
+            records: BTreeMap::new(),
+            skipped: Skipped::default(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("library cache I/O failed")]
+    Io(#[from] io::Error),
+    #[error("library cache exceeds its size limit")]
+    TooLarge,
+    #[error("library cache encoding failed")]
+    Encode(#[from] serde_json::Error),
+}
+
+impl ScanCache {
+    /// Reads library-cache.json. Missing, corrupt, incompatible, and oversized
+    /// caches are treated as empty and can be replaced after the next scan.
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join("library-cache.json");
+        let mut cache = None;
+        if let Ok(metadata) = fs::symlink_metadata(&path)
+            && metadata.is_file()
+            && metadata.len() <= MAX_CACHE_BYTES
+            && let Ok(file) = File::open(path)
+        {
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            if file
+                .take(MAX_CACHE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+                && bytes.len() as u64 <= MAX_CACHE_BYTES
+            {
+                cache = serde_json::from_slice::<Self>(&bytes).ok().filter(|cache| {
+                    cache.version == CACHE_VERSION
+                        && cache.records.len() <= crate::MAX_ENTRIES
+                        && cache.roots.iter().all(|root| root.is_absolute())
+                        && cache.records.keys().all(|path| {
+                            cache.roots.iter().any(|root| path.starts_with(root))
+                                && !path
+                                    .components()
+                                    .any(|part| part == std::path::Component::ParentDir)
+                        })
+                });
+            }
+        }
+        cache.unwrap_or_default()
+    }
+
+    /// Replaces the cache only after a complete, bounded write.
+    pub fn save(&self, data_dir: &Path) -> Result<(), CacheError> {
+        fs::create_dir_all(data_dir)?;
+        let destination = data_dir.join("library-cache.json");
+        let unique = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temporary = data_dir.join(format!("library-cache.{}.{unique}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let result = (|| {
+            let mut buffered = BufWriter::new(&mut file);
+            let mut limited = CacheWriter {
+                file: &mut buffered,
+                remaining: MAX_CACHE_BYTES,
+                too_large: false,
+            };
+            if let Err(error) = serde_json::to_writer(&mut limited, self) {
+                return Err(if limited.too_large {
+                    CacheError::TooLarge
+                } else {
+                    error.into()
+                });
+            }
+            buffered.flush()?;
+            drop(buffered);
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, destination)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// Reconstitutes a snapshot without opening media files when the saved
+    /// roots still match. A changed folder configuration needs a fresh scan.
+    pub fn snapshot(
+        &self,
+        roots: &[PathBuf],
+        art_dir: &Path,
+    ) -> Option<(LocalLibrary, PathIndex, ArtIndex)> {
+        let roots = crate::canonical_roots(roots, &mut Skipped::default());
+        (self.roots == roots).then(|| snapshot::build(self, art_dir))
+    }
+
+    pub fn skipped(&self) -> Skipped {
+        self.skipped
+    }
+}
+
+struct CacheWriter<'a> {
+    file: &'a mut dyn Write,
+    remaining: u64,
+    too_large: bool,
+}
+
+impl Write for CacheWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            self.too_large = true;
+            return Err(io::Error::other("library cache size limit"));
+        }
+        let written = self.file.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}

@@ -1,7 +1,7 @@
 //! Library data delivered to the desktop page.
 
 use banana_core::{ids::TrackIdentity, track::PlainText};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,16 +15,18 @@ pub struct LibrarySnapshot {
     pub related: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibArtist {
     pub id: String,
     pub name: PlainText,
     pub avatar: [String; 3],
     pub banner: Option<LibBanner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibBanner {
     pub sky: String,
@@ -32,7 +34,7 @@ pub struct LibBanner {
     pub hill: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibAlbum {
     pub id: String,
@@ -44,9 +46,11 @@ pub struct LibAlbum {
     pub cover: Vec<String>,
     pub song_ids: Vec<String>,
     pub collection: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibSong {
     pub id: String,
@@ -57,7 +61,7 @@ pub struct LibSong {
     pub identity: TrackIdentity,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibPlaylist {
     pub id: String,

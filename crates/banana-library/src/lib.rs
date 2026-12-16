@@ -1,0 +1,292 @@
+//! Bounded local library scanning. The desktop owns the worker and cache location.
+
+mod art;
+mod cache;
+mod media;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+
+pub use art::{ArtFile, ArtIndex};
+pub use banana_ipc::{LocalLibrary, Skipped};
+pub use cache::{CacheError, ScanCache};
+
+use banana_core::ids::LocalId;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, Metadata},
+    panic::catch_unwind,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+use walkdir::WalkDir;
+
+const MAX_DEPTH: usize = 32;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_TRACKS: u32 = 50_000;
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) enum Failure {
+    Unsupported,
+    Unreadable,
+    OverCap,
+}
+
+impl Failure {
+    fn count(self, skipped: &mut Skipped) {
+        match self {
+            Self::Unsupported => skipped.unsupported += 1,
+            Self::Unreadable => skipped.unreadable += 1,
+            Self::OverCap => skipped.over_cap += 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PathIndex(BTreeMap<String, PathBuf>);
+
+impl PathIndex {
+    pub fn get(&self, id: &LocalId) -> Option<&Path> {
+        self.0.get(id.as_str()).map(PathBuf::as_path)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScanOutput {
+    pub library: LocalLibrary,
+    pub paths: PathIndex,
+    pub art: ArtIndex,
+    pub skipped: Skipped,
+    pub cache: ScanCache,
+    /// A cancelled scan returns its partial result. Keep the previous snapshot
+    /// and cache if the desktop needs to continue serving the old library.
+    pub cancelled: bool,
+}
+
+/// Scans existing roots and reuses records with matching paths, sizes and mtimes.
+/// Use the app-owned art directory. Progress reports the number of playable files.
+/// Pass an empty previous cache to rebuild embedded artwork after clearing it.
+pub fn scan(
+    roots: &[PathBuf],
+    previous: &ScanCache,
+    art_dir: &Path,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u32),
+) -> ScanOutput {
+    if cancel.load(Ordering::Relaxed) {
+        return ScanOutput {
+            cancelled: true,
+            ..ScanOutput::default()
+        };
+    }
+    media::configure_tags();
+    let mut cache = ScanCache::default();
+    cache.roots = canonical_roots(roots, &mut cache.skipped);
+    let mut entries = 0;
+    let mut tracks = 0;
+    let mut folders = HashMap::new();
+    let mut art_store = art::ArtStore::new(art_dir);
+    if !cancel.load(Ordering::Relaxed) {
+        let _ = art_store.make_room(0);
+    }
+    let old_art = ArtIndex::open(art_dir);
+    'roots: for root in &cache.roots {
+        let mut walk = WalkDir::new(root)
+            .follow_links(false)
+            .follow_root_links(false)
+            .max_depth(MAX_DEPTH)
+            .into_iter();
+        while !cancel.load(Ordering::Relaxed) {
+            let Some(entry) = walk.next() else { break };
+            if entries == MAX_ENTRIES {
+                Failure::OverCap.count(&mut cache.skipped);
+                break 'roots;
+            }
+            entries += 1;
+            let Ok(entry) = entry else {
+                Failure::Unreadable.count(&mut cache.skipped);
+                continue;
+            };
+            if entry.path_is_symlink() {
+                continue;
+            }
+            let directory = entry.file_type().is_dir();
+            if !directory && (!entry.file_type().is_file() || !allowed_extension(entry.path())) {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                if directory {
+                    walk.skip_current_dir();
+                }
+                Failure::Unreadable.count(&mut cache.skipped);
+                continue;
+            };
+            if hidden(entry.path(), &metadata) || metadata.file_type().is_symlink() {
+                if directory {
+                    walk.skip_current_dir();
+                }
+                continue;
+            }
+            if directory {
+                if entry.depth() == MAX_DEPTH {
+                    Failure::OverCap.count(&mut cache.skipped);
+                }
+                continue;
+            }
+            if tracks == MAX_TRACKS || metadata.len() > MAX_FILE_BYTES {
+                Failure::OverCap.count(&mut cache.skipped);
+                continue;
+            }
+            let path = entry.into_path();
+            if path.to_str().is_none() {
+                Failure::Unreadable.count(&mut cache.skipped);
+                continue;
+            }
+            let stamp = cache::Stamp::from_metadata(&metadata);
+            let reusable = previous
+                .records
+                .get(&path)
+                .filter(|record| stamp.modified.is_some() && record.stamp == stamp);
+            let track = reusable
+                .map(|record| record.track.clone())
+                .unwrap_or_else(|| {
+                    catch_unwind(|| media::read(&path))
+                        .unwrap_or(Err(Failure::Unreadable))
+                        .map(|(mut track, cover)| {
+                            track.embedded_art = cover.and_then(|bytes| art_store.persist(&bytes));
+                            track
+                        })
+                });
+            let mut folder_art = None;
+            match &track {
+                Ok(track) => {
+                    tracks += 1;
+                    let has_embedded = track
+                        .embedded_art
+                        .as_deref()
+                        .is_some_and(|route| reusable.is_none() || old_art.get(route).is_some());
+                    if !has_embedded
+                        && !cancel.load(Ordering::Relaxed)
+                        && let Some(parent) = path.parent()
+                    {
+                        folder_art = folders
+                            .entry(parent.to_path_buf())
+                            .or_insert_with(|| art_store.sidecar(parent))
+                            .clone();
+                    }
+                    progress(tracks);
+                }
+                Err(reason) => reason.count(&mut cache.skipped),
+            }
+            cache.records.insert(
+                path,
+                cache::Record {
+                    stamp,
+                    track,
+                    folder_art,
+                },
+            );
+        }
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+    }
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let (library, paths, art) = snapshot::build(&cache, art_dir);
+    ScanOutput {
+        library,
+        paths,
+        art,
+        skipped: cache.skipped,
+        cache,
+        cancelled,
+    }
+}
+
+fn canonical_roots(roots: &[PathBuf], skipped: &mut Skipped) -> Vec<PathBuf> {
+    let mut roots: Vec<_> = roots
+        .iter()
+        .filter_map(|path| {
+            let validated = fs::symlink_metadata(path)
+                .ok()
+                .filter(|meta| meta.is_dir())
+                .and_then(|_| fs::canonicalize(path).ok());
+            if validated.is_none() {
+                Failure::Unreadable.count(skipped);
+            }
+            validated
+        })
+        .collect();
+    roots.sort_by_cached_key(|path| path.components().count());
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !unique.iter().any(|parent| root.starts_with(parent)) {
+            unique.push(root);
+        }
+    }
+    unique.sort_unstable();
+    unique
+}
+
+fn allowed_extension(path: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "flac", "m4a", "mp4", "alac", "aac", "mp3", "wav", "aif", "aiff", "ogg", "oga", "opus",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
+#[cfg(windows)]
+fn hidden(_path: &Path, metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN_OR_SYSTEM: u32 = 0x02 | 0x04;
+    metadata.file_attributes() & HIDDEN_OR_SYSTEM != 0
+}
+
+#[cfg(not(windows))]
+fn hidden(path: &Path, _metadata: &Metadata) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.'))
+}
+
+fn local_id(path: &Path) -> Option<LocalId> {
+    let normalized = normalized_path(path.to_str()?);
+    let digest = Sha256::digest(normalized.as_bytes());
+    Some(LocalId::from_bytes(
+        digest[..16].try_into().expect("SHA-256 has 32 bytes"),
+    ))
+}
+
+fn normalized_path(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_owned();
+    }
+    let path = path.replace('/', "\\");
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    let mut path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+    if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes().get(1) == Some(&b':')
+    {
+        path[..1].make_ascii_lowercase();
+    }
+    path
+}

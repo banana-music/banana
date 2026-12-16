@@ -11,6 +11,7 @@ members = [
     "crates/banana-win32",
     "crates/banana-host",
     "crates/banana-desktop",
+    "crates/banana-library",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ base64 = "0.22"
 tray-icon = "0.28.0"
 souvlaki = "0.8.3"
 banana-core = { path = "crates/banana-core" }
+banana-library = { path = "crates/banana-library" }
 banana-playback = { path = "crates/banana-playback" }
 banana-ipc = { path = "crates/banana-ipc" }
 banana-api = { path = "crates/banana-api" }
