@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting",
+            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -538,6 +538,86 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
 }
 
 #[test]
+fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
+    for (op, payload) in [
+        ("addFolder", json!({})),
+        ("removeFolder", json!({"index":15})),
+        ("rescan", json!({})),
+        ("clearArtCache", json!({})),
+    ] {
+        let bytes = input(&envelope("ui", op, payload.clone()));
+        let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
+            panic!("wrong envelope id")
+        };
+        assert!(matches!(
+            (op, request),
+            ("addFolder", Inbound::AddFolder)
+                | ("removeFolder", Inbound::RemoveFolder { index: 15 })
+                | ("rescan", Inbound::Rescan)
+                | ("clearArtCache", Inbound::ClearArtCache)
+        ));
+        for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
+            let bytes = input(&envelope(name, op, payload.clone()));
+            assert_eq!(decode(&bytes, channel).unwrap_err(), IpcError::NotAllowed);
+        }
+        let mut extra = payload;
+        extra["path"] = json!("must not cross the wire");
+        for malformed in [extra, json!(null), json!([])] {
+            let bytes = input(&envelope("ui", op, malformed));
+            assert_eq!(decode(&bytes, Sender::Ui).unwrap_err(), IpcError::Schema);
+        }
+    }
+    for index in [16, 255, 256] {
+        let bytes = input(&envelope("ui", "removeFolder", json!({"index":index})));
+        assert_eq!(decode(&bytes, Sender::Ui).unwrap_err(), IpcError::Bounds);
+    }
+    let empty = BRIDGE_INIT_SCRIPT
+        .split_once("const emptyOps = new Set([")
+        .unwrap()
+        .1
+        .split_once("]);")
+        .unwrap()
+        .0;
+    for name in ["addFolder", "rescan", "clearArtCache"] {
+        assert!(empty.contains(&format!("{name:?}")));
+    }
+    assert!(!empty.contains("\"removeFolder\""));
+}
+
+#[test]
+fn paged_library_envelopes_have_the_exact_wire_shape() {
+    let begin = Outbound::LibraryBegin {
+        r#gen: 42,
+        demo: false,
+        counts: LibCounts {
+            artists: 1,
+            albums: 1,
+            songs: 4,
+            playlists: 0,
+        },
+    };
+    let page = Outbound::LibraryPage {
+        r#gen: 42,
+        seq: 0,
+        last: true,
+        artists: vec![],
+        albums: vec![],
+        songs: vec![],
+        playlists: vec![],
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&encode(&begin).unwrap()[4..]).unwrap(),
+        json!({"op":"libraryBegin","payload":{"gen":42,"demo":false,
+            "counts":{"artists":1,"albums":1,"songs":4,"playlists":0}}})
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&encode(&page).unwrap()[4..]).unwrap(),
+        json!({"op":"libraryPage","payload":{"gen":42,"seq":0,"last":true,
+            "artists":[],"albums":[],"songs":[],"playlists":[]}})
+    );
+}
+
+#[test]
 fn bridge_js_ops_exactly_match_the_ui_allowlist() {
     let operations = BRIDGE_INIT_SCRIPT
         .split_once("const ops = [")
@@ -573,6 +653,10 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestLibrary,
         OpName::RequestSettings,
         OpName::SetSetting,
+        OpName::AddFolder,
+        OpName::RemoveFolder,
+        OpName::Rescan,
+        OpName::ClearArtCache,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -586,7 +670,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 25);
+    assert_eq!(actual.len(), 29);
     assert_eq!(
         actual
             .into_iter()

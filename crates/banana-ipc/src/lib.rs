@@ -57,6 +57,10 @@ pub enum OpName {
     RequestLibrary,
     RequestSettings,
     SetSetting,
+    AddFolder,
+    RemoveFolder,
+    Rescan,
+    ClearArtCache,
     // Player
     PlayerReport,
     Authorized,
@@ -100,6 +104,12 @@ pub enum Inbound {
         key: SettingKey,
         value: bool,
     },
+    AddFolder,
+    RemoveFolder {
+        index: u8,
+    },
+    Rescan,
+    ClearArtCache,
     Activate,
     WindowClosed,
     Quit,
@@ -131,6 +141,13 @@ impl fmt::Debug for Inbound {
                 .field("key", key)
                 .field("value", value)
                 .finish(),
+            Self::AddFolder => f.write_str("AddFolder"),
+            Self::RemoveFolder { index } => f
+                .debug_struct("RemoveFolder")
+                .field("index", index)
+                .finish(),
+            Self::Rescan => f.write_str("Rescan"),
+            Self::ClearArtCache => f.write_str("ClearArtCache"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -183,6 +200,20 @@ pub enum IpcError {
 #[serde(rename_all = "camelCase", tag = "op", content = "payload")]
 pub enum Outbound {
     Library(LibrarySnapshot),
+    LibraryBegin {
+        r#gen: u32,
+        demo: bool,
+        counts: LibCounts,
+    },
+    LibraryPage {
+        r#gen: u32,
+        seq: u32,
+        last: bool,
+        artists: Vec<LibArtist>,
+        albums: Vec<LibAlbum>,
+        songs: Vec<LibSong>,
+        playlists: Vec<LibPlaylist>,
+    },
     /// The authoritative settings. The reply to `requestSettings` and `setSetting`.
     Settings(SettingsSnapshot),
     /// A settings change could not be written to disk. It still applies for
@@ -242,6 +273,10 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestLibrary
                 | RequestSettings
                 | SetSetting
+                | AddFolder
+                | RemoveFolder
+                | Rescan
+                | ClearArtCache
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -340,6 +375,12 @@ struct SettingPayload {
 #[serde(deny_unknown_fields)]
 struct EmptyPayload {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveFolderPayload {
+    index: u64,
+}
+
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
@@ -395,6 +436,25 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         SetSetting => {
             let SettingPayload { key, value } = parse(payload)?;
             Inbound::SetSetting { key, value }
+        }
+        AddFolder | Rescan | ClearArtCache => {
+            match payload {
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            match op {
+                AddFolder => Inbound::AddFolder,
+                Rescan => Inbound::Rescan,
+                ClearArtCache => Inbound::ClearArtCache,
+                _ => unreachable!(),
+            }
+        }
+        RemoveFolder => {
+            let RemoveFolderPayload { index } = parse(payload)?;
+            if index >= 16 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RemoveFolder { index: index as u8 }
         }
         SignOut | RequestDiagnostics | Activate | WindowClosed | Quit => {
             if !payload.is_null() {

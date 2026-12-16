@@ -8,6 +8,583 @@ use banana_host::{HostMode, Router};
 use banana_ipc::{Inbound, IpcError};
 use std::io::Cursor;
 
+mod wave5_local {
+    use super::*;
+    use banana_core::ids::{LocalId, TrackIdentity};
+    use banana_core::player::{Availability, PlayerReport, UnavailableReason};
+    use banana_core::track::PlainText;
+    use banana_host::{DEMO_COLLECTION_CAP, ShellRequest};
+    use banana_ipc::{LibAlbum, LibArtist, LibMode, LibSong, LocalLibrary, ScanStatus, Skipped};
+    use banana_playback::{
+        EngineError, EngineKind, FakePlaybackEngine, FakeScript, PlaybackEngine,
+    };
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    const ARTIST: &str = "ar.0000000000000001";
+    const A: &str = "al.0000000000000001";
+    const B: &str = "al.0000000000000002";
+
+    fn song_id(index: usize) -> LocalId {
+        LocalId::from_bytes((index as u128).to_be_bytes())
+    }
+
+    fn catalog(n: usize, title: &str) -> LocalLibrary {
+        let songs: Vec<_> = (0..n)
+            .map(|i| {
+                let id = song_id(i);
+                LibSong {
+                    id: id.as_str().into(),
+                    title: PlainText::sanitize(title),
+                    artist_id: ARTIST.into(),
+                    album_id: if i % 2 == 0 { A } else { B }.into(),
+                    duration_ms: 120_000,
+                    identity: TrackIdentity::Local(id),
+                }
+            })
+            .collect();
+        let albums: Vec<_> = [(A, "North Bay"), (B, "South Bay")]
+            .into_iter()
+            .map(|(id, title)| LibAlbum {
+                id: id.into(),
+                title: PlainText::sanitize(title),
+                artist_id: ARTIST.into(),
+                released: "2026".into(),
+                genre: PlainText::sanitize("Indie"),
+                added: String::new(),
+                cover: vec!["orb".into(), "#123abc".into()],
+                song_ids: songs
+                    .iter()
+                    .rev()
+                    .filter(|song| song.album_id == id)
+                    .map(|song| song.id.clone())
+                    .collect(),
+                collection: true,
+                art: Some(format!("/art/{}.png", "ab".repeat(16))),
+            })
+            .collect();
+        let order: Vec<_> = albums
+            .iter()
+            .flat_map(|album| album.song_ids.iter().cloned())
+            .collect();
+        LocalLibrary {
+            artists: vec![LibArtist {
+                id: ARTIST.into(),
+                name: PlainText::sanitize("Dock Crew"),
+                avatar: ["#111111".into(), "#222222".into(), "#333333".into()],
+                banner: None,
+                art: None,
+            }],
+            albums,
+            songs,
+            playlists: Vec::new(),
+            artist_order: BTreeMap::from([(ARTIST.into(), order.clone())]),
+            library_order: order,
+        }
+    }
+
+    fn fake() -> Box<dyn PlaybackEngine + Send> {
+        Box::new(FakePlaybackEngine::new(FakeScript::default()))
+    }
+
+    fn ui(router: &mut Router, op: &str, payload: Value) -> Vec<Outbound> {
+        router.handle(Sender::Ui, &wire("ui", 91, op, &payload.to_string()))
+    }
+
+    fn page_count(messages: &[Outbound]) -> usize {
+        messages
+            .iter()
+            .filter(|message| matches!(message, Outbound::LibraryPage { .. }))
+            .count()
+    }
+
+    fn play(index: usize) -> Value {
+        json!({"identity":{"local":song_id(index).as_str()}, "libraryId":null,
+            "title":"From page","artist":"From page","album":"From page","durationMs":1})
+    }
+
+    fn collection(router: &mut Router, kind: &str, id: &str, offset: u32) -> Vec<Outbound> {
+        ui(
+            router,
+            "startCollection",
+            json!({"source":{"kind":kind,"id":id,"title":"Page title"},"startAt":offset}),
+        )
+    }
+
+    fn drain(router: &mut Router, mut messages: Vec<Outbound>) -> Vec<Outbound> {
+        loop {
+            let more = router.tick(250);
+            if more.is_empty() {
+                return messages;
+            }
+            assert!(page_count(&more) <= 8);
+            messages.extend(more);
+        }
+    }
+
+    fn generation(messages: &[Outbound]) -> u32 {
+        let Some(Outbound::LibraryBegin { r#gen, .. }) = messages.first() else {
+            panic!("expected library begin");
+        };
+        *r#gen
+    }
+
+    #[test]
+    fn pages_follow_begin_in_wire_order_with_bounded_encoded_size() {
+        let library = catalog(630, &"\\\"\u{e9}".repeat(340));
+        let mut router = Router::with_local(fake(), library.clone());
+        assert!(router.tick(0).is_empty());
+        let mut batch = ui(&mut router, "requestLibrary", json!({}));
+        let generation = generation(&batch);
+        let Outbound::LibraryBegin {
+            demo: false,
+            counts,
+            ..
+        } = batch.remove(0)
+        else {
+            panic!("local begin");
+        };
+        assert_eq!(
+            (
+                counts.artists,
+                counts.albums,
+                counts.songs,
+                counts.playlists
+            ),
+            (1, 2, 630, 0)
+        );
+        assert_eq!(page_count(&batch), 8);
+        let by_handle = ui(&mut router, "requestSettings", json!({}));
+        assert!(matches!(by_handle.first(), Some(Outbound::Settings(_))));
+        assert_eq!(page_count(&by_handle), 8);
+        batch.extend(by_handle.into_iter().skip(1));
+        let batch = drain(&mut router, batch);
+        let (mut artists, mut albums, mut songs) = (vec![], vec![], vec![]);
+        for (i, page) in batch.iter().enumerate() {
+            let frame = banana_ipc::encode(page).unwrap();
+            assert!(frame.len() <= 48 * 1024 && frame.len() - 4 <= banana_ipc::MAX_FRAME_BYTES);
+            let Outbound::LibraryPage {
+                r#gen,
+                seq,
+                last,
+                artists: a,
+                albums: b,
+                songs: c,
+                playlists,
+            } = page
+            else {
+                panic!("expected page");
+            };
+            assert_eq!(
+                (*r#gen, *seq as usize, *last),
+                (generation, i, i + 1 == batch.len())
+            );
+            assert!(playlists.is_empty());
+            artists.extend(a.iter().cloned());
+            albums.extend(b.iter().cloned());
+            songs.extend(c.iter().cloned());
+        }
+        assert_eq!(artists, library.artists);
+        assert_eq!(albums, library.albums);
+        assert_eq!(songs, library.songs);
+        for (id, prefix) in [(&artists[0].id, "ar."), (&albums[0].id, "al.")] {
+            let suffix = id.strip_prefix(prefix).unwrap();
+            assert_eq!(suffix.len(), 16);
+            assert!(
+                suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+        }
+        assert_eq!(LocalId::parse(&songs[0].id).unwrap(), song_id(0));
+    }
+
+    #[test]
+    fn requests_and_library_changes_abandon_old_pages() {
+        let mut router = Router::with_local(fake(), catalog(530, &"x".repeat(1024)));
+        let first = ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(page_count(&first), 8);
+        let second = ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(generation(&second), generation(&first) + 1);
+        assert!(matches!(second[1], Outbound::LibraryPage { seq: 0, .. }));
+        for page in router.tick(250) {
+            assert!(
+                matches!(page, Outbound::LibraryPage { r#gen, .. } if r#gen == generation(&second))
+            );
+        }
+        router.set_library(LocalLibrary::default());
+        assert!(router.tick(500).is_empty());
+        let empty = ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(generation(&empty), generation(&second) + 2);
+        assert!(
+            matches!(&empty[1..], [Outbound::LibraryPage { seq: 0, last: true, songs, .. }] if songs.is_empty())
+        );
+    }
+
+    fn current(router: &Router) -> banana_core::track::TrackMeta {
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("expected current track");
+        };
+        view.entry.track
+    }
+
+    #[test]
+    fn oversized_album_keeps_songs_and_maps_visible_artist_positions() {
+        let library = catalog(3100, "Tide");
+        let expected = library.albums[1].song_ids[0].clone();
+        let mut router = Router::with_local(fake(), library.clone());
+        let first = ui(&mut router, "requestLibrary", json!({}));
+        let pages = drain(&mut router, first);
+        let mut visible = Vec::new();
+        let mut songs_seen = 0;
+        for page in &pages[1..] {
+            assert!(banana_ipc::encode(page).unwrap().len() <= 48 * 1024);
+            if let Outbound::LibraryPage { albums, songs, .. } = page {
+                visible.extend(albums.iter().map(|album| album.song_ids.len()));
+                songs_seen += songs.len();
+            }
+        }
+        assert_eq!(songs_seen, 3100);
+        assert!(visible[0] < library.albums[0].song_ids.len());
+        collection(&mut router, "artist", ARTIST, visible[0] as u32);
+        assert_eq!(
+            current(&router).identity,
+            TrackIdentity::Local(LocalId::parse(&expected).unwrap())
+        );
+    }
+
+    #[test]
+    fn both_local_play_ops_rebuild_track_metadata() {
+        let mut router = Router::with_local(fake(), catalog(4, "Tide"));
+        assert!(no_player(&ui(
+            &mut router,
+            "playNow",
+            json!({"track":play(0),"origin":"pick"})
+        )));
+        let picked = current(&router);
+        assert_eq!(picked.identity, TrackIdentity::Local(song_id(0)));
+        assert_eq!(picked.title.as_str(), "Tide");
+        assert_eq!(picked.artist.as_str(), "Dock Crew");
+        assert_eq!(picked.album.unwrap().as_str(), "North Bay");
+        assert_eq!(picked.duration_ms, Some(120_000));
+        assert!(no_player(&ui(
+            &mut router,
+            "playNext",
+            json!({"track":play(1)})
+        )));
+        let QueueSnapshot::Open { picks, .. } = router.snapshot() else {
+            panic!("open queue");
+        };
+        assert_eq!(
+            picks[0].entry.track.identity,
+            TrackIdentity::Local(song_id(1))
+        );
+        assert_eq!(picks[0].entry.track.title.as_str(), "Tide");
+        for op in ["playNow", "playNext"] {
+            let mut request = json!({"track":play(80)});
+            if op == "playNow" {
+                request["origin"] = json!("pick");
+            }
+            assert_eq!(
+                error_code(&ui(&mut router, op, request)),
+                Some(IpcError::Bounds)
+            );
+        }
+        for identity in [json!({"catalog":"c001"}), json!({"libraryUpload":"lib001"})] {
+            let mut track = play(0);
+            track["identity"] = identity;
+            assert_eq!(
+                error_code(&ui(
+                    &mut router,
+                    "playNow",
+                    json!({"track":track,"origin":"pick"})
+                )),
+                Some(IpcError::NotAllowed)
+            );
+        }
+        assert!(matches!(router.snapshot(), QueueSnapshot::Open { picks, .. } if picks.len() == 1));
+    }
+
+    #[test]
+    fn collections_use_scanner_order_bounds_and_cap() {
+        for (kind, id, start, expected) in [
+            ("album", A, 1, vec![2, 0]),
+            ("artist", ARTIST, 2, vec![0, 5, 3, 1]),
+            ("library", "library", 3, vec![5, 3, 1]),
+        ] {
+            let mut router = Router::with_local(fake(), catalog(6, "Tide"));
+            assert!(no_player(&collection(&mut router, kind, id, start)));
+            let QueueSnapshot::Open { current, lane, .. } = router.snapshot() else {
+                panic!("open queue");
+            };
+            let actual: Vec<_> = current
+                .into_iter()
+                .chain(lane)
+                .map(|view| view.entry.track.identity)
+                .collect();
+            assert_eq!(
+                actual,
+                expected
+                    .into_iter()
+                    .map(|i| TrackIdentity::Local(song_id(i)))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let mut router = Router::with_local(fake(), catalog(5002, "Tide"));
+        for (kind, id, start) in [
+            ("artist", "ar.missing", 0),
+            ("playlist", "pl.unavailable", 0),
+            ("library", "other", 0),
+            ("library", "library", DEMO_COLLECTION_CAP as u32),
+        ] {
+            assert_eq!(
+                error_code(&collection(&mut router, kind, id, start)),
+                Some(IpcError::Bounds)
+            );
+        }
+        assert_eq!(state(&router).current, None);
+        let outbound = collection(&mut router, "library", "library", 0);
+        assert!(
+            !outbound.is_empty()
+                && outbound
+                    .iter()
+                    .all(|message| banana_ipc::to_ui_script(message).is_ok())
+        );
+        assert!(outbound.iter().any(|message| matches!(message,
+            Outbound::Snapshot(QueueSnapshot::Open { upcoming_count: 4999, lane, .. })
+            if lane.len() < 4999 && !lane.is_empty())));
+        let QueueSnapshot::Open { upcoming_count, .. } = router.snapshot() else {
+            panic!("open queue");
+        };
+        assert_eq!(upcoming_count as usize, DEMO_COLLECTION_CAP - 1);
+    }
+
+    #[test]
+    fn search_indexes_title_artist_and_album_and_respects_bounds() {
+        let mut router = Router::with_local(fake(), catalog(42, "Breakwater"));
+        for (query, expected) in [
+            ("BREAKW", 25),
+            ("dock crew", 25),
+            ("south bay", 21),
+            ("harbor", 0),
+        ] {
+            let result = ui(&mut router, "search", json!({"query":query}));
+            let [
+                Outbound::SearchResults {
+                    query_id: 91,
+                    tracks,
+                },
+            ] = &result[..]
+            else {
+                panic!("search results");
+            };
+            assert_eq!(tracks.len(), expected);
+            assert!(
+                tracks
+                    .iter()
+                    .all(|track| track.title.as_str() == "Breakwater")
+            );
+        }
+        let query = "x".repeat(banana_ipc::MAX_QUERY_BYTES + 1);
+        assert_eq!(
+            error_code(&ui(&mut router, "search", json!({"query":query}))),
+            Some(IpcError::Bounds)
+        );
+    }
+
+    #[test]
+    fn local_search_results_always_fit_the_ipc_frame() {
+        let name = format!("Dock {}", "\"".repeat(1000));
+        let mut library = catalog(30, &name);
+        for album in &mut library.albums {
+            album.title = PlainText::sanitize(&name);
+        }
+        library.artists[0].name = PlainText::sanitize(&name);
+        let mut router = Router::with_local(fake(), library);
+        let results = ui(&mut router, "search", json!({"query":"dock"}));
+        assert!(
+            matches!(&results[..], [Outbound::SearchResults { tracks, .. }] if !tracks.is_empty() && tracks.len() < 25)
+        );
+        assert!(banana_ipc::to_ui_script(&results[0]).is_ok());
+    }
+
+    #[derive(Default)]
+    struct EngineState {
+        resets: usize,
+        reports: Vec<PlayerReport>,
+    }
+
+    struct RecordingEngine(Arc<Mutex<EngineState>>);
+
+    impl PlaybackEngine for RecordingEngine {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Native
+        }
+
+        fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
+            if *command == PlayerCommand::ResetSession {
+                self.0.lock().unwrap().resets += 1;
+            }
+            Ok(())
+        }
+
+        fn drain_reports(&mut self) -> Vec<PlayerReport> {
+            std::mem::take(&mut self.0.lock().unwrap().reports)
+        }
+    }
+
+    #[test]
+    fn switching_resets_outgoing_engine_clears_queue_and_drops_pages() {
+        let engine = Arc::new(Mutex::new(EngineState::default()));
+        let mut router = Router::with_engines(Box::new(RecordingEngine(engine.clone())));
+        let demo = ui(&mut router, "requestLibrary", json!({}));
+        assert!(matches!(&demo[..], [Outbound::Library(lib)] if lib.demo));
+        assert_eq!(
+            error_code(&ui(&mut router, "playNext", json!({"track":play(0)}))),
+            Some(IpcError::NotAllowed)
+        );
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track":serde_json::from_str::<Value>(TRACK_A).unwrap(),"origin":"pick"}),
+        );
+        let demo_entry = state(&router).current.unwrap();
+        let root = PlainText::sanitize("Music");
+        let switched = router.set_roots(vec![root.clone()]);
+        assert!(
+            matches!(&switched[..], [Outbound::Snapshot(_), Outbound::Settings(s)] if s.mode == LibMode::Local)
+        );
+        assert!(state(&router).current.is_none());
+        assert_eq!(engine.lock().unwrap().resets, 0);
+        router.set_library(catalog(530, &"x".repeat(1024)));
+        let first = ui(&mut router, "requestLibrary", json!({}));
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track":play(0),"origin":"pick"}),
+        );
+        assert!(state(&router).current.unwrap() > demo_entry);
+        let switched = router.set_roots(vec![]);
+        assert!(
+            matches!(&switched[..], [Outbound::Snapshot(_), Outbound::Settings(s)] if s.mode == LibMode::Demo)
+        );
+        assert_eq!(engine.lock().unwrap().resets, 1);
+        assert!(router.enter_demo().is_empty());
+        assert_eq!(engine.lock().unwrap().resets, 1);
+        assert_eq!(state(&router).current, None);
+        assert_eq!(page_count(&router.tick(250)), 0);
+        assert!(
+            matches!(&ui(&mut router, "requestLibrary", json!({}))[..], [Outbound::Library(lib)] if lib.demo)
+        );
+        router.set_roots(vec![root]);
+        let empty = ui(&mut router, "requestLibrary", json!({}));
+        assert!(generation(&empty) > generation(&first));
+        assert!(
+            matches!(&empty[..], [Outbound::LibraryBegin { counts, .. }, Outbound::LibraryPage { last: true, .. }] if counts.songs == 0)
+        );
+    }
+
+    #[test]
+    fn local_tick_pumps_engine_failure_without_advancing_fake_time() {
+        let engine = Arc::new(Mutex::new(EngineState::default()));
+        let mut router = Router::with_local(
+            Box::new(RecordingEngine(engine.clone())),
+            catalog(2, "Tide"),
+        );
+        let messages = ui(
+            &mut router,
+            "playNow",
+            json!({"track":play(0),"origin":"pick"}),
+        );
+        let (entry, _) = current_of(&messages).unwrap();
+        engine.lock().unwrap().reports.push(PlayerReport::Failed {
+            entry,
+            reason: UnavailableReason::FileMissing,
+        });
+        assert!(no_player(&router.tick(250)));
+        let QueueSnapshot::Open {
+            current: Some(view),
+            playing,
+            ..
+        } = router.snapshot()
+        else {
+            panic!("open queue");
+        };
+        assert!(!playing);
+        assert_eq!(
+            view.availability,
+            Availability::Unavailable {
+                reason: UnavailableReason::FileMissing
+            }
+        );
+
+        let mut router = Router::with_local(fake(), catalog(2, "Tide"));
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track":play(0),"origin":"pick"}),
+        );
+        router.tick(1_000);
+        assert_eq!(state(&router).position_ms, 0);
+    }
+
+    #[test]
+    fn settings_publish_scan_completion_and_shell_actions_are_taken_once() {
+        let mut router = Router::with_engines(fake());
+        let root = PlainText::sanitize("Music");
+        router.set_roots(vec![root.clone()]);
+        assert_eq!(router.mode(), HostMode::Local);
+        assert_eq!(
+            error_code(&ui(&mut router, "removeFolder", json!({"index":1}))),
+            Some(IpcError::Bounds)
+        );
+        for (op, payload) in [
+            ("addFolder", json!({})),
+            ("removeFolder", json!({"index":0})),
+            ("rescan", json!({})),
+            ("clearArtCache", json!({})),
+        ] {
+            assert!(ui(&mut router, op, payload).is_empty());
+        }
+        assert_eq!(
+            router.take_shell_requests(),
+            vec![
+                ShellRequest::PickFolder,
+                ShellRequest::RemoveRoot(0),
+                ShellRequest::Rescan,
+                ShellRequest::ClearArtCache
+            ]
+        );
+        assert!(router.take_shell_requests().is_empty());
+        let scanning = ScanStatus::Scanning { found: 2 };
+        assert!(
+            matches!(&router.set_scan_status(scanning)[..], [Outbound::Settings(s)] if s.scan == scanning)
+        );
+        router.set_library(catalog(2, "Tide"));
+        let idle = ScanStatus::Idle {
+            songs: 2,
+            skipped: Skipped {
+                unsupported: 1,
+                ..Skipped::default()
+            },
+        };
+        assert!(
+            matches!(&router.set_scan_status(idle)[..], [Outbound::Settings(s)] if s.scan == idle && s.folders == [root])
+        );
+        assert_eq!(page_count(&router.tick(0)), 0);
+        assert!(
+            matches!(&ui(&mut router, "setSetting", json!({"key":"mediaKeys","value":false}))[..],
+            [Outbound::Settings(s)] if !s.media_keys && s.mode == LibMode::Local && s.scan == idle)
+        );
+        assert!(!router.take_prefs_to_save().unwrap().media_keys);
+    }
+}
+
 const TOGGLE: &[u8] = br#"{"v":1,"id":7,"sender":"ui","op":"togglePlay","payload":{}}"#;
 
 fn tagged(tag: u8, body: &[u8]) -> Vec<u8> {
