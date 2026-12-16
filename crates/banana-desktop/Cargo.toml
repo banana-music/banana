@@ -17,8 +17,11 @@ workspace = true
 cdp-test = []
 
 [dependencies]
+banana-core.workspace = true
 banana-os.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
 wry.workspace = true
+tray-icon.workspace = true
+souvlaki.workspace = true
