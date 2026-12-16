@@ -9,10 +9,12 @@
         "search", "playNext", "playNow", "startCollection", "resolveKeepQueue",
         "move", "remove", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
-        "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary"
+        "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
+        "requestSettings", "setSetting"
     ];
     const emptyOps = new Set([
-        "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary"
+        "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
+        "requestSettings"
     ]);
     const listeners = new Set();
     let nextId = 1;

@@ -66,6 +66,8 @@ pub(super) fn write_message(
         | Outbound::Prompt(_)
         | Outbound::SearchResults { .. }
         | Outbound::Library(_)
+        | Outbound::Settings(_)
+        | Outbound::SettingsSaveFailed
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

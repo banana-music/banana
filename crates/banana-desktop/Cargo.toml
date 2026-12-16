@@ -20,6 +20,7 @@ cdp-test = []
 banana-core.workspace = true
 banana-os.workspace = true
 banana-host.workspace = true
+banana-store.workspace = true
 banana-ipc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -32,3 +33,6 @@ souvlaki.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 # embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.
 embed-resource = "3.0.12"
+
+[dev-dependencies]
+serde_json.workspace = true

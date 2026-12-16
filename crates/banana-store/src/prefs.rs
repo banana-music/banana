@@ -22,7 +22,11 @@ pub struct Preferences {
     pub muted: bool,
     pub library_sync: LibrarySyncChoice,
     pub tour_dismissed: bool,
+    /// "Keep in tray" in the page: closing the window hides it to the tray.
     pub close_to_tray: bool,
+    /// Media keys control playback. Files written before this field existed
+    /// load as `true`.
+    pub media_keys: bool,
 }
 
 impl Default for Preferences {
@@ -34,6 +38,7 @@ impl Default for Preferences {
             library_sync: LibrarySyncChoice::Ask,
             tour_dismissed: false,
             close_to_tray: true,
+            media_keys: true,
         }
     }
 }

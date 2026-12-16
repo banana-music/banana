@@ -687,3 +687,271 @@ fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     ));
     worker.join().unwrap();
 }
+
+#[test]
+fn t_app_data_directory_is_local_app_data_banana_with_a_test_only_override() {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    let local = Path::new("C:\\Users\\x\\AppData\\Local");
+    let default = local.join("Banana");
+    assert_eq!(app_data_directory(local, None, false), default);
+    assert_eq!(app_data_directory(local, None, true), default);
+    let custom = OsStr::new("C:\\scratch\\banana-test");
+    // Only a test build honours the override.
+    assert_eq!(app_data_directory(local, Some(custom), false), default);
+    assert_eq!(
+        app_data_directory(local, Some(custom), true),
+        Path::new("C:\\scratch\\banana-test")
+    );
+    // A relative override is never trusted.
+    for relative in ["data", ".\\data", "..\\data", ""] {
+        assert_eq!(
+            app_data_directory(local, Some(OsStr::new(relative)), true),
+            default,
+            "{relative:?}"
+        );
+    }
+    assert_eq!(PREFS_FILE, "prefs.json");
+    assert_eq!(LIBRARY_FILE, "library.json");
+}
+
+mod settings_wiring {
+    use crate::core_thread::{CoreEvent, CoreHandle, CoreMsg};
+    use banana_host::HostMode;
+    use banana_ipc::{IpcError, Outbound, Sender};
+    use banana_store::{Preferences, PrefsBackend, load_prefs};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    type Bytes = Arc<Mutex<Option<Vec<u8>>>>;
+
+    /// A backend two cores can share, like one prefs file across a restart.
+    #[derive(Clone, Default)]
+    struct SharedBackend(Bytes);
+
+    impl PrefsBackend for SharedBackend {
+        fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn write_atomic(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            *self.0.lock().unwrap() = Some(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    struct FailingWrites;
+
+    impl PrefsBackend for FailingWrites {
+        fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn write_atomic(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full"))
+        }
+    }
+
+    fn ui_frame(op: &str, payload: Value) -> CoreMsg {
+        let body = serde_json::to_vec(
+            &json!({"v": 1, "id": 9, "sender": "ui", "op": op, "payload": payload}),
+        )
+        .unwrap();
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        CoreMsg::Frame(Sender::Ui, frame)
+    }
+
+    fn start(
+        prefs: Preferences,
+        store: Box<dyn PrefsBackend + Send>,
+    ) -> (
+        CoreHandle,
+        std::thread::JoinHandle<()>,
+        mpsc::Receiver<CoreEvent>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let (core, worker) = CoreHandle::spawn_with_prefs(
+            HostMode::Demo,
+            prefs,
+            store,
+            move |event| tx.send(event).is_ok(),
+            |_| {},
+        )
+        .unwrap();
+        (core, worker, rx)
+    }
+
+    /// The settings payload of the next delivery, skipping nothing: it must be one.
+    fn next_settings(events: &mpsc::Receiver<CoreEvent>) -> Value {
+        match events.recv_timeout(TIMEOUT) {
+            Ok(CoreEvent::Deliver(messages)) => match messages.as_slice() {
+                [message @ Outbound::Settings(_)] => {
+                    let frame = banana_ipc::encode(message).unwrap();
+                    let value: Value = serde_json::from_slice(&frame[4..]).unwrap();
+                    assert_eq!(value["op"], "settings");
+                    value["payload"].clone()
+                }
+                other => panic!("expected settings, got {other:?}"),
+            },
+            other => panic!("expected a delivery, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loaded_preferences_reach_the_page_and_are_not_written_back() {
+        let store = SharedBackend::default();
+        let loaded = Preferences {
+            close_to_tray: false,
+            media_keys: false,
+            ..Preferences::default()
+        };
+        let (core, worker, events) = start(loaded, Box::new(store.clone()));
+        core.send(ui_frame("requestSettings", json!({}))).unwrap();
+        let settings = next_settings(&events);
+        assert_eq!(settings["keepInTray"], false);
+        assert_eq!(settings["mediaKeys"], false);
+        // Asking neither saves nor tells the main thread anything.
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert!(events.try_recv().is_err());
+        assert_eq!(store.read().unwrap(), None);
+    }
+
+    #[test]
+    fn set_setting_answers_tells_the_main_thread_and_persists_across_a_restart() {
+        let store = SharedBackend::default();
+        let (core, worker, events) = start(Preferences::default(), Box::new(store.clone()));
+
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "mediaKeys", "value": false}),
+        ))
+        .unwrap();
+        let settings = next_settings(&events);
+        assert_eq!(
+            (
+                settings["keepInTray"].clone(),
+                settings["mediaKeys"].clone()
+            ),
+            (true.into(), false.into())
+        );
+        assert!(matches!(
+            events.recv_timeout(TIMEOUT),
+            Ok(CoreEvent::Settings {
+                keep_in_tray: true,
+                media_keys: false
+            })
+        ));
+
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "keepInTray", "value": false}),
+        ))
+        .unwrap();
+        assert_eq!(next_settings(&events)["keepInTray"], false);
+        assert!(matches!(
+            events.recv_timeout(TIMEOUT),
+            Ok(CoreEvent::Settings {
+                keep_in_tray: false,
+                media_keys: false
+            })
+        ));
+
+        // The same value again: an answer, no event, no second write.
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "keepInTray", "value": false}),
+        ))
+        .unwrap();
+        assert_eq!(next_settings(&events)["keepInTray"], false);
+
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert!(events.try_recv().is_err());
+        // A dead core refuses the quit request, which the tray falls back from.
+        assert!(core.quit().is_err());
+
+        // "Restart": a new core loads what the first one wrote.
+        let (restored, warning) = load_prefs(&store);
+        assert_eq!(warning, None);
+        assert!(!restored.close_to_tray && !restored.media_keys);
+        let (core, worker, events) = start(restored, Box::new(store.clone()));
+        core.send(ui_frame("requestSettings", json!({}))).unwrap();
+        let settings = next_settings(&events);
+        assert_eq!(
+            (
+                settings["keepInTray"].clone(),
+                settings["mediaKeys"].clone()
+            ),
+            (false.into(), false.into())
+        );
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_still_applies_and_tells_the_page_once() {
+        let (core, worker, events) = start(Preferences::default(), Box::new(FailingWrites));
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "keepInTray", "value": false}),
+        ))
+        .unwrap();
+        assert_eq!(next_settings(&events)["keepInTray"], false);
+        // The value applies for this run: the main thread hears it first.
+        assert!(matches!(
+            events.recv_timeout(TIMEOUT),
+            Ok(CoreEvent::Settings {
+                keep_in_tray: false,
+                media_keys: true
+            })
+        ));
+        match events.recv_timeout(TIMEOUT) {
+            Ok(CoreEvent::Deliver(messages)) => {
+                assert!(matches!(
+                    messages.as_slice(),
+                    [Outbound::SettingsSaveFailed]
+                ));
+            }
+            other => panic!("expected the save-failed notice, got {other:?}"),
+        }
+        // And the host still answers with the applied value.
+        core.send(ui_frame("requestSettings", json!({}))).unwrap();
+        assert_eq!(next_settings(&events)["keepInTray"], false);
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn locked_keys_and_non_ui_senders_change_nothing() {
+        let store = SharedBackend::default();
+        let (core, worker, events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "openAtStartup", "value": true}),
+        ))
+        .unwrap();
+        assert!(matches!(
+            events.recv_timeout(TIMEOUT),
+            Ok(CoreEvent::Deliver(messages))
+                if matches!(messages.as_slice(), [Outbound::Error { code: IpcError::Schema }])
+        ));
+        // A Shell frame may not set settings either (its errors are not shown).
+        let body = serde_json::to_vec(
+            &json!({"v": 1, "id": 3, "sender": "shell", "op": "setSetting",
+            "payload": {"key": "keepInTray", "value": false}}),
+        )
+        .unwrap();
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        core.send(CoreMsg::Frame(Sender::Shell, frame)).unwrap();
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert!(events.try_recv().is_err());
+        assert_eq!(store.read().unwrap(), None);
+    }
+}

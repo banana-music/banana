@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary",
+            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -571,6 +571,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::SignOut,
         OpName::RequestDiagnostics,
         OpName::RequestLibrary,
+        OpName::RequestSettings,
+        OpName::SetSetting,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -584,7 +586,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 23);
+    assert_eq!(actual.len(), 25);
     assert_eq!(
         actual
             .into_iter()
@@ -631,4 +633,163 @@ fn request_library_accepts_only_ui_and_an_empty_payload() {
         .unwrap()
         .0;
     assert!(empty_ops.contains("\"requestLibrary\""));
+}
+
+#[test]
+fn request_settings_accepts_only_ui_and_an_empty_payload() {
+    let request = |sender, payload| input(&envelope(sender, "requestSettings", payload));
+    for payload in [json!({}), Value::Null] {
+        assert!(matches!(
+            decode(&request("ui", payload), Sender::Ui),
+            Ok((7, Inbound::RequestSettings))
+        ));
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&request(name, json!({})), sender).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+    for payload in [json!({"extra": true}), json!([]), json!("")] {
+        assert_eq!(
+            decode(&request("ui", payload), Sender::Ui).unwrap_err(),
+            IpcError::Schema
+        );
+    }
+
+    let bridge_ops = |marker: &str| {
+        BRIDGE_INIT_SCRIPT
+            .split_once(marker)
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    assert!(bridge_ops("const emptyOps = new Set([").contains("\"requestSettings\""));
+    assert!(!bridge_ops("const emptyOps = new Set([").contains("\"setSetting\""));
+    let ops = bridge_ops("const ops = [");
+    assert!(ops.contains("\"requestSettings\"") && ops.contains("\"setSetting\""));
+}
+
+#[test]
+fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
+    let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
+    for (key, wire) in [
+        (SettingKey::KeepInTray, "keepInTray"),
+        (SettingKey::MediaKeys, "mediaKeys"),
+    ] {
+        for value in [true, false] {
+            match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
+                Ok((7, Inbound::SetSetting { key: k, value: v })) => {
+                    assert_eq!((k, v), (key, value));
+                }
+                other => panic!("{wire}: {other:?}"),
+            }
+        }
+    }
+    // Locked and unknown keys, in any spelling, are a schema error.
+    for key in [
+        "openAtStartup",
+        "discord",
+        "autoUpdate",
+        "volume",
+        "KeepInTray",
+        "keep_in_tray",
+        "",
+    ] {
+        assert_eq!(
+            decode(&set("ui", json!({"key": key, "value": true})), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{key:?}"
+        );
+    }
+    // Wrong value types, missing fields and extra fields too.
+    for payload in [
+        json!({"key": "keepInTray", "value": 1}),
+        json!({"key": "keepInTray", "value": "true"}),
+        json!({"key": "keepInTray", "value": null}),
+        json!({"key": "keepInTray"}),
+        json!({"value": true}),
+        json!({"key": "keepInTray", "value": true, "extra": 1}),
+        json!({}),
+        json!([]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    // Player and Shell never change settings.
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(
+                &set(name, json!({"key": "keepInTray", "value": false})),
+                sender
+            )
+            .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn settings_serialize_to_the_agreed_json() {
+    let snapshot = SettingsSnapshot {
+        mode: LibMode::Demo,
+        keep_in_tray: true,
+        media_keys: true,
+        locked: LOCKED_SETTINGS.to_vec(),
+        folders: Vec::new(),
+        scan: ScanStatus::Idle {
+            songs: 0,
+            skipped: Skipped::default(),
+        },
+    };
+    let frame = encode(&Outbound::Settings(snapshot.clone())).unwrap();
+    let body = std::str::from_utf8(&frame[4..]).unwrap();
+    assert_eq!(
+        body,
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
+    );
+
+    let local = SettingsSnapshot {
+        mode: LibMode::Local,
+        keep_in_tray: false,
+        media_keys: false,
+        folders: vec![banana_core::track::PlainText::sanitize("D:\\Music")],
+        scan: ScanStatus::Scanning { found: 12 },
+        ..snapshot.clone()
+    };
+    let value = serde_json::to_value(Outbound::Settings(local)).unwrap();
+    assert_eq!(value["payload"]["mode"], "local");
+    assert_eq!(value["payload"]["folders"], json!(["D:\\Music"]));
+    assert_eq!(
+        value["payload"]["scan"],
+        json!({"state": "scanning", "found": 12})
+    );
+    let failed = ScanStatus::Failed;
+    assert_eq!(
+        serde_json::to_value(failed).unwrap(),
+        json!({"state": "failed"})
+    );
+    let idle = ScanStatus::Idle {
+        songs: 7,
+        skipped: Skipped {
+            unsupported: 1,
+            unreadable: 2,
+            over_cap: 3,
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(idle).unwrap(),
+        json!({"state": "idle", "songs": 7, "skipped": {"unsupported": 1, "unreadable": 2, "overCap": 3}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
+        json!({"op": "settingsSaveFailed"})
+    );
 }

@@ -3,6 +3,7 @@ use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
 };
+use banana_store::{MemoryPrefsBackend, Preferences, PrefsBackend, save_prefs};
 use std::{
     io::{self, Write},
     sync::{
@@ -27,6 +28,12 @@ pub enum CoreMsg {
 #[derive(Debug)]
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
+    /// The shell settings changed. Sent before the file is written, so the
+    /// change applies for this run even when the write fails.
+    Settings {
+        keep_in_tray: bool,
+        media_keys: bool,
+    },
     Quit,
 }
 
@@ -44,10 +51,28 @@ impl CoreHandle {
         sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
         on_tick: impl FnMut(u64) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_with_prefs(
+            mode,
+            Preferences::default(),
+            Box::new(MemoryPrefsBackend::default()),
+            sink,
+            on_tick,
+        )
+    }
+
+    /// Like [`CoreHandle::spawn`], with the preferences loaded at startup and
+    /// the backend that saves them. The core thread writes after every change.
+    pub fn spawn_with_prefs(
+        mode: HostMode,
+        prefs: Preferences,
+        store: Box<dyn PrefsBackend + Send>,
+        sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
+        on_tick: impl FnMut(u64) + Send + 'static,
+    ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("banana-core".into())
-            .spawn(move || run(mode, rx, sink, on_tick))?;
+            .spawn(move || run(mode, prefs, store, rx, sink, on_tick))?;
         Ok((
             Self {
                 tx,
@@ -107,14 +132,41 @@ fn drain_log(router: &mut Router) {
     }
 }
 
+/// Hands a changed preference document to the main thread, then writes it.
+/// The change applies even when the write fails; the page is told once with
+/// `SettingsSaveFailed`. Returns false when the sink is gone.
+pub fn flush_prefs(
+    router: &mut Router,
+    store: &mut dyn PrefsBackend,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    let Some(prefs) = router.take_prefs_to_save() else {
+        return true;
+    };
+    if !sink(CoreEvent::Settings {
+        keep_in_tray: prefs.close_to_tray,
+        media_keys: prefs.media_keys,
+    }) {
+        return false;
+    }
+    if save_prefs(store, &prefs).is_err() {
+        let _ = writeln!(io::stderr().lock(), "core settings save failed");
+        return sink(CoreEvent::Deliver(vec![Outbound::SettingsSaveFailed]));
+    }
+    true
+}
+
 fn run(
     mode: HostMode,
+    prefs: Preferences,
+    mut store: Box<dyn PrefsBackend + Send>,
     rx: mpsc::Receiver<CoreMsg>,
     mut sink: impl FnMut(CoreEvent) -> bool,
     mut on_tick: impl FnMut(u64),
 ) {
     // live slice: take_wiped
     let mut router = Router::new(mode);
+    router.set_preferences(prefs);
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -125,6 +177,9 @@ fn run(
                 drop_shell_errors(sender, &mut messages);
                 drain_log(&mut router);
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
+                    break;
+                }
+                if !flush_prefs(&mut router, &mut *store, &mut sink) {
                     break;
                 }
                 if router.quit_requested() {
