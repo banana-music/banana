@@ -1,0 +1,204 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createController } = require('../web/controller');
+const P = require('../lib/protocol');
+
+function setup(overrides = {}) {
+  const sent = [];
+  const calls = [];
+  const listeners = {};
+  const music = {
+    isAuthorized: false,
+    playbackState: 0,
+    volume: 1,
+    nowPlayingItemIndex: -1,
+    nowPlayingItem: null,
+    queue: { items: [] },
+    currentPlaybackTime: 0,
+    currentPlaybackDuration: 0,
+    addEventListener(name, fn) {
+      (listeners[name] = listeners[name] || []).push(fn);
+    },
+    async authorize() {
+      calls.push(['authorize']);
+      this.isAuthorized = true;
+      return 'SECRET-USER-TOKEN-MUST-NOT-APPEAR';
+    },
+    async unauthorize() {
+      calls.push(['unauthorize']);
+      this.isAuthorized = false;
+    },
+    async setQueue(o) {
+      calls.push(['setQueue', o]);
+      this.queue = { items: o.songs.map((id) => ({ id, attributes: { name: 'N' + id, artistName: 'Ar', durationInMillis: 1000 } })) };
+      this.nowPlayingItemIndex = o.startWith || 0;
+      this.nowPlayingItem = this.queue.items[this.nowPlayingItemIndex];
+    },
+    async play() { calls.push(['play']); },
+    async pause() { calls.push(['pause']); },
+    async skipToNextItem() { calls.push(['next']); },
+    async skipToPreviousItem() { calls.push(['previous']); },
+    async seekToTime(s) { calls.push(['seek', s]); this.currentPlaybackTime = s; },
+    api: {
+      async music(path, params) {
+        calls.push(['api', path, params]);
+        if (path.includes('fail')) throw Object.assign(new Error('forbidden'), { status: 403 });
+        return { data: { data: [{ id: '1' }] } };
+      },
+    },
+    ...overrides,
+  };
+  const MK = {
+    version: '3.0.0',
+    async configure(o) {
+      calls.push(['configure', o.app]);
+      if (o.developerToken === 'bad') throw new Error('Invalid token.');
+      return music;
+    },
+    getInstance: () => music,
+  };
+  let clock = 0;
+  const ctl = createController({ getMusicKit: () => MK, send: (op, payload, replyTo) => sent.push({ op, payload, replyTo }), now: () => clock });
+  const fire = (name, arg) => (listeners[name] || []).forEach((fn) => fn(arg));
+  return { ctl, sent, calls, music, fire, tick: (ms) => { clock += ms; }, MK };
+}
+const TOKEN = ['aaaaaaaaaaaaaaaa1', 'bbbbbbbbbbbbbbbb2', 'cccccccccccccccc3'].join('.');
+const configure = (ctl) => ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: TOKEN, appName: 'Banana', appBuild: '9' } });
+
+test('every outbound event is valid for the host protocol', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['1', '2'], startIndex: 1 } });
+  t.music.playbackState = 2;
+  t.fire('playbackStateDidChange');
+  t.music.currentPlaybackTime = 3;
+  t.tick(500);
+  t.fire('playbackTimeDidChange');
+  await t.ctl.handleCommand({ id: 3, op: 'getState', payload: {} });
+  await t.ctl.handleCommand({ id: 4, op: 'apiRequest', payload: { path: '/v1/me/library/songs' } });
+  t.ctl.reportViolation('script-src-elem', 'https://evil.example/x.js');
+  assert.ok(t.sent.length > 8);
+  for (const e of t.sent) assert.equal(P.encodeEvent(e.op, e.payload, e.replyTo).ok, true, JSON.stringify(e));
+});
+
+test('configure passes the token to MusicKit once and echoes nothing', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  assert.deepEqual(t.calls[0], ['configure', { name: 'Banana', build: '9' }]);
+  assert.equal(JSON.stringify(t.sent).includes(TOKEN), false);
+  assert.deepEqual(t.sent[0], { op: 'authStatus', payload: { configured: true, state: 'signedOut' }, replyTo: undefined });
+  await configure(t.ctl);
+  assert.equal(t.sent.at(-1).payload.code, 'already-configured');
+  assert.equal(t.sent.at(-1).replyTo, 1);
+  assert.equal(JSON.stringify(t.sent).includes(TOKEN), false);
+});
+
+test('configure failure is reported without crashing and without the token', async () => {
+  const t = setup();
+  await t.ctl.handleCommand({ id: 5, op: 'configure', payload: { developerToken: 'bad', appName: 'B', appBuild: '1' } });
+  assert.deepEqual(t.sent[0].payload.code, 'configure-failed');
+  assert.equal(t.sent[0].replyTo, 5);
+  await t.ctl.handleCommand({ id: 6, op: 'play', payload: {} });
+  assert.equal(t.sent.at(-1).payload.code, 'not-configured');
+});
+
+test('MusicKit missing is a clean error', async () => {
+  const sent = [];
+  const ctl = createController({ getMusicKit: () => undefined, send: (op, payload, replyTo) => sent.push({ op, payload, replyTo }) });
+  await ctl.handleCommand({ id: 1, op: 'configure', payload: { developerToken: TOKEN, appName: 'B', appBuild: '1' } });
+  assert.equal(sent[0].payload.code, 'musickit-unavailable');
+});
+
+test('authorize reports states and never exposes the music user token', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  assert.deepEqual(t.sent.map((e) => e.payload.state), ['authorizing', 'signedIn']);
+  assert.equal(JSON.stringify(t.sent).includes('SECRET-USER-TOKEN'), false);
+  await t.ctl.handleCommand({ id: 3, op: 'signOut', payload: {} });
+  assert.equal(t.sent.at(-1).payload.state, 'signedOut');
+});
+
+test('authorize failure becomes authStatus failed plus an error', async () => {
+  const t = setup({ async authorize() { throw new Error('user closed the popup'); } });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  assert.deepEqual(t.sent.map((e) => e.payload.state || e.payload.code), ['authorizing', 'failed', 'auth-failed']);
+});
+
+test('transport commands map onto MusicKit', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['10', '20', '30'], startIndex: 2 } });
+  assert.deepEqual(t.calls.find((c) => c[0] === 'setQueue')[1], { songs: ['10', '20', '30'], startWith: 2, startPlaying: false });
+  for (const op of ['play', 'pause', 'next', 'previous']) await t.ctl.handleCommand({ id: 3, op, payload: {} });
+  await t.ctl.handleCommand({ id: 4, op: 'seek', payload: { s: 42 } });
+  await t.ctl.handleCommand({ id: 5, op: 'volume', payload: { level: 0.25 } });
+  assert.deepEqual(t.calls.slice(2).map((c) => c[0]), ['play', 'pause', 'next', 'previous', 'seek']);
+  assert.equal(t.music.volume, 0.25);
+  const np = t.sent.filter((e) => e.op === 'nowPlaying').at(-1).payload;
+  assert.deepEqual([np.id, np.title], ['30', 'N30']);
+});
+
+test('MusicKit events become state, nowPlaying, queue, time and error events', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  t.sent.length = 0;
+  t.music.playbackState = 3;
+  t.fire('playbackStateDidChange');
+  assert.equal(t.sent.at(-1).payload.playback, 'paused');
+  t.music.playbackState = 99;
+  t.fire('playbackStateDidChange');
+  assert.equal(t.sent.at(-1).payload.playback, 'idle');
+  t.music.nowPlayingItem = { id: '7', attributes: { name: 'Song', artistName: 'Art', albumName: 'Alb', durationInMillis: 2000, artwork: { url: 'https://is1-ssl.mzstatic.com/x/{w}x{h}bb.{f}' } } };
+  t.music.nowPlayingItemIndex = 0;
+  t.music.queue = { items: [t.music.nowPlayingItem] };
+  t.fire('nowPlayingItemDidChange');
+  const np = t.sent.find((e) => e.op === 'nowPlaying').payload;
+  assert.equal(np.artworkUrl, 'https://is1-ssl.mzstatic.com/x/300x300bb.jpg');
+  assert.equal(t.sent.some((e) => e.op === 'queue'), true);
+  t.music.nowPlayingItem = null;
+  t.fire('nowPlayingItemDidChange');
+  assert.deepEqual(t.sent.filter((e) => e.op === 'nowPlaying').at(-1).payload, { id: null });
+  t.fire('mediaPlaybackError', new Error('decode failed'));
+  assert.equal(t.sent.at(-1).payload.code, 'playback-failed');
+});
+
+test('time events are throttled', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  t.sent.length = 0;
+  t.tick(300);
+  for (let i = 0; i < 20; i++) {
+    t.music.currentPlaybackTime = i * 0.05;
+    t.tick(10);
+    t.fire('playbackTimeDidChange');
+  }
+  assert.equal(t.sent.filter((e) => e.op === 'time').length, 1);
+  t.tick(1000);
+  t.music.currentPlaybackTime = 5;
+  t.fire('playbackTimeDidChange');
+  assert.equal(t.sent.filter((e) => e.op === 'time').length, 2);
+});
+
+test('apiRequest returns data or a bounded failure, always tied to the command id', async () => {
+  const t = setup();
+  await configure(t.ctl);
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id: 8, op: 'apiRequest', payload: { path: '/v1/me/library/songs', params: { limit: 5 } } });
+  assert.deepEqual(t.sent[0], { op: 'apiResult', payload: { ok: true, data: { data: [{ id: '1' }] } }, replyTo: 8 });
+  assert.deepEqual(t.calls.at(-1), ['api', '/v1/me/library/songs', { limit: 5 }]);
+  await t.ctl.handleCommand({ id: 9, op: 'apiRequest', payload: { path: '/v1/me/fail' } });
+  assert.deepEqual(t.sent[1], { op: 'apiResult', payload: { ok: false, code: 'api-failed', status: 403 }, replyTo: 9 });
+});
+
+test('CSP violations report the directive and host only', async () => {
+  const t = setup();
+  t.ctl.reportViolation('connect-src', 'https://evil.example/path?token=abc');
+  assert.equal(t.sent[0].payload.message, 'connect-src evil.example');
+  t.ctl.reportViolation('script-src', 'inline');
+  assert.equal(t.sent[1].payload.message, 'script-src inline');
+});

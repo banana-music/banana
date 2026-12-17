@@ -1,0 +1,260 @@
+// Player controller: maps host commands onto a MusicKit instance and MusicKit events onto host events.
+// UMD so the same file runs in the player page (classic script, global BananaController) and in node tests with a fake MusicKit.
+//
+// Secret rules, enforced by test/static.test.js:
+//  - the developer token is read once, handed to MusicKit.configure, and never stored in this module;
+//  - the music user token is never read, stored or sent. This file must not touch it.
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.BananaController = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // MusicKit.PlaybackStates numeric values. Verify against the live MusicKit in P1.
+  var PLAYBACK = { 0: 'idle', 1: 'loading', 2: 'playing', 3: 'paused', 4: 'stopped', 5: 'ended', 6: 'seeking', 8: 'waiting', 9: 'stalled', 10: 'completed' };
+  var TIME_EVENT_MS = 250;
+
+  function num(v, fallback) {
+    return typeof v === 'number' && isFinite(v) ? v : fallback;
+  }
+
+  function text(v) {
+    return typeof v === 'string' ? v : '';
+  }
+
+  function mapItem(item) {
+    var a = (item && item.attributes) || item || {};
+    var art = a.artwork && typeof a.artwork.url === 'string' ? a.artwork.url : null;
+    if (art) art = art.replace('{w}', '300').replace('{h}', '300').replace('{f}', 'jpg');
+    return {
+      id: text(item && item.id),
+      title: text(a.name || a.title),
+      artist: text(a.artistName),
+      album: text(a.albumName),
+      durationMs: Math.max(0, Math.round(num(a.durationInMillis, 0))),
+      artworkUrl: art,
+    };
+  }
+
+  function safeMessage(e) {
+    var m = e && typeof e.message === 'string' ? e.message : String(e);
+    return m.slice(0, 200);
+  }
+
+  function createController(deps) {
+    var getMusicKit = deps.getMusicKit;
+    var send = deps.send; // send(op, payload, replyTo)
+    var now = deps.now || Date.now;
+    var music = null;
+    var lastTimeSent = 0;
+    var lastTimeValue = -1;
+
+    function authState(reason) {
+      var authorized = !!(music && music.isAuthorized);
+      var p = { configured: !!music, state: authorized ? 'signedIn' : 'signedOut' };
+      if (reason) p.reason = reason;
+      return p;
+    }
+    function sendAuth(state, reason) {
+      var p = authState();
+      if (state) p.state = state;
+      if (reason) p.reason = reason;
+      send('authStatus', p);
+    }
+    function currentIndex() {
+      return music && typeof music.nowPlayingItemIndex === 'number' && music.nowPlayingItemIndex >= 0 ? music.nowPlayingItemIndex : -1;
+    }
+    function sendState() {
+      if (!music) return;
+      send('state', {
+        playback: PLAYBACK[music.playbackState] || 'idle',
+        volume: Math.min(1, Math.max(0, num(music.volume, 1))),
+        index: Math.min(300, currentIndex()),
+      });
+    }
+    function sendNowPlaying() {
+      if (!music) return;
+      var item = music.nowPlayingItem;
+      if (!item) {
+        send('nowPlaying', { id: null });
+        return;
+      }
+      send('nowPlaying', mapItem(item));
+    }
+    function sendQueue() {
+      if (!music) return;
+      var items = (music.queue && music.queue.items) || [];
+      var out = [];
+      for (var i = 0; i < items.length && i < 300; i++) {
+        var m = mapItem(items[i]);
+        out.push({ id: m.id, title: m.title, artist: m.artist, durationMs: m.durationMs });
+      }
+      send('queue', { index: Math.min(300, currentIndex()), items: out });
+    }
+    function sendTime(force) {
+      if (!music) return;
+      var t = Math.max(0, num(music.currentPlaybackTime, 0));
+      var t0 = now();
+      if (!force && (t0 - lastTimeSent < TIME_EVENT_MS || Math.abs(t - lastTimeValue) < 0.2)) return;
+      lastTimeSent = t0;
+      lastTimeValue = t;
+      var p = { s: Math.min(86400, t) };
+      var d = num(music.currentPlaybackDuration, -1);
+      if (d >= 0) p.durationS = Math.min(86400, d);
+      send('time', p);
+    }
+
+    function attach() {
+      var on = function (name, fn) {
+        music.addEventListener(name, fn);
+      };
+      on('playbackStateDidChange', sendState);
+      on('playbackVolumeDidChange', sendState);
+      on('nowPlayingItemDidChange', function () {
+        sendNowPlaying();
+        sendQueue();
+        sendState();
+      });
+      on('queueItemsDidChange', sendQueue);
+      on('playbackTimeDidChange', function () {
+        sendTime(false);
+      });
+      on('authorizationStatusDidChange', function () {
+        sendAuth();
+      });
+      on('mediaPlaybackError', function (e) {
+        send('error', { code: 'playback-failed', message: safeMessage(e) });
+      });
+    }
+
+    function needMusic(id) {
+      if (music) return true;
+      send('error', { code: 'not-configured', message: 'configure first' }, id);
+      return false;
+    }
+
+    async function handleCommand(cmd) {
+      var id = cmd.id;
+      var p = cmd.payload || {};
+      try {
+        switch (cmd.op) {
+          case 'configure': {
+            if (music) {
+              send('error', { code: 'already-configured', message: 'restart the helper to change the developer token' }, id);
+              return;
+            }
+            var MK = getMusicKit();
+            if (!MK) {
+              send('error', { code: 'musickit-unavailable', message: 'MusicKit is not loaded' }, id);
+              return;
+            }
+            var instance;
+            try {
+              instance = await MK.configure({ developerToken: p.developerToken, app: { name: p.appName, build: p.appBuild } });
+            } catch (e) {
+              send('error', { code: 'configure-failed', message: safeMessage(e) }, id);
+              return;
+            }
+            music = instance || MK.getInstance();
+            attach();
+            sendAuth();
+            sendState();
+            return;
+          }
+          case 'authorize':
+            if (!needMusic(id)) return;
+            sendAuth('authorizing');
+            try {
+              await music.authorize(); // the returned user token is intentionally not bound to anything
+              sendAuth();
+            } catch (e) {
+              sendAuth('failed', 'unknown');
+              send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
+            }
+            return;
+          case 'signOut':
+            if (!needMusic(id)) return;
+            await music.unauthorize();
+            sendAuth();
+            return;
+          case 'setQueue':
+            if (!needMusic(id)) return;
+            await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
+            sendQueue();
+            sendNowPlaying();
+            sendState();
+            return;
+          case 'play':
+            if (!needMusic(id)) return;
+            await music.play();
+            return;
+          case 'pause':
+            if (!needMusic(id)) return;
+            await music.pause();
+            return;
+          case 'next':
+            if (!needMusic(id)) return;
+            await music.skipToNextItem();
+            return;
+          case 'previous':
+            if (!needMusic(id)) return;
+            await music.skipToPreviousItem();
+            return;
+          case 'seek':
+            if (!needMusic(id)) return;
+            await music.seekToTime(p.s);
+            sendTime(true);
+            return;
+          case 'volume':
+            if (!needMusic(id)) return;
+            music.volume = p.level;
+            sendState();
+            return;
+          case 'getState':
+            if (!music) {
+              send('authStatus', { configured: false, state: 'signedOut', reason: 'not-configured' }, id);
+              return;
+            }
+            sendAuth();
+            sendState();
+            sendNowPlaying();
+            sendQueue();
+            sendTime(true);
+            return;
+          case 'apiRequest': {
+            if (!needMusic(id)) return;
+            try {
+              var res = await music.api.music(p.path, p.params || {});
+              send('apiResult', { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res }, id);
+            } catch (e) {
+              var status = e && typeof e.status === 'number' ? e.status : undefined;
+              var out = { ok: false, code: 'api-failed' };
+              if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+              send('apiResult', out, id);
+            }
+            return;
+          }
+          default:
+            send('error', { code: 'unknown-op', message: 'unsupported command' }, id);
+        }
+      } catch (e) {
+        send('error', { code: 'playback-failed', message: safeMessage(e) }, id);
+      }
+    }
+
+    function reportViolation(directive, blockedUri) {
+      var what = typeof blockedUri === 'string' ? blockedUri : '';
+      var host = what;
+      try {
+        host = new URL(what).host || what;
+      } catch (_) {
+        /* keyword such as inline or eval */
+      }
+      send('error', { code: 'csp-violation', message: (text(directive) + ' ' + host).slice(0, 200) });
+    }
+
+    return { handleCommand: handleCommand, reportViolation: reportViolation, mapItem: mapItem };
+  }
+
+  return { createController: createController, PLAYBACK: PLAYBACK };
+});

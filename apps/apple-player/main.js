@@ -1,0 +1,356 @@
+'use strict';
+// Banana Apple player helper (castLabs ECS). Hidden window, MusicKit JS, controlled over stdio NDJSON.
+//   stdin   host -> helper commands, one JSON line each
+//   stdout  helper -> host events, one JSON line each (nothing else is ever written to stdout)
+//   stderr  short diagnostics: codes and host names only, never tokens, headers, URLs with query or storage
+const path = require('node:path');
+const fs = require('node:fs');
+const { app, BrowserWindow, components, ipcMain, protocol, session } = require('electron');
+
+const pkg = require('./package.json');
+const policy = require('./lib/allowlist');
+const proto = require('./lib/protocol');
+const { LineSplitter } = require('./lib/ndjson');
+const { RateLimiter } = require('./lib/ratelimit');
+const { waitForCdm } = require('./lib/cdm');
+
+const WEB_DIR = path.join(__dirname, 'web');
+const POPUP_MAX_MS = 10 * 60 * 1000;
+const MAX_BLOCKED_REPORTS = 50;
+
+// Data dir: --data-dir=<abs path> or BANANA_APPLE_DATA_DIR, default %LOCALAPPDATA%\Banana\apple-player.
+function argValue(name) {
+  const prefix = `--${name}=`;
+  const hit = process.argv.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : undefined;
+}
+function resolveDataDir() {
+  const given = argValue('data-dir') || process.env.BANANA_APPLE_DATA_DIR;
+  const dir = given || path.join(process.env.LOCALAPPDATA || '', 'Banana', 'apple-player');
+  return path.isAbsolute(dir) ? dir : null;
+}
+const dataDir = resolveDataDir();
+if (!dataDir) {
+  process.stderr.write('apple-player: data dir must be an absolute path\n');
+  process.exit(4);
+}
+fs.mkdirSync(dataDir, { recursive: true });
+app.setPath('userData', dataDir);
+
+const MUTED = process.env.BANANA_APPLE_MUTE === '1'; // tests and live checks only
+const KEEP_ALIVE = process.argv.includes('--no-exit-on-stdin-close');
+
+// No crash uploads: the crash reporter is never started, and breakpad is switched off as well.
+app.commandLine.appendSwitch('disable-breakpad');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: policy.SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+const slog = (...parts) => process.stderr.write(`apple-player: ${parts.join(' ')}\n`);
+
+// ---------- host channel ----------
+function writeLine(line) {
+  process.stdout.write(line + '\n');
+}
+function emit(op, payload, replyTo) {
+  const r = proto.encodeEvent(op, payload, replyTo);
+  if (r.ok) return writeLine(r.line);
+  slog('dropped event', op, r.code);
+  const fallback = proto.encodeEvent('error', { code: r.code === 'response-too-large' ? 'response-too-large' : 'bad-event', message: `event ${op} dropped` }, replyTo);
+  if (fallback.ok) writeLine(fallback.line);
+}
+const emitError = (code, message, replyTo) => emit('error', { code, message }, replyTo);
+
+// ---------- state ----------
+const state = {
+  cdm: { cdm: 'unavailable', reason: 'timeout' },
+  cdmChecked: false,
+  musickit: 'loading',
+  musickitVersion: undefined,
+  pageLoaded: false,
+};
+let ses = null;
+let playerWin = null;
+let popupWin = null;
+let popupTimer = null;
+let crashes = 0;
+const blockedSeen = new Set();
+
+function emitReady() {
+  if (!state.cdmChecked) return;
+  const p = {
+    cdm: state.cdm.cdm,
+    helperVersion: pkg.version,
+    electron: process.versions.electron,
+    musickit: state.musickit,
+  };
+  if (state.cdm.reason) p.reason = state.cdm.reason;
+  if (state.cdm.version) p.cdmVersion = state.cdm.version;
+  if (state.musickitVersion) p.musickitVersion = state.musickitVersion;
+  emit('ready', p);
+}
+
+async function checkCdm() {
+  const result = await waitForCdm({ components });
+  state.cdm = result;
+  state.cdmChecked = true;
+  emitReady();
+  if (result.late) {
+    // The install finished after the timeout: report the recovery instead of staying unavailable.
+    result.late.then((r) => {
+      if (r.ok) return waitForCdm({ components, timeoutMs: 2000 }).then((again) => {
+        state.cdm = again;
+        emitReady();
+      });
+      return undefined;
+    });
+  }
+}
+
+// ---------- session policy ----------
+function installSessionPolicy(s) {
+  s.webRequest.onBeforeRequest((details, callback) => {
+    const decision = policy.decideRequest({
+      url: details.url,
+      resourceType: details.resourceType,
+      fromPage: !!details.webContentsId,
+    });
+    if (decision.allow) return callback({});
+    const key = `${decision.host || decision.reason}|${details.resourceType}`;
+    if (!blockedSeen.has(key) && blockedSeen.size < MAX_BLOCKED_REPORTS) {
+      blockedSeen.add(key);
+      emitError('request-blocked', `${decision.host || '(no host)'} ${details.resourceType} ${decision.reason}`);
+    }
+    return callback({ cancel: true });
+  });
+  s.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    callback(policy.decidePermission({ permission, requestingUrl: (details && details.requestingUrl) || '' }).allow);
+  });
+  s.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+    const url = (details && details.requestingUrl) || requestingOrigin || '';
+    return policy.decidePermission({ permission, requestingUrl: url }).allow;
+  });
+  s.setDevicePermissionHandler(() => false);
+  s.setSpellCheckerEnabled(false);
+
+  s.protocol.handle(policy.SCHEME, (req) => {
+    const u = new URL(req.url);
+    const file = req.method === 'GET' && u.host === policy.PLAYER_HOST && !u.username && !u.password && u.port === ''
+      ? policy.PLAYER_FILES[u.pathname === '/' ? '/index.html' : u.pathname]
+      : null;
+    if (!file) return new Response('not found', { status: 404 });
+    const headers = {
+      'content-type': file.type,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    };
+    if (file.html) headers['content-security-policy'] = policy.buildCsp();
+    return new Response(fs.readFileSync(path.join(WEB_DIR, file.name)), { status: 200, headers });
+  });
+}
+
+// ---------- windows ----------
+function lockNavigation(wc, role) {
+  const check = (event, url) => {
+    if (!policy.decideNavigation({ url, role }).allow) {
+      event.preventDefault();
+      slog('navigation denied', role);
+    }
+  };
+  wc.on('will-navigate', check);
+  wc.on('will-redirect', check);
+  wc.on('will-frame-navigate', check);
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+}
+
+function openAuthPopup() {
+  return {
+    action: 'allow',
+    overrideBrowserWindowOptions: {
+      show: true,
+      width: 520,
+      height: 760,
+      title: 'Apple Music sign-in',
+      autoHideMenuBar: true,
+      skipTaskbar: false,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        nodeIntegrationInWorker: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        devTools: false,
+        webviewTag: false,
+        enableWebSQL: false,
+        navigateOnDragDrop: false,
+        // no preload, and no partition: the popup shares the player's persistent session.
+      },
+    },
+  };
+}
+
+function createPlayerWindow() {
+  state.pageLoaded = false;
+  state.musickit = 'loading';
+  playerWin = new BrowserWindow({
+    show: false,
+    width: 480,
+    height: 360,
+    skipTaskbar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      partition: policy.PARTITION,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      nodeIntegrationInWorker: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      devTools: false,
+      webviewTag: false,
+      spellcheck: false,
+      enableWebSQL: false,
+      navigateOnDragDrop: false,
+      backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required', // helper only; the Banana UI never sets this
+    },
+  });
+  const wc = playerWin.webContents;
+  if (MUTED) wc.setAudioMuted(true);
+  lockNavigation(wc, 'player');
+
+  wc.setWindowOpenHandler((details) => {
+    const decision = policy.decideWindowOpen({
+      url: details.url,
+      openerUrl: wc.getURL(),
+      popupOpen: !!popupWin && !popupWin.isDestroyed(),
+    });
+    if (!decision.allow) {
+      slog('window.open denied', decision.reason);
+      return { action: 'deny' };
+    }
+    return openAuthPopup();
+  });
+  wc.on('did-create-window', (child) => {
+    popupWin = child;
+    const cwc = child.webContents;
+    cwc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    lockNavigation(cwc, 'popup');
+    if (MUTED) cwc.setAudioMuted(true);
+    clearTimeout(popupTimer);
+    popupTimer = setTimeout(() => {
+      if (popupWin && !popupWin.isDestroyed()) popupWin.close();
+    }, POPUP_MAX_MS);
+    child.on('closed', () => {
+      clearTimeout(popupTimer);
+      popupWin = null;
+    });
+  });
+
+  wc.on('did-finish-load', () => {
+    state.pageLoaded = true;
+    emitReady();
+  });
+  wc.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
+    if (isMainFrame) emitError('player-load-failed', `load failed ${code}`);
+  });
+  wc.on('render-process-gone', (_e, details) => {
+    emitError('player-crashed', `renderer gone: ${details.reason}`);
+    crashes += 1;
+    if (crashes <= 3 && playerWin && !playerWin.isDestroyed()) {
+      playerWin.destroy();
+      createPlayerWindow();
+    }
+  });
+
+  playerWin.loadURL(`${policy.PLAYER_ORIGIN}/index.html`);
+}
+
+function senderIsPlayer(event) {
+  return !!playerWin && !playerWin.isDestroyed() && event.sender === playerWin.webContents &&
+    !!event.senderFrame && policy.isPlayerUrl(event.senderFrame.url);
+}
+
+// ---------- page -> host ----------
+ipcMain.on('banana:event', (event, json) => {
+  if (!senderIsPlayer(event)) return;
+  const r = proto.parsePageEvent(json);
+  if (!r.ok) return emitError(r.code === 'too-large' ? 'too-large' : 'bad-event', 'page event rejected');
+  if (r.op === 'musickit') {
+    state.musickit = r.payload.state;
+    state.musickitVersion = r.payload.version;
+    return emitReady();
+  }
+  return emit(r.op, r.payload, r.replyTo);
+});
+
+// ---------- host -> helper ----------
+const limiter = new RateLimiter();
+const NEEDS_CDM = new Set(['configure', 'authorize', 'setQueue', 'play']);
+
+function handleLine(line) {
+  if (!limiter.take(Date.now())) return emitError('rate-limited', 'too many commands');
+  const cmd = proto.parseCommand(line);
+  if (!cmd.ok) return emitError(cmd.code, 'command rejected', cmd.id);
+  if (cmd.op === 'retryCdm') {
+    checkCdm();
+    return undefined;
+  }
+  if (NEEDS_CDM.has(cmd.op) && state.cdm.cdm !== 'ready') {
+    return emitError('cdm-unavailable', 'Widevine is not ready', cmd.id);
+  }
+  if (!playerWin || playerWin.isDestroyed() || !state.pageLoaded) {
+    return emitError('player-not-ready', 'player page is not loaded', cmd.id);
+  }
+  // The developer token lives only in this one forwarded message. It is not kept or logged here.
+  playerWin.webContents.send('banana:command', JSON.stringify({ id: cmd.id, op: cmd.op, payload: cmd.payload }));
+  return undefined;
+}
+
+function startStdin() {
+  const splitter = new LineSplitter({ maxBytes: proto.MAX_COMMAND_BYTES });
+  // process.stdin reports end at once in a Windows GUI-subsystem Electron process (measured), so read fd 0 directly.
+  const input = fs.createReadStream(null, { fd: 0, autoClose: false });
+  const finish = () => {
+    // The host closing our stdin is the shutdown signal. exit() rather than quit(): a pending read must not delay it.
+    if (!KEEP_ALIVE) app.exit(0);
+  };
+  input.on('data', (chunk) => {
+    for (const item of splitter.push(chunk)) {
+      if (item.overflow) emitError('too-large', 'command line too long');
+      else handleLine(item.line);
+    }
+  });
+  input.on('end', finish);
+  input.on('error', finish);
+}
+
+// ---------- lifecycle ----------
+process.on('uncaughtException', (e) => {
+  slog('uncaught', e && e.name ? e.name : 'error');
+  try {
+    emitError('internal', 'unexpected error');
+  } catch (_) {
+    /* nothing left to do */
+  }
+});
+
+if (!app.requestSingleInstanceLock()) app.exit(5);
+
+app.on('window-all-closed', () => {});
+app.on('web-contents-created', (_e, wc) => {
+  // Anything created outside our own windows (should not happen) is locked down the same way.
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+});
+
+app.whenReady().then(async () => {
+  ses = session.fromPartition(policy.PARTITION);
+  installSessionPolicy(ses);
+  createPlayerWindow();
+  startStdin();
+  await checkCdm();
+});

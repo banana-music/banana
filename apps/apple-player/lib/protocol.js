@@ -1,0 +1,386 @@
+'use strict';
+// Host <-> helper protocol. Pure: no Electron, no I/O. Everything that crosses a trust boundary goes through here.
+//
+// Wire format, one JSON object per line (NDJSON), same envelope style as banana-ipc:
+//   host -> helper   { "v":1, "id":<u32>, "op":"<command>", "payload":{...} }
+//   helper -> host   { "v":1, "op":"<event>", "payload":{...}, "replyTo":<u32>? }
+// Unknown envelope keys, unknown ops and unknown payload keys are rejected, never ignored.
+
+const V = 1;
+const MAX_COMMAND_BYTES = 16 * 1024;
+const MAX_EVENT_BYTES = 256 * 1024;
+const MAX_IDS = 300;
+const MAX_QUEUE_ITEMS = 300;
+
+const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/;
+const APP_NAME_RE = /^[A-Za-z0-9 ._-]{1,64}$/;
+const APP_BUILD_RE = /^[A-Za-z0-9._+-]{1,32}$/;
+const API_PATH_RE = /^\/v1\/(?:catalog\/[a-z]{2}|me)(?:\/[A-Za-z0-9_.-]+)*$/;
+const PARAM_KEY_RE = /^[A-Za-z0-9_.[\]-]{1,48}$/;
+const VERSION_RE = /^[0-9][0-9A-Za-z.+-]{0,31}$/;
+// Strings that look like a credential: a JWT, or a long unbroken base64/base64url run.
+const JWT_LIKE_RE = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./;
+const LONG_BLOB_RE = /[A-Za-z0-9+/=_-]{200,}/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+// eslint-disable-next-line no-control-regex
+const HAS_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+const PLAYBACK_STATES = ['idle', 'loading', 'playing', 'paused', 'stopped', 'ended', 'seeking', 'waiting', 'stalled', 'completed'];
+const AUTH_STATES = ['signedOut', 'authorizing', 'signedIn', 'failed'];
+const AUTH_REASONS = ['cancelled', 'denied', 'unsupported', 'not-configured', 'unknown'];
+const CDM_STATES = ['ready', 'unavailable'];
+const CDM_REASONS = ['no-components-api', 'timeout', 'rejected'];
+const MUSICKIT_STATES = ['loading', 'loaded', 'unavailable'];
+const ERROR_CODES = [
+  'bad-json', 'bad-envelope', 'bad-version', 'unknown-op', 'bad-payload', 'too-large', 'rate-limited',
+  'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
+  'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large',
+  'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'internal',
+];
+
+class Reject extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+const bad = () => {
+  throw new Reject('bad-payload');
+};
+
+// ---------- small validators ----------
+
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+function exactKeys(obj, required, optional = []) {
+  if (!plainObject(obj)) bad();
+  const keys = Object.keys(obj);
+  for (const k of keys) if (!required.includes(k) && !optional.includes(k)) bad();
+  for (const k of required) if (!keys.includes(k)) bad();
+}
+function inRangeNumber(v, min, max) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) bad();
+  return v;
+}
+function inRangeInt(v, min, max) {
+  if (!Number.isInteger(v) || v < min || v > max) bad();
+  return v;
+}
+function oneOf(v, list) {
+  if (!list.includes(v)) bad();
+  return v;
+}
+function boolean(v) {
+  if (typeof v !== 'boolean') bad();
+  return v;
+}
+function matching(v, re) {
+  if (typeof v !== 'string' || !re.test(v)) bad();
+  return v;
+}
+
+/** Strip control characters, collapse nothing else, cap by code points. */
+function cleanText(value, maxChars) {
+  if (typeof value !== 'string') bad();
+  const stripped = value.replace(CONTROL_RE, ' ');
+  const chars = Array.from(stripped);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join('') : stripped;
+}
+
+/** Remove anything credential-shaped from free text that is allowed to leave the helper. */
+function scrub(text) {
+  return String(text)
+    .replace(CONTROL_RE, ' ')
+    .replace(/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,}){0,2}/g, '[redacted]')
+    .replace(/[A-Za-z0-9+/=_-]{120,}/g, '[redacted]');
+}
+
+function looksSecret(text) {
+  return JWT_LIKE_RE.test(text) || LONG_BLOB_RE.test(text);
+}
+
+function artworkUrl(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > 512) bad();
+  let u;
+  try {
+    u = new URL(value);
+  } catch (_) {
+    return bad();
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) bad();
+  if (!/^(?:[a-z0-9-]+\.)*mzstatic\.com$/.test(u.hostname)) bad();
+  return u.href;
+}
+
+// ---------- commands (host -> helper) ----------
+
+const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 'getState', 'retryCdm'];
+
+const COMMAND_VALIDATORS = {
+  configure(p) {
+    exactKeys(p, ['developerToken'], ['appName', 'appBuild']);
+    if (typeof p.developerToken !== 'string' || p.developerToken.length > 4096) bad();
+    return {
+      developerToken: matching(p.developerToken, TOKEN_RE),
+      appName: p.appName === undefined ? 'Banana' : matching(p.appName, APP_NAME_RE),
+      appBuild: p.appBuild === undefined ? '0' : matching(p.appBuild, APP_BUILD_RE),
+    };
+  },
+  setQueue(p) {
+    exactKeys(p, ['ids'], ['startIndex']);
+    if (!Array.isArray(p.ids) || p.ids.length < 1 || p.ids.length > MAX_IDS) bad();
+    const ids = p.ids.map((id) => matching(id, ID_RE));
+    const out = { ids };
+    if (p.startIndex !== undefined) out.startIndex = inRangeInt(p.startIndex, 0, ids.length - 1);
+    return out;
+  },
+  seek(p) {
+    exactKeys(p, ['s']);
+    return { s: inRangeNumber(p.s, 0, 86400) };
+  },
+  volume(p) {
+    exactKeys(p, ['level']);
+    return { level: inRangeNumber(p.level, 0, 1) };
+  },
+  apiRequest(p) {
+    exactKeys(p, ['path'], ['params']);
+    if (typeof p.path !== 'string' || p.path.length > 256 || p.path.includes('..')) bad();
+    const out = { path: matching(p.path, API_PATH_RE) };
+    if (p.params !== undefined) {
+      if (!plainObject(p.params)) bad();
+      const keys = Object.keys(p.params);
+      if (keys.length > 16) bad();
+      const params = {};
+      for (const k of keys) {
+        matching(k, PARAM_KEY_RE);
+        const v = p.params[k];
+        if (typeof v === 'string') {
+          if (v.length > 256 || HAS_CONTROL_RE.test(v)) bad();
+        } else if (typeof v === 'number') {
+          inRangeNumber(v, -1e9, 1e9);
+        } else if (typeof v !== 'boolean') {
+          bad();
+        }
+        params[k] = v;
+      }
+      out.params = params;
+    }
+    return out;
+  },
+};
+for (const op of EMPTY_OPS) {
+  COMMAND_VALIDATORS[op] = (p) => {
+    exactKeys(p, []);
+    return {};
+  };
+}
+const COMMAND_OPS = Object.keys(COMMAND_VALIDATORS);
+
+/**
+ * Parse one NDJSON line from the host.
+ * ok:   { ok:true, id, op, payload }
+ * fail: { ok:false, code, id? }   (id is present when the envelope was readable)
+ */
+function parseCommand(line) {
+  if (typeof line !== 'string') return { ok: false, code: 'bad-json' };
+  if (Buffer.byteLength(line, 'utf8') > MAX_COMMAND_BYTES) return { ok: false, code: 'too-large' };
+  let env;
+  try {
+    env = JSON.parse(line);
+  } catch (_) {
+    return { ok: false, code: 'bad-json' };
+  }
+  if (!plainObject(env)) return { ok: false, code: 'bad-envelope' };
+  const idOk = Number.isInteger(env.id) && env.id >= 0 && env.id <= 0xffffffff;
+  const id = idOk ? env.id : undefined;
+  try {
+    exactKeys(env, ['v', 'id', 'op', 'payload']);
+  } catch (_) {
+    return { ok: false, code: 'bad-envelope', id };
+  }
+  if (!idOk) return { ok: false, code: 'bad-envelope' };
+  if (env.v !== V) return { ok: false, code: 'bad-version', id };
+  if (typeof env.op !== 'string' || !Object.prototype.hasOwnProperty.call(COMMAND_VALIDATORS, env.op)) {
+    return { ok: false, code: 'unknown-op', id };
+  }
+  try {
+    return { ok: true, id, op: env.op, payload: COMMAND_VALIDATORS[env.op](env.payload) };
+  } catch (e) {
+    return { ok: false, code: e instanceof Reject ? e.code : 'bad-payload', id };
+  }
+}
+
+// ---------- events (helper -> host) ----------
+
+function itemShape(item, withAlbum) {
+  exactKeys(item, withAlbum ? ['id', 'title', 'artist', 'album', 'durationMs', 'artworkUrl'] : ['id', 'title', 'artist', 'durationMs']);
+  const out = {
+    id: matching(item.id, ID_RE),
+    title: cleanText(item.title, 300),
+    artist: cleanText(item.artist, 200),
+    durationMs: inRangeInt(item.durationMs, 0, 86400000),
+  };
+  if (withAlbum) {
+    out.album = cleanText(item.album, 300);
+    out.artworkUrl = artworkUrl(item.artworkUrl);
+  }
+  return out;
+}
+
+// Order of keys in the output follows the schema, so lines are stable.
+const EVENT_VALIDATORS = {
+  ready(p) {
+    exactKeys(p, ['cdm', 'helperVersion', 'electron', 'musickit'], ['reason', 'cdmVersion', 'musickitVersion']);
+    const out = {
+      cdm: oneOf(p.cdm, CDM_STATES),
+      helperVersion: matching(p.helperVersion, VERSION_RE),
+      electron: matching(p.electron, VERSION_RE),
+      musickit: oneOf(p.musickit, MUSICKIT_STATES),
+    };
+    if (p.reason !== undefined) out.reason = oneOf(p.reason, CDM_REASONS);
+    if (p.cdmVersion !== undefined) out.cdmVersion = matching(p.cdmVersion, VERSION_RE);
+    if (p.musickitVersion !== undefined) out.musickitVersion = matching(p.musickitVersion, VERSION_RE);
+    return out;
+  },
+  authStatus(p) {
+    exactKeys(p, ['configured', 'state'], ['reason']);
+    const out = { configured: boolean(p.configured), state: oneOf(p.state, AUTH_STATES) };
+    if (p.reason !== undefined) out.reason = oneOf(p.reason, AUTH_REASONS);
+    return out;
+  },
+  state(p) {
+    exactKeys(p, ['playback', 'volume', 'index']);
+    return {
+      playback: oneOf(p.playback, PLAYBACK_STATES),
+      volume: inRangeNumber(p.volume, 0, 1),
+      index: inRangeInt(p.index, -1, MAX_QUEUE_ITEMS),
+    };
+  },
+  nowPlaying(p) {
+    if (plainObject(p) && p.id === null) {
+      exactKeys(p, ['id']);
+      return { id: null };
+    }
+    return itemShape(p, true);
+  },
+  time(p) {
+    exactKeys(p, ['s'], ['durationS']);
+    const out = { s: inRangeNumber(p.s, 0, 86400) };
+    if (p.durationS !== undefined) out.durationS = inRangeNumber(p.durationS, 0, 86400);
+    return out;
+  },
+  queue(p) {
+    exactKeys(p, ['index', 'items']);
+    if (!Array.isArray(p.items) || p.items.length > MAX_QUEUE_ITEMS) bad();
+    return { index: inRangeInt(p.index, -1, MAX_QUEUE_ITEMS), items: p.items.map((it) => itemShape(it, false)) };
+  },
+  error(p) {
+    exactKeys(p, ['code', 'message']);
+    return { code: oneOf(p.code, ERROR_CODES), message: scrub(cleanText(p.message, 200)).slice(0, 200) };
+  },
+  apiResult(p) {
+    exactKeys(p, ['ok'], ['status', 'data', 'code']);
+    const out = { ok: boolean(p.ok) };
+    if (p.status !== undefined) out.status = inRangeInt(p.status, 0, 999);
+    if (p.code !== undefined) out.code = oneOf(p.code, ERROR_CODES);
+    if (p.data !== undefined) {
+      jsonSafe(p.data, 0);
+      out.data = p.data;
+    }
+    return out;
+  },
+};
+const EVENT_OPS = Object.keys(EVENT_VALIDATORS);
+// Events the page may send. `ready` is composed by the main process. `musickit` is internal to the helper.
+const PAGE_EVENT_OPS = ['authStatus', 'state', 'nowPlaying', 'time', 'queue', 'error', 'apiResult', 'musickit'];
+
+function jsonSafe(value, depth) {
+  if (depth > 24) bad();
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) bad();
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const v of value) jsonSafe(v, depth + 1);
+    return;
+  }
+  if (plainObject(value)) {
+    for (const k of Object.keys(value)) jsonSafe(value[k], depth + 1);
+    return;
+  }
+  bad();
+}
+
+/**
+ * Validate and encode one event for the host. Returns { ok:true, line } (no trailing newline)
+ * or { ok:false, code }. Events that look like they carry a credential are never encoded.
+ */
+function encodeEvent(op, payload, replyTo) {
+  if (!Object.prototype.hasOwnProperty.call(EVENT_VALIDATORS, op)) return { ok: false, code: 'bad-event' };
+  let clean;
+  try {
+    clean = EVENT_VALIDATORS[op](payload);
+  } catch (_) {
+    return { ok: false, code: 'bad-event' };
+  }
+  const env = { v: V, op, payload: clean };
+  if (replyTo !== undefined && replyTo !== null) {
+    if (!Number.isInteger(replyTo) || replyTo < 0 || replyTo > 0xffffffff) return { ok: false, code: 'bad-event' };
+    env.replyTo = replyTo;
+  }
+  let line;
+  try {
+    line = JSON.stringify(env);
+  } catch (_) {
+    return { ok: false, code: 'bad-event' };
+  }
+  if (Buffer.byteLength(line, 'utf8') > MAX_EVENT_BYTES) {
+    return { ok: false, code: op === 'apiResult' ? 'response-too-large' : 'too-large' };
+  }
+  if (looksSecret(line)) return { ok: false, code: 'bad-event' };
+  return { ok: true, line };
+}
+
+/** Validate an event from the page (already JSON.parsed): { op, payload, replyTo? }. */
+function parsePageEvent(raw) {
+  if (typeof raw !== 'string') return { ok: false, code: 'bad-event' };
+  if (Buffer.byteLength(raw, 'utf8') > MAX_EVENT_BYTES) return { ok: false, code: 'too-large' };
+  let ev;
+  try {
+    ev = JSON.parse(raw);
+  } catch (_) {
+    return { ok: false, code: 'bad-json' };
+  }
+  try {
+    exactKeys(ev, ['op', 'payload'], ['replyTo']);
+  } catch (_) {
+    return { ok: false, code: 'bad-event' };
+  }
+  if (typeof ev.op !== 'string' || !PAGE_EVENT_OPS.includes(ev.op)) return { ok: false, code: 'bad-event' };
+  const replyTo = ev.replyTo;
+  if (replyTo !== undefined && !(Number.isInteger(replyTo) && replyTo >= 0 && replyTo <= 0xffffffff)) {
+    return { ok: false, code: 'bad-event' };
+  }
+  if (ev.op === 'musickit') {
+    try {
+      exactKeys(ev.payload, ['state'], ['version']);
+      const out = { state: oneOf(ev.payload.state, MUSICKIT_STATES) };
+      if (ev.payload.version !== undefined) out.version = matching(ev.payload.version, VERSION_RE);
+      return { ok: true, op: 'musickit', payload: out };
+    } catch (_) {
+      return { ok: false, code: 'bad-event' };
+    }
+  }
+  return { ok: true, op: ev.op, payload: ev.payload, replyTo };
+}
+
+module.exports = {
+  V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES,
+  parseCommand, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
+};
