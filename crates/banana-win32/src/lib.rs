@@ -1,6 +1,7 @@
 //! banana-win32: the native Windows message box, the single-instance guard,
 //! the activation message helpers used by the Banana desktop shell, and the
-//! kill-on-close job object that keeps a helper process from outliving Banana.
+//! kill-on-close job object that keeps a helper process from outliving Banana, and the spawn that puts the helper in that job
+//! from its first instruction.
 //!
 //! This crate is the only workspace member allowed to call Win32 functions
 //! directly. Every `unsafe` block sits behind a function-level
@@ -18,9 +19,16 @@ mod job;
 #[path = "job_stub.rs"]
 mod job;
 mod message_box;
+#[cfg(windows)]
+mod spawn;
+#[cfg(not(windows))]
+#[path = "spawn_stub.rs"]
+mod spawn;
 
 #[cfg(all(test, windows))]
 mod job_tests;
+#[cfg(all(test, windows))]
+mod spawn_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -30,3 +38,4 @@ pub use activation::{activate_message_id, install_activation_hook, is_message, i
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::message_box;
+pub use spawn::{ChildProcess, SpawnRequest, SpawnedProcess, spawn_in_job};

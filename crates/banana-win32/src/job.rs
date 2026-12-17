@@ -4,8 +4,9 @@
 //! audio and keep its single-instance lock, so the next start would exit with code 5. Putting the helper in a job with
 //! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` makes Windows end the whole tree when Banana's handle goes away, however Banana ends.
 //!
-//! Known limit: a process can start children before it is assigned. [`KillOnCloseJob::assign`] runs right after the spawn,
-//! and Electron starts its child processes tens of milliseconds later, so in practice the whole tree is covered.
+//! A child that is started with [`crate::spawn_in_job`] is in the job before its first instruction, so nothing it starts can
+//! be outside it. [`KillOnCloseJob::assign`] remains for a process that was started some other way; it only covers the
+//! children started after it returns.
 
 use std::io;
 use std::mem::size_of;
@@ -15,8 +16,8 @@ use std::process::Child;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows::core::PCWSTR;
 
@@ -58,6 +59,46 @@ impl KillOnCloseJob {
         }
         .map_err(io::Error::other)?;
         Ok(job)
+    }
+
+    /// The job handle, for the spawn attribute list.
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.handle
+    }
+
+    /// Ids of the processes currently in the job, at most 128. For diagnostics and tests.
+    #[allow(unsafe_code)]
+    pub fn process_ids(&self) -> io::Result<Vec<u32>> {
+        #[repr(C)]
+        struct IdList {
+            assigned: u32,
+            in_list: u32,
+            ids: [usize; 128],
+        }
+        let mut list = IdList {
+            assigned: 0,
+            in_list: 0,
+            ids: [0; 128],
+        };
+        let len =
+            u32::try_from(size_of::<IdList>()).map_err(|_| io::Error::other("id list size"))?;
+        // SAFETY: `list` has the layout of JOBOBJECT_BASIC_PROCESS_ID_LIST with room for 128 ids, `len` is its exact size, the
+        // information class matches, and `self.handle` is the live job handle owned by this value.
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.handle),
+                JobObjectBasicProcessIdList,
+                std::ptr::from_mut(&mut list).cast(),
+                len,
+                None,
+            )
+        }
+        .map_err(io::Error::other)?;
+        let count = (list.in_list as usize).min(list.ids.len());
+        Ok(list.ids[..count]
+            .iter()
+            .filter_map(|id| u32::try_from(*id).ok())
+            .collect())
     }
 
     /// Puts a freshly spawned child (and, from then on, everything it starts) in the job.

@@ -5,8 +5,9 @@
 //! * the executable, the app directory and the data directory are absolute and free of `..`;
 //! * the child gets an allowlisted environment only (never `NODE_OPTIONS`, `ELECTRON_*` or anything inherited by accident);
 //! * the only arguments are the app directory and `--data-dir=<abs>`: the test-only switches of the helper are never passed;
-//! * the child belongs to a kill-on-close Job Object from the moment after it starts. If the job cannot be set up, nothing is
-//!   spawned; if the child cannot be added, it is killed and the spawn fails;
+//! * the child is created inside a kill-on-close Job Object, so it is in the job before its first instruction and nothing it
+//!   starts can be outside it (`banana_win32::spawn_in_job`: `CreateProcessW` with a job list). If the job cannot be set up,
+//!   nothing is spawned. The child inherits exactly its three pipe ends and no other handle of Banana;
 //! * stdin is written by one thread through a bounded queue, so a stuck helper cannot block the supervisor, and dropping the
 //!   queue closes stdin (the helper's shutdown signal);
 //! * stdout is read by one thread with the framing cap and a rate limit; stderr is drained continuously and only a short tail
@@ -16,11 +17,10 @@
 
 use crate::framing::{Frame, LineReader, RateLimiter};
 use crate::protocol::{EncodedCommand, Received, parse_event};
-use banana_win32::KillOnCloseJob;
+use banana_win32::{ChildProcess, KillOnCloseJob, SpawnRequest, SpawnedProcess, spawn_in_job};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -137,7 +137,7 @@ pub enum SendError {
 
 #[derive(Debug)]
 pub struct HelperProcess {
-    child: Child,
+    child: ChildProcess,
     job: Option<KillOnCloseJob>,
     writer: Option<SyncSender<EncodedCommand>>,
     stderr_tail: Arc<StderrTail>,
@@ -169,30 +169,22 @@ impl HelperProcess {
     fn start_process(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
         spec.validate()?;
         let job = KillOnCloseJob::new().map_err(SpawnError::Job)?;
-        let mut command = Command::new(&spec.electron_exe);
-        command
-            .args(helper_args(spec))
-            .env_clear()
-            .envs(helper_env(std::env::vars_os()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(SpawnError::Start)?;
-        // Known gap, accepted for this dormant slice (availability only): the child runs for a moment before it joins the job.
-        // The planned fix for the wiring slice is to create it inside the job from the start, with
-        // PROC_THREAD_ATTRIBUTE_JOB_LIST on CreateProcessW; std does not expose the primary thread for CREATE_SUSPENDED.
-        if let Err(e) = job.assign(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SpawnError::Job(e));
-        }
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SpawnError::Start(io::Error::other("helper pipes missing")));
-        };
+        let args = helper_args(spec);
+        let env = helper_env(std::env::vars_os());
+        let SpawnedProcess {
+            process: child,
+            stdin,
+            stdout,
+            stderr,
+        } = spawn_in_job(
+            &job,
+            &SpawnRequest {
+                exe: &spec.electron_exe,
+                args: &args,
+                env: &env,
+            },
+        )
+        .map_err(SpawnError::Start)?;
 
         let stderr_tail = Arc::new(StderrTail::default());
         spawn_thread("apple-stderr", {
@@ -231,7 +223,7 @@ impl HelperProcess {
 
     /// `Some(code)` once the process has ended (`Some(None)` when it ended without a code).
     pub fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
-        Ok(self.child.try_wait()?.map(|s| s.code()))
+        Ok(self.child.try_wait()?.map(Some))
     }
 
     /// Ends the process and everything it started, then reaps it.
