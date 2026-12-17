@@ -25,6 +25,10 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `apiRequest` | `{path, params?}` | Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
+Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
+one before it to finish (success, failure, or 15 seconds without an answer), so `seek` then `play` never overlaps and a `pause` sent during
+a slow `seek` takes effect after it. `authorize`, `signOut`, `apiRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+
 ## Events
 
 | op | payload |

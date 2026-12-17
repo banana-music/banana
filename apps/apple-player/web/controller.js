@@ -45,6 +45,8 @@
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
     var now = deps.now || Date.now;
+    // A player command that never settles (MusicKit stuck mid-seek) must not hold back the ones behind it for ever.
+    var commandTimeoutMs = typeof deps.commandTimeoutMs === 'number' ? deps.commandTimeoutMs : 15000;
     var music = null;
     var lastTimeSent = 0;
     var lastTimeValue = -1;
@@ -133,7 +135,31 @@
       return false;
     }
 
-    async function handleCommand(cmd) {
+    // Commands that act on the playback queue or the transport run strictly one after another, in the order they arrive, so a
+    // `play` never starts while the `seek` before it is still pending and a `pause` sent during a slow seek lands after it.
+    // Everything else (sign-in, which waits for the user, API requests, state reads) stays independent so it cannot hold up playback.
+    var SERIAL_OPS = { setQueue: 1, play: 1, pause: 1, next: 1, previous: 1, seek: 1, volume: 1 };
+    var chain = Promise.resolve();
+
+    function handleCommand(cmd) {
+      if (!cmd || !SERIAL_OPS[cmd.op]) return dispatch(cmd);
+      var run = chain.then(function () {
+        return dispatch(cmd);
+      });
+      // The next command waits for this one to settle, whether it succeeded, failed or hung. dispatch reports its own
+      // errors to the host; a rejection here must still not break the chain.
+      chain = new Promise(function (resolve) {
+        var timer = setTimeout(resolve, commandTimeoutMs);
+        var done = function () {
+          clearTimeout(timer);
+          resolve();
+        };
+        run.then(done, done);
+      });
+      return run;
+    }
+
+    async function dispatch(cmd) {
       var id = cmd.id;
       var p = cmd.payload || {};
       try {
