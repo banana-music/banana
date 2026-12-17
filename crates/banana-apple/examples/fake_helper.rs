@@ -100,6 +100,16 @@ fn main() {
             ready(&mut out, "ready", "loaded");
             exit(1);
         }
+        "stderr-exit0" => {
+            // Ends by itself with code 0 before it is ready: not a planned restart.
+            let _ = writeln!(std::io::stderr(), "fake helper gave up quietly");
+            exit(0);
+        }
+        "stderr-noise" => {
+            // A healthy helper that wrote something to stderr; a clean exit later is a normal end.
+            let _ = writeln!(std::io::stderr(), "fake helper noise on stderr");
+            ready(&mut out, "ready", "loaded");
+        }
         "musickit-unavailable" => {
             ready(&mut out, "ready", "unavailable");
             let _ = std::io::stdin().lock().lines().count();
@@ -134,6 +144,7 @@ fn main() {
     }
 
     let mut configures = 0u32;
+    let mut crashed_on_seek = false;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -154,13 +165,21 @@ fn main() {
                     json!({"configured": true, "state": "signedOut"}),
                     id,
                 );
-                if mode == "page-crash" && configures == 1 {
+                if mode.starts_with("page-crash") && configures == 1 {
                     emit(
                         &mut out,
                         "queue",
                         json!({"index": 1, "items": [item("a"), item("b")]}),
                         None,
                     );
+                    if mode == "page-crash-playing-slow" {
+                        emit(
+                            &mut out,
+                            "state",
+                            json!({"playback": "playing", "volume": 1, "index": 1}),
+                            None,
+                        );
+                    }
                     emit(
                         &mut out,
                         "time",
@@ -186,6 +205,10 @@ fn main() {
                     &format!("setQueue {} start={}", ids.join(","), payload["startIndex"]),
                 );
                 let start = payload["startIndex"].as_u64().map_or(0, |i| i as usize);
+                if mode == "page-crash-playing-slow" && configures > 1 {
+                    // The restored track takes a while to report, so a user command can arrive first.
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                }
                 let items: Vec<Value> = ids.iter().map(|i| item(i)).collect();
                 emit(
                     &mut out,
@@ -203,6 +226,26 @@ fn main() {
             "retryCdm" => {
                 log(&dir, "retryCdm");
                 ready(&mut out, "ready", "loaded");
+            }
+            "seek" if mode == "crash-on-seek" && !crashed_on_seek => {
+                crashed_on_seek = true;
+                log(&dir, &format!("seek {}", payload["s"]));
+                emit(
+                    &mut out,
+                    "error",
+                    json!({"code": "player-crashed", "message": "renderer gone"}),
+                    None,
+                );
+                ready(&mut out, "ready", "loaded");
+            }
+            "pause" if mode == "busy-on-pause" => {
+                log(&dir, "pause");
+                emit(
+                    &mut out,
+                    "error",
+                    json!({"code": "busy", "message": "too many player commands are waiting"}),
+                    id,
+                );
             }
             "seek" => log(&dir, &format!("seek {}", payload["s"])),
             "apiRequest" => {

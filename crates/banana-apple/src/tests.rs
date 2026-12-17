@@ -2013,3 +2013,465 @@ fn w1_live_helper_readiness() {
     // Leave the helper alive while the launcher samples roles and terminates this process.
     std::thread::sleep(Duration::from_secs(30));
 }
+
+// ---------- S0: user transport, restore target, in-flight limit, diagnostics of planned restarts ----------
+
+fn target(id: &str, position_s: f64, playing: bool) -> RestoreTarget {
+    RestoreTarget {
+        id: id.into(),
+        position_s,
+        playing,
+    }
+}
+
+fn set_target(m: &mut Machine, at: Duration, t: Option<RestoreTarget>) {
+    m.step(at, Input::SetRestoreTarget(t));
+}
+
+/// A ready machine whose queue owner says track `b` is playing at 30.5 s. The mirror of helper events says something else, to
+/// show it is not consulted.
+fn machine_with_target(playing: bool) -> Machine {
+    let mut m = ready_machine(secs(86_400));
+    set_target(&mut m, secs(9), Some(target("b", 30.5, playing)));
+    m.step(secs(10), Input::Event(queue_at(0)));
+    m.step(secs(10), Input::Event(track("a")));
+    m.step(secs(11), Input::Event(playback(Playback::Paused)));
+    m.step(secs(12), Input::Event(time_at(3.0)));
+    m
+}
+
+#[test]
+fn a_user_transport_command_cancels_a_pending_restore() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    // The user pauses before the restored track reports.
+    m.step(secs(16), Input::UserTransport);
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "no seek and no play: {a:?}");
+}
+
+#[test]
+fn a_user_transport_command_while_recovering_leaves_the_restore_alone() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    // The supervisor drops commands while the helper is not ready, so this input only arrives for a command that was accepted.
+    m.step(secs(14), Input::UserTransport);
+    reconfigure(&mut m, secs(15));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn the_restore_target_replaces_the_mirror_of_helper_events() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue b None"], "one item, from the target");
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+    assert!(sent(&m.step(secs(18), Input::Event(track("b")))).is_empty());
+}
+
+#[test]
+fn a_target_that_is_not_playing_restores_the_position_and_does_not_play() {
+    let mut m = machine_with_target(false);
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+#[test]
+fn a_target_that_stops_playing_during_recovery_does_not_play() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    // The user paused while the helper was coming back, and the owner moved the position on.
+    set_target(&mut m, secs(14), Some(target("b", 40.0, false)));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 40"]);
+}
+
+#[test]
+fn a_process_failure_with_a_target_resumes_after_the_restart() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(14), Input::Tick)));
+    m.step(secs(14), Input::Spawned);
+    m.step(secs(20), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(22), Input::Tick)));
+    m.step(secs(22), Input::Spawned);
+    let a = reconfigure(&mut m, secs(24));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(secs(26), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn a_manual_retry_never_resumes_a_target() {
+    // From the failed state.
+    let mut m = machine_with_target(true);
+    let mut now = secs(13);
+    for _ in 0..4 {
+        m.step(now, Input::Exited(Some(1)));
+        now += secs(10);
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+    }
+    m.step(now, Input::Exited(Some(1)));
+    assert_eq!(
+        m.status(),
+        Status::Unavailable(UnavailableReason::HelperFailing)
+    );
+    now += secs(100);
+    assert!(spawns(&m.step(now, Input::Retry)));
+    m.step(now, Input::Spawned);
+    reconfigure(&mut m, now + secs(2));
+    let a = m.step(now + secs(4), Input::Event(track("b")));
+    assert!(!sent(&a).contains(&"play".to_owned()), "{a:?}");
+
+    // From the Widevine state, ten minutes later.
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    m.step(
+        secs(14),
+        Input::Event(ready_event(Cdm::Unavailable, MusicKitState::Loaded)),
+    );
+    m.step(secs(614), Input::Retry);
+    reconfigure(&mut m, secs(616));
+    let a = m.step(secs(618), Input::Event(track("b")));
+    assert!(!sent(&a).contains(&"play".to_owned()), "{a:?}");
+}
+
+#[test]
+fn a_target_resume_intent_expires_with_age() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Exited(Some(1)));
+    let mut now = secs(14);
+    for _ in 0..2 {
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        now += secs(45);
+        assert!(kills(&m.step(now, Input::Tick)));
+        now += Policy::backoff(m.restarts());
+    }
+    assert!(spawns(&m.step(now, Input::Tick)));
+    m.step(now, Input::Spawned);
+    let a = reconfigure(&mut m, now + secs(40));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(now + secs(43), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["seek 30.5"],
+        "the position is restored, the music is not started"
+    );
+}
+
+#[test]
+fn a_second_failure_inside_the_restore_window_keeps_the_target_intent() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(18), Input::Event(crashed()));
+    m.step(secs(19), Input::Event(playback(Playback::Idle)));
+    m.step(secs(19), Input::Event(time_at(0.0)));
+    let a = reconfigure(&mut m, secs(21));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(secs(23), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn only_the_target_track_gets_the_restore() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    let a = m.step(secs(20), Input::Event(track("x")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+    let a = m.step(secs(21), Input::Event(track("b")));
+    assert!(
+        sent(&a).is_empty(),
+        "the restore is gone, not postponed: {a:?}"
+    );
+}
+
+#[test]
+fn a_user_transport_command_cancels_a_target_restore_too() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(16), Input::UserTransport);
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn the_hard_margin_restart_resumes_from_the_target() {
+    let ttl = secs(4 * 3600);
+    let hard = secs(2) + ttl - secs(120);
+    let mut m = ready_machine(ttl);
+    set_target(&mut m, secs(5), Some(target("b", 61.0, true)));
+    assert!(closes(&m.step(hard, Input::Tick)));
+    m.step(hard + secs(1), Input::Exited(Some(0)));
+    m.step(hard + secs(1), Input::Spawned);
+    let a = reconfigure(&mut m, hard + secs(3));
+    assert_eq!(sent(&a), ["setQueue b None"]);
+    let a = m.step(hard + secs(5), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 61", "play"]);
+}
+
+#[test]
+fn clearing_the_target_goes_back_to_the_mirror_and_the_first_run_restores_nothing() {
+    let mut m = Machine::new(Policy::default());
+    set_target(&mut m, T0, Some(target("b", 30.5, true)));
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    assert!(configures(&m.step(secs(2), Input::Event(good_ready()))));
+    m.step(
+        secs(2),
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    let a = m.step(secs(3), Input::Event(configured()));
+    assert!(
+        sent(&a).is_empty(),
+        "the first start has nothing to restore"
+    );
+
+    set_target(&mut m, secs(4), None);
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+}
+
+#[test]
+fn restore_targets_are_validated() {
+    for bad in [
+        target("", 1.0, true),
+        target("has space", 1.0, true),
+        target(&"x".repeat(65), 1.0, true),
+        target("a", -1.0, true),
+        target("a", f64::NAN, true),
+        target("a", 86_401.0, true),
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+    assert!(target("a.b_c-1", 0.0, false).validate().is_ok());
+    assert!(target("a", 86_400.0, true).validate().is_ok());
+}
+
+fn handle_log(sb: &Sandbox) -> Vec<String> {
+    sb.read("received.log")
+        .lines()
+        .map(|l| l.split(" tokenlen").next().unwrap_or(l).to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pause_inside_the_restore_window_gives_no_seek_and_no_play() {
+    let sb = Sandbox::new("page-crash-playing-slow");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    // The queue is restored; the helper reports the restored track about a second later. The user pauses before that.
+    handle.send(&Command::Pause).expect("sent");
+    eventually(|| sb.read("received.log").contains("\npause\n"));
+    std::thread::sleep(Duration::from_millis(1800));
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "configure", "setQueue a,b start=1", "pause"]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn without_a_user_command_the_same_restore_seeks_and_plays() {
+    let sb = Sandbox::new("page-crash-playing-slow");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "configure",
+            "setQueue a,b start=1",
+            "seek 30.5",
+            "play"
+        ]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_restart_restores_from_the_target_set_on_the_handle() {
+    for (playing, expected) in [
+        (
+            true,
+            vec![
+                "configure",
+                "seek 5.0",
+                "configure",
+                "setQueue z start=null",
+                "seek 12.0",
+                "play",
+            ],
+        ),
+        (
+            false,
+            vec![
+                "configure",
+                "seek 5.0",
+                "configure",
+                "setQueue z start=null",
+                "seek 12.0",
+            ],
+        ),
+    ] {
+        let sb = Sandbox::new("crash-on-seek");
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        wait_status(&handle, Status::Ready);
+        handle
+            .set_restore_target(Some(target("z", 12.0, playing)))
+            .expect("target");
+        // The helper's page crashes on this seek; the restore then comes from the target, not from anything it reported.
+        handle.send(&Command::Seek { seconds: 5.0 }).expect("sent");
+        wait_status(&handle, Status::Recovering);
+        wait_status(&handle, Status::Ready);
+        eventually(|| sb.read("received.log").contains("seek 12.0"));
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(handle_log(&sb), expected, "playing={playing}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn an_invalid_restore_target_is_refused_on_the_handle() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    assert_eq!(
+        handle
+            .set_restore_target(Some(target("bad id", 1.0, true)))
+            .unwrap_err(),
+        CommandError::Invalid(ProtocolError::InvalidCommand)
+    );
+    assert!(handle.set_restore_target(None).is_ok());
+    handle.shutdown();
+}
+
+#[test]
+fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    // The fake helper accepts these without reporting any effect, so they stay in flight.
+    for _ in 0..8 {
+        handle.send(&Command::Play).expect("sent");
+    }
+    let ninth = handle.send(&Command::Play).expect("accepted by the handle");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id, reason: DropReason::Busy }) if *id == ninth),
+        "{seen:?}"
+    );
+    let plays = || handle_log(&sb).iter().filter(|l| *l == "play").count();
+    eventually(|| plays() >= 8);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(plays(), 8, "the ninth was never sent");
+    // Commands that are not serial transport are not limited.
+    handle
+        .send(&Command::ApiRequest {
+            path: "/v1/catalog/us/songs/1".into(),
+            params: BTreeMap::new(),
+        })
+        .expect("sent");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(r.event, Event::ApiResult(_))),
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
+    let sb = Sandbox::new("busy-on-pause");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let id = handle.send(&Command::Pause).expect("sent");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id: got, reason: DropReason::Busy }) if *got == id),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Event(r) if matches!(r.event, Event::Error(_)))),
+        "the answer is reported once, as the dropped command"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        handle_log(&sb).iter().filter(|l| *l == "pause").count(),
+        1,
+        "never retried"
+    );
+    assert_eq!(handle.status(), Status::Ready, "busy is not a failure");
+    handle.shutdown();
+}
+
+#[test]
+fn a_clean_exit_for_a_planned_restart_leaves_no_diagnostics() {
+    let sb = Sandbox::new("stderr-noise");
+    // A hard margin longer than the token lifetime asks for a planned restart as soon as the helper is ready.
+    let policy = Policy {
+        token_hard_margin: Duration::from_secs(10 * 86_400),
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    eventually(|| handle.processes_started() >= 3);
+    assert!(
+        handle.diagnostics().is_empty(),
+        "{:?}",
+        handle.diagnostics()
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
+    let sb = Sandbox::new("stderr-exit0");
+    let policy = Policy {
+        max_restarts: 0,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    assert_eq!(
+        handle.diagnostics(),
+        [
+            "apple-helper: ended with exit code 0",
+            "apple-helper: fake helper gave up quietly"
+        ]
+    );
+    handle.shutdown();
+}

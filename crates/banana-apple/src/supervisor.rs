@@ -9,7 +9,7 @@
 
 use crate::machine::{Action, Input, Machine, Policy, Status};
 use crate::process::{HelperProcess, SendError, Sink, SpawnSpec, Wire};
-use crate::protocol::{Command, ProtocolError, Received};
+use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
 use banana_core::secret::Secret;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,6 +19,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const NOTICE_QUEUE: usize = 1024;
+/// Serial transport commands the host lets wait on one helper run. The helper's own limit is 32 (`busy`); staying far below
+/// it means the helper never has to refuse in normal use.
+const MAX_IN_FLIGHT: usize = 8;
+/// A serial command that has had no visible effect for this long no longer counts as in flight: the helper gives up on a
+/// command after 15 seconds, and so does the host.
+const IN_FLIGHT_EXPIRY: Duration = Duration::from_secs(15);
 /// Lines kept in the local diagnostics buffer.
 const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
@@ -56,6 +62,8 @@ pub enum DropReason {
     NotReady,
     /// The write queue to the helper is full or closed.
     Unwritable,
+    /// Too many transport commands are waiting on the helper, or it answered `busy`. Never retried automatically.
+    Busy,
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +95,12 @@ enum Msg {
     User {
         id: u32,
         command: crate::protocol::EncodedCommand,
+        /// A user transport command: it cancels a restore that is still pending.
+        transport: bool,
+        /// A command the helper runs in its ordered queue: it counts towards the in-flight limit.
+        serial: bool,
     },
+    RestoreTarget(Option<RestoreTarget>),
     Retry,
     Shutdown,
     Helper(u64, Wire),
@@ -147,9 +160,23 @@ impl Handle {
             .send(Msg::User {
                 id,
                 command: encoded,
+                transport: command.is_user_transport(),
+                serial: command.is_serial(),
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
+    }
+
+    /// Tells the supervisor where the queue owner says the music is. After a helper restart or a page crash the music is
+    /// restored from this track and position, and played again only if `playing` is set. `None` goes back to the supervisor's
+    /// own mirror of the helper's events. Keep it current: it is read when the restore happens.
+    pub fn set_restore_target(&self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
+        if let Some(t) = &target {
+            t.validate()?;
+        }
+        self.tx
+            .send(Msg::RestoreTarget(target))
+            .map_err(|_| CommandError::Stopped)
     }
 
     /// Leave `Unavailable` (restart the helper) or ask the helper to re-check Widevine.
@@ -211,6 +238,7 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         generation: 0,
         internal_id: INTERNAL_ID_BASE,
         started: Instant::now(),
+        in_flight: VecDeque::new(),
         #[cfg(test)]
         ungated: false,
     };
@@ -249,6 +277,8 @@ struct Core<T: TokenSource> {
     generation: u64,
     internal_id: u32,
     started: Instant,
+    /// Serial commands sent to this helper run that have shown no effect yet, oldest first.
+    in_flight: VecDeque<(u32, Instant)>,
     /// Test builds only: start the helper even though the gate is closed.
     #[cfg(test)]
     ungated: bool,
@@ -294,12 +324,29 @@ impl<T: TokenSource> Core<T> {
 
     fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::User { id, command } => {
+            Msg::User {
+                id,
+                command,
+                transport,
+                serial,
+            } => {
+                self.expire_in_flight();
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)
+                } else if serial && self.in_flight.len() >= MAX_IN_FLIGHT {
+                    Some(DropReason::Busy)
                 } else {
+                    if transport {
+                        // The user's command is newer than a restore that is still waiting for its track.
+                        self.drive(Input::UserTransport);
+                    }
                     match self.process.as_ref().map(|p| p.send(command)) {
-                        Some(Ok(())) => None,
+                        Some(Ok(())) => {
+                            if serial {
+                                self.in_flight.push_back((id, Instant::now()));
+                            }
+                            None
+                        }
                         Some(Err(SendError::Closed | SendError::Busy)) | None => {
                             Some(DropReason::Unwritable)
                         }
@@ -309,11 +356,25 @@ impl<T: TokenSource> Core<T> {
                     self.notify(Notice::Dropped { id, reason });
                 }
             }
+            Msg::RestoreTarget(target) => self.drive(Input::SetRestoreTarget(target)),
             Msg::Retry => self.drive(Input::Retry),
             Msg::Shutdown => self.drive(Input::Shutdown),
             Msg::Helper(generation, wire) if generation == self.generation => match wire {
                 Wire::Event(received) => {
-                    self.notify(Notice::Event(received.clone()));
+                    // A user command the helper refused as busy becomes a dropped command, and is never sent again.
+                    if let (Event::Error(e), Some(id)) = (&received.event, received.reply_to)
+                        && e.code == ErrorCode::Busy
+                        && id < INTERNAL_ID_BASE
+                    {
+                        self.in_flight.retain(|(f, _)| *f != id);
+                        self.notify(Notice::Dropped {
+                            id,
+                            reason: DropReason::Busy,
+                        });
+                    } else {
+                        self.settle_in_flight(&received);
+                        self.notify(Notice::Event(received.clone()));
+                    }
                     self.drive(Input::Event(received.event));
                 }
                 Wire::Malformed => self.drive(Input::Malformed),
@@ -323,9 +384,12 @@ impl<T: TokenSource> Core<T> {
         }
     }
 
-    /// An abnormal exit: keep the end of the helper's stderr for the local diagnostics. A requested shutdown is not abnormal.
+    /// An abnormal exit: keep the end of the helper's stderr for the local diagnostics.
     fn record_exit(&self, code: Option<i32>) {
-        if self.machine.status() == Status::ShuttingDown {
+        // A requested shutdown, and a planned restart (token renewal) that ends cleanly, are not abnormal exits.
+        if self.machine.status() == Status::ShuttingDown
+            || (self.machine.is_planned_restart() && code == Some(0))
+        {
             return;
         }
         let Some(p) = &self.process else { return };
@@ -346,6 +410,32 @@ impl<T: TokenSource> Core<T> {
             ring.extend(lines);
             let excess = ring.len().saturating_sub(DIAGNOSTIC_RING);
             ring.drain(..excess);
+        }
+    }
+
+    fn expire_in_flight(&mut self) {
+        let now = Instant::now();
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= IN_FLIGHT_EXPIRY)
+        {
+            self.in_flight.pop_front();
+        }
+    }
+
+    /// The helper gives no acknowledgement for a transport command, so a command counts as done when the helper reports its
+    /// effect: an event that answers it, or the next state, now-playing or queue change (not `time`, which flows all the time).
+    /// A command with no visible effect expires after [`IN_FLIGHT_EXPIRY`].
+    fn settle_in_flight(&mut self, received: &Received) {
+        if let Some(id) = received.reply_to {
+            self.in_flight.retain(|(f, _)| *f != id);
+        }
+        if matches!(
+            received.event,
+            Event::State(_) | Event::NowPlaying(_) | Event::Queue(_)
+        ) {
+            self.in_flight.pop_front();
         }
     }
 
@@ -385,6 +475,10 @@ impl<T: TokenSource> Core<T> {
                         queue.push_back(Input::Exited(None));
                     }
                     Action::Status(s) => {
+                        if s != Status::Ready {
+                            // A new helper run or page starts with an empty command queue.
+                            self.in_flight.clear();
+                        }
                         if let Ok(mut slot) = self.status.lock() {
                             *slot = s;
                         }

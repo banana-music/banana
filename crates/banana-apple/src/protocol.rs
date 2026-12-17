@@ -86,6 +86,51 @@ pub enum Command {
     RetryCdm,
 }
 
+/// Where the queue owner says the music should be, so a restarted helper can restore it without relying on its own mirror of
+/// the helper's events. One item: the track that was current.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestoreTarget {
+    /// The song id, as for `setQueue`.
+    pub id: String,
+    /// The position in seconds, 0 to 86400.
+    pub position_s: f64,
+    /// Whether the user wants it playing, so a restart resumes it.
+    pub playing: bool,
+}
+
+impl RestoreTarget {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if valid_id(&self.id)
+            && self.position_s.is_finite()
+            && (0.0..=MAX_SECONDS).contains(&self.position_s)
+        {
+            Ok(())
+        } else {
+            Err(ProtocolError::InvalidCommand)
+        }
+    }
+}
+
+impl Command {
+    /// A transport command the user sends: it changes what is playing, so it overrides a restore that is still pending.
+    pub fn is_user_transport(&self) -> bool {
+        matches!(
+            self,
+            Self::SetQueue { .. }
+                | Self::Play
+                | Self::Pause
+                | Self::Next
+                | Self::Previous
+                | Self::Seek { .. }
+        )
+    }
+
+    /// A command the helper runs one at a time, in order (`PROTOCOL.md`, Ordering): the transport commands and `volume`.
+    pub fn is_serial(&self) -> bool {
+        self.is_user_transport() || matches!(self, Self::Volume { .. })
+    }
+}
+
 /// One encoded command line, newline included. Zeroised on drop because `configure` carries the developer token.
 pub struct EncodedCommand(Zeroizing<Vec<u8>>);
 
