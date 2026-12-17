@@ -118,12 +118,28 @@ fn status(core: &Sender<CoreMsg>, state: AppleState, reason: Option<AppleReason>
 /// The Apple side's builder, or `None` while either gate is off. `local_app_data` is `%LOCALAPPDATA%`; `art` is the
 /// desktop's in-memory art store, served on the `/art/` route.
 pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<AppleStart> {
-    let decided = plan(
+    starter_with(
         APPLE_ROUTE_READY,
         banana_apple::APPLE_HOST_ENABLED,
-        probe(&CredentialVault::new(), unix_now()).map(|_| ()),
-        locate(&local_app_data),
-    )?;
+        || probe(&CredentialVault::new(), unix_now()).map(|_| ()),
+        || locate(&local_app_data),
+        art,
+    )
+}
+
+/// [`starter`] with the gates and the two startup reads passed in, so a test can see which reads happen.
+fn starter_with(
+    route_ready: bool,
+    host_enabled: bool,
+    token: impl FnOnce() -> Result<(), TokenProblem>,
+    helper: impl FnOnce() -> Result<SpawnSpec, LocateError>,
+    art: Arc<MemoryArt>,
+) -> Option<AppleStart> {
+    // The gates first: with either off, startup reads nothing about Apple Music.
+    if !(route_ready && host_enabled) {
+        return None;
+    }
+    let decided = plan(route_ready, host_enabled, token(), helper())?;
     Some(Box::new(
         move |core: Sender<CoreMsg>| -> Box<dyn AppleSide> {
             match decided {
@@ -237,6 +253,22 @@ mod tests {
                 plan(route, host, Ok(()), Ok(spec())).is_none(),
                 "{route} {host}"
             );
+        }
+    }
+
+    /// Security (16597d4): a gate that is off means startup does not even read the Credential Manager or look for the
+    /// helper.
+    #[test]
+    fn with_a_gate_off_startup_reads_nothing() {
+        for (route, host) in [(false, false), (true, false), (false, true)] {
+            let started = starter_with(
+                route,
+                host,
+                || panic!("the token was read with a gate off"),
+                || panic!("the helper was looked for with a gate off"),
+                Arc::new(MemoryArt::default()),
+            );
+            assert!(started.is_none(), "{route} {host}");
         }
     }
 
