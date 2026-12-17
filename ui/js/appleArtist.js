@@ -8,7 +8,8 @@ import {Lib} from './state.js';
 import {renderView} from './views/index.js';
 
 /* ---------- Apple Music artist pages in the page ----------
-   One entry per artist the page asked for, kept by catalog id: its state, name, songs, albums and picture. An entry belongs to
+   One entry per artist the page asked for, kept by catalog id: its state, name, songs, albums, latest release, similar artists,
+   the release years of songs and the artist's picture. An entry belongs to
    the request it sent. AA.pending maps the message id of each request still waiting to its entry; an id is in there only until
    its page settles (page, failure or timeout), so a late answer for it has no entry to change. Pictures name the request they
    follow and the item they are for, and anything else is dropped, so a late picture for a replaced or pushed out page never
@@ -60,7 +61,7 @@ export function forgetArtistLinks() {
 export function requestAppleArtist(id) {
  if (!live || !appleConnected() || typeof id !== 'string' || !APPLE_ID.test(id)) return;
  retire(AA.cache.get(id));
- const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], art: undefined, timer: 0};
+ const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, timer: 0};
  remember(entry);
  const rid = send(WIRE.in.artist, {[WIRE.field.artist]: id});
  if (!Number.isSafeInteger(rid)) return;
@@ -99,6 +100,9 @@ export function onAppleArtistPage(p) {
  entry.name = a.name;
  entry.songs = a.songs.map(appleTrackId);
  entry.albums = a.albums;
+ entry.latest = a.latest;
+ entry.similar = a.similar;
+ entry.years = a.years;
  settle(entry, 'done');
 }
 export function onAppleArtistFailed(p) {
@@ -112,7 +116,8 @@ export function onAppleArtistFailed(p) {
 }
 
 /* One picture, sent after the page. It belongs to the page that has this request in the cache and to an item that page named:
-   the artist, one of its albums or one of its songs. A song keeps it as a thumbnail, like a search result. */
+   the artist, one of its albums (or its latest release), one of its songs or one of its similar artists. A song keeps it as a
+   thumbnail, like a search result. */
 export function onAppleArtistArt(p) {
  if (!appleConnected()) return;
  const a = cleanArtistArt(p);
@@ -122,7 +127,11 @@ export function onAppleArtistArt(p) {
  if (!entry || entry.state !== 'done') return;
  let changed = false;
  if (a.kind === 'artist') { if (a.id === entry.key && entry.art !== a.art) { entry.art = a.art; changed = true; } }
- else if (a.kind === 'album') { const al = entry.albums.find(x => x.id === a.id); if (al && al.art !== a.art) { al.art = a.art; changed = true; } }
+ else if (a.kind === 'album') {
+  // The latest release is often one of the albums too: one picture serves both.
+  for (const al of [entry.latest, ...entry.albums]) if (al && al.id === a.id && al.art !== a.art) { al.art = a.art; changed = true; }
+ }
+ else if (a.kind === 'similar') { const o = entry.similar.find(x => x.id === a.id); if (o && o.art !== a.art) { o.art = a.art; changed = true; } }
  else {
   const s = entry.songs.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
   if (s && setThumb(s, a.art)) changed = true;

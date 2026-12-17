@@ -17,9 +17,10 @@ use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
     AppleAlbum, AppleArtistFailure, AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem,
     AppleBrowseRequest, AppleBrowseView, AppleReason, AppleRowAvailability, AppleSearchFailure,
-    AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
-    MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound,
-    ResourceProvider, ResourceRef,
+    AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
+    CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
+    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound, ResourceProvider,
+    ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -98,14 +99,17 @@ pub enum AppleEvent {
         id: CatalogId,
         path: String,
     },
-    /// The page of one artist, the answer to an `Artist` request. Its songs also fill the allowlist, and the artist joins the
-    /// artists the page may open.
+    /// The page of one artist, the answer to an `Artist` request. Its songs also fill the allowlist, and the artist and the
+    /// similar artists it names join the artists the page may open.
     ArtistPage {
         request: u32,
         artist: CatalogId,
         name: PlainText,
         songs: Vec<TrackMeta>,
         albums: Vec<AppleAlbum>,
+        latest: Option<Box<AppleAlbum>>,
+        similar: Vec<AppleSimilarArtist>,
+        years: Vec<AppleSongYear>,
     },
     ArtistFailed {
         request: u32,
@@ -391,6 +395,9 @@ impl Router {
                 name,
                 songs,
                 albums,
+                latest,
+                similar,
+                years,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -410,14 +417,43 @@ impl Router {
                     .collect();
                 let albums: Vec<AppleAlbum> =
                     albums.into_iter().take(MAX_APPLE_ARTIST_ALBUMS).collect();
+                // Similar artists: never the artist itself or one twice, and only as many as one message may carry. Each joins
+                // the artists the page may open, so a circle on the page can open it.
+                let mut similar_seen = HashSet::new();
+                let similar: Vec<AppleSimilarArtist> = similar
+                    .into_iter()
+                    .filter(|other| {
+                        other.id != artist && similar_seen.insert(other.id.as_str().to_owned())
+                    })
+                    .take(MAX_APPLE_ARTIST_SIMILAR)
+                    .collect();
+                // A year only goes with a song the page gets, once.
+                let mut year_seen = HashSet::new();
+                let years: Vec<AppleSongYear> = years
+                    .into_iter()
+                    .filter(|entry| {
+                        songs.iter().any(|track| {
+                            matches!(&track.identity, TrackIdentity::Catalog(id) if *id == entry.id)
+                        }) && year_seen.insert(entry.id.as_str().to_owned())
+                    })
+                    .collect();
                 self.allow_apple_tracks(songs.iter().cloned());
                 self.allow_apple_artist(artist.clone());
+                for other in &similar {
+                    self.allow_apple_artist(other.id.clone());
+                }
                 let mut pictures = HashSet::new();
                 pictures.insert((ArtistArtKind::Artist, artist.as_str().to_owned()));
                 pictures.extend(
                     albums
                         .iter()
+                        .chain(latest.iter().map(|boxed| &**boxed))
                         .map(|a| (ArtistArtKind::Album, a.id.as_str().to_owned())),
+                );
+                pictures.extend(
+                    similar
+                        .iter()
+                        .map(|a| (ArtistArtKind::Similar, a.id.as_str().to_owned())),
                 );
                 pictures.extend(songs.iter().filter_map(|track| match &track.identity {
                     TrackIdentity::Catalog(id) => {
@@ -437,6 +473,9 @@ impl Router {
                     name,
                     songs,
                     albums,
+                    latest: latest.map(|album| *album),
+                    similar,
+                    years,
                 }]
             }
             AppleEvent::ArtistArt {
@@ -2239,6 +2278,7 @@ mod tests {
             id: cid(id),
             name: PlainText::sanitize("Album"),
             year: Some(2020),
+            released: None,
             track_count: Some(10),
         }
     }
@@ -2251,6 +2291,9 @@ mod tests {
     ) -> Vec<Outbound> {
         ask_artist(router, request, "5765");
         router.apple_event(AppleEvent::ArtistPage {
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
             request,
             artist: cid("5765"),
             name: PlainText::sanitize("Band"),
@@ -2377,6 +2420,7 @@ mod tests {
                 name,
                 songs,
                 albums,
+                ..
             },
         ] = out.as_slice()
         else {
@@ -2409,6 +2453,134 @@ mod tests {
         );
         assert!(open_artist(&mut router, 6, "5765").is_empty());
         assert_eq!(router.take_apple_requests().len(), 1);
+    }
+
+    fn similar(id: &str) -> AppleSimilarArtist {
+        AppleSimilarArtist {
+            id: cid(id),
+            name: PlainText::sanitize("Similar"),
+        }
+    }
+
+    #[test]
+    fn similar_artists_join_the_artists_the_page_may_open_and_are_capped_and_cleaned() {
+        let (mut router, _) = router();
+        ask_artist(&mut router, 5, "5765");
+        let mut named: Vec<AppleSimilarArtist> =
+            vec![similar("5765"), similar("800"), similar("800")];
+        named.extend((0..30).map(|n| similar(&format!("{}", 900 + n))));
+        let out = router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: vec![apple("100", "t")],
+            albums: vec![album("500")],
+            latest: Some(Box::new(album("500"))),
+            similar: named,
+            years: vec![
+                AppleSongYear {
+                    id: cid("100"),
+                    year: 2018,
+                },
+                AppleSongYear {
+                    id: cid("100"),
+                    year: 1999,
+                },
+                AppleSongYear {
+                    id: cid("777"),
+                    year: 2001,
+                },
+            ],
+        });
+        let [
+            Outbound::AppleArtistPage {
+                similar,
+                years,
+                latest,
+                ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(similar.len(), MAX_APPLE_ARTIST_SIMILAR);
+        let ids: Vec<_> = similar.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            &ids[..3],
+            ["800", "900", "901"],
+            "not itself, and not twice"
+        );
+        assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("500"));
+        let years: Vec<_> = years.iter().map(|y| (y.id.as_str(), y.year)).collect();
+        assert_eq!(years, [("100", 2018)], "one year, for a song the page has");
+        // Each similar artist may be opened now; one cut from the page may not.
+        assert!(open_artist(&mut router, 6, "800").is_empty());
+        assert_eq!(router.take_apple_requests().len(), 1);
+        assert!(not_listed(&open_artist(&mut router, 7, "930"), 7));
+        // Their pictures go out once each, and only for the kind and page that named them.
+        assert!(
+            picture(&mut router, 5, ArtistArtKind::Artist, "800", COVER).is_empty(),
+            "a similar artist is not the page's artist"
+        );
+        assert_eq!(
+            picture(&mut router, 5, ArtistArtKind::Similar, "800", COVER).len(),
+            1
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Similar, "800", COVER).is_empty());
+        assert!(picture(&mut router, 5, ArtistArtKind::Similar, "930", COVER).is_empty());
+        assert!(picture(&mut router, 6, ArtistArtKind::Similar, "900", COVER).is_empty());
+        // The latest release has its own picture, once, even when it is also one of the albums.
+        assert_eq!(
+            picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).len(),
+            1
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).is_empty());
+    }
+
+    #[test]
+    fn the_latest_release_may_have_a_picture_when_it_is_not_one_of_the_albums() {
+        let (mut router, _) = router();
+        ask_artist(&mut router, 5, "5765");
+        router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: Vec::new(),
+            albums: vec![album("500")],
+            latest: Some(Box::new(album("600"))),
+            similar: Vec::new(),
+            years: Vec::new(),
+        });
+        assert_eq!(
+            picture(&mut router, 5, ArtistArtKind::Album, "600", COVER).len(),
+            1
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Album, "601", COVER).is_empty());
+    }
+
+    #[test]
+    fn similar_artists_are_forgotten_with_the_account() {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(None)));
+        ask_artist(&mut router, 5, "5765");
+        router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: Vec::new(),
+            albums: Vec::new(),
+            latest: None,
+            similar: vec![similar("800")],
+            years: Vec::new(),
+        });
+        assert!(open_artist(&mut router, 6, "800").is_empty());
+        router.take_apple_requests();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        assert!(not_listed(&open_artist(&mut router, 7, "800"), 7));
     }
 
     #[test]
@@ -2578,6 +2750,9 @@ mod tests {
     fn an_artist_page_nobody_asked_for_changes_nothing() {
         let (mut router, _) = router();
         let out = router.apple_event(AppleEvent::ArtistPage {
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
             request: 5,
             artist: cid("5765"),
             name: PlainText::sanitize("Band"),
@@ -2596,6 +2771,9 @@ mod tests {
         let out = artist_page(&mut router, 6, vec![apple("100", "t")], Vec::new());
         assert_eq!(out.len(), 1);
         let out = router.apple_event(AppleEvent::ArtistPage {
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
             request: 6,
             artist: cid("5765"),
             name: PlainText::sanitize("Band"),
@@ -2634,6 +2812,9 @@ mod tests {
         // Their pages arrive late: nothing is accepted, and the artist cannot be opened after a reconnect.
         for request in [5, 6] {
             let out = router.apple_event(AppleEvent::ArtistPage {
+                latest: None,
+                similar: Vec::new(),
+                years: Vec::new(),
                 request,
                 artist: cid("5765"),
                 name: PlainText::sanitize("Band"),
@@ -2693,6 +2874,9 @@ mod tests {
             "{out:?}"
         );
         let out = router.apple_event(AppleEvent::ArtistPage {
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
             request: 5,
             artist: cid("5765"),
             name: PlainText::sanitize("Band"),
@@ -2708,6 +2892,9 @@ mod tests {
         let (mut router, _) = router();
         ask_artist(&mut router, 5, "5765");
         let out = router.apple_event(AppleEvent::ArtistPage {
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
             request: 5,
             artist: cid("9999"),
             name: PlainText::sanitize("Someone else"),
@@ -2929,6 +3116,9 @@ mod tests {
         assert_eq!(router.apple.artist_requests.len(), APPLE_ARTIST_REQUESTS);
         let page = |router: &mut Router, request: u32| {
             router.apple_event(AppleEvent::ArtistPage {
+                latest: None,
+                similar: Vec::new(),
+                years: Vec::new(),
                 request,
                 artist: cid("5765"),
                 name: PlainText::sanitize("Band"),

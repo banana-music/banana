@@ -328,3 +328,42 @@ test('slingshot.js moves the overlay only through CSSOM custom properties and ne
   assert.equal((sidebar.match(/syncSling\(\);/g) || []).length, 3, 'nav, playlist search row and playlist list');
   assert.match(readFileSync(join(ROOT, 'ui/js/main.js'), 'utf8'), /initSlingshot\(\);/);
 });
+
+// The artist page (HANDOFF screens 06 and 07): the CSS the layout stands on. The pixel proof is the screenshots with the PR.
+test('the artist page: round avatar, two columns of 80px rows, the latest release beside them', () => {
+  assert.equal(find('.arthead .avatar', 'width'), '232px');
+  assert.equal(find('.arthead .avatar', 'height'), '232px');
+  assert.equal(find('.arthead .avatar', 'border-radius'), '50%');
+  assert.equal(find('.arthead', 'align-items'), 'center');
+  assert.equal(find('.arthead .roundbtn.play', 'width'), '64px');
+  assert.equal(find('.artgrid', 'grid-template-columns'), '240px minmax(0,1fr)');
+  assert.equal(find('.artgrid.solo', 'grid-template-columns'), 'minmax(0,1fr)', 'without a latest release the songs take the width');
+  assert.equal(find('.topsongs', 'grid-template-columns'), 'repeat(2,minmax(0,1fr))');
+  assert.equal(find('.bigrow', 'height'), '80px');
+  assert.equal(find('.bigrow', 'border-radius'), '10px');
+  assert.equal(find('.bigrow', 'width'), '100%', 'the whole row is the button');
+  assert.equal(find('.latest .art', 'width'), '240px');
+  assert.equal(find('.arthead h1', 'overflow-wrap'), 'anywhere', 'a long name wraps instead of widening the page');
+});
+
+test('a big row shows its play mark on hover and on keyboard focus, and the mark is not the only way in', () => {
+  assert.equal(find('.bplay', 'opacity'), '0');
+  assert.ok(all.some(([m, sels]) => m === null && sels.includes('.bigrow:hover .bplay') && sels.includes('.bigrow:focus-visible .bplay')));
+  assert.equal(find('.bigrow:hover .bplay', 'opacity'), '1');
+  // The mark is the one yellow part of a row: the accent is for play buttons.
+  assert.match(css['components.css'], /\.bplay svg\{[^}]*background:var\(--accent\)/);
+  assert.equal(find('.bplay', 'transition'), 'opacity var(--t-fast)', 'a fade that Reduce animations and the OS setting turn off');
+  assert.match(css['motion.css'], /\.reduce-motion \*,[^{]*\{animation:none!important;transition:none!important\}/);
+});
+
+test('the artist page at narrow widths: the latest release stacks above one column of songs and nothing is hidden', () => {
+  assert.equal(find('.artgrid', 'grid-template-columns', 'main:1000'), 'minmax(0,1fr)');
+  assert.notEqual(find('.latest', 'display', 'main:1000'), 'none', 'the latest release stays');
+  assert.equal(find('.latest', 'display', 'main:1000'), 'grid');
+  assert.equal(find('.latest .art', 'width', 'main:1000'), '132px');
+  assert.equal(find('.arthead .avatar', 'width', 'main:1000'), '180px');
+  assert.equal(find('.arthead h1', 'font-size', 'main:1000'), '54px');
+  assert.equal(find('.topsongs', 'grid-template-columns', 'main:760'), 'minmax(0,1fr)');
+  // Albums and Fans also like are grids of whole columns, set from the width of the main area.
+  assert.equal(find('.shelf', 'grid-template-columns'), 'repeat(var(--cols,6),minmax(0,1fr))');
+});

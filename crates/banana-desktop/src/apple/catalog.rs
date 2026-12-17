@@ -401,7 +401,7 @@ impl Catalog {
         self.submit(path, params, apple_json::parse_songs)
     }
 
-    /// An artist with the content of its page (`GET /v1/catalog/<storefront>/artists/<id>?views=top-songs,full-albums`).
+    /// An artist with the content of its page (`GET /v1/catalog/<storefront>/artists/<id>?views=top-songs,full-albums,latest-release,similar-artists`).
     pub fn artist(
         &self,
         storefront: &StorefrontId,
@@ -413,7 +413,7 @@ impl Catalog {
         let path = catalog_path(storefront, &format!("artists/{}", id.as_str()))?;
         let params = BTreeMap::from([(
             "views".to_owned(),
-            ParamValue::Text("top-songs,full-albums".to_owned()),
+            ParamValue::Text("top-songs,full-albums,latest-release,similar-artists".to_owned()),
         )]);
         // The answer must be the artist that was asked for: another artist's page is refused as a whole.
         let wanted = id.clone();

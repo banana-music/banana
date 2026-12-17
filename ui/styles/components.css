@@ -256,24 +256,33 @@ button.byline:hover{background:var(--hover)}
 .banner .roundbtn:not(.play),.banner .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.25)}
 .arthead{display:flex;flex-direction:column;align-items:center;padding-top:16px}
 .arthead .avatar{width:232px;height:232px;border-radius:50%;box-shadow:0 24px 60px rgba(0,0,0,.45)}
-.arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center}
+.arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center;max-width:100%;overflow-wrap:anywhere}
 .artacts{display:flex;align-items:center;gap:12px}
 .arthead .roundbtn.play{width:64px;height:64px}
 .arthead .roundbtn.play svg{width:24px;height:24px}
 .banner .roundbtn.play{width:56px;height:56px}
 .artgrid{display:grid;grid-template-columns:240px minmax(0,1fr);gap:48px;margin-top:39px}
 .latest .art{width:240px;height:240px;border-radius:10px}
-.latest .open{display:block;border-radius:10px}
+.latest .open,.latest .cv{display:block;border-radius:10px}
 .latest .d{margin-top:12px;font-size:13px;color:var(--text2)}
 .latest .t{display:block;font-size:17px;font-weight:500;line-height:22px;margin-top:1px}
 .latest .t:hover{text-decoration:underline}
 .latest .s{font-size:14px;color:var(--text2)}
+.artgrid.solo{grid-template-columns:minmax(0,1fr)}
 .artgrid+.sec{margin-top:39px}
+.card .cv{display:block}
+.latest .t{overflow-wrap:anywhere}
 .arthead+.artgrid{margin-top:47px}
 .topsongs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 24px}
 .bigrow{display:flex;align-items:center;gap:16px;height:80px;padding:0 16px 0 10px;border-radius:10px;background:var(--s4);text-align:left;transition:background var(--t-fast),transform var(--t-fast);width:100%}
 .bigrow:hover{background:var(--s5)}
 .bigrow .art{width:60px;height:60px;border-radius:6px}
+.topsongs>[role=listitem]{min-width:0}
+.bcov{position:relative;display:block;flex:none;width:60px;height:60px}
+.bplay{position:absolute;inset:0;display:grid;place-items:center;border-radius:6px;background:rgba(14,13,11,.55);opacity:0;transition:opacity var(--t-fast)}
+.bplay svg{box-sizing:content-box;width:16px;height:16px;padding:9px 9px 9px 11px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
+.bigrow:hover .bplay,.bigrow:focus-visible .bplay{opacity:1}
+.bigrow:focus-visible{outline-offset:-2px}
 .bigrow .tx{flex:1;min-width:0}
 .bigrow .tl{font-size:16px;font-weight:500}
 .bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}

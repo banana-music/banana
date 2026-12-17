@@ -78,6 +78,9 @@ struct Answers {
     artist_songs: Vec<String>,
     artist_albums: Vec<String>,
     artist_art: Art,
+    /// The album the `latest-release` view lists, and the artists of the `similar-artists` view.
+    artist_latest: Option<String>,
+    artist_similar: Vec<String>,
     /// The artist page names this id instead of the one asked for.
     artist_answers_as: Option<String>,
     /// The answers to artist pages, and to lookups that ask for artists, wait here until a test lets them go.
@@ -381,6 +384,7 @@ impl HelperLink for Link {
                 .iter()
                 .map(|id| {
                     let mut item = song(id);
+                    item["attributes"]["releaseDate"] = json!("2018-08-17");
                     if let Some(url) = template(&format!("song-{id}"), a.artist_art) {
                         item["attributes"]["artwork"] = json!({"url": url});
                     }
@@ -398,6 +402,25 @@ impl HelperLink for Link {
                     json!({"id": id, "type": "albums", "attributes": attributes})
                 })
                 .collect();
+            let album_of = |id: &str| {
+                let mut attributes = json!({"name": format!("Album {id}"), "releaseDate": "2024-05-06", "trackCount": 5});
+                if let Some(url) = template(&format!("album-{id}"), a.artist_art) {
+                    attributes["artwork"] = json!({"url": url});
+                }
+                json!({"id": id, "type": "albums", "attributes": attributes})
+            };
+            let latest: Vec<Value> = a.artist_latest.iter().map(|id| album_of(id)).collect();
+            let similar: Vec<Value> = a
+                .artist_similar
+                .iter()
+                .map(|id| {
+                    let mut attributes = json!({"name": format!("Similar {id}")});
+                    if let Some(url) = template(&format!("similar-{id}"), a.artist_art) {
+                        attributes["artwork"] = json!({"url": url});
+                    }
+                    json!({"id": id, "type": "artists", "attributes": attributes})
+                })
+                .collect();
             let mut attributes = json!({"name": "Test Artist"});
             if let Some(url) = template(&format!("artist-{artist}"), a.artist_art) {
                 attributes["artwork"] = json!({"url": url});
@@ -410,7 +433,8 @@ impl HelperLink for Link {
                 id,
                 a.artist_status,
                 json!({"data": [{"id": named, "type": "artists", "attributes": attributes,
-                    "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums}}}]}),
+                    "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums},
+                        "latest-release": {"data": latest}, "similar-artists": {"data": similar}}}]}),
             )
         } else if params.contains_key("include") {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
@@ -990,6 +1014,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
+            year: None,
         })
         .collect()
 }
@@ -1641,6 +1666,7 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
         name,
         songs,
         albums,
+        ..
     } = events(&first)[0]
     else {
         panic!("the page is first: {first:?}");
@@ -4686,4 +4712,115 @@ fn refreshing_distinct_collections_stays_within_the_eight_collection_cap() {
         !retired_scopes.is_empty(),
         "the eviction retired the evicted page scope"
     );
+}
+
+#[test]
+fn an_artist_page_carries_the_latest_release_similar_artists_and_song_years_with_their_pictures() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into(), "302".into()];
+        a.artist_latest = Some("399".into());
+        a.artist_similar = vec!["5801".into(), "5765".into(), "5802".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        albums,
+        latest,
+        similar,
+        years,
+        ..
+    } = events(&first)[0]
+    else {
+        panic!("the page is first: {first:?}");
+    };
+    assert_eq!(albums.len(), 2);
+    let latest = latest.as_ref().expect("a latest release");
+    assert_eq!(
+        (
+            latest.id.as_str(),
+            latest.year,
+            latest.released.as_deref(),
+            latest.track_count
+        ),
+        ("399", Some(2024), Some("2024-05-06"), Some(5))
+    );
+    // The artist is never similar to itself.
+    let names: Vec<_> = similar
+        .iter()
+        .map(|s| (s.id.as_str(), s.name.as_str()))
+        .collect();
+    assert_eq!(names, [("5801", "Similar 5801"), ("5802", "Similar 5802")]);
+    let years: Vec<_> = years.iter().map(|y| (y.id.as_str(), y.year)).collect();
+    assert_eq!(years, [("201", 2018), ("202", 2018)]);
+    // 1 artist, 1 latest, 2 songs, 2 albums and 2 similar artists: eight images.
+    let out = rig.until(|seen| pictures(seen).len() == 8);
+    let mut got: Vec<_> = pictures(&out)
+        .into_iter()
+        .map(|(r, k, id, _)| (r, format!("{k:?}"), id))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (9, "Album".to_owned(), "301".to_owned()),
+            (9, "Album".to_owned(), "302".to_owned()),
+            (9, "Album".to_owned(), "399".to_owned()),
+            (9, "Artist".to_owned(), "5765".to_owned()),
+            (9, "Similar".to_owned(), "5801".to_owned()),
+            (9, "Similar".to_owned(), "5802".to_owned()),
+            (9, "Song".to_owned(), "201".to_owned()),
+            (9, "Song".to_owned(), "202".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn an_artist_page_with_none_of_the_new_views_is_the_page_it_was() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        latest, similar, ..
+    } = events(&first)[0]
+    else {
+        panic!("the page is first: {first:?}");
+    };
+    // No latest release view: the album the page lists stands in for it.
+    assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("301"));
+    assert!(similar.is_empty());
+}
+
+#[test]
+fn a_full_artist_page_with_similar_artists_stays_inside_the_download_caps() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = numbered("2", 20);
+        a.artist_albums = numbered("4", 24);
+        a.artist_latest = Some("699".into());
+        a.artist_similar = numbered("7", 30);
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let want = 1 + 1 + 20 + 24 + 10;
+    let out = rig.until(|seen| pictures(seen).len() == want);
+    assert_eq!(pictures(&out).len(), want);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), want);
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS);
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    let kinds: HashSet<_> = pictures(&out)
+        .into_iter()
+        .filter(|(_, kind, ..)| *kind == ArtistArtKind::Similar)
+        .map(|(_, _, id, _)| id)
+        .collect();
+    assert_eq!(kinds.len(), 10, "the page keeps ten similar artists");
 }

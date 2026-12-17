@@ -65,7 +65,10 @@ export const ARTIST_LINES = {
  songs: 'Top songs',
  albums: 'Albums',
  noSongs: 'No top songs.',
- albumsNote: 'Album pages aren\'t available for Apple Music yet.'
+ latest: 'Latest release',
+ fans: 'Fans also like',
+ follow: 'Follow',
+ following: 'Following'
 };
 
 /* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the

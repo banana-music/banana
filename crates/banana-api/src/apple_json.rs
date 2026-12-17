@@ -162,12 +162,31 @@ pub struct AppleSong {
     /// The catalog id of the song's first artist, when the response named one (`relationships.artists`). Search results
     /// do not; a songs lookup does.
     pub artist: Option<CatalogId>,
+    /// The release year, from the song's `releaseDate`, when Apple sent a usable one.
+    pub year: Option<u16>,
 }
 
 /// Most songs an artist page keeps from the artist's top songs.
 pub const MAX_ARTIST_SONGS: usize = 20;
 /// Most albums an artist page keeps.
 pub const MAX_ARTIST_ALBUMS: usize = 24;
+/// Most similar artists an artist page keeps.
+pub const MAX_ARTIST_SIMILAR: usize = 10;
+
+/// A full release date, `YYYY-MM-DD`, as Apple sends it. A record with only a year has no `ReleaseDate`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReleaseDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl ReleaseDate {
+    /// The date as `YYYY-MM-DD`.
+    pub fn iso(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
 
 /// One album of an artist, as the artist page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,11 +195,21 @@ pub struct AppleAlbum {
     pub name: PlainText,
     /// The release year, from `releaseDate`.
     pub year: Option<u16>,
+    /// The whole release date, when `releaseDate` has all three parts.
+    pub released: Option<ReleaseDate>,
     pub track_count: Option<u16>,
     pub artwork: Option<ArtworkTemplate>,
 }
 
-/// An artist with the content of the artist page: top songs and full albums.
+/// One artist of the `similar-artists` view: only what a circle on the page needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleSimilarArtist {
+    pub id: CatalogId,
+    pub name: PlainText,
+    pub artwork: Option<ArtworkTemplate>,
+}
+
+/// An artist with the content of the artist page: top songs, full albums, the latest release and similar artists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleArtist {
     pub id: CatalogId,
@@ -190,6 +219,11 @@ pub struct AppleArtist {
     pub songs: Vec<AppleSong>,
     /// At most [`MAX_ARTIST_ALBUMS`], in Apple's order.
     pub albums: Vec<AppleAlbum>,
+    /// The `latest-release` view's album. When Apple has none (it only lists a release it still counts as recent), the
+    /// newest of `albums` by release date, and `None` when none of them has a full date.
+    pub latest: Option<AppleAlbum>,
+    /// At most [`MAX_ARTIST_SIMILAR`] artists of the `similar-artists` view, never the artist itself.
+    pub similar: Vec<AppleSimilarArtist>,
 }
 
 /// The songs of one response, in Apple's order.
@@ -276,9 +310,7 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
             song.artist = Some(id.clone());
         }
     }
-    let albums = view("full-albums")
-        .and_then(|v| v.get("data"))
-        .and_then(Value::as_array)
+    let albums: Vec<AppleAlbum> = view_data(view("full-albums"))
         .map(|data| {
             data.iter()
                 .filter_map(album)
@@ -286,13 +318,93 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
                 .collect()
         })
         .unwrap_or_default();
+    // Apple lists a latest release only while it counts as recent; without one, the newest dated album stands in.
+    let latest = view_data(view("latest-release"))
+        .and_then(|data| data.iter().find_map(album))
+        .or_else(|| {
+            albums
+                .iter()
+                .filter(|a| a.released.is_some())
+                .max_by_key(|a| a.released)
+                .cloned()
+        });
+    let mut similar: Vec<AppleSimilarArtist> = Vec::new();
+    for item in view_data(view("similar-artists")).into_iter().flatten() {
+        if similar.len() == MAX_ARTIST_SIMILAR {
+            break;
+        }
+        if let Some(other) = similar_artist(item)
+            && other.id != id
+            && !similar.iter().any(|known| known.id == other.id)
+        {
+            similar.push(other);
+        }
+    }
     Ok(AppleArtist {
         id,
         name,
         artwork: artwork_of(attrs),
         songs,
         albums,
+        latest,
+        similar,
     })
+}
+
+/// The `data` list of one view, when the view and the list have the right shape.
+fn view_data(view: Option<&Map<String, Value>>) -> Option<&Vec<Value>> {
+    view.and_then(|v| v.get("data")).and_then(Value::as_array)
+}
+
+/// One item of the `similar-artists` view. A wrong type, a bad id or a missing name drops the item.
+fn similar_artist(item: &Value) -> Option<AppleSimilarArtist> {
+    let obj = item.as_object()?;
+    if obj.get("type").and_then(Value::as_str) != Some("artists") {
+        return None;
+    }
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_catalog_song_id(s))
+        .and_then(|s| CatalogId::new(s).ok())?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let name = match text_field(attrs, "name") {
+        Field::Value(s) => clean_text(s),
+        _ => return None,
+    };
+    if name.as_str().is_empty() {
+        return None;
+    }
+    Some(AppleSimilarArtist {
+        id,
+        name,
+        artwork: artwork_of(attrs),
+    })
+}
+
+/// The year, and the whole date when all three parts are there, of a `releaseDate` (`YYYY-MM-DD`, or only `YYYY` for some old
+/// records).
+fn release_of(attrs: &Map<String, Value>) -> (Option<u16>, Option<ReleaseDate>) {
+    let Field::Value(text) = text_field(attrs, "releaseDate") else {
+        return (None, None);
+    };
+    let digits = |part: Option<&str>, len: usize| {
+        part.filter(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|p| p.parse::<u16>().ok())
+    };
+    let mut parts = text.splitn(3, '-');
+    let Some(year) = digits(parts.next(), 4).filter(|y| (1000..=2999).contains(y)) else {
+        return (None, None);
+    };
+    let date = digits(parts.next(), 2)
+        .filter(|m| (1..=12).contains(m))
+        .zip(digits(parts.next(), 2).filter(|d| (1..=31).contains(d)))
+        .map(|(month, day)| ReleaseDate {
+            year,
+            month: month as u8,
+            day: day as u8,
+        });
+    (Some(year), date)
 }
 
 /// [`parse_artist_page`] for raw text, with the size limit applied first.
@@ -588,6 +700,7 @@ fn song(item: &Value) -> Item {
         },
         artwork,
         artist: artist_id,
+        year: release_of(attrs).0,
     })
 }
 
@@ -610,15 +723,7 @@ fn album(item: &Value) -> Option<AppleAlbum> {
     if name.as_str().is_empty() {
         return None;
     }
-    // `releaseDate` is `YYYY-MM-DD`, or only `YYYY` for some old records.
-    let year = match text_field(attrs, "releaseDate") {
-        Field::Value(date) => date
-            .get(..4)
-            .filter(|y| y.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|y| y.parse::<u16>().ok())
-            .filter(|y| (1000..=2999).contains(y)),
-        _ => None,
-    };
+    let (year, released) = release_of(attrs);
     let track_count = attrs
         .get("trackCount")
         .and_then(Value::as_u64)
@@ -627,6 +732,7 @@ fn album(item: &Value) -> Option<AppleAlbum> {
         id,
         name,
         year,
+        released,
         track_count,
         artwork: artwork_of(attrs),
     })

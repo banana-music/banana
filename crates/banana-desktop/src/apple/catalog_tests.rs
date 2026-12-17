@@ -369,7 +369,9 @@ fn songs_with_artists_asks_for_the_artists_and_artist_uses_the_artist_path() {
         assert_eq!(s.sent[1].1, "/v1/catalog/us/artists/5765");
         assert_eq!(
             s.sent[1].2.get("views"),
-            Some(&ParamValue::Text("top-songs,full-albums".into()))
+            Some(&ParamValue::Text(
+                "top-songs,full-albums,latest-release,similar-artists".into()
+            ))
         );
         assert_eq!(s.sent[1].2.len(), 1, "no other parameter");
     }

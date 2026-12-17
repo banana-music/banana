@@ -357,13 +357,21 @@ pub enum Outbound {
     },
     /// The page of one Apple Music artist, the answer to `appleArtist`. `request` is the id of the `appleArtist` message.
     /// At most [`MAX_APPLE_ARTIST_SONGS`] songs (top songs, each a catalog track the page may queue) and
-    /// [`MAX_APPLE_ARTIST_ALBUMS`] albums. Pictures follow in `appleArtistArt` messages.
+    /// [`MAX_APPLE_ARTIST_ALBUMS`] albums. Pictures follow in `appleArtistArt` messages. The three fields after `albums`
+    /// are additive and each may be absent: `latest` is the artist's latest release, `similar` at most
+    /// [`MAX_APPLE_ARTIST_SIMILAR`] other artists the page may open, and `years` the release year of some of the songs.
     AppleArtistPage {
         request: u32,
         artist: banana_core::ids::CatalogId,
         name: banana_core::track::PlainText,
         songs: Vec<banana_core::track::TrackMeta>,
         albums: Vec<AppleAlbum>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        latest: Option<AppleAlbum>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        similar: Vec<AppleSimilarArtist>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        years: Vec<AppleSongYear>,
     },
     /// A picture on an artist page, sent after it, one message each: the artist's, one album's or one song's. `id` is the
     /// catalog id of that artist, album or song; `art_url` is a local art route path, never a remote URL.
@@ -735,6 +743,8 @@ pub const MAX_APPLE_RESULTS: usize = 25;
 /// The most songs and albums one `appleArtistPage` message carries.
 pub const MAX_APPLE_ARTIST_SONGS: usize = 20;
 pub const MAX_APPLE_ARTIST_ALBUMS: usize = 24;
+/// The most similar artists one `appleArtistPage` message carries.
+pub const MAX_APPLE_ARTIST_SIMILAR: usize = 10;
 /// The longest Apple catalog id the page may name, in bytes.
 pub const MAX_APPLE_ID_BYTES: usize = 64;
 
@@ -760,6 +770,8 @@ pub enum ArtistArtKind {
     Artist,
     Album,
     Song,
+    /// A similar artist the page names.
+    Similar,
 }
 
 /// One album on an artist page.
@@ -770,8 +782,26 @@ pub struct AppleAlbum {
     pub name: banana_core::track::PlainText,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
+    /// The whole release date as `YYYY-MM-DD`, when Apple sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u16>,
+}
+
+/// An artist similar to the one on the page. The page may open it like any artist the host named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppleSimilarArtist {
+    pub id: banana_core::ids::CatalogId,
+    pub name: banana_core::track::PlainText,
+}
+
+/// The release year of one song of an artist page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppleSongYear {
+    /// The catalog id of the song.
+    pub id: banana_core::ids::CatalogId,
+    pub year: u16,
 }
 
 /// The artist of one song.

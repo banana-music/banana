@@ -42,9 +42,9 @@ use banana_host::{AppleAccount, AppleEvent, AppleRequest};
 use banana_ipc::{
     AppleAlbum, AppleArtistFailure, AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure,
     AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf, AppleBrowseSongRow, AppleBrowseView,
-    AppleRowAvailability, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
-    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace,
-    ResourceProvider, ResourceRef,
+    AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtistArtKind, CollectionScope,
+    MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS, ResourceKind,
+    ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub(crate) const MAX_THUMBS: usize = 25;
 /// How many thumbnail downloads run at once.
 pub(crate) const THUMB_THREADS: usize = 4;
 /// How many thumbnail downloads may wait for a free thread. The oldest waiting one is dropped first.
-pub(crate) const THUMB_QUEUE_CAP: usize = 50;
+pub(crate) const THUMB_QUEUE_CAP: usize = 60;
 /// The side of a thumbnail, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
 /// The largest thumbnail kept. A search row shows a small cover, so this is far above what a real one weighs.
@@ -913,8 +913,9 @@ impl<P: HelperPort> Worker<P> {
         self.finish_thumb_queue(out);
     }
 
-    /// Asks for the pictures of an artist page: the artist's, each album's and each song's. At most one per item, and the
-    /// page itself is capped, so the request stays inside the thumbnail queue cap.
+    /// Asks for the pictures of an artist page: the artist's, the latest release's, each song's, each album's and each similar
+    /// artist's, in the order the page shows them. At most one per item, and the page itself is capped, so the request stays
+    /// inside the thumbnail queue cap.
     fn queue_artist_thumbs(&mut self, request: u32, page: &AppleArtist, out: &mut Vec<WorkerOut>) {
         if let Some(url) = thumb_source(page.artwork.as_ref()) {
             self.want_thumb(
@@ -923,14 +924,15 @@ impl<P: HelperPort> Worker<P> {
                 out,
             );
         }
-        for album in &page.albums {
-            if let Some(url) = thumb_source(album.artwork.as_ref()) {
-                self.want_thumb(
-                    url,
-                    ThumbFor::Artist(request, ArtistArtKind::Album, album.id.clone()),
-                    out,
-                );
-            }
+        // The latest release is mostly one of the albums too: its picture is asked for once, here, ahead of the songs.
+        if let Some(latest) = &page.latest
+            && let Some(url) = thumb_source(latest.artwork.as_ref())
+        {
+            self.want_thumb(
+                url,
+                ThumbFor::Artist(request, ArtistArtKind::Album, latest.id.clone()),
+                out,
+            );
         }
         for song in &page.songs {
             let TrackIdentity::Catalog(id) = &song.track.identity else {
@@ -940,6 +942,31 @@ impl<P: HelperPort> Worker<P> {
                 self.want_thumb(
                     url,
                     ThumbFor::Artist(request, ArtistArtKind::Song, id.clone()),
+                    out,
+                );
+            }
+        }
+        for album in &page.albums {
+            if page
+                .latest
+                .as_ref()
+                .is_some_and(|latest| latest.id == album.id)
+            {
+                continue;
+            }
+            if let Some(url) = thumb_source(album.artwork.as_ref()) {
+                self.want_thumb(
+                    url,
+                    ThumbFor::Artist(request, ArtistArtKind::Album, album.id.clone()),
+                    out,
+                );
+            }
+        }
+        for other in &page.similar {
+            if let Some(url) = thumb_source(other.artwork.as_ref()) {
+                self.want_thumb(
+                    url,
+                    ThumbFor::Artist(request, ArtistArtKind::Similar, other.id.clone()),
                     out,
                 );
             }
@@ -2662,14 +2689,35 @@ impl<P: HelperPort> Worker<P> {
                 Some(Ok(page)) => {
                     let songs: Vec<TrackMeta> =
                         page.songs.iter().map(|song| song.track.clone()).collect();
-                    let albums: Vec<AppleAlbum> = page
-                        .albums
+                    let wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
+                        id: album.id.clone(),
+                        name: album.name.clone(),
+                        year: album.year,
+                        released: album.released.map(|date| date.iso()),
+                        track_count: album.track_count,
+                    };
+                    let albums: Vec<AppleAlbum> = page.albums.iter().map(wire_album).collect();
+                    let latest = page
+                        .latest
+                        .as_ref()
+                        .map(|album| Box::new(wire_album(album)));
+                    let similar: Vec<AppleSimilarArtist> = page
+                        .similar
                         .iter()
-                        .map(|album| AppleAlbum {
-                            id: album.id.clone(),
-                            name: album.name.clone(),
-                            year: album.year,
-                            track_count: album.track_count,
+                        .map(|other| AppleSimilarArtist {
+                            id: other.id.clone(),
+                            name: other.name.clone(),
+                        })
+                        .collect();
+                    let years: Vec<AppleSongYear> = page
+                        .songs
+                        .iter()
+                        .filter_map(|song| match (&song.track.identity, song.year) {
+                            (TrackIdentity::Catalog(id), Some(year)) => Some(AppleSongYear {
+                                id: id.clone(),
+                                year,
+                            }),
+                            _ => None,
                         })
                         .collect();
                     out.push(WorkerOut::Event(AppleEvent::ArtistPage {
@@ -2678,6 +2726,9 @@ impl<P: HelperPort> Worker<P> {
                         name: page.name.clone(),
                         songs,
                         albums,
+                        latest,
+                        similar,
+                        years,
                     }));
                     let pairs = artist_pairs(&page.songs);
                     if !pairs.is_empty() {

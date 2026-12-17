@@ -2362,3 +2362,157 @@ fn an_artist_page_round_trips_through_the_str_entry_point_and_obeys_the_size_lim
     );
     assert_eq!(parse_artist_page_str("{"), Err(AppleJsonError::Json));
 }
+
+// ---------- the artist page design: dates, latest release, similar artists ----------
+
+fn artist_item(id: &str, name: &str) -> Value {
+    json!({
+        "id": id, "type": "artists",
+        "attributes": {"name": name, "artwork": {"url": ART, "width": 1000, "height": 1000}}
+    })
+}
+
+fn page_with_views(extra: Value) -> Value {
+    let mut value = artist_page(json!([]), json!([]));
+    for (key, view) in extra.as_object().expect("views").clone() {
+        value["data"][0]["views"][key] = view;
+    }
+    value
+}
+
+#[test]
+fn an_album_keeps_its_year_and_its_whole_date_only_when_the_date_is_complete() {
+    let page = parse_artist_page(&artist_page(
+        json!([]),
+        json!([
+            album_item("1", "Full", "2018-08-17"),
+            album_item("2", "Year only", "1999"),
+            album_item("3", "Odd month", "2018-13-17"),
+            album_item("4", "Short day", "2018-08-7"),
+            album_item("5", "Timestamp", "2018-08-17T00:00:00Z"),
+            album_item("6", "Not a date", "soon"),
+            album_item("7", "Year zero", "0000-01-01")
+        ]),
+    ))
+    .expect("parses");
+    let got: Vec<_> = page
+        .albums
+        .iter()
+        .map(|a| (a.year, a.released.map(|d| d.iso())))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some(2018), Some("2018-08-17".to_owned())),
+            (Some(1999), None),
+            (Some(2018), None),
+            (Some(2018), None),
+            (Some(2018), None),
+            (None, None),
+            (None, None),
+        ]
+    );
+}
+
+#[test]
+fn a_song_keeps_the_release_year_apple_sent() {
+    let mut dated = song("1", "Dated");
+    dated["attributes"]["releaseDate"] = json!("2018-08-17");
+    let mut year_only = song("2", "Year only");
+    year_only["attributes"]["releaseDate"] = json!("1997");
+    let mut bad = song("3", "Bad");
+    bad["attributes"]["releaseDate"] = json!(2018);
+    let mut undated = song("4", "None");
+    undated["attributes"]
+        .as_object_mut()
+        .expect("attributes")
+        .remove("releaseDate");
+    let list = only(vec![dated, year_only, bad, undated]);
+    let years: Vec<_> = list.songs.iter().map(|s| s.year).collect();
+    assert_eq!(years, [Some(2018), Some(1997), None, None]);
+    assert_eq!(list.songs.len(), 4, "a bad date never costs the song");
+}
+
+#[test]
+fn the_latest_release_is_the_view_when_apple_lists_one() {
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [album_item("1", "Old", "2001-01-01"), album_item("2", "Newer", "2019-05-03")]},
+        "latest-release": {"data": [album_item("9", "Brand new", "2026-03-04")]}
+    })))
+    .expect("parses");
+    let latest = page.latest.expect("a latest release");
+    assert_eq!(latest.id.as_str(), "9");
+    assert_eq!(
+        latest.released.map(|d| d.iso()).as_deref(),
+        Some("2026-03-04")
+    );
+    assert!(latest.artwork.is_some());
+}
+
+#[test]
+fn without_a_latest_release_view_the_newest_dated_album_stands_in() {
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [
+            album_item("1", "Old", "2001-01-01"),
+            album_item("2", "Newest", "2019-05-03"),
+            album_item("3", "Year only", "2024"),
+            album_item("4", "Middle", "2010-06-01")
+        ]}
+    })))
+    .expect("parses");
+    assert_eq!(page.latest.expect("stand in").id.as_str(), "2");
+    // An empty or unusable view counts as no view.
+    for view in [json!({"data": []}), json!({"data": "x"}), json!(7)] {
+        let page = parse_artist_page(&page_with_views(json!({
+            "full-albums": {"data": [album_item("2", "Newest", "2019-05-03")]},
+            "latest-release": view
+        })))
+        .expect("parses");
+        assert_eq!(page.latest.expect("stand in").id.as_str(), "2");
+    }
+    // No dated album and no view: no latest release is made up.
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [album_item("5", "Year only", "2024")]}
+    })))
+    .expect("parses");
+    assert!(page.latest.is_none());
+    assert!(
+        parse_artist_page(&artist_page(json!([]), json!([])))
+            .expect("parses")
+            .latest
+            .is_none()
+    );
+}
+
+#[test]
+fn similar_artists_are_clean_capped_and_never_the_artist_itself() {
+    let mut items = vec![
+        artist_item("5765", "Test Artist"),
+        artist_item("11", "One"),
+        artist_item("11", "One again"),
+        json!({"id": "12", "type": "albums", "attributes": {"name": "Not an artist"}}),
+        artist_item("../13", "Bad id"),
+        artist_item("14", ""),
+        json!({"id": "15", "type": "artists"}),
+        json!({"id": "16", "type": "artists", "attributes": {"name": "No art"}}),
+        json!(7),
+    ];
+    items.extend((0..30).map(|n| artist_item(&format!("{}", 100 + n), &format!("Other {n}"))));
+    let page = parse_artist_page(&page_with_views(
+        json!({"similar-artists": {"data": items}}),
+    ))
+    .expect("parses");
+    assert_eq!(page.similar.len(), MAX_ARTIST_SIMILAR);
+    let ids: Vec<_> = page.similar.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(&ids[..3], ["11", "16", "100"]);
+    assert!(!ids.contains(&"5765") && !ids.contains(&"12"));
+    assert_eq!(page.similar[0].name.as_str(), "One");
+    assert!(page.similar[0].artwork.is_some());
+    assert!(page.similar[1].artwork.is_none(), "art is cosmetic");
+    // A missing or unusable view gives none, never an error.
+    for view in [json!(7), json!({"data": "x"}), json!({"data": {"a": 1}})] {
+        let page =
+            parse_artist_page(&page_with_views(json!({"similar-artists": view}))).expect("parses");
+        assert!(page.similar.is_empty());
+    }
+}
