@@ -18,7 +18,7 @@ const { viewLiked } = await import('../../ui/js/views/library.js');
 const { renderView } = await import('../../ui/js/views/index.js');
 const sidebar = await import('../../ui/js/views/sidebar.js');
 const { renderPlaylists, renderPlSearch, playlistMenuItems, applyPlaylistMenuChoice, playlistSortIsActive, PLS, effectiveServiceFilter } = sidebar;
-const { sectionHtml, setSetting, SECTIONS, sectionHtml: section, setSettingsTab } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, setSetting, SECTIONS, sectionHtml: section, setSettingsTab, renderSettings } = await import('../../ui/js/views/settings.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { serviceIcon, serviceStack, SERVICE_PATHS } = await import('../../ui/js/ui/icons.js');
 const { openMenu, closeMenu } = await import('../../ui/js/ui/menu.js');
@@ -544,7 +544,7 @@ test('a service that fails to sync keeps its last playlists and shows a retry ca
  store.plCollapsed = {};
 });
 
-test('nothing connected shows the connect card above Banana playlists that stay available to open', () => {
+test('nothing connected shows only the connect card even with cached playlists and a search', () => {
  fixture('nothing');
  assert.deepEqual(connectedServices(), []);
  const html = listHtml();
@@ -552,23 +552,17 @@ test('nothing connected shows the connect card above Banana playlists that stay 
  assert.match(html, /<h3>Bring your playlists in<\/h3>/);
  assert.match(html, /Connect Apple Music, Spotify or SoundCloud and your playlists show up here\./);
  assert.match(html, /<button class="plconnectbtn" data-act="plConnect">Connect a service<\/button>/);
- // Streaming playlists are hidden, but Banana-owned mixed playlists remain with reconnect hints below the card.
- assert.deepEqual(rowIds(html), ['pl.late-night-mix', 'pl.everything-i-love']);
- assert.ok(html.indexOf('class="plconnectcard"') < html.indexOf('pl.late-night-mix'));
- const late = /<button class="plrow off"[^>]*data-id="pl\.late-night-mix"[^]*?<\/button>/.exec(html)[0];
- assert.ok(late);
- assert.match(late, /Reconnect Spotify and SoundCloud to play/);
- const everything = /data-id="pl\.everything-i-love"[^]*?<\/button>/.exec(html)[0];
- assert.match(everything, /Reconnect Apple Music, Spotify and SoundCloud to play/);
- assert.doesNotMatch(html, /svc-stack|svc-logo/);
- // A local Banana playlist stays visible alongside the card too.
- store.playlists = [{id: 'local.pl.mine', title: 'My local playlist', source: 'banana', cover: ['orb', '#111111', '#222222', '#333333'], songIds: []}];
- loadLibrary(Lib.data);
- const withLocal = listHtml();
- assert.ok(rowIds(withLocal).includes('local.pl.mine'));
- assert.ok(withLocal.indexOf('class="plconnectcard"') < withLocal.indexOf('local.pl.mine'));
- assert.doesNotMatch(withLocal, /No playlists yet\./);
- store.playlists = []; loadLibrary(Lib.data);
+ assert.deepEqual(rowIds(html), []);
+ assert.doesNotMatch(html, /Reconnect|svc-stack|svc-logo|plempty/);
+ assert.ok(Lib.playlists.has('pl.late-night-mix'), 'cached playlists are kept for reconnection');
+ store.plGroup = true;
+ PLS.open = true;
+ PLS.filter = 'not found';
+ assert.equal(listHtml(), html);
+ applyProviderAction('spotify', 'connect');
+ PLS.open = false;
+ PLS.filter = '';
+ assert.ok(rowIds(listHtml()).includes('pl.late-night-mix'));
  const main = read('ui/js/main.js');
  assert.match(main, /case 'plConnect': setSettingsTab\('accounts'\); openSettings\(\); break;/);
  // The fixture switch never appears in the shipped sidebar or page chrome.
@@ -591,10 +585,8 @@ test('single-service and mixed playlist pages show the right chips, songs, foote
  html = viewPlaylist('pl.everything-i-love');
  assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><\/div>/);
  assert.ok(html.endsWith('<div class="albfoot plfoot">Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud</div>'));
- const add = /<button class="btn ghost" data-act="addSongs"[^>]*>[\s\S]*?<\/button><span class="sr" id="addSongsNote">([^<]+)<\/span>/.exec(html);
- assert.ok(add, 'Add songs is present with an explanation');
- assert.match(add[0], /^<button class="btn ghost" data-act="addSongs" data-id="pl\.everything-i-love" disabled aria-disabled="true" aria-describedby="addSongsNote" title="Adding songs is coming in a later update">/);
- assert.match(add[1], /Adding songs to a Banana playlist is coming in a later update\./);
+ assert.match(html, /<p class="plnote">Adding songs to mixed playlists is coming in a later update\.<\/p>/);
+ assert.doesNotMatch(html, /data-act="addSongs"|addSongsNote/);
  assert.doesNotMatch(html, /libToggle|Add to library/);
  assert.equal((html.match(/class="tr-svc"/g) || []).length, 8);
  const rows = [...html.matchAll(/<tr tabindex="0" data-song="([^"]+)"[^]*?<\/tr>/g)];
@@ -639,6 +631,13 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.equal(DEFAULT_SETTINGS.showService, true);
  assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
  fixture('all');
+ setSettingsTab('accounts');
+ renderSettings(true);
+ assert.match(env.el('#settings').innerHTML, /id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-accounts"/);
+ const css = read('ui/styles/settings.css');
+ assert.match(css, /\.sbody\{[^}]*overflow-y:auto[^}]*scrollbar-gutter:stable/);
+ assert.match(css, /\.sbody::-webkit-scrollbar-thumb\{background:var\(--text2\)/);
+ assert.match(css, /\.sbody:focus-visible\{outline:/);
  let html = section('accounts');
  assert.match(html, /<section class="sgroup" aria-label="Music services"><h3>Music services<\/h3>/);
  assert.ok(html.includes('<div class="lt">Apple Music</div><div class="ld">Connected as alex ' + DOT + ' 4 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="apple">Disconnect</button>'));

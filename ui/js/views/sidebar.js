@@ -123,8 +123,8 @@ export function renderPlaylists() {
  const hasQuery = !!PLS.filter.trim();
  const nothingConnected = providerActive() && connected.length === 0;
  let html = '';
- if (nothingConnected) html += emptyConnectCard();
- if (grouped) {
+ if (nothingConnected) html = emptyConnectCard();
+ else if (grouped) {
   const sections = groupPlaylists(list, {connected, lookup});
   const order = ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'];
   for (const service of failed) {
@@ -144,7 +144,7 @@ export function renderPlaylists() {
  } else {
   if (failed.length) html += failed.map(syncFailedCard).join('');
   if (list.length) html += list.map(p => playlistRow(p, {multi, showService, showLogo: true, connected})).join('');
-  else if (hasQuery || (!nothingConnected && !failed.length)) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
+  else if (hasQuery || !failed.length) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  }
  $('#pllist').innerHTML = html;
  filterPill(multi, chosen);

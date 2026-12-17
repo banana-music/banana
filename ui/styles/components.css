@@ -169,6 +169,7 @@ button.byline:hover{background:var(--hover)}
 .chips{display:flex;gap:8px;margin-top:11px;flex-wrap:wrap}
 .colacts{display:flex;align-items:center;gap:12px;width:100%;margin-top:20px}
 .colacts .spacer{flex:1}
+.plnote{margin:12px 0 0;color:var(--text2);font-size:13px}
 .albfoot{margin-top:36px;padding-left:16px;font-size:13px;color:var(--faint)}
 
 /* Track table */
