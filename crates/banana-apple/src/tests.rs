@@ -457,6 +457,33 @@ fn valid_events_parse() {
     assert_eq!(a.reply_to, Some(3));
 }
 
+/// A title, artist or album from the helper can carry a right-to-left override or an isolate that flips the text after it.
+/// They are removed the same way as in catalog text.
+#[test]
+fn helper_text_loses_bidirectional_overrides_and_isolates() {
+    let n = parse_event(&line(
+        "nowPlaying",
+        r#"{"id":"123","title":"evil\u202Egnp.exe","artist":"A\u2066B\u2069","album":"\u200FC\u061C","durationMs":1000}"#,
+    ))
+    .expect("nowPlaying");
+    let Event::NowPlaying(NowPlaying::Item(track)) = n.event else {
+        panic!("{n:?}");
+    };
+    assert_eq!(track.title.as_str(), "evilgnp.exe");
+    assert_eq!(track.artist.as_str(), "AB");
+    assert_eq!(track.album.as_str(), "C");
+    let q = parse_event(&line(
+        "queue",
+        r#"{"index":0,"items":[{"id":"123","title":"x\u202Ey","artist":"\uFEFFz","durationMs":1000}]}"#,
+    ))
+    .expect("queue");
+    let Event::Queue(queue) = q.event else {
+        panic!("{q:?}");
+    };
+    assert_eq!(queue.items[0].title.as_str(), "xy");
+    assert_eq!(queue.items[0].artist.as_str(), "z");
+}
+
 #[test]
 fn every_error_code_of_the_protocol_doc_is_known() {
     let doc = include_str!("../../../apps/apple-player/PROTOCOL.md");
