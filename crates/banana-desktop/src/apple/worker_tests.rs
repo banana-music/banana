@@ -76,6 +76,9 @@ struct Answers {
     hold_artist: bool,
     hold_refs: bool,
     hold_search: bool,
+    /// Playback lookups (plain `songs` reads) wait, and their answers name the artist of each song.
+    hold_lookup: bool,
+    lookup_artists: bool,
     held: Vec<Notice>,
 }
 
@@ -246,13 +249,20 @@ impl HelperLink for Link {
             let found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
-                .map(song)
+                .map(|id| {
+                    let mut item = song(id);
+                    if a.lookup_artists {
+                        item["relationships"] = artist_of(id);
+                    }
+                    item
+                })
                 .collect();
             answer(id, None, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))
             || (a.hold_refs && params.contains_key("include"))
-            || (a.hold_search && path.ends_with("/search"));
+            || (a.hold_search && path.ends_with("/search"))
+            || (a.hold_lookup && path.ends_with("/songs") && !params.contains_key("include"));
         if held {
             a.held.push(notice);
         } else {
@@ -1647,6 +1657,129 @@ fn a_search_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported_and_a_fresh
                 .all(|e| !matches!(e, AppleEvent::SearchResults { query_id: 7, .. }))
         );
     }
+}
+
+/// What a playback lookup tells the router: track metadata and artist links.
+fn lookup_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| matches!(e, AppleEvent::Tracks(_) | AppleEvent::TrackArtists(_)))
+        .count()
+}
+
+#[test]
+fn a_playback_lookup_in_flight_at_sign_out_or_a_new_sign_in_tells_the_router_nothing() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&["a2"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_lookup = true;
+            a.lookup_artists = true;
+        }
+        rig.send(load(
+            Some(slot(1, "a1")),
+            [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+        ));
+        wait_for_request(&mut rig, "/songs");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Lookup(..))),
+            "the lookup is waiting"
+        );
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            lookup_traffic(&late),
+            0,
+            "no track and no artist link of the old account: {late:?}"
+        );
+        assert!(
+            !events(&late)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. }))),
+            "the old answer confirms nothing"
+        );
+        // The same account asks again for a fresh playback window: its lookup works as usual.
+        rig.link.0.lock().unwrap().hold_lookup = false;
+        rig.send(load(
+            Some(slot(11, "a1")),
+            [Some(slot(12, "a2")), Some(slot(13, "a3"))],
+        ));
+        let out = rig.until(|seen| {
+            lookup_traffic(seen) == 2
+                && events(seen)
+                    .iter()
+                    .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+        });
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Tracks(tracks) if tracks.len() == 1)),
+            "{out:?}"
+        );
+        assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    }
+}
+
+#[test]
+fn an_old_playback_answer_is_dropped_and_the_engine_asks_again_for_what_it_still_waits_for() {
+    let mut rig = new_rig(&["a2"]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_lookup = true;
+        a.lookup_artists = true;
+    }
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/songs");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(200));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    // The same window is still the engine's: after its back-off it asks again, and the new answer is taken.
+    rig.link.0.lock().unwrap().hold_lookup = false;
+    let out = rig.until(|seen| lookup_traffic(seen) == 2);
+    assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    assert!(
+        events(&out)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+    );
+}
+
+#[test]
+fn a_playback_lookup_that_still_waits_for_its_storefront_at_sign_out_is_not_read() {
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().lookup_artists = true;
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Lookup(..))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    assert!(
+        rig.sent().iter().all(|p| !p.ends_with("/songs")),
+        "{:?}",
+        rig.sent()
+    );
 }
 
 #[test]

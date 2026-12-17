@@ -2348,6 +2348,43 @@ mod tests {
     }
 
     #[test]
+    fn songs_and_artists_from_a_playback_lookup_go_with_the_account_and_a_fresh_lookup_works() {
+        let (mut router, _) = router();
+        // A lookup on the live account: its tracks may be queued from the page, and their artists may be opened.
+        router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        assert!(matches!(
+            out.as_slice(),
+            [Outbound::AppleTrackArtists { .. }]
+        ));
+        assert!(open_artist(&mut router, 3, "5765").is_empty());
+        router.take_apple_requests();
+        // Signed out: the songs and the artist are forgotten, and the worker sends nothing more for the old account. A link
+        // event for a song the router no longer knows is dropped, so the old artist stays closed after the reconnect.
+        router.relay(Inbound::AppleSignOut);
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "Song").identity)
+                .is_none()
+        );
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        assert!(out.is_empty(), "{out:?}");
+        assert!(not_listed(&open_artist(&mut router, 4, "5765"), 4));
+        // A fresh lookup of the same account works as usual.
+        router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        assert!(matches!(
+            out.as_slice(),
+            [Outbound::AppleTrackArtists { .. }]
+        ));
+        assert!(open_artist(&mut router, 5, "5765").is_empty());
+    }
+
+    #[test]
     fn a_search_nobody_asked_for_or_answered_before_changes_nothing() {
         let (mut router, _) = router();
         let out = router.apple_event(AppleEvent::SearchResults {

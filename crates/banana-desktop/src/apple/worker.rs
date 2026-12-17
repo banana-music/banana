@@ -155,7 +155,8 @@ enum Waiting {
     Artist(u32, Pending<AppleArtist>),
     /// Songs asked for with their artists, to name the artist of search results.
     Artists(Pending<SongList>),
-    Lookup(WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
+    /// A playback lookup, with the account generation it was asked in.
+    Lookup(u32, WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
     /// The library read for the evidence of a sign-in in this storefront.
     Library(StorefrontId, Pending<Option<String>>),
 }
@@ -165,7 +166,7 @@ enum AfterStorefront {
     Account,
     Search(u32, String),
     Artist(u32, CatalogId),
-    Lookup(WindowRev, Vec<(EntryId, String)>),
+    Lookup(u32, WindowRev, Vec<(EntryId, String)>),
 }
 
 pub(crate) struct Worker<P: HelperPort> {
@@ -194,6 +195,8 @@ pub(crate) struct Worker<P: HelperPort> {
     fail_spawn: Vec<&'static str>,
     storefront: Option<StorefrontId>,
     waiting: Vec<Waiting>,
+    /// Changes whenever the account may have changed (sign out, a new sign-in): playback lookups carry it.
+    account_gen: u32,
     signed_in: bool,
     clock: Instant,
 }
@@ -282,6 +285,7 @@ impl<P: HelperPort> Worker<P> {
             fail_spawn: Vec::new(),
             storefront: None,
             waiting: Vec::new(),
+            account_gen: 0,
             signed_in: false,
             clock: Instant::now(),
         }
@@ -398,6 +402,9 @@ impl<P: HelperPort> Worker<P> {
     /// account, and a late answer must not give its songs or artists to the next one. Work for the player (the engine's
     /// lookups) and the account's own reads go on.
     fn drop_old_account_work(&mut self) {
+        // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
+        // told apart by this number, since the engine may still be waiting for the item and asks again.
+        self.account_gen = self.account_gen.wrapping_add(1);
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -682,7 +689,10 @@ impl<P: HelperPort> Worker<P> {
                 }
                 EngineOut::Log(line) => out.push(WorkerOut::Log(line.into())),
                 EngineOut::Lookup { rev, items } => {
-                    self.with_storefront(AfterStorefront::Lookup(rev, items), out);
+                    self.with_storefront(
+                        AfterStorefront::Lookup(self.account_gen, rev, items),
+                        out,
+                    );
                 }
             }
         }
@@ -731,7 +741,12 @@ impl<P: HelperPort> Worker<P> {
                     Err(error) => out.push(Self::artist_failed(request, &error)),
                 }
             }
-            AfterStorefront::Lookup(rev, items) => {
+            AfterStorefront::Lookup(generation, rev, items) => {
+                // Asked in an earlier account: nothing is read for it. The engine may ask again for what it still waits for.
+                if generation != self.account_gen {
+                    self.lookup_failed(&items);
+                    return;
+                }
                 let ids: Vec<CatalogId> = items
                     .iter()
                     .filter_map(|(_, id)| CatalogId::new(id.as_str()).ok())
@@ -741,7 +756,10 @@ impl<P: HelperPort> Worker<P> {
                     return;
                 }
                 match self.catalog.songs(storefront, &ids) {
-                    Ok(pending) => self.waiting.push(Waiting::Lookup(rev, items, pending)),
+                    Ok(pending) => {
+                        self.waiting
+                            .push(Waiting::Lookup(generation, rev, items, pending));
+                    }
                     Err(error) => {
                         out.push(WorkerOut::Log(format!(
                             "apple lookup not sent: {}",
@@ -773,7 +791,7 @@ impl<P: HelperPort> Worker<P> {
             }
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
             AfterStorefront::Artist(request, _) => out.push(Self::artist_failed(request, error)),
-            AfterStorefront::Lookup(_, items) => self.lookup_failed(&items),
+            AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
         }
     }
 
@@ -938,8 +956,12 @@ impl<P: HelperPort> Worker<P> {
                     error_name(&error)
                 ))),
             },
-            Waiting::Lookup(rev, items, pending) => match pending.try_result() {
-                None => self.waiting.push(Waiting::Lookup(rev, items, pending)),
+            Waiting::Lookup(generation, rev, items, pending) => match pending.try_result() {
+                None => self
+                    .waiting
+                    .push(Waiting::Lookup(generation, rev, items, pending)),
+                // The answer of an earlier account says nothing to the router: no tracks, no artist links, no confirmation.
+                Some(Ok(_)) if generation != self.account_gen => self.lookup_failed(&items),
                 Some(Ok(list)) => {
                     let playable: HashSet<String> = list
                         .songs
