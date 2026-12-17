@@ -12,7 +12,7 @@ import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
-import {appleEntrySong, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus} from './apple.js';
+import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {WIRE} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
@@ -130,8 +130,10 @@ export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
  S.locked = !open;
+ beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
  S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
+ endQueueArt();
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  if (!seekDrag) { S.posMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0; S.at = performance.now(); }

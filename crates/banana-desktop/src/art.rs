@@ -213,6 +213,16 @@ impl MemoryArt {
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
     }
 
+    /// What is held under `source`, judged for a search thumbnail: `Held::Path` only when the image is within `max_bytes`.
+    pub fn held_within(&self, source: &str, max_bytes: usize) -> Held {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        match Self::find(&state, source, None) {
+            None => Held::Missing,
+            Some(found) if found.bytes.len() > max_bytes => Held::TooBig,
+            Some(found) => Held::Path(route_path(&found.key, found.kind)),
+        }
+    }
+
     /// The route path of `source` in the main list. A thumbnail held for it is copied there, without a download, so a
     /// later search cannot push out the artwork of the song that is playing. `None` when nothing is held for `source`.
     pub fn adopt(&self, source: &str) -> Option<String> {
@@ -297,6 +307,17 @@ impl MemoryArt {
             .find(|entry| entry.key == *key && entry.kind == kind)
             .map(|entry| Arc::clone(&entry.bytes))
     }
+}
+
+/// The answer of [`MemoryArt::held_within`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Nothing is held under that source.
+    Missing,
+    /// An image is held but is larger than the limit asked for.
+    TooBig,
+    /// An image within the limit: its route path.
+    Path(String),
 }
 
 /// The page's path for a key: the route without its origin.

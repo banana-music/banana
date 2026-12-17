@@ -488,6 +488,40 @@ test('a repeat search that brings a new cover path for the same song draws the n
   assert.equal(song(S.cur.song).queueArt, undefined);
 });
 
+test('queue art belongs to its queue entry: when the entry leaves, a repeat search draws the new thumbnail', () => {
+  status('connected');
+  LOCAL();
+  const COVER_Q2 = '/art/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg';
+  const COVER_N = '/art/ffffffffffffffffffffffffffffffff.jpg';
+  apple.appleSearch('depart');
+  const first = nextQuery;
+  results(first, [track('d1', 'Depart one')]);
+  coverTimers(() => cover(first, 'd1', COVER_A));
+  // The song plays with queue art, then another song takes its place: the entry is gone from the snapshot.
+  snapshot(entry(91, 'd1', {}, { artUrl: COVER_Q2 }));
+  assert.equal(songOf('d1').art, COVER_Q2);
+  snapshot(entry(92, 'd2'));
+  assert.equal(songOf('d1').queueArt, undefined, 'the departed entry takes its art with it');
+  assert.equal(songOf('d1').art, COVER_A, 'the row goes back to its thumbnail');
+  // Repeat the search; the host brings a new cover path.
+  apple.appleSearch('depart');
+  const second = nextQuery;
+  results(second, [track('d1', 'Depart one')]);
+  coverTimers(() => cover(second, 'd1', COVER_N));
+  assert.equal(songOf('d1').art, COVER_N);
+  assert.deepEqual(imgs(section(viewSearch('depart'))), [COVER_N]);
+  // The same holds when the queue closes, and an entry that stays keeps its art across snapshots.
+  snapshot(entry(93, 'd1', {}, { artUrl: COVER_Q2 }));
+  snapshot(entry(93, 'd1', {}, { artUrl: COVER_Q2 }));
+  assert.equal(songOf('d1').art, COVER_Q2);
+  onBridge({ op: 'snapshot', payload: { state: 'closed' } });
+  assert.equal(songOf('d1').queueArt, undefined);
+  assert.equal(songOf('d1').art, COVER_N);
+  // A song in Up next that is not the current one holds no queue art either way.
+  snapshot(entry(94, 'd2'), [entry(95, 'd1')]);
+  assert.equal(songOf('d1').art, COVER_N);
+});
+
 test('only a well formed cover with a local art path is taken', () => {
   status('connected');
   apple.appleSearch('shape');

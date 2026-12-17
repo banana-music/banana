@@ -229,6 +229,25 @@ export function appleEntrySong(v) {
  const ms = +(tr.durationMs ?? tr.duration_ms);
  const id = appleTrackId({identity, title: str(tr.title), artist: str(tr.artist), album: str(tr.album) || null, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : null, libraryId: null});
  const s = Lib.songs.get(id);
- if (s && s.apple) { s.queueArt = artUrl(v[WIRE.field.artUrl]); s.art = s.queueArt || s.thumb; }
+ if (s && s.apple) {
+  s.queueArt = artUrl(v[WIRE.field.artUrl]); s.art = s.queueArt || s.thumb;
+  QA.live.add(id);
+  if (s.queueArt) QA.held.add(id); else QA.held.delete(id);
+ }
  return id;
+}
+
+/* Queue art belongs to the queue entry that brought it. A snapshot is read between beginQueueArt and endQueueArt: a song that
+   held queue art and has no entry in it any more goes back to its newest search thumbnail, so a path the host may drop later
+   is not kept on screen. */
+const QA = {live: new Set(), held: new Set()};
+export const beginQueueArt = () => QA.live.clear();
+export function endQueueArt() {
+ for (const id of QA.held) {
+  if (QA.live.has(id)) continue;
+  QA.held.delete(id);
+  const s = Lib.songs.get(id);
+  if (s) { s.queueArt = undefined; s.art = s.thumb; }
+ }
+ QA.live.clear();
 }
