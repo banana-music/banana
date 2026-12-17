@@ -15,7 +15,6 @@
 //!
 //! Only synthetic fixtures exist so far.
 
-use crate::PageCursor;
 use banana_core::ids::{CatalogId, StorefrontId, TrackIdentity};
 use banana_core::track::{PlainText, TrackMeta};
 use serde_json::{Map, Value};
@@ -137,9 +136,10 @@ pub struct SongList {
     pub unplayable: usize,
     /// Items that were not usable songs (wrong type, missing or oversized fields). Kept out of `songs`.
     pub malformed: usize,
-    /// Apple's cursor for the next page, when it sent a valid one. A cursor that does not pass [`PageCursor::new`] is
-    /// dropped, not an error: it cannot be followed anyway.
-    pub next: Option<PageCursor>,
+    /// The offset of the next page, when Apple sent a `next` link that is a read path the helper accepts (plain segments, no
+    /// `..`, a storefront or `me` root) with exactly one numeric `offset`. Any other link is dropped, not an error. The link
+    /// itself is not kept: it could name a path the helper must never be asked for, and the helper takes no query string.
+    pub next_offset: Option<u32>,
 }
 
 /// `GET /v1/catalog/{storefront}/search?types=songs`.
@@ -155,7 +155,7 @@ pub fn parse_search_songs(value: &Value) -> Result<SongList, AppleJsonError> {
             songs: Vec::new(),
             unplayable: 0,
             malformed: 0,
-            next: None,
+            next_offset: None,
         }),
         Some(Value::Object(bucket)) => song_list(bucket),
         Some(_) => Err(AppleJsonError::WrongShape),
@@ -211,12 +211,62 @@ pub fn is_storefront_code(s: &str) -> bool {
 }
 
 /// A song id that is safe in a request path and in `setQueue`: 1 to [`MAX_CATALOG_ID_BYTES`] of letters, digits, `.`, `_`
-/// and `-`, and no `..`.
+/// and `-`, no `..`, and at least one letter or digit, so it can never be `.` or `-` (a `.` segment folds a path into its
+/// parent).
 pub fn is_catalog_song_id(s: &str) -> bool {
-    (1..=MAX_CATALOG_ID_BYTES).contains(&s.len())
-        && !s.contains("..")
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    (1..=MAX_CATALOG_ID_BYTES).contains(&s.len()) && !s.contains("..") && is_path_segment(s)
+}
+
+/// One plain path segment: letters, digits, `.`, `_` and `-`, with at least one letter or digit.
+fn is_path_segment(seg: &str) -> bool {
+    seg.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && seg.bytes().any(|b| b.is_ascii_alphanumeric())
+}
+
+/// A read path the helper accepts, as `/v1/me...` or `/v1/catalog/<two lowercase letters>/...`: at most 256 bytes, plain
+/// segments only, no `..`, no query. The same rules as the helper's own request check, plus a letter or digit in every segment.
+fn is_read_path(p: &str) -> bool {
+    if p.len() > 256 || p.contains("..") {
+        return false;
+    }
+    let Some(rest) = p.strip_prefix("/v1/") else {
+        return false;
+    };
+    let tail = if let Some(r) = rest.strip_prefix("me") {
+        r
+    } else if let Some(r) = rest.strip_prefix("catalog/") {
+        match r.get(..2) {
+            Some(code) if is_storefront_code(code) => &r[2..],
+            _ => return false,
+        }
+    } else {
+        return false;
+    };
+    (tail.is_empty() || tail.starts_with('/')) && tail.split('/').skip(1).all(is_path_segment)
+}
+
+/// The `offset` of an Apple `next` link, or `None` when the link is not a read path the helper accepts followed by a query with
+/// exactly one `offset` that is 1 to 9 digits.
+fn next_offset(next: &str) -> Option<u32> {
+    if next.len() > 512 {
+        return None;
+    }
+    let (path, query) = next.split_once('?')?;
+    if !is_read_path(path) {
+        return None;
+    }
+    let mut offsets = query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("offset="));
+    let value = offsets.next()?;
+    if offsets.next().is_some()
+        || !(1..=9).contains(&value.len())
+        || !value.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn decode(text: &str) -> Result<Value, AppleJsonError> {
@@ -238,7 +288,7 @@ fn song_list(container: &Map<String, Value>) -> Result<SongList, AppleJsonError>
         songs: Vec::new(),
         unplayable: 0,
         malformed: 0,
-        next: None,
+        next_offset: None,
     };
     for item in data {
         match song(item) {
@@ -247,10 +297,10 @@ fn song_list(container: &Map<String, Value>) -> Result<SongList, AppleJsonError>
             Item::Malformed => list.malformed += 1,
         }
     }
-    list.next = container
+    list.next_offset = container
         .get("next")
         .and_then(Value::as_str)
-        .and_then(|path| PageCursor::new(path).ok());
+        .and_then(next_offset);
     Ok(list)
 }
 

@@ -356,7 +356,11 @@ fn a_request_the_helper_would_refuse_is_never_sent() {
         0
     )));
     // Ids.
-    for bad in ["..", "a/b", "a?b", "../x", "a,b"] {
+    for bad in [
+        "..", "a/b", "a?b", "../x",
+        "a,b", // A `.` segment folds the path into the collection: `/songs/.` is `/songs`.
+        ".", "...", "-", "_",
+    ] {
         assert!(invalid(catalog.song(&us(), &catalog_id(bad))), "{bad}");
         assert!(invalid(catalog.songs(&us(), &[catalog_id(bad)])), "{bad}");
     }

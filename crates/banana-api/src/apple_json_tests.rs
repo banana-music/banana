@@ -84,10 +84,7 @@ fn search_response_becomes_catalog_tracks() {
     assert_eq!(first.album.as_ref().map(|a| a.as_str()), Some("Test Album"));
     assert_eq!(first.duration_ms, Some(215_000));
     assert_eq!(list.songs[1].track.title.as_str(), "Second");
-    assert_eq!(
-        list.next.as_ref().map(|c| c.as_str()),
-        Some("/v1/catalog/us/search?offset=25&term=test&types=songs")
-    );
+    assert_eq!(list.next_offset, Some(25));
 }
 
 #[test]
@@ -108,7 +105,7 @@ fn songs_by_id_response_parses_one_and_many() {
 #[test]
 fn a_search_without_songs_is_an_empty_list() {
     let list = parse_search_songs(&json!({"results": {}})).expect("parses");
-    assert!(list.songs.is_empty() && list.next.is_none());
+    assert!(list.songs.is_empty() && list.next_offset.is_none());
 }
 
 #[test]
@@ -350,10 +347,18 @@ fn ids_that_could_escape_a_path_or_a_command_are_rejected() {
         "\u{202e}1",
         "$1",
         "1,2",
+        // No letter or digit: a `.` segment folds the request path into its parent.
+        ".",
+        "...",
+        "-",
+        "_",
+        "-.-",
+        "._.",
     ] {
         let list = only(vec![song_with(id, attrs(id, "x"))]);
         assert!(list.songs.is_empty(), "accepted id {id:?}");
         assert_eq!(list.malformed, 1, "{id:?}");
+        assert!(!is_catalog_song_id(id), "{id:?}");
     }
     let long = "9".repeat(MAX_CATALOG_ID_BYTES + 1);
     assert!(
@@ -368,7 +373,7 @@ fn ids_that_could_escape_a_path_or_a_command_are_rejected() {
             .len(),
         1
     );
-    for ok in ["1", "a.b", "a_b", "A-b", "i.AbC123"] {
+    for ok in ["1", "a.b", "a_b", "A-b", "i.AbC123", "a.", "-a", "_1"] {
         assert!(is_catalog_song_id(ok), "{ok}");
     }
 }
@@ -656,32 +661,75 @@ fn unusable_artwork_costs_the_art_not_the_song() {
 
 // ---------- cursor ----------
 
+fn next_offset_of(next: Value) -> (Option<u32>, usize) {
+    let mut v = search(vec![song("1", "A")]);
+    v["results"]["songs"]["next"] = next;
+    let list = parse_search_songs(&v).expect("parses");
+    (list.next_offset, list.songs.len())
+}
+
 #[test]
-fn only_a_valid_next_cursor_is_kept() {
-    let with_next = |next: Value| {
-        let mut v = search(vec![song("1", "A")]);
-        v["results"]["songs"]["next"] = next;
-        parse_search_songs(&v).expect("parses")
-    };
-    assert!(
-        with_next(json!("/v1/catalog/us/search?offset=25"))
-            .next
-            .is_some()
-    );
-    for bad in [
-        json!("https://x/v1/a"),
-        json!("/v2/a"),
+fn only_the_validated_offset_of_a_next_link_is_kept() {
+    for (next, expected) in [
+        ("/v1/catalog/us/search?offset=25&term=test&types=songs", 25),
+        ("/v1/catalog/us/search?offset=25", 25),
+        ("/v1/catalog/gb/search?term=a&offset=0&types=songs", 0),
+        ("/v1/catalog/us/search?term=a&types=songs&offset=007", 7),
+        ("/v1/catalog/us/songs?offset=999999999", 999_999_999),
+        ("/v1/me/library/songs?offset=100&limit=25", 100),
+    ] {
+        assert_eq!(next_offset_of(json!(next)), (Some(expected), 1), "{next}");
+    }
+}
+
+#[test]
+fn a_next_link_that_could_name_another_path_is_dropped_and_the_page_survives() {
+    let long = format!("/v1/catalog/us/search?offset=5&x={}", "a".repeat(600));
+    let hostile = [
+        // The reviewed case: the link climbs out of the catalog into the account's library.
+        json!("/v1/catalog/us/../../me/library?offset=25"),
+        json!("/v1/catalog/us/search/../../me/library?offset=25"),
+        json!("/v1/me/../catalog/us/search?offset=25"),
+        json!("/v1/catalog/us/./search?offset=25"),
+        json!("/v1/catalog/us/-/search?offset=25"),
+        json!("/v1/me//library?offset=25"),
+        json!("/v1/me/%2e%2e/library?offset=25"),
+        json!("/v1/me/a%2Fb?offset=25"),
+        json!("/v1/catalog/US/search?offset=25"),
+        json!("/v1/catalog/u/search?offset=25"),
+        json!("/v1/catalog/usa/search?offset=25"),
+        json!("/v1/catalogs/us/search?offset=25"),
+        json!("/v1/meow?offset=25"),
+        json!("/v1/storefronts/us?offset=25"),
+        json!("/v2/catalog/us/search?offset=25"),
+        json!("https://api.music.apple.com/v1/catalog/us/search?offset=25"),
+        json!("//x/v1/me/library?offset=25"),
+        json!("/v1/me/library"),
+        json!("/v1/me/library?"),
+        json!("/v1/me/library?offset="),
+        json!("/v1/me/library?offset=-5"),
+        json!("/v1/me/library?offset=+5"),
+        json!("/v1/me/library?offset=5.5"),
+        json!("/v1/me/library?offset=abc"),
+        json!("/v1/me/library?offset=25#frag"),
+        json!("/v1/me/library?offset=1000000000"),
+        json!("/v1/me/library?offset=\u{663}"),
+        json!("/v1/me/library?offset=25&offset=26"),
+        json!("/v1/me/library?xoffset=25"),
+        json!("/v1/me/library?Offset=25"),
+        json!("/v1/me/lib rary?offset=25"),
+        json!("/v1/me/library\n?offset=25"),
+        json!(long),
+        json!(format!("/v1/me/{}?offset=1", "a".repeat(300))),
         json!(5),
         json!(null),
-        json!("/v1/a b"),
-        json!(format!("/v1/{}", "a".repeat(600))),
-    ] {
-        let list = with_next(bad.clone());
-        assert_eq!(list.next, None, "kept {bad}");
-        assert_eq!(list.songs.len(), 1, "the page survives a bad cursor");
+        json!(["/v1/me/library?offset=25"]),
+    ];
+    for next in hostile {
+        assert_eq!(next_offset_of(next.clone()), (None, 1), "kept {next}");
     }
     let no_next = parse_songs(&data(vec![song("1", "A")])).expect("parses");
-    assert_eq!(no_next.next, None);
+    assert_eq!(no_next.next_offset, None);
 }
 
 // ---------- errors ----------
