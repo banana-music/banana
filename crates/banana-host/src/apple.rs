@@ -100,6 +100,10 @@ pub(super) struct Apple {
     allowed_order: VecDeque<TrackIdentity>,
     state: Option<(AppleState, Option<AppleReason>)>,
     click: Option<u32>,
+    /// An accepted Sign in click is waiting for the worker's status.
+    signing_in: bool,
+    /// Fresh Sign in values given after refused clicks since the last helper status.
+    click_refreshes: u8,
     signed_in: bool,
     evidence: Option<AccountEvidence>,
     /// Artwork of the current Apple entry.
@@ -135,6 +139,9 @@ fn is_art_path(path: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && matches!(extension, "jpg" | "png")
 }
+
+/// How many times the card gets a fresh Sign in value after a refused click, between two helper statuses.
+pub const MAX_CLICK_REFRESHES: u8 = 3;
 
 /// An unpredictable value for the Sign in button, from the standard library's per-process random hash keys. A render
 /// proof: it shows the page was given the button, not that a person clicked it.
@@ -191,6 +198,9 @@ impl Router {
             AppleEvent::Report(report) => self.report_apple(report),
             AppleEvent::Status { state, reason } => {
                 self.apple.state = Some((state, reason));
+                // Every helper status ends a sign-in attempt and starts the refresh count again.
+                self.apple.signing_in = false;
+                self.apple.click_refreshes = 0;
                 // A new value every time the button may render; an older one is no longer accepted.
                 self.apple.click = (state == AppleState::SignedOut).then(one_shot);
                 self.apple_status().into_iter().collect()
@@ -375,12 +385,24 @@ impl Router {
                 let ready = matches!(self.apple.state, Some((AppleState::SignedOut, _)));
                 if ready && self.apple.click.take() == Some(*click) {
                     self.apple.requests.push(AppleRequest::SignIn);
-                    Vec::new()
-                } else {
-                    vec![Outbound::Error {
-                        code: IpcError::NotAllowed,
-                    }]
+                    self.apple.signing_in = true;
+                    return Some(Vec::new());
                 }
+                let mut out = vec![Outbound::Error {
+                    code: IpcError::NotAllowed,
+                }];
+                // The value stays burned. A click that came after a newer status (a legitimate but late one) would leave
+                // the card with no usable value, so it gets a fresh one, a few times per helper status. An accepted attempt
+                // under way ends with its own status instead.
+                if ready
+                    && !self.apple.signing_in
+                    && self.apple.click_refreshes < MAX_CLICK_REFRESHES
+                {
+                    self.apple.click_refreshes += 1;
+                    self.apple.click = Some(one_shot());
+                    out.extend(self.apple_status());
+                }
+                out
             }
             Inbound::AppleSignOut => {
                 self.apple.requests.push(AppleRequest::SignOut);
@@ -1012,6 +1034,102 @@ mod tests {
         assert_eq!(router.snapshot(), before);
     }
 
+    fn fresh_click(out: &[Outbound]) -> Option<u32> {
+        out.iter().find_map(|m| match m {
+            Outbound::AppleStatus {
+                state: AppleState::SignedOut,
+                click,
+                ..
+            } => *click,
+            _ => None,
+        })
+    }
+
+    /// Sol (98ec8ea) finding 1: a legitimate click that arrives after a newer status burned that status's value. The card
+    /// gets a fresh value so Sign in works again, a bounded number of times per helper status, so a loop cannot farm them.
+    #[test]
+    fn a_stale_click_gets_a_fresh_sign_in_value_a_few_times() {
+        let (mut router, _) = router();
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let old = fresh_click(&status).expect("a value");
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let current = fresh_click(&status).expect("a newer value");
+        // The click of the older button arrives late.
+        let out = router.relay(Inbound::AppleSignIn { click: old });
+        assert!(matches!(
+            out.first(),
+            Some(Outbound::Error {
+                code: IpcError::NotAllowed
+            })
+        ));
+        let fresh = fresh_click(&out).expect("a fresh value after the refusal");
+        assert_ne!(fresh, current);
+        assert!(router.take_apple_requests().is_empty());
+        // The fresh value signs in.
+        assert!(
+            router
+                .relay(Inbound::AppleSignIn { click: fresh })
+                .is_empty()
+        );
+        assert_eq!(router.take_apple_requests(), [AppleRequest::SignIn]);
+        // The burned value stays refused, also once the attempt ended.
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        assert!(matches!(
+            router
+                .relay(Inbound::AppleSignIn { click: current })
+                .first(),
+            Some(Outbound::Error {
+                code: IpcError::NotAllowed
+            })
+        ));
+        assert!(router.take_apple_requests().is_empty());
+        // Bounded: after a few refreshes without a helper status, a refusal is only an error.
+        let (mut router, _) = self::router();
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let mut refreshed = 0;
+        for _ in 0..10 {
+            if fresh_click(&router.relay(Inbound::AppleSignIn { click: 0 })).is_some() {
+                refreshed += 1;
+            }
+        }
+        assert_eq!(refreshed, MAX_CLICK_REFRESHES);
+        assert!(router.take_apple_requests().is_empty());
+        // A helper status starts the count again.
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        assert!(fresh_click(&router.relay(Inbound::AppleSignIn { click: 0 })).is_some());
+        // Not while signed in, and not while an accepted attempt is under way: that attempt ends with its own status.
+        let (mut router, _) = self::router();
+        assert!(refused(
+            &router.relay(Inbound::AppleSignIn { click: 0 }),
+            IpcError::NotAllowed
+        ));
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let click = fresh_click(&status).unwrap();
+        assert!(router.relay(Inbound::AppleSignIn { click }).is_empty());
+        assert!(refused(
+            &router.relay(Inbound::AppleSignIn { click }),
+            IpcError::NotAllowed
+        ));
+    }
+
     #[test]
     fn a_click_value_signs_in_once_and_only_while_signed_out() {
         let (mut router, _) = router();
@@ -1035,16 +1153,23 @@ mod tests {
             panic!("a click value with the Sign in button: {status:?}");
         };
         let click = *click;
-        assert!(refused(
-            &router.relay(Inbound::AppleSignIn { click: click ^ 1 }),
-            IpcError::NotAllowed
+        // A wrong value is refused and burns the current one; the card gets a fresh value (see the stale click test).
+        let out = router.relay(Inbound::AppleSignIn { click: click ^ 1 });
+        assert!(matches!(
+            out.first(),
+            Some(Outbound::Error {
+                code: IpcError::NotAllowed
+            })
         ));
         assert!(router.take_apple_requests().is_empty());
-        // A wrong guess burns the value, so it cannot be guessed in a loop.
-        assert!(refused(
-            &router.relay(Inbound::AppleSignIn { click }),
-            IpcError::NotAllowed
+        // The burned value stays burned, so it cannot be guessed in a loop.
+        assert!(matches!(
+            router.relay(Inbound::AppleSignIn { click }).first(),
+            Some(Outbound::Error {
+                code: IpcError::NotAllowed
+            })
         ));
+        assert!(router.take_apple_requests().is_empty());
         let status = router.apple_event(AppleEvent::Status {
             state: AppleState::SignedOut,
             reason: None,
@@ -1065,7 +1190,7 @@ mod tests {
                 &router.relay(Inbound::AppleSignIn { click }),
                 IpcError::NotAllowed
             ),
-            "one shot"
+            "one shot; the attempt under way ends with its own status"
         );
         // Other states carry no value.
         let status = router.apple_event(AppleEvent::Status {
