@@ -11,7 +11,7 @@ mod transport;
 #[cfg(windows)]
 pub use transport::WidgetTransport;
 
-pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com; frame-src https://w.soundcloud.com; img-src https: data:; style-src 'self'; media-src https://w.soundcloud.com";
+pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 #[cfg(any(windows, test))]
 const PLAYER_SCRIPT: &str = include_str!("../assets/soundcloud/player.js");
 #[cfg(any(windows, test))]
@@ -231,8 +231,8 @@ pub mod windows {
                         }
                     }
                 })
-                // The page policy permits only the official remote script.
-                // Wry installs this bundled adapter in the main frame.
+                // WebView2 also injects initialization scripts into subframes.
+                // The adapter's exact location guard limits it to the local page.
                 .with_initialization_script(PLAYER_SCRIPT)
                 .with_url(format!("{}/", super::PLAYER_ORIGIN))
                 .build(&window)
@@ -290,7 +290,10 @@ mod tests {
             assert!(asset("GET", &format!("{PLAYER_ORIGIN}{path}")).is_none());
         }
         assert!(asset("POST", &format!("{PLAYER_ORIGIN}/")).is_none());
-        assert!(!PLAYER_CSP.contains("unsafe-"));
+        assert_eq!(
+            PLAYER_CSP,
+            "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        );
         assert!(PLAYER_SCRIPT.contains(PLAYER_URL));
     }
 
