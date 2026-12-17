@@ -389,6 +389,31 @@ test('a redraw puts focus back on the same control', () => {
   assert.deepEqual(focused, ['[data-fk="lm"]']);
 });
 
+test('a redraw tries the data-fk key first and falls back to the artist page focus key', () => {
+  const { recent } = connect();
+  page(recent, 'recent', [row(1)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  const v = env.el('#view');
+  const control = attrs => ({ dataset: { ...(attrs['data-fk'] ? { fk: attrs['data-fk'] } : {}) }, tagName: 'BUTTON', getAttribute: a => a in attrs ? attrs[a] : null });
+  const run = (active, found) => {
+    const asked = [], focused = [];
+    document.activeElement = active;
+    v.contains = a => a === active;
+    v.querySelector = sel => { asked.push(sel); return found(sel) ? { focus: () => focused.push(sel) } : null; };
+    try { renderView({ keepFocus: true }); } finally { document.activeElement = null; delete v.contains; delete v.querySelector; }
+    return { asked, focused };
+  };
+  // Both keys would match: the data-fk key wins and focus moves once.
+  let r = run(control({ 'data-fk': 'lm', 'data-act': 'appleLoadMore' }), () => true);
+  assert.deepEqual(r.focused, ['[data-fk="lm"]']);
+  // A control with no data-fk key comes back through focus.js.
+  r = run(control({ 'data-act': 'someAction', 'aria-label': 'Some control' }), sel => sel.startsWith('button['));
+  assert.deepEqual(r.focused, ['button[data-act="someAction"][aria-label="Some control"]']);
+  // A data-fk key that is gone also falls back.
+  r = run(control({ 'data-fk': 'gone', 'data-act': 'other' }), sel => sel.startsWith('button['));
+  assert.deepEqual(r.focused, ['button[data-act="other"]']);
+});
+
 // ---------- card and row actions ----------
 
 test('cards: albums open their page, Play reads the tracks then queues only playable songs, songs play directly', () => {
