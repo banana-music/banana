@@ -1,0 +1,850 @@
+// Apple Music in the page: the Settings card for each host status, the search section for each state, the queue reasons,
+// art and locked controls for Apple items, and nothing at all until the host sends appleStatus. The host data here is
+// synthetic. The file runs in one process, so the first test is the one that must see a page that never got a status.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { installEnv, localLibrary } from './env.mjs';
+
+const env = installEnv();
+const { onBridge } = await import('../../ui/js/host.js');
+const { S, H, Lib, song, metaOf, store } = await import('../../ui/js/state.js');
+const apple = await import('../../ui/js/apple.js');
+const wire = await import('../../ui/js/logic/appleWire.js');
+const words = await import('../../ui/js/logic/appleText.js');
+const { REASONS: QUEUE_REASON_TEXT, reasonText } = await import('../../ui/js/logic/availability.js');
+const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
+const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
+const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const { nowHtml } = await import('../../ui/js/player/bar.js');
+const { setRoute, go, back, fwd, backStack, fwdStack } = await import('../../ui/js/router.js');
+const { renderView } = await import('../../ui/js/views/index.js');
+const { esc } = await import('../../ui/js/ui/dom.js');
+const clean = await import('../../ui/js/logic/clean.js');
+
+const BAD = '"><img src=x onerror=alert(1)>';
+const ESCAPED = '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;';
+const ART = '/art/0123456789abcdef0123456789abcdef.jpg';
+const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
+
+const status = (state, extra = {}) => onBridge({ op: 'appleStatus', payload: { state, ...extra } });
+const card = () => (/<section class="sgroup" aria-label="Apple Music">[^]*?<\/section>/.exec(sectionHtml('library')) || [''])[0];
+const acts = html => [...html.matchAll(/data-act="(\w+)"( disabled)?/g)].map(m => m[1] + (m[2] ? ':off' : ''));
+const section = html => (/<section class="sec" aria-label="Apple Music">[^]*?<\/section>/.exec(html) || [''])[0];
+const lines = html => [...html.matchAll(/<div class="(?:lt|ld)">([^<]*)<\/div>/g)].map(m => m[1]);
+const track = (id, title = 'Song ' + id, extra = {}) => ({ identity: { catalog: id }, libraryId: null, title, artist: 'Artist', album: 'Album', durationMs: 180000, ...extra });
+const entry = (id, catalog, extra = {}, more = {}) => ({
+  entry: { id, track: { identity: { catalog }, title: 'Apple Song', artist: 'Apple Artist', album: 'Apple Album', durationMs: 200000, ...extra } },
+  availability: { state: 'confirmed' }, ...more
+});
+const snapshot = (current, picks = [], extra = {}) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, current, picks, lane: [], playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: picks.length > 0, hasHistory: false, ...extra } });
+function withTimers(fn) {
+  const timers = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+  try { return fn(timers); } finally { globalThis.setTimeout = real; }
+}
+let nextQuery = 100;
+window.banana.appleSearch = payload => { env.calls.push(['appleSearch', payload]); return ++nextQuery; };
+const results = (queryId, tracks) => onBridge({ op: 'appleSearchResults', payload: { query_id: queryId, tracks } });
+
+// ---------- hidden while the route is off ----------
+
+test('nothing about Apple Music shows until the host sends appleStatus', () => {
+  assert.equal(apple.appleOn(), false);
+  const everySection = SECTIONS.map(([id]) => sectionHtml(id)).join('');
+  assert.doesNotMatch(everySection, /Apple|data-act="apple/);
+  assert.doesNotMatch(viewSearch('anything'), /Apple|data-act="apple/);
+  // An answer or an error for a feature that is off changes nothing.
+  results(1, [track('1')]);
+  onBridge({ op: 'error', payload: { code: 'appleUnavailable' } });
+  assert.doesNotMatch(viewSearch('anything'), /Apple/);
+  assert.equal(env.el('#toast').innerHTML.includes('Apple'), false, 'no Apple toast either');
+  // A catalog track in the queue is an ordinary song: no Apple mark, the normal like button, even in a local library.
+  LOCAL();
+  snapshot(entry(1, '700'));
+  assert.equal(song(S.cur.song).apple, undefined);
+  renderNP();
+  assert.match(env.el('#np').innerHTML, /data-act="like"/);
+  // Typing a search sends the plain search only.
+  setRoute({ name: 'search', q: 'seed' });
+  env.take();
+  withTimers(timers => { onSearchInput('abc'); for (const [f] of timers.splice(0)) f(); });
+  assert.deepEqual(env.take().map(c => c[0]), ['search']);
+  assert.equal(apple.appleSearch('abc'), undefined);
+  assert.deepEqual(env.take(), [], 'a page without Apple never sends an Apple search');
+  // Bad messages do not turn it on.
+  for (const payload of [undefined, null, 'connected', [], {}, { state: 'bogus' }, { state: BAD }, { state: 7 }, { reason: 'cdmTimeout' }]) {
+    onBridge({ op: 'appleStatus', payload });
+    assert.equal(apple.appleOn(), false, JSON.stringify(payload));
+  }
+  assert.doesNotMatch(card() + viewSearch('anything'), /Apple/);
+});
+
+// ---------- the Settings card, one test row per status ----------
+
+const ROWS = [
+  ['notSetUp', {}, 'Apple Music isn\'t set up on this PC', [], words.SETUP_NOTE],
+  ['notInstalled', {}, 'The Apple Music player isn\'t installed', []],
+  ['starting', {}, 'Starting Apple Music…', []],
+  ['recovering', {}, 'Starting Apple Music…', []],
+  ['cdmUnavailable', {}, 'Apple Music\'s protected playback isn\'t ready', ['appleRetry']],
+  ['unavailable', {}, 'Apple Music isn\'t available right now', ['appleRetry']],
+  ['signedOut', { click: 7 }, 'Sign in to play Apple Music', ['appleSignIn']],
+  ['connected', {}, 'Connected', ['appleSignOut']]
+];
+
+test('the Apple Music card shows the plan\'s line and at most the plan\'s buttons for each status', () => {
+  for (const [state, extra, line, buttons, note] of ROWS) {
+    status(state, extra);
+    const html = card();
+    assert.ok(html.includes('aria-label="Apple Music"'), state);
+    const shown = lines(html);
+    assert.equal(shown[0], esc(line), state);
+    assert.equal(shown.length, note ? 2 : 1, state + ': one line, and a note only where the plan has one');
+    if (note) assert.equal(shown[1], esc(note), state);
+    assert.deepEqual(acts(html).map(a => a.replace(':off', '')), buttons, state);
+    assert.ok(acts(html).length <= 2, state);
+    assert.match(html, /<div class="l" role="status">/, state + ': the line is announced politely');
+    assert.doesNotMatch(html, /style=|\bon[a-z]+=/, state);
+  }
+  // Sign in is the one primary button; Retry and Sign out are the quiet ones.
+  status('signedOut', { click: 1 });
+  assert.match(card(), /<button class="btn primary" data-act="appleSignIn">Sign in<\/button>/);
+  status('cdmUnavailable');
+  assert.match(card(), /<button class="btn ghost" data-act="appleRetry">Retry<\/button>/);
+  status('connected');
+  assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
+});
+
+test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {
+  assert.deepEqual(Object.keys(words.REASON_LINES).sort(), [...wire.REASONS].sort(), 'every wire reason has text, and nothing else does');
+  for (const reason of wire.REASONS) {
+    const plain = words.REASON_LINES[reason];
+    assert.ok(plain && !plain.endsWith('.'), reason);
+    status('unavailable', { reason });
+    assert.deepEqual(lines(card()), [esc(plain)], reason + ' replaces the line');
+    assert.deepEqual(acts(card()), ['appleRetry'], reason + ' keeps Retry');
+    status('signedOut', { reason, click: 3 });
+    assert.deepEqual(lines(card()), [esc('Sign in to play Apple Music'), esc(plain + '.')], reason + ' rides on signedOut as a note');
+    assert.deepEqual(acts(card()), ['appleSignIn'], reason);
+    status('cdmUnavailable', { reason });
+    assert.deepEqual(lines(card()), [esc('Apple Music\'s protected playback isn\'t ready'), esc(plain + '.')], reason);
+  }
+  status('notSetUp', { reason: 'tokenExpired' });
+  assert.deepEqual(lines(card()), [esc('Apple Music isn\'t set up on this PC'), esc(words.reasonLine('tokenExpired') + '. ' + words.SETUP_NOTE)]);
+  // An unknown reason is dropped, never shown; the state still shows.
+  for (const reason of ['somethingNew', BAD, 7, null, 'toString', '__proto__']) {
+    status('unavailable', { reason });
+    assert.deepEqual(lines(card()), [esc('Apple Music isn\'t available right now')], String(reason));
+  }
+});
+
+test('a developer token that expires soon is a calm note under Connected and under Sign in, and changes no button', () => {
+  const warning = 'The Apple Music setup expires soon and needs a new developer token.';
+  assert.equal(words.reasonLine('tokenExpiring') + '.', warning);
+  status('connected', { reason: 'tokenExpiring' });
+  assert.deepEqual(lines(card()), ['Connected', warning]);
+  assert.deepEqual(acts(card()), ['appleSignOut']);
+  status('signedOut', { reason: 'tokenExpiring', click: 21 });
+  assert.deepEqual(lines(card()), ['Sign in to play Apple Music', warning]);
+  assert.deepEqual(acts(card()), ['appleSignIn'], 'the warning does not stop a sign in');
+  assert.equal(apple.appleSignIn(true), true);
+  assert.deepEqual(env.take().at(-1), ['appleSignIn', { click: 21 }]);
+  // Without the reason the note is gone.
+  status('connected');
+  assert.deepEqual(lines(card()), ['Connected']);
+  // Searching is not affected by the warning.
+  status('connected', { reason: 'tokenExpiring' });
+  assert.equal(apple.appleConnected(), true);
+});
+
+test('helper strings never reach the card: the host sends closed values and anything else is ignored', () => {
+  status('connected');
+  const before = card();
+  for (const payload of [{ state: BAD }, { state: 'Connected' }, { state: 'connected ' }, { state: ['connected'] }]) {
+    onBridge({ op: 'appleStatus', payload });
+    assert.equal(card(), before, JSON.stringify(payload));
+  }
+  status('signedOut', { reason: 'signInFailed', click: 2, message: BAD, text: BAD, line: BAD });
+  const html = card();
+  assert.ok(!html.includes('img src=x') && !html.includes(ESCAPED) && !html.includes('alert'), 'extra fields are not rendered');
+  assert.ok(!viewSearch('x').includes('alert'));
+});
+
+// ---------- sign in, sign out and retry ----------
+
+test('Sign in is sent once, only for a real click, with the latest token the host gave', () => {
+  setRoute({ name: 'home' });
+  status('signedOut', { click: 5 });
+  assert.deepEqual(acts(card()), ['appleSignIn']);
+  env.take();
+  for (const untrusted of [false, undefined, null, 1, 'true']) assert.equal(apple.appleSignIn(untrusted), false, String(untrusted));
+  assert.deepEqual(env.take(), [], 'a script made click is not a sign in');
+  assert.equal(apple.appleSignIn(true), true);
+  assert.deepEqual(env.take(), [['appleSignIn', { click: 5 }]]);
+  assert.equal(apple.appleSignIn(true), false, 'one token, one sign in');
+  assert.deepEqual(env.take(), []);
+  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the button waits for the next status');
+  assert.ok(lines(card()).includes(esc(words.SIGNING_IN_NOTE)));
+  // The same token again (a replayed status) stays used; a fresh one turns the button back on.
+  status('signedOut', { click: 5 });
+  assert.deepEqual(acts(card()), ['appleSignIn:off']);
+  assert.equal(apple.appleSignIn(true), false);
+  status('signedOut', { click: 6, reason: 'signInCancelled' });
+  assert.deepEqual(acts(card()), ['appleSignIn']);
+  // Two statuses before the click: the click carries the latest, never the older one.
+  status('signedOut', { click: 7 });
+  assert.equal(apple.appleSignIn(true), true);
+  assert.deepEqual(env.take(), [['appleSignIn', { click: 7 }]]);
+  // 0 is a valid token; anything that is not an unsigned 32 bit integer is no token.
+  status('signedOut', { click: 0 });
+  assert.deepEqual(acts(card()), ['appleSignIn']);
+  assert.equal(apple.appleSignIn(true), true);
+  assert.deepEqual(env.take(), [['appleSignIn', { click: 0 }]]);
+  for (const click of [-1, 1.5, '5', 2 ** 32, null, NaN, Infinity, {}, [5]]) {
+    status('signedOut', { click });
+    assert.deepEqual(acts(card()), ['appleSignIn:off'], String(click));
+    assert.equal(apple.appleSignIn(true), false, String(click));
+  }
+  status('signedOut');
+  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'no token, no sign in');
+  // The token belongs to signedOut only.
+  status('connected', { click: 9 });
+  assert.equal(apple.appleSignIn(true), false);
+  assert.deepEqual(env.take(), []);
+});
+
+test('the sign in button of the page passes the click\'s own trust flag', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /case 'appleSignIn': appleSignIn\(e\.isTrusted\); break;/);
+  assert.doesNotMatch(main.replace(/\/\/.*$/gm, ''), /appleSignIn\(true\)/);
+});
+
+test('Retry and Sign out go out once, only in the statuses that have them, and wait for the next status', () => {
+  setRoute({ name: 'home' });
+  env.take();
+  for (const state of ['notSetUp', 'notInstalled', 'starting', 'recovering', 'signedOut', 'connected']) {
+    status(state, state === 'signedOut' ? { click: 1 } : {});
+    assert.equal(apple.appleRetry(), false, state);
+  }
+  for (const state of ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut']) {
+    status(state, state === 'signedOut' ? { click: 1 } : {});
+    assert.equal(apple.appleSignOut(), false, state);
+  }
+  assert.deepEqual(env.take(), []);
+  status('cdmUnavailable');
+  assert.equal(apple.appleRetry(), true);
+  assert.deepEqual(env.take(), [['appleRetry', undefined]]);
+  assert.equal(apple.appleRetry(), false, 'one at a time');
+  assert.deepEqual(acts(card()), ['appleRetry:off']);
+  status('cdmUnavailable');
+  assert.deepEqual(acts(card()), ['appleRetry'], 'a new status ends the wait');
+  status('connected');
+  assert.equal(apple.appleSignOut(), true);
+  assert.deepEqual(env.take(), [['appleSignOut', undefined]]);
+  assert.equal(apple.appleSignOut(), false);
+  assert.deepEqual(acts(card()), ['appleSignOut:off']);
+  // A host that never answers does not leave the button off for ever.
+  withTimers(timers => {
+    status('unavailable');
+    apple.appleRetry();
+    const [f, ms] = timers.find(([, t]) => t === apple.WAIT_MS);
+    assert.equal(ms, apple.WAIT_MS);
+    assert.deepEqual(acts(card()), ['appleRetry:off']);
+    f();
+    assert.deepEqual(acts(card()), ['appleRetry']);
+  });
+  env.take();
+});
+
+// ---------- the search section ----------
+
+test('without a connected account the search shows one line that opens Settings, no results and no spinner', () => {
+  for (const [state, extra] of ROWS.filter(r => r[0] !== 'connected').map(r => [r[0], r[1]])) {
+    status(state, extra);
+    const html = viewSearch('hello');
+    const box = section(html);
+    assert.equal(box, '<section class="sec" aria-label="Apple Music"><p class="scmsg">Apple Music isn&#39;t connected. <button class="textlink" data-act="appleSettings">Open Settings</button></p></section>', state);
+    assert.doesNotMatch(box, /Searching|<table|spinner|aria-busy/, state);
+  }
+  env.take();
+  assert.equal(apple.appleSearch('hello'), undefined);
+  assert.deepEqual(env.take(), [], 'nothing is sent while the account is not connected');
+});
+
+test('a connected account searches Apple Music with the query, and the section follows the answer', () => {
+  status('connected');
+  env.take();
+  apple.appleSearch('  hello world  ');
+  assert.deepEqual(env.take(), [['appleSearch', { query: 'hello world' }]]);
+  let html = section(viewSearch('hello world'));
+  assert.match(html, /<h2>Apple Music<\/h2><\/div><p class="scmsg" role="status">Searching Apple Music…<\/p>/);
+  assert.doesNotMatch(html, /<table/);
+  results(nextQuery, [track('11', 'First'), track('12', 'Second', { album: null, durationMs: null })]);
+  html = section(viewSearch('hello world'));
+  assert.match(html, /<table class="tt covers" data-ctx="apple" aria-label="Apple Music songs">/);
+  assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 2);
+  assert.ok(html.includes('First') && html.includes('Second'));
+  assert.doesNotMatch(html, /data-act="like"|class="heart|Liked/, 'no like for songs outside the library');
+  assert.doesNotMatch(html, /Searching/, 'the spinner line is gone');
+  // The rows queue what the host sent, through the existing path.
+  const id = [...Lib.songs.values()].find(s => s.title === 'First').id;
+  assert.equal(song(id).apple, true);
+  assert.deepEqual(metaOf(id), { identity: { catalog: '11' }, title: 'First', artist: 'Artist', album: 'Album', durationMs: 180000 });
+  // An answer with no songs says so.
+  apple.appleSearch('nothing');
+  results(nextQuery, []);
+  assert.equal(section(viewSearch('nothing')), '<section class="sec" aria-label="Apple Music"><div class="sechead"><h2>Apple Music</h2></div><p class="scmsg">No Apple Music matches.</p></section>');
+});
+
+test('an answer settles only the search it names, and shows only under that search\'s own query', () => {
+  status('connected');
+  apple.appleSearch('one');
+  const first = nextQuery;
+  apple.appleSearch('two');
+  const second = nextQuery;
+  assert.notEqual(first, second);
+  // The first search is still waiting, so its answer is taken, but it belongs to query one and never shows under two.
+  results(first, [track('21', 'Answer of one')]);
+  assert.doesNotMatch(section(viewSearch('two')), /Answer of one|<table/);
+  assert.match(section(viewSearch('two')), /Searching Apple Music/);
+  assert.match(section(viewSearch('one')), /Answer of one/);
+  assert.doesNotMatch(section(viewSearch('one')), /Searching/);
+  for (const queryId of [String(second), second + 0.5, second + 1, -1, null, undefined, [second], {}]) {
+    results(queryId, [track('22', 'Wrong id')]);
+    assert.doesNotMatch(section(viewSearch('two')), /Wrong id/, String(queryId));
+  }
+  onBridge({ op: 'appleSearchResults', payload: { queryId: second, tracks: [track('22', 'Camel case')] } });
+  assert.doesNotMatch(section(viewSearch('two')), /Camel case/, 'the field is query_id');
+  results(second, [track('23', 'Fresh')]);
+  assert.match(section(viewSearch('two')), /Fresh/);
+  assert.match(section(viewSearch('one')), /Answer of one/, 'the other query keeps its own rows');
+  // A search that is settled has no id any more: a repeated or later answer cannot change it.
+  assert.equal(apple.AP.pending.size, 0);
+  results(second, [track('24', 'Replayed')]);
+  results(first, [track('25', 'Replayed too')]);
+  assert.doesNotMatch(section(viewSearch('two')) + section(viewSearch('one')), /Replayed/);
+  // Nothing is shown for a query nobody asked, and an empty query asks nothing.
+  assert.equal(section(viewSearch('never asked')), '');
+  env.take();
+  apple.appleSearch('');
+  apple.appleSearch('   ');
+  assert.deepEqual(env.take(), []);
+});
+
+test('a failure names its search: one search failing leaves the others waiting', () => {
+  status('connected');
+  apple.appleSearch('alpha');
+  const alpha = nextQuery;
+  apple.appleSearch('beta');
+  const beta = nextQuery;
+  const failed = (queryId, code) => onBridge({ op: 'appleSearchFailed', payload: { query_id: queryId, code } });
+  failed(alpha, 'appleUnavailable');
+  assert.match(section(viewSearch('alpha')), /<p class="scmsg warn" role="status">Apple Music isn&#39;t available right now\.<\/p>/);
+  assert.match(section(viewSearch('beta')), /Searching Apple Music/);
+  assert.equal(apple.searchOf('beta').state, 'searching');
+  failed(beta, 'appleBusy');
+  assert.match(section(viewSearch('beta')), /<p class="scmsg warn" role="status">Apple Music is busy\. Try again in a moment\.<\/p>/);
+  assert.match(section(viewSearch('alpha')), /isn&#39;t available right now/, 'the first failure stays its own');
+  // Ids that name no waiting search change nothing, and a settled search cannot fail again.
+  apple.appleSearch('gamma');
+  const gamma = nextQuery;
+  for (const queryId of [alpha, beta, gamma + 1, String(gamma), gamma + 0.5, -1, null, undefined, {}]) failed(queryId, 'appleBusy');
+  assert.equal(apple.searchOf('gamma').state, 'searching');
+  onBridge({ op: 'appleSearchFailed', payload: { queryId: gamma, code: 'appleBusy' } });
+  onBridge({ op: 'appleSearchFailed', payload: null });
+  onBridge({ op: 'appleSearchFailed' });
+  assert.equal(apple.searchOf('gamma').state, 'searching', 'the field is query_id');
+  // A code the page does not know still ends that search, calmly.
+  failed(gamma, 'somethingNew');
+  assert.match(section(viewSearch('gamma')), /isn&#39;t available right now/);
+  results(gamma, [track('26', 'After failure')]);
+  assert.doesNotMatch(section(viewSearch('gamma')), /After failure/, 'a failed search is final');
+});
+
+test('a transport error never settles a search: the shared codes stay on the normal error path', () => {
+  LOCAL();
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.tr', size: 1 }]) });
+  status('connected');
+  apple.appleSearch('waiting');
+  const waiting = nextQuery;
+  env.el('#toast').innerHTML = '';
+  for (const code of ['bounds', 'notAllowed', 'appleBusy', 'appleUnavailable']) {
+    onBridge({ op: 'error', payload: { code } });
+    assert.equal(apple.searchOf('waiting').state, 'searching', code + ' is not the answer to a search');
+  }
+  // A local queue refusal is the generic error, shown as it always was.
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'bounds' } });
+  assert.match(env.el('#toast').innerHTML, /Banana could not do that/);
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(env.el('#toast').innerHTML, /Banana could not do that/);
+  results(waiting, [track('27', 'Still answered')]);
+  assert.match(section(viewSearch('waiting')), /Still answered/);
+});
+
+test('Back and Forward show the rows of the query on screen, restore what is cached and ask again for the rest', () => {
+  status('connected');
+  setRoute({ name: 'home' });
+  backStack.length = fwdStack.length = 0;
+  withTimers(timers => {
+    const type = text => { onSearchInput(text); timers.filter(t => t[1] === 140).at(-1)[0](); };
+    const view = () => env.el('#view').innerHTML;
+    type('first search');
+    results(nextQuery, [track('61', 'First rows')]);
+    go({ name: 'home' });
+    type('second search');
+    results(nextQuery, [track('62', 'Second rows')]);
+    assert.match(view(), /Second rows/);
+    env.take();
+    back();
+    back();
+    assert.match(view(), /first search/);
+    assert.match(view(), /First rows/);
+    assert.doesNotMatch(view(), /Second rows/, 'the rows of the other query are not shown');
+    assert.deepEqual(env.take(), [], 'cached rows are restored without asking again');
+    fwd();
+    fwd();
+    assert.match(view(), /second search/);
+    assert.match(view(), /Second rows/);
+    assert.doesNotMatch(view(), /First rows/);
+    assert.deepEqual(env.take(), []);
+    // A query pushed out of the cache is asked again when navigation comes back to it.
+    for (let n = 0; n < apple.CACHE_LIMIT; n++) { go({ name: 'home' }); type('filler ' + n); results(nextQuery, []); }
+    assert.equal(apple.searchOf('first search'), null);
+    env.take();
+    setRoute({ name: 'search', q: 'first search' });
+    renderView({ keepFocus: true });
+    assert.deepEqual(env.take(), [['appleSearch', { query: 'first search' }]], 'a redraw of an unasked query asks for it');
+    assert.match(view(), /Searching Apple Music/);
+    assert.doesNotMatch(view(), /Second rows|First rows/);
+    results(nextQuery, [track('63', 'First rows again')]);
+    assert.match(view(), /First rows again/);
+    // A failed query is asked again on navigation, but not on a plain redraw.
+    go({ name: 'home' });
+    type('flaky');
+    onBridge({ op: 'appleSearchFailed', payload: { query_id: nextQuery, code: 'appleUnavailable' } });
+    assert.match(view(), /isn&#39;t available right now/);
+    env.take();
+    renderView({ keepFocus: true });
+    assert.deepEqual(env.take(), [], 'a redraw does not retry a failure');
+    go({ name: 'home' });
+    back();
+    assert.deepEqual(env.take(), [['appleSearch', { query: 'flaky' }]], 'coming back to a failed query asks again');
+    assert.match(view(), /Searching Apple Music/);
+  });
+  assert.ok(apple.AP.cache.size <= apple.CACHE_LIMIT);
+  setRoute({ name: 'home' });
+  backStack.length = fwdStack.length = 0;
+});
+
+test('the timeout is final: an answer after it, or after any other end, cannot bring rows back', () => {
+  status('connected');
+  withTimers(timers => {
+    apple.appleSearch('slow');
+    const slow = nextQuery;
+    const [f] = timers.find(([, t]) => t === apple.SEARCH_TIMEOUT_MS);
+    assert.ok(apple.AP.pending.has(slow));
+    f();
+    assert.equal(apple.searchOf('slow').error, 'timeout');
+    assert.equal(apple.AP.pending.has(slow), false, 'the id is retired when the search settles');
+    results(slow, [track('71', 'Too late')]);
+    assert.equal(apple.searchOf('slow').state, 'failed');
+    assert.doesNotMatch(section(viewSearch('slow')), /Too late|<table/);
+    assert.match(section(viewSearch('slow')), /didn&#39;t answer/);
+    onBridge({ op: 'appleSearchFailed', payload: { query_id: slow, code: 'appleBusy' } });
+    assert.equal(apple.searchOf('slow').error, 'timeout', 'a failure after the timeout changes nothing either');
+    // A timer that fires after the search was answered does not turn it into a timeout, and answering stops the timer.
+    const cleared = [], realClear = globalThis.clearTimeout;
+    globalThis.clearTimeout = id => { cleared.push(id); };
+    apple.appleSearch('quick');
+    const quick = nextQuery;
+    const [late] = timers.filter(([, t]) => t === apple.SEARCH_TIMEOUT_MS).at(-1);
+    const timerId = timers.length;
+    results(quick, [track('72', 'In time')]);
+    globalThis.clearTimeout = realClear;
+    assert.ok(cleared.includes(timerId), 'the timer of an answered search is stopped');
+    late();
+    assert.equal(apple.searchOf('quick').state, 'done');
+    assert.match(section(viewSearch('quick')), /In time/);
+    // Asking the same query again starts a new search with a new id; the old id is dead.
+    apple.appleSearch('quick');
+    const again = nextQuery;
+    assert.notEqual(again, quick);
+    results(quick, [track('73', 'Old id')]);
+    assert.equal(apple.searchOf('quick').state, 'searching');
+    results(again, [track('74', 'New id')]);
+    assert.match(section(viewSearch('quick')), /New id/);
+    assert.doesNotMatch(section(viewSearch('quick')), /Old id/);
+    // Asking the same query again while the first is still waiting retires the first id at once.
+    apple.appleSearch('twice');
+    const firstAsk = nextQuery;
+    apple.appleSearch('twice');
+    const secondAsk = nextQuery;
+    assert.equal(apple.AP.pending.has(firstAsk), false);
+    assert.equal(apple.AP.pending.get(secondAsk), apple.searchOf('twice'));
+    results(firstAsk, [track('75', 'First ask')]);
+    assert.equal(apple.searchOf('twice').state, 'searching');
+    results(secondAsk, [track('76', 'Second ask')]);
+    assert.match(section(viewSearch('twice')), /Second ask/);
+  });
+});
+
+test('results are bounded and cleaned: 25 at most, catalog identities only, text escaped', () => {
+  status('connected');
+  apple.appleSearch('many');
+  const many = Array.from({ length: 40 }, (_, i) => track(String(300 + i), 'Row ' + i));
+  results(nextQuery, [...many, track('900', 'After the cap')]);
+  const html = section(viewSearch('many'));
+  assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 25);
+  assert.doesNotMatch(html, /After the cap|Row 25</);
+  apple.appleSearch('dirty');
+  results(nextQuery, [
+    track('401', BAD, { artist: BAD, album: BAD }),
+    { identity: { local: 'l.' + '0'.repeat(32) }, title: 'A local file', artist: 'x', album: null, durationMs: 1 },
+    { identity: { libraryUpload: 'i.abc' }, title: 'An upload', artist: 'x', album: null, durationMs: 1 },
+    { identity: { catalog: 7 }, title: 'Numeric id', artist: 'x', album: null, durationMs: 1 },
+    { identity: { catalog: '' }, title: 'Empty id', artist: 'x', album: null, durationMs: 1 },
+    { identity: { catalog: 'has space' }, title: 'Space id', artist: 'x', album: null, durationMs: 1 },
+    { identity: { catalog: '402', extra: 1 }, title: 'Two keys', artist: 'x', album: null, durationMs: 1 },
+    { title: 'No identity' },
+    track('403', ''), track('404', '   '),
+    track('405', 'Twice'), track('405', 'Twice again'),
+    null, 'text', 7, [],
+    track('406', 'Huge', { durationMs: 1e12 }), track('407', 'Negative', { durationMs: -5 }), track('408', 'Text duration', { durationMs: '1000' })
+  ]);
+  const dirty = section(viewSearch('dirty'));
+  assert.ok(dirty.includes(ESCAPED), 'hostile text is shown, escaped');
+  assert.doesNotMatch(dirty, /<img src=x|onerror=alert\(1\)>/);
+  for (const gone of ['A local file', 'An upload', 'Numeric id', 'Empty id', 'Space id', 'Two keys', 'No identity', 'Twice again']) assert.ok(!dirty.includes(gone), gone);
+  for (const kept of ['Twice<', 'Huge', 'Negative', 'Text duration']) assert.ok(dirty.includes(kept), kept);
+  const huge = [...Lib.songs.values()].find(s => s.title === 'Huge');
+  assert.equal(huge.durationMs, 86400000, 'a duration is capped at a day');
+  for (const t of ['Negative', 'Text duration']) assert.equal([...Lib.songs.values()].find(s => s.title === t).durationMs, 0, t);
+  // The cleaner on its own: what the page keeps is plain data.
+  assert.deepEqual(wire.cleanTracks([track('9', 'T', { artist: undefined, album: 'Al' })]), [{ identity: { catalog: '9' }, title: 'T', artist: '', album: 'Al', durationMs: 180000, libraryId: null }]);
+  assert.deepEqual(wire.cleanTracks('nope'), []);
+});
+
+test('a catalog id is what the host takes: 1 to 64 of letters, digits, dot, underscore and dash, with a letter or a digit', () => {
+  const good = ['1', 'a', 'A9', 'i.abc123', '1440107033', 'a.b-c_d', 'x'.repeat(64), '-1', '.a', '_9'];
+  const bad = ['1<img>', 'a/b', 'a b', '..', '.', '...', '-', '_', '-_.', '', 'x'.repeat(65), 'a"b', 'a\'b', 'a&b', 'a?b', 'a\\b', 'a\u00e9', 'a\n', ' a', '1<script>', BAD];
+  for (const id of good) assert.deepEqual(clean.cleanIdentity({ catalog: id }), { catalog: id }, id);
+  for (const id of bad) assert.equal(clean.cleanIdentity({ catalog: id }), null, JSON.stringify(id));
+  for (const id of bad) assert.equal(clean.cleanIdentity({ libraryUpload: id }), null, 'upload ' + JSON.stringify(id));
+  assert.deepEqual(clean.cleanIdentity({ libraryUpload: 'i.abc' }), { libraryUpload: 'i.abc' });
+  // In search results, such an entry is dropped; the good ones stay.
+  status('connected');
+  apple.appleSearch('ids');
+  results(nextQuery, [...good.slice(0, 3).map(id => track(id, 'Good ' + id)), ...bad.slice(0, 8).map(id => track(id, 'Bad ' + id))]);
+  const html = section(viewSearch('ids'));
+  assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 3);
+  assert.doesNotMatch(html, /Bad |<img/);
+  // In the queue, a track with such an id is not an Apple song and never reaches markup as an id.
+  LOCAL();
+  snapshot(entry(97, '1<img>', { title: 'Bad id in the queue' }));
+  assert.equal(song(S.cur.song).apple, undefined);
+  renderNP();
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-id="1<img>|data-song="1<img>/);
+});
+
+test('the search never waits for ever: a lost answer or a missing bridge each end in one calm line', () => {
+  status('connected');
+  withTimers(timers => {
+    apple.appleSearch('lost');
+    const [f, ms] = timers.find(([, t]) => t === apple.SEARCH_TIMEOUT_MS);
+    assert.equal(ms, apple.SEARCH_TIMEOUT_MS);
+    assert.match(section(viewSearch('lost')), /Searching Apple Music…/);
+    f();
+    const html = section(viewSearch('lost'));
+    assert.match(html, /<p class="scmsg warn" role="status">Apple Music didn&#39;t answer\. Try again in a moment\.<\/p>/);
+    assert.doesNotMatch(html, /Searching|<table/);
+    // A timer of an older search never ends a newer one.
+    apple.appleSearch('first');
+    const [older] = timers.filter(([, t]) => t === apple.SEARCH_TIMEOUT_MS).at(-1);
+    apple.appleSearch('second');
+    older();
+    assert.match(section(viewSearch('first')), /didn&#39;t answer/, 'its own timer ends it');
+    assert.match(section(viewSearch('second')), /Searching Apple Music…/, 'and only it');
+  });
+  // No bridge answer id: one line, no endless wait.
+  const real = window.banana.appleSearch;
+  window.banana.appleSearch = () => null;
+  apple.appleSearch('nobridge');
+  assert.ok(section(viewSearch('nobridge')).includes('Apple Music isn&#39;t available right now.'));
+  window.banana.appleSearch = real;
+});
+
+test('leaving the connected status drops the search, and a search typed earlier is sent once the account connects', () => {
+  status('connected');
+  apple.appleSearch('dropped');
+  results(nextQuery, [track('41', 'Shown')]);
+  assert.match(section(viewSearch('dropped')), /Shown/);
+  status('starting');
+  assert.doesNotMatch(section(viewSearch('dropped')), /Shown|<table/);
+  assert.match(section(viewSearch('dropped')), /isn&#39;t connected/);
+  status('connected');
+  assert.doesNotMatch(section(viewSearch('dropped')), /Shown/, 'old results do not come back');
+  setRoute({ name: 'search', q: 'typed early' });
+  status('signedOut', { click: 2 });
+  env.take();
+  status('connected');
+  assert.deepEqual(env.take(), [['appleSearch', { query: 'typed early' }]]);
+  setRoute({ name: 'search', q: 'https://soundcloud.com/artist/track' });
+  status('starting');
+  status('connected');
+  assert.deepEqual(env.take(), [], 'a pasted SoundCloud link is not an Apple search');
+  setRoute({ name: 'search', q: '' });
+  status('starting');
+  status('connected');
+  assert.deepEqual(env.take(), []);
+});
+
+test('typing a search sends one Apple search with the plain search, clipped like it, and stops for links and empty text', () => {
+  status('connected');
+  setRoute({ name: 'search', q: 'seed' });
+  env.take();
+  const type = text => withTimers(timers => { onSearchInput(text); for (const [f] of timers.splice(0)) f(); });
+  type('lofi beats');
+  assert.deepEqual(env.take(), [['search', { query: 'lofi beats' }], ['appleSearch', { query: 'lofi beats' }]]);
+  const long = '\u00e9'.repeat(200);
+  type(long);
+  const calls = env.take();
+  assert.deepEqual(calls.map(c => c[0]), ['search', 'appleSearch']);
+  for (const [, payload] of calls) assert.ok(new TextEncoder().encode(payload.query).length <= wire.MAX_QUERY_BYTES);
+  assert.equal(calls[0][1].query, calls[1][1].query, 'both searches carry the same text');
+  type('soundcloud.com/artist/track');
+  assert.deepEqual(env.take(), []);
+  type('   ');
+  assert.deepEqual(env.take(), []);
+  assert.equal(apple.searchOf('   '), null);
+});
+
+test('Apple transport refusals are a calm toast; the shared codes are the normal error, even after a sign in', () => {
+  // The host has answered for the library and the settings, so a generic error is the user's to see.
+  LOCAL();
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.err', size: 1 }]) });
+  status('connected');
+  const toast = () => env.el('#toast').innerHTML;
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'appleUnavailable' } });
+  assert.equal(toast(), '<span>' + esc(words.ERROR_TOASTS.appleUnavailable) + '</span>');
+  onBridge({ op: 'error', payload: { code: 'appleBusy' } });
+  assert.equal(toast(), '<span>' + esc(words.ERROR_TOASTS.appleBusy) + '</span>');
+  assert.deepEqual(Object.keys(words.ERROR_TOASTS), ['appleUnavailable', 'appleBusy']);
+  // bounds and notAllowed are shared with every other request: they stay the generic error, also while a sign in is waiting.
+  status('signedOut', { click: 11 });
+  apple.appleSignIn(true);
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(toast(), /Banana could not do that/);
+  onBridge({ op: 'error', payload: { code: 'bounds' } });
+  assert.match(toast(), /Banana could not do that/);
+  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the token is spent, so the button waits for the fresh status the host sends');
+  status('signedOut', { click: 12, reason: 'signInFailed' });
+  assert.deepEqual(acts(card()), ['appleSignIn'], 'the next status brings the button back');
+  env.take();
+});
+
+// ---------- queue, Now playing and the bar ----------
+
+const LOCAL = () => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+
+test('an Apple item uses the existing rows: its art only from the local art route, no like, no recents', () => {
+  LOCAL();
+  status('connected');
+  snapshot(entry(51, '800', { title: BAD, artist: BAD, album: BAD }, { artUrl: ART }), [entry(52, '801', { title: 'Next one' })]);
+  const cur = song(S.cur.song);
+  assert.equal(cur.apple, true);
+  assert.equal(cur.art, ART);
+  assert.equal(S.up[0].song && song(S.up[0].song).art, undefined, 'only the current item has art');
+  renderNP();
+  const np = env.el('#np').innerHTML;
+  assert.ok(np.includes('src="' + ART + '"'), 'the art path is the local one');
+  assert.ok(np.includes(ESCAPED) && !np.includes('<img src=x'), 'host text is escaped');
+  assert.doesNotMatch(np, /data-act="like"/);
+  assert.doesNotMatch(np, /data-route="(?:artist|album)"/, 'no artist or album page for a catalog item');
+  assert.ok(nowHtml(cur).includes(ESCAPED) && !nowHtml(cur).includes('<img src=x'));
+  assert.match(nowHtml(cur), /src="\/art\/0123456789abcdef0123456789abcdef\.jpg"/);
+  assert.ok(!store.recent.includes(S.cur.song));
+  assert.equal(store.songPlays[S.cur.song], undefined);
+  // Anything else as artUrl is not an image: the page draws its own cover.
+  for (const bad of ['https://is1-ssl.mzstatic.com/x/300x300.jpg', 'http://localhost/art/0123456789abcdef0123456789abcdef.jpg', '/art/0123456789ABCDEF0123456789abcdef.jpg', '/art/0123456789abcdef0123456789abcdef.gif', '/art/0123456789abcdef.jpg', '/art/../x.jpg', '/art/0123456789abcdef0123456789abcdef.jpg?x=1', 'javascript:alert(1)', 'data:image/png;base64,AAAA', BAD, 7, null, ['/art/x'], ART + ' ']) {
+    snapshot(entry(53, '802', {}, { artUrl: bad }));
+    assert.equal(song(S.cur.song).art, undefined, String(bad));
+    assert.doesNotMatch(nowHtml(song(S.cur.song)), /<img/, String(bad));
+  }
+  snapshot(entry(54, '803'));
+  assert.equal(song(S.cur.song).art, undefined, 'no artUrl, no art');
+});
+
+test('each Apple reason shows its text with Skip and Retry on the current item and on Up next', () => {
+  LOCAL();
+  status('connected');
+  const wanted = {
+    notInStorefront: 'Not available in your Apple Music region',
+    subscriptionInactive: 'Your Apple Music subscription isn\'t active',
+    authorizationExpired: 'Apple Music needs you to sign in again',
+    restricted: 'Apple Music restricts this song for your account',
+    connection: 'Couldn\'t reach Apple Music'
+  };
+  assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
+  const down = (id, catalog, reason) => entry(id, catalog, {}, { availability: { state: 'unavailable', reason } });
+  let n = 60;
+  for (const [reason, text] of Object.entries(wanted)) {
+    assert.equal(reasonText(reason), text, reason);
+    assert.ok(Object.prototype.hasOwnProperty.call(QUEUE_REASON_TEXT, reason));
+    const cur = down(++n, 'a' + n, reason), pick = down(++n, 'b' + n, reason);
+    snapshot(cur, [pick], { canNext: true });
+    renderNP();
+    const np = env.el('#np').innerHTML;
+    assert.ok(np.includes('<span class="warn" role="status">' + esc(text) + '</span>'), reason + ' on Now playing');
+    assert.match(np, /<button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="\d+">Retry<\/button>/, reason);
+    const row = /<div class="uprow"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
+    assert.ok(row.includes(esc(text)), reason + ' on Up next');
+    assert.match(row, /data-act="skipU" data-key="\d+">Skip<\/button><button class="mini" data-act="retryU" data-key="\d+">Retry<\/button>/, reason);
+    const bar = nowHtml(song(S.cur.song));
+    assert.ok(bar.includes('<span class="warn">' + esc(text) + '</span>'), reason + ' in the bar');
+    assert.match(bar, /data-act="skipCur"[^>]*>Skip<\/button><button class="mini" data-act="retryU"/, reason);
+  }
+  assert.equal(reasonText('notInStorefrontt'), 'Unavailable', 'unknown reasons stay generic');
+});
+
+test('an Apple item is still an Apple item after the host swaps in a library', () => {
+  LOCAL();
+  status('connected');
+  snapshot(entry(70, '850', { title: 'Keeps its mark' }), [entry(71, '851', { title: 'Second' })]);
+  const before = S.cur.song;
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.one', size: 2 }]) });
+  assert.equal(S.cur.song, before, 'the same page song');
+  assert.equal(song(S.cur.song).apple, true);
+  renderNP();
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/);
+  // A library song that shares nothing with it is untouched.
+  assert.ok([...Lib.songs.values()].filter(s => !s.apple).every(s => s.apple === undefined));
+});
+
+test('a catalog item of the demo library is not an Apple song, even while Apple Music is on', () => {
+  status('connected');
+  onBridge({ op: 'settings', payload: { mode: 'demo', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+  onBridge({ op: 'library', payload: { demo: true, artists: [], albums: [], songs: [], playlists: [] } });
+  assert.equal(H.settings.mode, 'demo');
+  snapshot(entry(99, 'demo-song-1'));
+  assert.equal(song(S.cur.song).apple, undefined);
+  renderNP();
+  assert.match(env.el('#np').innerHTML, /data-act="like"/, 'the demo keeps its like button');
+  // The card and the search line still follow the status in the demo.
+  status('notSetUp');
+  assert.match(card(), /Apple Music isn&#39;t set up on this PC/);
+  LOCAL();
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.back', size: 1 }]) });
+});
+
+test('local-only controls are locked while an Apple item plays, with the existing locked style', () => {
+  LOCAL();
+  status('connected');
+  snapshot(entry(80, '860'));
+  assert.equal(song(S.cur.song).apple, true);
+  const audio = sectionHtml('audio') + sectionHtml('playback');
+  for (const key of words.LOCAL_ONLY_KEYS) {
+    const lock = lockOf(key);
+    assert.deepEqual(lock && lock.note, words.APPLE_LOCK_NOTE, key);
+    assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
+  }
+  assert.ok(audio.includes(esc(words.APPLE_LOCK_NOTE)));
+  assert.equal(lockOf('eq').value, false, 'the value shown is the real one');
+  assert.deepEqual(words.LOCAL_ONLY_KEYS.filter(k => !(k in ENGINE_LOCKS)), [], 'every local-only key is one the engine already locks');
+  // Keys that are not local-only are left alone.
+  for (const key of ['theme', 'accent', 'showNowPlaying', 'reduceMotion']) assert.equal(lockOf(key), null, key);
+  // A local song brings back the usual notes.
+  snapshot({ entry: { id: 81, track: { identity: { local: 'l.' + '1'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
+  assert.equal(song(S.cur.song).apple, undefined);
+  assert.equal(lockOf('eq'), ENGINE_LOCKS.eq);
+  assert.ok(sectionHtml('audio').includes(esc(LATER_NOTE)));
+  assert.ok(!sectionHtml('audio').includes(esc(words.APPLE_LOCK_NOTE)));
+});
+
+test('an open Settings window follows the song: it locks when an Apple item starts and unlocks when it ends', () => {
+  LOCAL();
+  status('connected');
+  snapshot(entry(90, '870'));
+  const dialog = env.el('#settings');
+  dialog.querySelector = sel => sel === '.sbody' ? { scrollTop: 0 } : null;
+  snapshot({ entry: { id: 91, track: { identity: { local: 'l.' + '2'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
+  dialog.open = true;
+  dialog.innerHTML = 'stale';
+  snapshot(entry(92, '871'));
+  assert.ok(dialog.innerHTML.includes(esc(words.APPLE_LOCK_NOTE)), 'the open window was redrawn locked');
+  snapshot({ entry: { id: 93, track: { identity: { local: 'l.' + '2'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
+  assert.ok(!dialog.innerHTML.includes(esc(words.APPLE_LOCK_NOTE)), 'and unlocked again');
+  dialog.open = false;
+});
+
+test('Apple items have no song menu, no like key and no library action in the page wiring', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /if \(!el \|\| isSc\(el\.dataset\.song\) \|\| isApple\(el\.dataset\.song\)\) return;/);
+  assert.match(main, /!isSc\(t\.dataset\.song\) && !isApple\(t\.dataset\.song\)/);
+  assert.match(main, /if \(s && !s\.sc && !s\.apple\) \{ toggleLike/);
+  assert.match(read('ui/js/host.js'), /if \(!s \|\| s\.sc \|\| s\.apple\) return;/);
+});
+
+// ---------- the contract module and the strings ----------
+
+test('the contract module holds the message names, fields and enum values the host agreed', () => {
+  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed' });
+  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code' });
+  assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
+  assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
+  assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);
+  assert.deepEqual([wire.MAX_QUERY_BYTES, wire.MAX_RESULTS], [256, 25]);
+  assert.deepEqual(wire.QUEUE_REASONS, ['notInStorefront', 'subscriptionInactive', 'authorizationExpired', 'restricted', 'connection']);
+  // Every state the host can send has a line; the page has no state the host does not send.
+  assert.deepEqual(Object.keys(words.STATE_LINES).sort(), [...wire.STATES].sort());
+  assert.deepEqual(wire.cleanStatus({ state: 'signedOut', click: 4, reason: 'signInDenied' }), { state: 'signedOut', reason: 'signInDenied', click: 4 });
+  assert.deepEqual(wire.cleanStatus({ state: 'connected', click: 4 }), { state: 'connected' });
+  assert.deepEqual(wire.cleanStatus({ state: 'connected', reason: 'somethingNew' }), { state: 'connected' }, 'an unknown reason is dropped');
+  assert.deepEqual(wire.cleanStatus({ state: 'unavailable', reason: BAD }), { state: 'unavailable' });
+  assert.equal(wire.cleanStatus({ state: 'toString' }), null);
+  assert.equal(wire.cleanStatus(Object.create({ state: 'connected' })), null, 'an inherited state is not a state');
+  assert.equal(wire.clipQuery('  a  '), 'a');
+  assert.equal(new TextEncoder().encode(wire.clipQuery('\u20ac'.repeat(200))).length <= 256, true);
+});
+
+test('every sentence the page says about Apple Music is plain prose: no dashes, no emoji, no stray spaces', () => {
+  const sentences = [
+    ...Object.values(words.STATE_LINES), words.SETUP_NOTE, words.SIGNING_IN_NOTE, ...Object.values(words.REASON_LINES),
+    ...Object.values(words.SEARCH_LINES), ...Object.values(words.ERROR_TOASTS), words.APPLE_LOCK_NOTE,
+    ...wire.QUEUE_REASONS.map(reasonText), 'Retry', 'Sign in', 'Sign out', 'Open Settings'
+  ];
+  assert.ok(sentences.length > 40);
+  for (const s of sentences) {
+    assert.doesNotMatch(s, /[\u2012-\u2015\u2212]|--/, 'dash in: ' + s);
+    assert.doesNotMatch(s, /\p{Extended_Pictographic}/u, 'emoji in: ' + s);
+    assert.equal(s, s.trim(), 'padding in: ' + s);
+    assert.doesNotMatch(s, /\s{2,}/, 'double space in: ' + s);
+    assert.match(s, /^[A-Z]/, 'starts with a capital: ' + s);
+  }
+  for (const file of ['ui/js/apple.js', 'ui/js/logic/appleText.js', 'ui/js/logic/appleWire.js', 'tests/ui/apple.test.mjs']) {
+    const src = read(file);
+    assert.doesNotMatch(src, /[\u2012-\u2015\u2212]/, file + ' has a long dash');
+    assert.doesNotMatch(src, /\p{Extended_Pictographic}/u, file + ' has an emoji');
+  }
+});
+
+test('the Apple page code keeps the page rules: no inline code, no direct bridge, no remote art', () => {
+  for (const file of ['ui/js/apple.js', 'ui/js/logic/appleText.js', 'ui/js/logic/appleWire.js']) {
+    const src = read(file);
+    assert.doesNotMatch(src, /window\s*\.\s*banana|\bstyle\s*=|\son[a-z]+\s*=|innerHTML\s*=|https?:\/\//i, file);
+  }
+});
+
+test('leaving the page ends the waiting timers, so a test run does not hang on them', () => {
+  status('notInstalled');
+  assert.equal(apple.AP.pending.size, 0);
+  assert.equal(apple.AP.cache.size, 0);
+  assert.equal(apple.AP.waiting, null);
+});

@@ -1,3 +1,4 @@
+import {ensureAppleSearch} from '../apple.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {sampleImage} from '../ui/art.js';
@@ -21,7 +22,7 @@ export function renderView(opts = {}) {
   case 'album': html = viewAlbum(route.id); break;
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;
-  case 'search': html = viewSearch(route.q || ''); break;
+  case 'search': ensureAppleSearch(route.q, !opts.keepFocus); html = viewSearch(route.q || ''); break;
   default: html = viewHome();
  }
  v.innerHTML = html;

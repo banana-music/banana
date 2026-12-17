@@ -8,7 +8,7 @@ export function identKey(ident) { ident = ident || {}; return ident.catalog !== 
 export const GROUP_ID = /^[a-z]{1,2}\.[A-Za-z0-9._-]{1,64}$/;
 export const SONG_ID = /^(?:[a-z]{1,2}\.[A-Za-z0-9._-]{1,64}|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 export const LOCAL_ID = /^l\.[0-9a-f]{32}$/;
-export const APPLE_ID = /^[\x21-\x7e]{1,128}$/;
+export const APPLE_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._-]{1,64}$/;
 export const ART_PATH = /^\/art\/[0-9a-f]{32}\.(jpg|png)$/;
 export const HEX = /^#[0-9a-fA-F]{6}$/;
 export const COVER_KINDS = new Set(['sunset', 'arch', 'bands', 'orb', 'slope']);

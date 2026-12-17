@@ -1,4 +1,5 @@
 import {newPlaylist, songMenu, toggleLike} from './actions.js';
+import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -85,6 +86,11 @@ document.addEventListener('click', e => {
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
   case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;
   case 'scAdd': addLink($('#q').value); break;
+  // Sign in is sent only for a click the user made: e.isTrusted is false for any script-made event.
+  case 'appleSignIn': appleSignIn(e.isTrusted); break;
+  case 'appleSignOut': appleSignOut(); break;
+  case 'appleRetry': appleRetry(); break;
+  case 'appleSettings': setSettingsTab('library'); openSettings(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
  }
 });
@@ -94,8 +100,8 @@ document.addEventListener('dblclick', e => {
  A.playSong(tr.dataset.song, ctxFromEl(tr));
 });
 document.addEventListener('contextmenu', e => {
- // A SoundCloud item has no song menu: it cannot be liked, added to a playlist or played next by id.
- const el = e.target.closest('[data-song]'); if (!el || isSc(el.dataset.song)) return;
+ // A SoundCloud or Apple Music item has no song menu: it cannot be liked, added to a playlist or played next by id.
+ const el = e.target.closest('[data-song]'); if (!el || isSc(el.dataset.song) || isApple(el.dataset.song)) return;
  e.preventDefault(); songMenu(el.dataset.song, {x: e.clientX, y: e.clientY});
 });
 document.addEventListener('input', e => {
@@ -142,7 +148,7 @@ document.addEventListener('keydown', e => {
  if (settingsOpen || $('#keep').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t)); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
- if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
+ if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && !isApple(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }
  if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); fwd(); return; }
  if (typing(t)) return;
@@ -151,7 +157,7 @@ document.addEventListener('keydown', e => {
  if (e.ctrlKey || e.metaKey || e.altKey) return;
  if (e.key === ' ' && !(t.closest && t.closest('button,[role=switch],[role=radio],[role=tab],a,input,tr'))) { e.preventDefault(); A.toggle(); return; }
  if (e.key === '/') { e.preventDefault(); const q = $('#q'); q.focus(); q.select(); return; }
- if (e.key === 'l' || e.key === 'L') { const s = curSong(); if (s && !s.sc) { toggleLike(s.id); toast(store.likes.has(s.id) ? 'Added ' + s.title + ' to liked songs' : 'Removed ' + s.title + ' from liked songs'); } }
+ if (e.key === 'l' || e.key === 'L') { const s = curSong(); if (s && !s.sc && !s.apple) { toggleLike(s.id); toast(store.likes.has(s.id) ? 'Added ' + s.title + ' to liked songs' : 'Removed ' + s.title + ' from liked songs'); } }
 });
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();

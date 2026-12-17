@@ -1,0 +1,76 @@
+/* ---------- Apple Music: what the page says ----------
+   Plain text. The caller escapes it. Nothing here comes from the helper: the host sends closed enum values, and each
+   value maps to a sentence written here. */
+
+export const STATE_LINES = {
+ notSetUp: 'Apple Music isn\'t set up on this PC',
+ notInstalled: 'The Apple Music player isn\'t installed',
+ starting: 'Starting Apple Music…',
+ recovering: 'Starting Apple Music…',
+ cdmUnavailable: 'Apple Music\'s protected playback isn\'t ready',
+ unavailable: 'Apple Music isn\'t available right now',
+ signedOut: 'Sign in to play Apple Music',
+ connected: 'Connected'
+};
+export const SETUP_NOTE = 'Save an Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
+export const SIGNING_IN_NOTE = 'Finish signing in in the Apple Music window.';
+
+/* One calm sentence per reason, without the final full stop. */
+export const REASON_LINES = {
+ dataDirUnusable: 'Banana can\'t use the folder it keeps Apple Music data in',
+ anotherInstance: 'Another copy of Banana is already running Apple Music',
+ configureFailed: 'Apple Music couldn\'t finish starting up',
+ tokenInvalid: 'The Apple Music developer token isn\'t valid',
+ tokenExpired: 'The Apple Music developer token has expired',
+ tokenExpiring: 'The Apple Music setup expires soon and needs a new developer token',
+ helperFailing: 'The Apple Music player keeps stopping',
+ noComponents: 'This Apple Music player can\'t load protected playback',
+ cdmTimeout: 'Protected playback took too long to get ready',
+ cdmRejected: 'Protected playback was turned down on this PC',
+ signInCancelled: 'Sign in was cancelled',
+ signInDenied: 'Apple didn\'t allow that sign in',
+ signInUnsupported: 'This Apple Music player can\'t sign in',
+ signInFailed: 'Sign in didn\'t work. Try again'
+};
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+export const reasonLine = r => own(REASON_LINES, r) ? REASON_LINES[r] : '';
+
+/* Search section lines. */
+export const SEARCH_LINES = {
+ notConnected: 'Apple Music isn\'t connected.',
+ openSettings: 'Open Settings',
+ searching: 'Searching Apple Music…',
+ empty: 'No Apple Music matches.',
+ unavailable: 'Apple Music isn\'t available right now.',
+ busy: 'Apple Music is busy. Try again in a moment.',
+ timeout: 'Apple Music didn\'t answer. Try again in a moment.'
+};
+/* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
+   page leaves them on its normal error path. */
+export const ERROR_TOASTS = {
+ appleUnavailable: 'Apple Music isn\'t available right now.',
+ appleBusy: 'Apple Music is busy. Try again in a moment.'
+};
+
+/* Local-only controls: Apple Music plays through its own player, so these settings do not apply to its songs. */
+export const LOCAL_ONLY_KEYS = ['gapless', 'crossfade', 'crossfadeSec', 'normalization', 'outputDevice', 'exclusive', 'sampleRate', 'bitDepth', 'resampler', 'eq', 'eqPreset'];
+export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
+
+/* The Settings card for one status: the line, an optional calm note, and at most two buttons.
+   `ready.signIn` says whether the Sign in button may be pressed (a fresh click token, not used yet), `ready.sent` that the click
+   was already sent, and `ready.busy` that a Retry or Sign out is already on its way. */
+export function describeStatus(status, ready = {}) {
+ const st = status.state;
+ const reason = reasonLine(status.reason);
+ const d = {line: STATE_LINES[st], note: '', actions: []};
+ if (st === 'unavailable' && reason) d.line = reason;
+ else if (reason) d.note = reason + '.';
+ if (st === 'notSetUp') d.note = d.note ? d.note + ' ' + SETUP_NOTE : SETUP_NOTE;
+ if (st === 'cdmUnavailable' || st === 'unavailable') d.actions.push({act: 'appleRetry', label: 'Retry', primary: false, disabled: !!ready.busy});
+ if (st === 'signedOut') {
+  d.actions.push({act: 'appleSignIn', label: 'Sign in', primary: true, disabled: !ready.signIn});
+  if (ready.sent) d.note = SIGNING_IN_NOTE;
+ }
+ if (st === 'connected') d.actions.push({act: 'appleSignOut', label: 'Sign out', primary: false, disabled: !!ready.busy});
+ return d;
+}

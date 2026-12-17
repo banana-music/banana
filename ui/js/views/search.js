@@ -7,6 +7,7 @@ import {$, esc} from '../ui/dom.js';
 import {renderView} from './index.js';
 import {albumCard, artistCircle, circleCols, setTint, shelfCols, trackTable, yearOf} from './shared.js';
 import {canAdd, linkPanel, looksLikeSoundCloud, resetLink} from '../soundcloud.js';
+import {appleSearch, appleSearchHtml} from '../apple.js';
 
 export function viewSearch(q) {
  setTint(null);
@@ -24,6 +25,7 @@ export function viewSearch(q) {
  if (artists.length) html += '<section class="sec"><div class="sechead"><h2>Artists</h2></div><div class="shelf" data-cols="' + circleCols + '">' + artists.map(artistCircle).join('') + '</div></section>';
  if (albums.length) html += '<section class="sec"><div class="sechead"><h2>Albums</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + albums.map(a => albumCard(a, artistName({artistId: a.artistId}) + ' · ' + yearOf(a))).join('') + '</div></section>';
  if (pls.length) html += '<section class="sec"><div class="sechead"><h2>Playlists</h2></div><div class="plcards">' + pls.map(p => '<button class="plcard" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '">' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t db">' + esc(p.title) + '</span><span class="s db">' + plural(p.songIds.length, 'song', 'songs') + '</span></span></button>').join('') + '</div></section>';
+ html += appleSearchHtml(q);
  if (!ids.length && !albums.length && !artists.length && !pls.length) html += '<div class="empty"><p>' + (live && L.results === null ? 'Searching…' : 'No matches. Check the spelling or try fewer words.') + '</p></div>';
  return html;
 }
@@ -35,7 +37,7 @@ export function onSearchInput(v) {
  if (!q.trim()) { L.results = null; if (route.name === 'search') { if (searchFrom) go(searchFrom, {replace: true, focus: false}); else go({name: 'home'}, {replace: true, focus: false}); searchFrom = null; } return; }
  searchTimer = setTimeout(() => {
   // A pasted SoundCloud link is not a search: the page offers to add it instead.
-  if (live && !looksLikeSoundCloud(q)) { let b = q.trim(); while (new TextEncoder().encode(b).length > 256) b = b.slice(0, -1); L.results = null; L.query = send('search', {query: b}); }
+  if (live && !looksLikeSoundCloud(q)) { let b = q.trim(); while (new TextEncoder().encode(b).length > 256) b = b.slice(0, -1); L.results = null; L.query = send('search', {query: b}); appleSearch(q); }
   if (route.name === 'search') { setRoute({name: 'search', q}); renderView({keepFocus: true}); }
   else { searchFrom = route; go({name: 'search', q}, {focus: false}); }
  }, 140);
