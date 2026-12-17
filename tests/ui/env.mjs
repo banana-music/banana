@@ -11,14 +11,25 @@ export function installEnv() {
     querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }),
     showModal() { this.open = true; }, close() { this.open = false; }
   });
+  // <html> keeps its classes, so tests can see what the page toggles on it.
+  const classes = new Set();
+  const documentElement = element();
+  documentElement.classList = {
+    toggle(c, on) { const v = on === undefined ? !classes.has(c) : !!on; if (v) classes.add(c); else classes.delete(c); return v; },
+    contains: c => classes.has(c), add: c => { classes.add(c); }, remove: c => { classes.delete(c); }
+  };
   globalThis.document = {
     querySelector: s => { if (!elements.has(s)) elements.set(s, element()); return elements.get(s); },
     querySelectorAll: () => [], addEventListener() {}, createElement: element,
-    documentElement: element(), activeElement: null, body: { contains: () => false }, title: ''
+    documentElement, activeElement: null, body: { contains: () => false }, title: ''
   };
   const memory = new Map();
   globalThis.localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)) };
-  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+  // Media queries start false; os.set(query, bool) flips one and tells its listeners, as the OS would.
+  const media = new Map();
+  const mq = q => { if (!media.has(q)) media.set(q, { matches: false, listeners: new Set() }); return media.get(q); };
+  globalThis.matchMedia = q => ({ get matches() { return mq(q).matches; }, addEventListener(_t, f) { mq(q).listeners.add(f); }, removeEventListener(_t, f) { mq(q).listeners.delete(f); } });
+  const os = { set(q, v) { const m = mq(q); m.matches = !!v; for (const f of m.listeners) f({ matches: m.matches }); } };
   globalThis.CSS = { escape: s => String(s) };
   globalThis.getComputedStyle = () => ({ paddingLeft: '40px' });
   globalThis.requestAnimationFrame = () => 0;
@@ -33,7 +44,7 @@ export function installEnv() {
   const warn = console.warn;
   console.warn = (...args) => { warn(...args); throw new Error('page warning: ' + args.join(' ')); };
   return {
-    calls,
+    calls, os, classes,
     take: () => calls.splice(0),
     el: s => document.querySelector(s)
   };
