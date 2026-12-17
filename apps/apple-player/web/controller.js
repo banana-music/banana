@@ -53,6 +53,115 @@
     return typeof TextEncoder === 'function' ? new TextEncoder().encode(json).length : json.length * 3;
   }
 
+  // Closed Home/Library reads. This mirrors lib/protocol.js so the page refuses an unexpected shape even when a command
+  // is passed in without the host-side parser. The helper itself builds the path and query from validated fields.
+  var BROWSE_MAX_OFFSET = 1000000000;
+  var BROWSE_SPECS = {
+    recommendations: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 2, defaultLimit: 2 },
+    recommendationContents: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 10, defaultLimit: 10 },
+    recentPlayed: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 10, defaultLimit: 10 },
+    recentTracks: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 30, defaultLimit: 10 },
+    heavyRotation: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 8, defaultLimit: 8 },
+    recentlyAdded: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
+    librarySongs: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
+    libraryPlaylists: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
+    libraryPlaylistTracks: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
+    libraryAlbumTracks: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
+    catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
+    charts: { keys: ['shape', 'storefront', 'genre', 'limit', 'offset', 'language'], storefront: true, maxLimit: 200, defaultLimit: 10 },
+  };
+
+  function browseIdValid(v) {
+    return typeof v === 'string' && v.length >= 1 && v.length <= 128 && v.indexOf('..') === -1 &&
+      /^[A-Za-z0-9._-]+$/.test(v) && /[A-Za-z0-9]/.test(v);
+  }
+
+  function browseLanguageValid(v) {
+    return typeof v === 'string' && v.length <= 35 && /^[a-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(v);
+  }
+
+  function browseCall(p) {
+    if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.shape !== 'string') return null;
+    if (!Object.prototype.hasOwnProperty.call(BROWSE_SPECS, p.shape)) return null;
+    var shape = p.shape;
+    var spec = BROWSE_SPECS[shape];
+    var keys = Object.keys(p);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (spec.keys.indexOf(keys[i]) === -1) return null;
+    }
+    if (spec.id && !browseIdValid(p.id)) return null;
+    if (spec.storefront && !(typeof p.storefront === 'string' && /^[a-z]{2}$/.test(p.storefront))) return null;
+    if (shape === 'charts' && p.genre !== undefined && !browseIdValid(p.genre)) return null;
+    var limit = p.limit === undefined ? spec.defaultLimit : p.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > spec.maxLimit) return null;
+    var offset = p.offset === undefined ? 0 : p.offset;
+    if (!Number.isInteger(offset) || offset < 0 || offset > BROWSE_MAX_OFFSET) return null;
+    var language = null;
+    if (p.language !== undefined) {
+      if (!browseLanguageValid(p.language)) return null;
+      language = p.language;
+    }
+    var path;
+    var params = {};
+    switch (shape) {
+      case 'recommendations':
+        path = '/v1/me/recommendations';
+        break;
+      case 'recommendationContents':
+        path = '/v1/me/recommendations/' + p.id + '/contents';
+        break;
+      case 'recentPlayed':
+        path = '/v1/me/recent/played';
+        params.types = 'albums,library-albums,playlists,library-playlists';
+        break;
+      case 'recentTracks':
+        path = '/v1/me/recent/played/tracks';
+        params.types = 'songs,library-songs';
+        break;
+      case 'heavyRotation':
+        path = '/v1/me/history/heavy-rotation';
+        break;
+      case 'recentlyAdded':
+        path = '/v1/me/library/recently-added';
+        break;
+      case 'librarySongs':
+        path = '/v1/me/library/songs';
+        break;
+      case 'libraryPlaylists':
+        path = '/v1/me/library/playlists';
+        break;
+      case 'libraryPlaylistTracks':
+        path = '/v1/me/library/playlists/' + p.id + '/tracks';
+        break;
+      case 'libraryAlbumTracks':
+        path = '/v1/me/library/albums/' + p.id + '/tracks';
+        break;
+      case 'catalogAlbumTracks':
+        path = '/v1/catalog/' + p.storefront + '/albums/' + p.id + '/tracks';
+        break;
+      case 'catalogPlaylistTracks':
+        path = '/v1/catalog/' + p.storefront + '/playlists/' + p.id + '/tracks';
+        break;
+      case 'genres':
+        path = '/v1/catalog/' + p.storefront + '/genres';
+        break;
+      case 'charts':
+        path = '/v1/catalog/' + p.storefront + '/charts';
+        params.types = 'songs';
+        params.chart = 'most-played';
+        if (p.genre !== undefined) params.genre = p.genre;
+        break;
+      default:
+        return null;
+    }
+    params.limit = limit;
+    params.offset = offset;
+    if (language !== null) params.l = language;
+    return { path: path, params: params };
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
@@ -173,6 +282,27 @@
       if (music) return true;
       send('error', { code: 'not-configured', message: 'configure first' }, id);
       return false;
+    }
+
+    // One MusicKit API read, shared by the legacy typed-limit apiRequest and the closed browseRequest list. Only the body
+    // comes back; the request path, query and credentials never appear in an event.
+    async function sendApiRead(id, path, params) {
+      try {
+        var res = await music.api.music(path, params || {});
+        var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
+        // The host refuses an event over its size limit without reading which command it answers, so the size is checked
+        // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
+        if (eventBytes('apiResult', okResult, id) > maxEventBytes) {
+          send('error', { code: 'response-too-large', message: 'the answer is too large' }, id);
+        } else {
+          send('apiResult', okResult, id);
+        }
+      } catch (e) {
+        var status = e && typeof e.status === 'number' ? e.status : undefined;
+        var out = { ok: false, code: 'api-failed' };
+        if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
+        send('apiResult', out, id);
+      }
     }
 
     // Commands that act on the playback queue or the transport run strictly one after another, in the order they arrive, so a
@@ -304,22 +434,17 @@
             return;
           case 'apiRequest': {
             if (!needMusic(id)) return;
-            try {
-              var res = await music.api.music(p.path, p.params || {});
-              var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
-              // The host refuses an event over its size limit without reading which command it answers, so the size is checked
-              // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
-              if (eventBytes('apiResult', okResult, id) > maxEventBytes) {
-                send('error', { code: 'response-too-large', message: 'the answer is too large' }, id);
-              } else {
-                send('apiResult', okResult, id);
-              }
-            } catch (e) {
-              var status = e && typeof e.status === 'number' ? e.status : undefined;
-              var out = { ok: false, code: 'api-failed' };
-              if (status !== undefined && status >= 0 && status <= 999) out.status = Math.floor(status);
-              send('apiResult', out, id);
+            await sendApiRead(id, p.path, p.params || {});
+            return;
+          }
+          case 'browseRequest': {
+            if (!needMusic(id)) return;
+            var browse = browseCall(p);
+            if (!browse) {
+              send('error', { code: 'bad-payload', message: 'unsupported browse request' }, id);
+              return;
             }
+            await sendApiRead(id, browse.path, browse.params);
             return;
           }
           default:

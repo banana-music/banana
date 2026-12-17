@@ -1,4 +1,5 @@
-//! Apple Music catalog reads through the helper: storefront, song search and song lookup.
+//! Apple Music catalog reads through the helper: storefront, song search, song lookup and the typed Home/Library browse
+//! reads (recommendations, history, library songs, playlists, tracks, genres and charts).
 //!
 //! A request is an `apiRequest` command on the helper link. The helper answers with an `apiResult` (or an `error`) event whose
 //! `replyTo` is the id the link returned for the command, and that id is how a reply finds its request. Nothing else
@@ -13,19 +14,22 @@
 //!   HTTP status, a timeout and a response the parser rejects.
 //! * **One dedicated thread drains the link's notices** and routes each `apiResult` to its waiting request. Every other
 //!   notice goes unchanged to the `forward` callback, so the owner of the link still sees status, player and error events.
-//! * **Only read paths the helper allows exist.** There is no way to name a path: the builders below make
-//!   `/v1/me/storefront` and `/v1/catalog/<storefront>/search`, `/songs` and `/songs/<id>`, and refuse a storefront or an id
-//!   that is not a plain segment.
+//! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
+//!   `/v1/catalog/<storefront>/search`, `/songs` and `/songs/<id>`. The browse builders send a typed [`BrowseRequest`] and
+//!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
-    self, AppleJsonError, SongList, is_catalog_song_id, is_storefront_code,
+    self, AppleJsonError, BrowsePage, GenresPage, LibraryPlaylistsPage, LibrarySongsPage,
+    RecommendationsPage, SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
-use banana_apple::protocol::{ApiResult, Command, ErrorCode, Event, ParamValue};
+use banana_apple::protocol::{
+    ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
+};
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
-use banana_core::ids::{CatalogId, StorefrontId};
+use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -387,18 +391,285 @@ impl Catalog {
         self.submit(path, BTreeMap::new(), apple_json::parse_songs)
     }
 
+    // ---------- typed Home and Library reads (slice 1) ----------
+
+    /// One page of personal recommendation groups (`GET /v1/me/recommendations`).
+    pub fn recommendations(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<RecommendationsPage>, CatalogError> {
+        let page = page_request(limit, apple_json::RECOMMENDATIONS_LIMIT, offset, language)?;
+        let request = BrowseRequest::Recommendations(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_recommendations(value, offset)
+        })
+    }
+
+    /// One page of a recommendation group's contents (`GET /v1/me/recommendations/<id>/contents`).
+    pub fn recommendation_contents(
+        &self,
+        id: &SourceId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        let page = page_request(
+            limit,
+            apple_json::RECOMMENDATION_CONTENTS_LIMIT,
+            offset,
+            language,
+        )?;
+        resource_id(id.as_str())?;
+        let request = BrowseRequest::RecommendationContents {
+            id: id.as_str().to_owned(),
+            page,
+        };
+        let id = id.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_recommendation_contents(value, &id, offset)
+        })
+    }
+
+    /// Recently played album and playlist containers (`GET /v1/me/recent/played`).
+    pub fn recent_played(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        let page = page_request(limit, apple_json::RECENT_PLAYED_LIMIT, offset, language)?;
+        let request = BrowseRequest::RecentPlayed(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_recent_played(value, offset)
+        })
+    }
+
+    /// Recently played songs and library songs (`GET /v1/me/recent/played/tracks`).
+    pub fn recent_tracks(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::RECENT_TRACKS_MAX_LIMIT, offset, language)?;
+        let request = BrowseRequest::RecentTracks(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_recent_tracks(value, offset)
+        })
+    }
+
+    /// Heavy rotation resources (`GET /v1/me/history/heavy-rotation`).
+    pub fn heavy_rotation(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        let page = page_request(limit, apple_json::HEAVY_ROTATION_LIMIT, offset, language)?;
+        let request = BrowseRequest::HeavyRotation(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_heavy_rotation(value, offset)
+        })
+    }
+
+    /// Recently added library items (`GET /v1/me/library/recently-added`).
+    pub fn recently_added(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<BrowsePage>, CatalogError> {
+        let page = page_request(limit, apple_json::RECENTLY_ADDED_LIMIT, offset, language)?;
+        let request = BrowseRequest::RecentlyAdded(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_recently_added(value, offset)
+        })
+    }
+
+    /// One page of library songs (`GET /v1/me/library/songs`), including upload-only rows.
+    pub fn library_songs(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<LibrarySongsPage>, CatalogError> {
+        let page = page_request(limit, apple_json::LIBRARY_SONGS_LIMIT, offset, language)?;
+        let request = BrowseRequest::LibrarySongs(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_songs(value, offset)
+        })
+    }
+
+    /// One page of library playlists (`GET /v1/me/library/playlists`).
+    pub fn library_playlists(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<LibraryPlaylistsPage>, CatalogError> {
+        let page = page_request(limit, apple_json::LIBRARY_PLAYLISTS_LIMIT, offset, language)?;
+        let request = BrowseRequest::LibraryPlaylists(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_playlists(value, offset)
+        })
+    }
+
+    /// One page of a library playlist's tracks (`GET /v1/me/library/playlists/<id>/tracks`).
+    pub fn library_playlist_tracks(
+        &self,
+        playlist_id: &LibraryId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        resource_id(playlist_id.as_str())?;
+        let request = BrowseRequest::LibraryPlaylistTracks {
+            id: playlist_id.as_str().to_owned(),
+            page,
+        };
+        let id = playlist_id.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_playlist_tracks(value, &id, offset)
+        })
+    }
+
+    /// One page of a library album's tracks (`GET /v1/me/library/albums/<id>/tracks`).
+    pub fn library_album_tracks(
+        &self,
+        album_id: &LibraryId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        resource_id(album_id.as_str())?;
+        let request = BrowseRequest::LibraryAlbumTracks {
+            id: album_id.as_str().to_owned(),
+            page,
+        };
+        let id = album_id.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_album_tracks(value, &id, offset)
+        })
+    }
+
+    /// One page of a catalog album's tracks (`GET /v1/catalog/<storefront>/albums/<id>/tracks`).
+    pub fn catalog_album_tracks(
+        &self,
+        storefront: &StorefrontId,
+        album_id: &SourceId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        storefront_code(storefront)?;
+        resource_id(album_id.as_str())?;
+        let request = BrowseRequest::CatalogAlbumTracks {
+            storefront: storefront.as_str().to_owned(),
+            id: album_id.as_str().to_owned(),
+            page,
+        };
+        let (storefront, id) = (storefront.as_str().to_owned(), album_id.as_str().to_owned());
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_catalog_album_tracks(value, &storefront, &id, offset)
+        })
+    }
+
+    /// One page of a catalog playlist's tracks (`GET /v1/catalog/<storefront>/playlists/<id>/tracks`).
+    pub fn catalog_playlist_tracks(
+        &self,
+        storefront: &StorefrontId,
+        playlist_id: &SourceId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        storefront_code(storefront)?;
+        resource_id(playlist_id.as_str())?;
+        let request = BrowseRequest::CatalogPlaylistTracks {
+            storefront: storefront.as_str().to_owned(),
+            id: playlist_id.as_str().to_owned(),
+            page,
+        };
+        let (storefront, id) = (
+            storefront.as_str().to_owned(),
+            playlist_id.as_str().to_owned(),
+        );
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_catalog_playlist_tracks(value, &storefront, &id, offset)
+        })
+    }
+
+    /// One page of catalog genres for a storefront (`GET /v1/catalog/<storefront>/genres`).
+    pub fn genres(
+        &self,
+        storefront: &StorefrontId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<GenresPage>, CatalogError> {
+        let page = page_request(limit, apple_json::GENRES_LIMIT, offset, language)?;
+        storefront_code(storefront)?;
+        let request = BrowseRequest::Genres {
+            storefront: storefront.as_str().to_owned(),
+            page,
+        };
+        let storefront = storefront.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_genres(value, &storefront, offset)
+        })
+    }
+
+    /// One page of the most-played songs chart for a storefront, optionally in one genre
+    /// (`GET /v1/catalog/<storefront>/charts?types=songs&chart=most-played`).
+    pub fn charts(
+        &self,
+        storefront: &StorefrontId,
+        genre: Option<&SourceId>,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let page = page_request(limit, apple_json::CHARTS_MAX_LIMIT, offset, language)?;
+        storefront_code(storefront)?;
+        if let Some(genre) = genre {
+            resource_id(genre.as_str())?;
+        }
+        let request = BrowseRequest::Charts {
+            storefront: storefront.as_str().to_owned(),
+            genre: genre.map(|g| g.as_str().to_owned()),
+            page,
+        };
+        let storefront = storefront.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_charts(value, &storefront, offset)
+        })
+    }
+
     fn submit<T: Send + 'static>(
         &self,
         path: String,
         params: BTreeMap<String, ParamValue>,
         parse: fn(&Value) -> Result<T, AppleJsonError>,
     ) -> Result<Pending<T>, CatalogError> {
+        self.submit_command(Command::ApiRequest { path, params }, parse)
+    }
+
+    fn submit_command<T: Send + 'static>(
+        &self,
+        command: Command,
+        parse: impl FnOnce(&Value) -> Result<T, AppleJsonError> + Send + 'static,
+    ) -> Result<Pending<T>, CatalogError> {
         let (tx, rx): (SyncSender<Result<T, CatalogError>>, _) = mpsc::sync_channel(1);
         let complete: Complete = Box::new(move |outcome| {
             let result = outcome.and_then(|data| parse(data).map_err(|_| CatalogError::Decode));
             let _ = tx.try_send(result);
         });
-        let command = Command::ApiRequest { path, params };
         // The state stays locked from the cap check until the request is registered, so the drain thread cannot see the
         // answer to a command before the catalog knows it is waiting for it.
         let mut state = lock(&self.shared.state);
@@ -437,10 +708,44 @@ impl Drop for Catalog {
 
 /// `/v1/catalog/<storefront>/<tail>`, or `InvalidRequest` when the storefront is not a two letter code.
 fn catalog_path(storefront: &StorefrontId, tail: &str) -> Result<String, CatalogError> {
-    if !is_storefront_code(storefront.as_str()) {
+    storefront_code(storefront)?;
+    Ok(format!("/v1/catalog/{}/{tail}", storefront.as_str()))
+}
+
+fn storefront_code(storefront: &StorefrontId) -> Result<(), CatalogError> {
+    if is_storefront_code(storefront.as_str()) {
+        Ok(())
+    } else {
+        Err(CatalogError::InvalidRequest)
+    }
+}
+
+fn resource_id(id: &str) -> Result<(), CatalogError> {
+    if apple_json::is_apple_resource_id(id) {
+        Ok(())
+    } else {
+        Err(CatalogError::InvalidRequest)
+    }
+}
+
+/// Checks a browse page request against one shape's limits before anything is sent.
+fn page_request(
+    limit: u8,
+    max_limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<PageRequest, CatalogError> {
+    if !(1..=max_limit).contains(&limit)
+        || offset > apple_json::MAX_BROWSE_OFFSET
+        || language.is_some_and(|tag| !apple_json::is_language_tag(tag))
+    {
         return Err(CatalogError::InvalidRequest);
     }
-    Ok(format!("/v1/catalog/{}/{tail}", storefront.as_str()))
+    Ok(PageRequest {
+        limit,
+        offset,
+        language: language.map(str::to_owned),
+    })
 }
 
 impl Shared {

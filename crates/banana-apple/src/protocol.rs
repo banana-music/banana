@@ -8,7 +8,12 @@
 //! Every inbound structure rejects unknown fields and out-of-range values. The helper's text is untrusted: titles, artists
 //! and messages are sanitised, never trusted to be clean, and the UI must still escape them.
 
-use banana_api::apple_json::clean_text;
+use banana_api::apple_json::{
+    CHARTS_MAX_LIMIT, GENRES_LIMIT, HEAVY_ROTATION_LIMIT, LIBRARY_PLAYLISTS_LIMIT,
+    LIBRARY_SONGS_LIMIT, MAX_BROWSE_OFFSET, RECENT_PLAYED_LIMIT, RECENT_TRACKS_MAX_LIMIT,
+    RECENTLY_ADDED_LIMIT, RECOMMENDATION_CONTENTS_LIMIT, RECOMMENDATIONS_LIMIT, TRACKS_MAX_LIMIT,
+    clean_text, is_apple_resource_id, is_language_tag, is_storefront_code,
+};
 use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
 use serde_json::Value;
@@ -52,6 +57,192 @@ pub enum ParamValue {
     Flag(bool),
 }
 
+/// Paging fields every typed browse read carries: a bounded page size, a non-negative offset and an optional language tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageRequest {
+    pub limit: u8,
+    pub offset: u32,
+    pub language: Option<String>,
+}
+
+/// The closed list of Home and Library GET shapes. Paths and query parameters are built by the helper from these fields;
+/// no path, URL, query string or credential is ever part of the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowseRequest {
+    Recommendations(PageRequest),
+    RecommendationContents {
+        id: String,
+        page: PageRequest,
+    },
+    RecentPlayed(PageRequest),
+    RecentTracks(PageRequest),
+    HeavyRotation(PageRequest),
+    RecentlyAdded(PageRequest),
+    LibrarySongs(PageRequest),
+    LibraryPlaylists(PageRequest),
+    LibraryPlaylistTracks {
+        id: String,
+        page: PageRequest,
+    },
+    LibraryAlbumTracks {
+        id: String,
+        page: PageRequest,
+    },
+    CatalogAlbumTracks {
+        storefront: String,
+        id: String,
+        page: PageRequest,
+    },
+    CatalogPlaylistTracks {
+        storefront: String,
+        id: String,
+        page: PageRequest,
+    },
+    Genres {
+        storefront: String,
+        page: PageRequest,
+    },
+    Charts {
+        storefront: String,
+        genre: Option<String>,
+        page: PageRequest,
+    },
+}
+
+impl PageRequest {
+    fn valid(&self, max_limit: u8) -> bool {
+        (1..=max_limit).contains(&self.limit)
+            && self.offset <= MAX_BROWSE_OFFSET
+            && self.language.as_deref().is_none_or(is_language_tag)
+    }
+}
+
+impl BrowseRequest {
+    /// `(shape, id, storefront, genre, page)` in wire order.
+    fn parts(
+        &self,
+    ) -> (
+        &'static str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        &PageRequest,
+    ) {
+        match self {
+            Self::Recommendations(page) => ("recommendations", None, None, None, page),
+            Self::RecommendationContents { id, page } => {
+                ("recommendationContents", Some(id), None, None, page)
+            }
+            Self::RecentPlayed(page) => ("recentPlayed", None, None, None, page),
+            Self::RecentTracks(page) => ("recentTracks", None, None, None, page),
+            Self::HeavyRotation(page) => ("heavyRotation", None, None, None, page),
+            Self::RecentlyAdded(page) => ("recentlyAdded", None, None, None, page),
+            Self::LibrarySongs(page) => ("librarySongs", None, None, None, page),
+            Self::LibraryPlaylists(page) => ("libraryPlaylists", None, None, None, page),
+            Self::LibraryPlaylistTracks { id, page } => {
+                ("libraryPlaylistTracks", Some(id), None, None, page)
+            }
+            Self::LibraryAlbumTracks { id, page } => {
+                ("libraryAlbumTracks", Some(id), None, None, page)
+            }
+            Self::CatalogAlbumTracks {
+                storefront,
+                id,
+                page,
+            } => ("catalogAlbumTracks", Some(id), Some(storefront), None, page),
+            Self::CatalogPlaylistTracks {
+                storefront,
+                id,
+                page,
+            } => (
+                "catalogPlaylistTracks",
+                Some(id),
+                Some(storefront),
+                None,
+                page,
+            ),
+            Self::Genres { storefront, page } => ("genres", None, Some(storefront), None, page),
+            Self::Charts {
+                storefront,
+                genre,
+                page,
+            } => ("charts", None, Some(storefront), genre.as_deref(), page),
+        }
+    }
+
+    fn max_limit(shape: &str) -> u8 {
+        match shape {
+            "recommendations" => RECOMMENDATIONS_LIMIT,
+            "recommendationContents" => RECOMMENDATION_CONTENTS_LIMIT,
+            "recentPlayed" => RECENT_PLAYED_LIMIT,
+            "recentTracks" => RECENT_TRACKS_MAX_LIMIT,
+            "heavyRotation" => HEAVY_ROTATION_LIMIT,
+            "recentlyAdded" => RECENTLY_ADDED_LIMIT,
+            "librarySongs" => LIBRARY_SONGS_LIMIT,
+            "libraryPlaylists" => LIBRARY_PLAYLISTS_LIMIT,
+            "libraryPlaylistTracks"
+            | "libraryAlbumTracks"
+            | "catalogAlbumTracks"
+            | "catalogPlaylistTracks" => TRACKS_MAX_LIMIT,
+            "genres" => GENRES_LIMIT,
+            "charts" => CHARTS_MAX_LIMIT,
+            _ => 0,
+        }
+    }
+
+    /// Checks every field against the closed shape list's endpoint rules. The helper repeats these checks on the wire.
+    pub fn validate(&self) -> bool {
+        let (shape, id, storefront, genre, page) = self.parts();
+        let id_ok = match shape {
+            "recommendationContents"
+            | "libraryPlaylistTracks"
+            | "libraryAlbumTracks"
+            | "catalogAlbumTracks"
+            | "catalogPlaylistTracks" => id.is_some_and(is_apple_resource_id),
+            _ => id.is_none(),
+        };
+        let storefront_ok = match shape {
+            "catalogAlbumTracks" | "catalogPlaylistTracks" | "genres" | "charts" => {
+                storefront.is_some_and(is_storefront_code)
+            }
+            _ => storefront.is_none(),
+        };
+        let genre_ok = if shape == "charts" {
+            genre.is_none_or(is_apple_resource_id)
+        } else {
+            genre.is_none()
+        };
+        id_ok && storefront_ok && genre_ok && page.valid(Self::max_limit(shape))
+    }
+
+    /// Writes the payload fields in a fixed order, without the surrounding braces. The request must be valid.
+    fn encode_fields(&self, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
+        let (shape, id, storefront, genre, page) = self.parts();
+        out.extend_from_slice(b"\"shape\":");
+        serde_json::to_writer(&mut *out, shape).map_err(|_| ProtocolError::Json)?;
+        if let Some(id) = id {
+            out.extend_from_slice(b",\"id\":");
+            serde_json::to_writer(&mut *out, id).map_err(|_| ProtocolError::Json)?;
+        }
+        if let Some(storefront) = storefront {
+            out.extend_from_slice(b",\"storefront\":");
+            serde_json::to_writer(&mut *out, storefront).map_err(|_| ProtocolError::Json)?;
+        }
+        if let Some(genre) = genre {
+            out.extend_from_slice(b",\"genre\":");
+            serde_json::to_writer(&mut *out, genre).map_err(|_| ProtocolError::Json)?;
+        }
+        out.extend_from_slice(
+            format!(",\"limit\":{},\"offset\":{}", page.limit, page.offset).as_bytes(),
+        );
+        if let Some(language) = &page.language {
+            out.extend_from_slice(b",\"language\":");
+            serde_json::to_writer(&mut *out, language).map_err(|_| ProtocolError::Json)?;
+        }
+        Ok(())
+    }
+}
+
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -83,6 +274,10 @@ pub enum Command {
     ApiRequest {
         path: String,
         params: BTreeMap<String, ParamValue>,
+    },
+    /// A typed Home or Library read; the helper constructs the only path and query it can have.
+    BrowseRequest {
+        request: BrowseRequest,
     },
     RetryCdm,
 }
@@ -238,6 +433,7 @@ impl Command {
             Self::Volume { .. } => "volume",
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
+            Self::BrowseRequest { .. } => "browseRequest",
             Self::RetryCdm => "retryCdm",
         }
     }
@@ -280,6 +476,7 @@ impl Command {
                             }
                     })
             }
+            Self::BrowseRequest { request } => request.validate(),
             Self::Authorize
             | Self::SignOut
             | Self::Play
@@ -362,6 +559,11 @@ impl Command {
                     }
                     out.push(b'}');
                 }
+                out.push(b'}');
+            }
+            Self::BrowseRequest { request } => {
+                out.push(b'{');
+                request.encode_fields(&mut out)?;
                 out.push(b'}');
             }
             Self::Authorize
@@ -818,4 +1020,217 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
         event,
         reply_to: env.reply_to,
     })
+}
+
+#[cfg(test)]
+mod browse_protocol_tests {
+    use super::*;
+
+    fn page(limit: u8, offset: u32, language: Option<&str>) -> PageRequest {
+        PageRequest {
+            limit,
+            offset,
+            language: language.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn browse_requests_encode_the_exact_closed_wire_shapes() {
+        let cases: Vec<(BrowseRequest, &str)> = vec![
+            (
+                BrowseRequest::Recommendations(page(2, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"recommendations","limit":2,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::RecommendationContents {
+                    id: "rec.group1".into(),
+                    page: page(10, 25, Some("pt-BR")),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"recommendationContents","id":"rec.group1","limit":10,"offset":25,"language":"pt-BR"}}"#,
+            ),
+            (
+                BrowseRequest::RecentPlayed(page(10, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"recentPlayed","limit":10,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::RecentTracks(page(30, 25, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"recentTracks","limit":30,"offset":25}}"#,
+            ),
+            (
+                BrowseRequest::HeavyRotation(page(8, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"heavyRotation","limit":8,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::RecentlyAdded(page(25, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"recentlyAdded","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::LibrarySongs(page(25, 0, Some("en-US"))),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"librarySongs","limit":25,"offset":0,"language":"en-US"}}"#,
+            ),
+            (
+                BrowseRequest::LibraryPlaylists(page(25, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryPlaylists","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::LibraryPlaylistTracks {
+                    id: "p.123".into(),
+                    page: page(100, 25, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryPlaylistTracks","id":"p.123","limit":100,"offset":25}}"#,
+            ),
+            (
+                BrowseRequest::LibraryAlbumTracks {
+                    id: "l.abc".into(),
+                    page: page(25, 0, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryAlbumTracks","id":"l.abc","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::CatalogAlbumTracks {
+                    storefront: "us".into(),
+                    id: "1440857781".into(),
+                    page: page(25, 0, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"catalogAlbumTracks","id":"1440857781","storefront":"us","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::CatalogPlaylistTracks {
+                    storefront: "gb".into(),
+                    id: "pl.u-123".into(),
+                    page: page(25, 0, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"catalogPlaylistTracks","id":"pl.u-123","storefront":"gb","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::Genres {
+                    storefront: "us".into(),
+                    page: page(20, 0, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"genres","storefront":"us","limit":20,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::Charts {
+                    storefront: "us".into(),
+                    genre: Some("14".into()),
+                    page: page(200, 50, Some("en-US")),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"charts","storefront":"us","genre":"14","limit":200,"offset":50,"language":"en-US"}}"#,
+            ),
+        ];
+        for (request, expected) in cases {
+            let command = Command::BrowseRequest { request };
+            assert_eq!(command.op(), "browseRequest");
+            assert!(!command.needs_cdm());
+            assert!(!command.is_serial());
+            assert!(!command.is_user_transport());
+            let encoded = command.encode(7).expect("valid");
+            assert_eq!(
+                std::str::from_utf8(encoded.as_bytes()).expect("utf8"),
+                format!("{expected}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn browse_requests_refuse_out_of_range_or_path_like_fields() {
+        let invalid = |request: BrowseRequest| {
+            assert!(
+                matches!(
+                    Command::BrowseRequest { request }.encode(1),
+                    Err(ProtocolError::InvalidCommand)
+                ),
+                "accepted an invalid browse request"
+            );
+        };
+        // Per-shape limits.
+        invalid(BrowseRequest::Recommendations(page(0, 0, None)));
+        invalid(BrowseRequest::Recommendations(page(3, 0, None)));
+        invalid(BrowseRequest::RecommendationContents {
+            id: "rec.1".into(),
+            page: page(11, 0, None),
+        });
+        invalid(BrowseRequest::RecentPlayed(page(11, 0, None)));
+        invalid(BrowseRequest::RecentTracks(page(31, 0, None)));
+        invalid(BrowseRequest::HeavyRotation(page(9, 0, None)));
+        invalid(BrowseRequest::RecentlyAdded(page(26, 0, None)));
+        invalid(BrowseRequest::LibrarySongs(page(26, 0, None)));
+        invalid(BrowseRequest::LibraryPlaylists(page(26, 0, None)));
+        invalid(BrowseRequest::LibraryPlaylistTracks {
+            id: "p.1".into(),
+            page: page(101, 0, None),
+        });
+        invalid(BrowseRequest::LibraryAlbumTracks {
+            id: "l.1".into(),
+            page: page(101, 0, None),
+        });
+        invalid(BrowseRequest::CatalogAlbumTracks {
+            storefront: "us".into(),
+            id: "a1".into(),
+            page: page(101, 0, None),
+        });
+        invalid(BrowseRequest::CatalogPlaylistTracks {
+            storefront: "us".into(),
+            id: "pl.1".into(),
+            page: page(101, 0, None),
+        });
+        invalid(BrowseRequest::Genres {
+            storefront: "us".into(),
+            page: page(21, 0, None),
+        });
+        invalid(BrowseRequest::Charts {
+            storefront: "us".into(),
+            genre: None,
+            page: page(201, 0, None),
+        });
+        // Offset and language.
+        invalid(BrowseRequest::LibrarySongs(page(25, 1_000_000_001, None)));
+        for bad in [
+            "EN",
+            "e",
+            "en_US",
+            "en-",
+            "pt-BR-",
+            "en-US!",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            invalid(BrowseRequest::LibrarySongs(page(25, 0, Some(bad))));
+        }
+        // Path-like or oversized ids, storefronts and genre.
+        for bad in ["", "..", "a..b", "a/b", "a?b", ".", "---"] {
+            invalid(BrowseRequest::RecommendationContents {
+                id: bad.into(),
+                page: page(10, 0, None),
+            });
+            invalid(BrowseRequest::LibraryPlaylistTracks {
+                id: bad.into(),
+                page: page(25, 0, None),
+            });
+            invalid(BrowseRequest::CatalogAlbumTracks {
+                storefront: "us".into(),
+                id: bad.into(),
+                page: page(25, 0, None),
+            });
+            invalid(BrowseRequest::Charts {
+                storefront: "us".into(),
+                genre: Some(bad.into()),
+                page: page(10, 0, None),
+            });
+        }
+        invalid(BrowseRequest::RecommendationContents {
+            id: "a".repeat(129),
+            page: page(10, 0, None),
+        });
+        for bad in ["US", "usa", "u", "u1", "us/.."] {
+            invalid(BrowseRequest::Genres {
+                storefront: bad.into(),
+                page: page(20, 0, None),
+            });
+            invalid(BrowseRequest::Charts {
+                storefront: bad.into(),
+                genre: None,
+                page: page(10, 0, None),
+            });
+        }
+    }
 }

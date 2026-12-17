@@ -15,6 +15,7 @@ test('every START-HERE command parses with a valid payload', () => {
     seek: { s: 12.5 },
     volume: { level: 0.4 },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
+    browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
   };
   assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
   for (const [op, payload] of Object.entries(valid)) {
@@ -93,6 +94,114 @@ test('apiRequest is GET-style catalog and library reads only', () => {
   assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
   assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
   assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('browseRequest accepts exactly the closed Home and Library shapes with endpoint limits and defaults', () => {
+  const cases = [
+    [{ shape: 'recommendations' }, { shape: 'recommendations', limit: 2, offset: 0 }],
+    [{ shape: 'recommendationContents', id: 'rec.group1' }, { shape: 'recommendationContents', id: 'rec.group1', limit: 10, offset: 0 }],
+    [{ shape: 'recentPlayed' }, { shape: 'recentPlayed', limit: 10, offset: 0 }],
+    [{ shape: 'recentTracks' }, { shape: 'recentTracks', limit: 10, offset: 0 }],
+    [{ shape: 'heavyRotation' }, { shape: 'heavyRotation', limit: 8, offset: 0 }],
+    [{ shape: 'recentlyAdded' }, { shape: 'recentlyAdded', limit: 25, offset: 0 }],
+    [{ shape: 'librarySongs' }, { shape: 'librarySongs', limit: 25, offset: 0 }],
+    [{ shape: 'libraryPlaylists' }, { shape: 'libraryPlaylists', limit: 25, offset: 0 }],
+    [{ shape: 'libraryPlaylistTracks', id: 'p.123' }, { shape: 'libraryPlaylistTracks', id: 'p.123', limit: 25, offset: 0 }],
+    [{ shape: 'libraryAlbumTracks', id: 'l.abc' }, { shape: 'libraryAlbumTracks', id: 'l.abc', limit: 25, offset: 0 }],
+    [{ shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781' }, { shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781', limit: 25, offset: 0 }],
+    [{ shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc' }, { shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc', limit: 25, offset: 0 }],
+    [{ shape: 'genres', storefront: 'us' }, { shape: 'genres', storefront: 'us', limit: 20, offset: 0 }],
+    [{ shape: 'charts', storefront: 'us' }, { shape: 'charts', storefront: 'us', limit: 10, offset: 0 }],
+    [
+      { shape: 'charts', storefront: 'us', genre: '14', limit: 200, offset: 1000000000, language: 'pt-BR' },
+      { shape: 'charts', storefront: 'us', genre: '14', limit: 200, offset: 1000000000, language: 'pt-BR' },
+    ],
+    [
+      { shape: 'recommendationContents', id: 'a' + 'b'.repeat(127), limit: 1, offset: 1, language: 'zh-Hans-CN' },
+      { shape: 'recommendationContents', id: 'a' + 'b'.repeat(127), limit: 1, offset: 1, language: 'zh-Hans-CN' },
+    ],
+  ];
+  assert.deepEqual([...P.BROWSE_SHAPES].sort(), [...new Set(cases.map(([p]) => p.shape))].sort());
+  for (const [payload, expected] of cases) {
+    const r = P.parseCommand(cmd('browseRequest', payload));
+    assert.equal(r.ok, true, JSON.stringify(payload));
+    assert.equal(r.op, 'browseRequest');
+    assert.deepEqual(r.payload, expected);
+  }
+});
+
+test('browseRequest refuses raw paths, URLs, arbitrary or extra fields and missing ids', () => {
+  const bad = [
+    null, [], 'x', {}, { shape: 'madeUp' }, { shape: 'toString' }, { shape: '__proto__' },
+    { shape: '/v1/me/library/songs' }, { path: '/v1/me/library/songs' },
+    { shape: 'librarySongs', path: '/v1/me/library/songs' },
+    { shape: 'librarySongs', url: 'https://api.music.apple.com/v1/me/library/songs' },
+    { shape: 'librarySongs', params: { limit: 25 } },
+    { shape: 'librarySongs', types: 'songs' },
+    { shape: 'recommendations', id: 'rec.x' },
+    { shape: 'recommendationContents' },
+    { shape: 'libraryPlaylistTracks' },
+    { shape: 'libraryAlbumTracks' },
+    { shape: 'catalogAlbumTracks', storefront: 'us' },
+    { shape: 'catalogPlaylistTracks', id: 'pl.1' },
+    { shape: 'genres' },
+    { shape: 'charts' },
+    { shape: 'genres', storefront: 'us', genre: '14' },
+    { shape: 'recentPlayed', types: 'albums' },
+    { shape: 'recentTracks', ids: '1' },
+    { shape: 'charts', storefront: 'us', chart: 'most-played' },
+    { shape: 'charts', storefront: 'us', types: 'songs' },
+    { shape: 'librarySongs', header: 'Authorization' },
+  ];
+  for (const payload of bad) {
+    const r = P.parseCommand(cmd('browseRequest', payload));
+    assert.deepEqual([r.ok, r.code, r.id], [false, 'bad-payload', 7], JSON.stringify(payload));
+  }
+});
+
+test('browseRequest validates ids, storefronts, language tags, limits and offsets per shape', () => {
+  const ok = (payload) => P.parseCommand(cmd('browseRequest', payload)).ok;
+  for (const id of ['', ' ', '.', '..', 'a..b', 'a/b', 'a?b', 'a b', 'a#b', 'a'.repeat(129), 'i.ok\n', 'é']) {
+    for (const shape of ['recommendationContents', 'libraryPlaylistTracks', 'libraryAlbumTracks', 'catalogAlbumTracks', 'catalogPlaylistTracks']) {
+      const p = { shape, id };
+      if (shape.startsWith('catalog')) p.storefront = 'us';
+      assert.equal(ok(p), false, `${shape} ${JSON.stringify(id)}`);
+    }
+  }
+  for (const id of ['.', '..', 'a/b', 'a..b', 'a'.repeat(129), 7]) {
+    assert.equal(ok({ shape: 'charts', storefront: 'us', genre: id }), false, String(id));
+  }
+  for (const storefront of ['US', 'usa', 'u', 'u1', 'us/..', '', 7]) {
+    for (const shape of ['catalogAlbumTracks', 'catalogPlaylistTracks', 'genres', 'charts']) {
+      assert.equal(ok({ shape, storefront, id: 'x' }), false, `${shape} ${JSON.stringify(storefront)}`);
+    }
+  }
+  for (const tag of ['EN', 'e', 'en_US', 'en-', 'pt-BR-', 'a'.repeat(36), 'pt BR', 'en-US!', 'en--US', 7]) {
+    assert.equal(ok({ shape: 'librarySongs', language: tag }), false, String(tag));
+  }
+  for (const tag of ['en', 'pt-BR', 'zh-Hans-CN']) assert.equal(ok({ shape: 'librarySongs', language: tag }), true, tag);
+  const limits = {
+    recommendations: 2, recommendationContents: 10, recentPlayed: 10, recentTracks: 30, heavyRotation: 8, recentlyAdded: 25,
+    librarySongs: 25, libraryPlaylists: 25, libraryPlaylistTracks: 100, libraryAlbumTracks: 100, catalogAlbumTracks: 100,
+    catalogPlaylistTracks: 100, genres: 20, charts: 200,
+  };
+  const required = {
+    recommendationContents: { id: 'rec.1' }, libraryPlaylistTracks: { id: 'p.1' }, libraryAlbumTracks: { id: 'l.1' },
+    catalogAlbumTracks: { storefront: 'us', id: 'a1' }, catalogPlaylistTracks: { storefront: 'us', id: 'pl.1' },
+    genres: { storefront: 'us' }, charts: { storefront: 'us' },
+  };
+  for (const [shape, max] of Object.entries(limits)) {
+    const base = { shape, ...(required[shape] || {}) };
+    assert.equal(ok({ ...base, limit: max }), true, `${shape} max ${max}`);
+    for (const limit of [0, max + 1, -1, 1.5, '5', null]) {
+      assert.equal(ok({ ...base, limit }), false, `${shape} limit ${limit}`);
+    }
+    for (const offset of [-1, 1000000001, 1.5, '0', null]) {
+      assert.equal(ok({ ...base, offset }), false, `${shape} offset ${offset}`);
+    }
+    assert.equal(ok({ ...base, offset: 0 }), true);
+    assert.equal(ok({ ...base, offset: 1000000000 }), true);
+  }
 });
 
 test('command size cap', () => {

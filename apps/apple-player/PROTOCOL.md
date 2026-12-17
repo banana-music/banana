@@ -22,15 +22,40 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |
 | `seek` | `{s}` | 0 to 86400 seconds. |
 | `volume` | `{level}` | 0 to 1. |
-| `apiRequest` | `{path, params?}` | Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
+| `apiRequest` | `{path, params?}` | Legacy catalog reads: storefront, song search, songs lookup and the library fingerprint. Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
+| `browseRequest` | `{shape, id?, storefront?, genre?, limit?, offset?, language?}` | Closed Home/Library GET list. The helper builds the only path and query the shape allows, then calls `music.api.music(path, params)`. Reply is `apiResult` with `replyTo` set to the command id. See below. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
+
+### `browseRequest` shapes
+
+Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or token crosses the bridge. Unknown shapes, fields or values are `bad-payload`. `limit` and `offset` default as shown; `offset` is 0 to 1,000,000,000. `language` is an optional tag such as `pt-BR` (at most 35 bytes, sent as `l`). `id` is 1 to 128 ASCII letters, digits, `.`, `_` or `-`, no `..`, at least one letter or digit; `storefront` is two lowercase letters; `genre` is an id in the same form as `id`.
+
+| shape | extra fields | Apple GET | query | limit default / max |
+|---|---|---|---|---|
+| `recommendations` | none | `/v1/me/recommendations` | `limit`, `offset`, `l?` | 2 / 2 |
+| `recommendationContents` | `id` | `/v1/me/recommendations/<id>/contents` | `limit`, `offset`, `l?` | 10 / 10 |
+| `recentPlayed` | none | `/v1/me/recent/played` | `types=albums,library-albums,playlists,library-playlists`, `limit`, `offset`, `l?` | 10 / 10 |
+| `recentTracks` | none | `/v1/me/recent/played/tracks` | `types=songs,library-songs`, `limit`, `offset`, `l?` | 10 / 30 |
+| `heavyRotation` | none | `/v1/me/history/heavy-rotation` | `limit`, `offset`, `l?` | 8 / 8 |
+| `recentlyAdded` | none | `/v1/me/library/recently-added` | `limit`, `offset`, `l?` | 25 / 25 |
+| `librarySongs` | none | `/v1/me/library/songs` | `limit`, `offset`, `l?` | 25 / 25 |
+| `libraryPlaylists` | none | `/v1/me/library/playlists` | `limit`, `offset`, `l?` | 25 / 25 |
+| `libraryPlaylistTracks` | `id` | `/v1/me/library/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `libraryAlbumTracks` | `id` | `/v1/me/library/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `catalogAlbumTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `catalogPlaylistTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
+| `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |
+
+The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
+existing storefront, search and lookup paths.
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
 has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
 after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
-`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events
 
@@ -49,7 +74,7 @@ Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large
 
 Refusals that answer a command carry its id, so a host that waits for one request never has to wait out its timeout:
 
-- **Too large:** an `apiRequest` answer over 250 KiB (UTF-8 bytes of the event as the page sends it, below the 256 KiB event limit) is not sent. The page sends `error{code:"response-too-large"}` with the command's `replyTo` instead. The size is measured where the command id is known, in the player controller, and the id is never read out of the oversized text. An event that still arrives over 256 KiB from the page is refused as `error{code:"too-large"}` with no `replyTo`, which can only happen for events that answer no command.
+- **Too large:** an `apiRequest` or `browseRequest` answer over 250 KiB (UTF-8 bytes of the event as the page sends it, below the 256 KiB event limit) is not sent. The page sends `error{code:"response-too-large"}` with the command's `replyTo` instead. The size is measured where the command id is known, in the player controller, and the id is never read out of the oversized text. An event that still arrives over 256 KiB from the page is refused as `error{code:"too-large"}` with no `replyTo`, which can only happen for events that answer no command.
 - **Rate limited:** a command refused by the 240 burst, 120 per second limit is answered with `error{code:"rate-limited"}`. It is not parsed, but its id is read from the fixed start of the line the host writes, `{"v":1,"id":<n>,"op":"` (the first 40 characters, no other layout), so the refusal carries `replyTo` whenever the line starts that way.
 
 No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.

@@ -443,6 +443,107 @@ test('the timeout of a command starts when its slot begins, not when it was queu
   assert.deepEqual(log, ['seek:start', 'play:start', 'play:end', 'pause:start']);
 });
 
+// ---------- closed Home/Library reads ----------
+
+test('browseRequest calls MusicKit with only the closed typed endpoints and no credential reaches the bridge', async () => {
+  const apiCalls = [];
+  const t = setup({
+    api: {
+      async music(path, params) {
+        apiCalls.push([path, params]);
+        return { data: { echo: path } };
+      },
+    },
+  });
+  await configure(t.ctl);
+  await t.ctl.handleCommand({ id: 2, op: 'authorize', payload: {} });
+  t.sent.length = 0;
+  const cases = [
+    [{ shape: 'recommendations' }, '/v1/me/recommendations', { limit: 2, offset: 0 }],
+    [{ shape: 'recommendationContents', id: 'rec.group1', language: 'pt-BR' }, '/v1/me/recommendations/rec.group1/contents', { limit: 10, offset: 0, l: 'pt-BR' }],
+    [{ shape: 'recentPlayed' }, '/v1/me/recent/played', { types: 'albums,library-albums,playlists,library-playlists', limit: 10, offset: 0 }],
+    [{ shape: 'recentTracks', limit: 30, offset: 25 }, '/v1/me/recent/played/tracks', { types: 'songs,library-songs', limit: 30, offset: 25 }],
+    [{ shape: 'heavyRotation' }, '/v1/me/history/heavy-rotation', { limit: 8, offset: 0 }],
+    [{ shape: 'recentlyAdded' }, '/v1/me/library/recently-added', { limit: 25, offset: 0 }],
+    [{ shape: 'librarySongs' }, '/v1/me/library/songs', { limit: 25, offset: 0 }],
+    [{ shape: 'libraryPlaylists' }, '/v1/me/library/playlists', { limit: 25, offset: 0 }],
+    [{ shape: 'libraryPlaylistTracks', id: 'p.123', limit: 100, offset: 25 }, '/v1/me/library/playlists/p.123/tracks', { limit: 100, offset: 25 }],
+    [{ shape: 'libraryAlbumTracks', id: 'l.abc' }, '/v1/me/library/albums/l.abc/tracks', { limit: 25, offset: 0 }],
+    [{ shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781' }, '/v1/catalog/us/albums/1440857781/tracks', { limit: 25, offset: 0 }],
+    [{ shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc' }, '/v1/catalog/gb/playlists/pl.u-123.abc/tracks', { limit: 25, offset: 0 }],
+    [{ shape: 'genres', storefront: 'us' }, '/v1/catalog/us/genres', { limit: 20, offset: 0 }],
+    [{ shape: 'charts', storefront: 'us', genre: '14', limit: 200, offset: 50, language: 'en-US' }, '/v1/catalog/us/charts', { types: 'songs', chart: 'most-played', genre: '14', limit: 200, offset: 50, l: 'en-US' }],
+  ];
+  let id = 10;
+  for (const [payload, path, params] of cases) {
+    id += 1;
+    const parsed = P.parseCommand(JSON.stringify({ v: 1, id, op: 'browseRequest', payload }));
+    assert.equal(parsed.ok, true, JSON.stringify(payload));
+    await t.ctl.handleCommand({ id, op: parsed.op, payload: parsed.payload });
+    assert.deepEqual(apiCalls.at(-1), [path, params], payload.shape);
+    const event = t.sent.at(-1);
+    assert.deepEqual(event, { op: 'apiResult', payload: { ok: true, data: { echo: path } }, replyTo: id });
+    const line = P.encodeEvent(event.op, event.payload, event.replyTo);
+    assert.equal(line.ok, true);
+    for (const secret of [TOKEN, 'SECRET-USER-TOKEN-MUST-NOT-APPEAR', 'aaaaaaaaaaaaaaaa1', 'Authorization', 'Bearer', 'developerToken']) {
+      assert.equal(line.line.includes(secret), false, `${payload.shape}: ${secret}`);
+    }
+  }
+  for (const secret of [TOKEN, 'SECRET-USER-TOKEN-MUST-NOT-APPEAR']) {
+    assert.equal(JSON.stringify(t.sent).includes(secret), false);
+  }
+});
+
+test('browseRequest refuses an unexpected shape, raw path, extra field or out-of-limit page inside the helper', async () => {
+  const apiCalls = [];
+  const t = setup({
+    api: {
+      async music(path, params) {
+        apiCalls.push([path, params]);
+        return { data: { data: [] } };
+      },
+    },
+  });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  const bad = [
+    null, [], 'x', {}, { shape: '/v1/me/library/songs' }, { shape: 'madeUp' },
+    { shape: 'librarySongs', path: '/v1/me/library/songs' }, { shape: 'librarySongs', url: 'https://evil.example/' },
+    { shape: 'librarySongs', params: { limit: 25 } }, { shape: 'librarySongs', extra: 1 },
+    { shape: 'librarySongs', limit: 26 }, { shape: 'recommendations', limit: 3 }, { shape: 'recentTracks', limit: 31 },
+    { shape: 'libraryPlaylistTracks', id: '../x' }, { shape: 'libraryPlaylistTracks', id: 'p.1', offset: -1 },
+    { shape: 'catalogAlbumTracks', storefront: 'us', id: 'a/b' }, { shape: 'genres', storefront: 'US' },
+    { shape: 'charts', storefront: 'us', genre: '../x' }, { shape: 'librarySongs', language: 'en_US' },
+  ];
+  let id = 30;
+  for (const payload of bad) {
+    id += 1;
+    await t.ctl.handleCommand({ id, op: 'browseRequest', payload });
+    const event = t.sent.at(-1);
+    assert.deepEqual([event.op, event.payload.code, event.replyTo], ['error', 'bad-payload', id], JSON.stringify(payload));
+    assert.equal(P.encodeEvent(event.op, event.payload, event.replyTo).ok, true);
+  }
+  assert.equal(apiCalls.length, 0);
+});
+
+test('a browseRequest answer over the size cap is a small refusal and an API failure is typed', async () => {
+  const big = setup({ api: { async music() { return { data: { blob: 'x'.repeat(400000) } }; } } });
+  await configure(big.ctl);
+  big.sent.length = 0;
+  await big.ctl.handleCommand({ id: 20, op: 'browseRequest', payload: { shape: 'recommendations', limit: 2, offset: 0 } });
+  const refusal = big.sent.at(-1);
+  assert.deepEqual([refusal.op, refusal.payload.code, refusal.replyTo], ['error', 'response-too-large', 20]);
+  assert.equal(P.encodeEvent(refusal.op, refusal.payload, refusal.replyTo).ok, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(refusal)) < 400);
+
+  const failing = setup({ api: { async music() { throw Object.assign(new Error('forbidden'), { status: 403 }); } } });
+  await configure(failing.ctl);
+  failing.sent.length = 0;
+  await failing.ctl.handleCommand({ id: 21, op: 'browseRequest', payload: { shape: 'librarySongs', limit: 25, offset: 0 } });
+  assert.deepEqual(failing.sent.at(-1), { op: 'apiResult', payload: { ok: false, code: 'api-failed', status: 403 }, replyTo: 21 });
+  assert.equal(P.encodeEvent('apiResult', failing.sent.at(-1).payload, 21).ok, true);
+});
+
 test('at most 32 player commands wait; the next one is answered busy and not run', async () => {
   const { t, log, gate } = slowSeek();
   await configure(t.ctl);

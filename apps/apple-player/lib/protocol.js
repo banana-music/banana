@@ -18,6 +18,10 @@ const APP_NAME_RE = /^[A-Za-z0-9 ._-]{1,64}$/;
 const APP_BUILD_RE = /^[A-Za-z0-9._+-]{1,32}$/;
 const API_PATH_RE = /^\/v1\/(?:catalog\/[a-z]{2}|me)(?:\/[A-Za-z0-9_.-]+)*$/;
 const PARAM_KEY_RE = /^[A-Za-z0-9_.[\]-]{1,48}$/;
+const STOREFRONT_RE = /^[a-z]{2}$/;
+const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+const MAX_LANGUAGE_BYTES = 35;
+const MAX_BROWSE_OFFSET = 1000000000;
 const VERSION_RE = /^[0-9][0-9A-Za-z.+-]{0,31}$/;
 // Strings that look like a credential: a JWT, or a long unbroken base64/base64url run.
 const JWT_LIKE_RE = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./;
@@ -116,6 +120,41 @@ function artworkUrl(value) {
   return u.href;
 }
 
+// The closed Home/Library browse list. Every shape names one GET endpoint; the helper builds its path and query from
+// these validated fields, so no path, URL, arbitrary query parameter or credential can cross the bridge.
+const BROWSE_COMMON_OPTIONAL = ['limit', 'offset', 'language'];
+const BROWSE_SPECS = {
+  recommendations: { required: [], optional: [], maxLimit: 2, defaultLimit: 2 },
+  recommendationContents: { required: ['id'], optional: [], maxLimit: 10, defaultLimit: 10 },
+  recentPlayed: { required: [], optional: [], maxLimit: 10, defaultLimit: 10 },
+  recentTracks: { required: [], optional: [], maxLimit: 30, defaultLimit: 10 },
+  heavyRotation: { required: [], optional: [], maxLimit: 8, defaultLimit: 8 },
+  recentlyAdded: { required: [], optional: [], maxLimit: 25, defaultLimit: 25 },
+  librarySongs: { required: [], optional: [], maxLimit: 25, defaultLimit: 25 },
+  libraryPlaylists: { required: [], optional: [], maxLimit: 25, defaultLimit: 25 },
+  libraryPlaylistTracks: { required: ['id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  libraryAlbumTracks: { required: ['id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  catalogAlbumTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  catalogPlaylistTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  genres: { required: ['storefront'], optional: [], maxLimit: 20, defaultLimit: 20 },
+  charts: { required: ['storefront'], optional: ['genre'], maxLimit: 200, defaultLimit: 10 },
+};
+const BROWSE_SHAPES = Object.keys(BROWSE_SPECS);
+
+function browseId(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > 128 ||
+    value.includes('..') ||
+    !/^[A-Za-z0-9._-]+$/.test(value) ||
+    !/[A-Za-z0-9]/.test(value)
+  ) {
+    bad();
+  }
+  return value;
+}
+
 // ---------- commands (host -> helper) ----------
 
 const EMPTY_OPS = ['authorize', 'signOut', 'play', 'pause', 'next', 'previous', 'getState', 'retryCdm'];
@@ -170,6 +209,30 @@ const COMMAND_VALIDATORS = {
       out.params = params;
     }
     return out;
+  },
+  browseRequest(p) {
+    if (!plainObject(p) || typeof p.shape !== 'string' || !Object.prototype.hasOwnProperty.call(BROWSE_SPECS, p.shape)) bad();
+    const spec = BROWSE_SPECS[p.shape];
+    exactKeys(p, ['shape', ...spec.required], [...spec.optional, ...BROWSE_COMMON_OPTIONAL]);
+    const out = { shape: p.shape, id: undefined, storefront: undefined, genre: undefined };
+    if (spec.required.includes('id')) out.id = browseId(p.id);
+    if (spec.required.includes('storefront')) out.storefront = matching(p.storefront, STOREFRONT_RE);
+    if (spec.optional.includes('genre') && p.genre !== undefined) out.genre = browseId(p.genre);
+    out.limit = p.limit === undefined ? spec.defaultLimit : inRangeInt(p.limit, 1, spec.maxLimit);
+    out.offset = p.offset === undefined ? 0 : inRangeInt(p.offset, 0, MAX_BROWSE_OFFSET);
+    if (p.language !== undefined) {
+      if (typeof p.language !== 'string' || Buffer.byteLength(p.language, 'utf8') > MAX_LANGUAGE_BYTES) bad();
+      out.language = matching(p.language, LANGUAGE_RE);
+    }
+    // Normalised key order: shape, id?, storefront?, genre?, limit, offset, language?.
+    const clean = { shape: out.shape };
+    if (out.id !== undefined) clean.id = out.id;
+    if (out.storefront !== undefined) clean.storefront = out.storefront;
+    if (out.genre !== undefined) clean.genre = out.genre;
+    clean.limit = out.limit;
+    clean.offset = out.offset;
+    if (out.language !== undefined) clean.language = out.language;
+    return clean;
   },
 };
 for (const op of EMPTY_OPS) {
@@ -397,6 +460,6 @@ function parsePageEvent(raw) {
 
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
-  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES,
-  parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
+  COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES, BROWSE_SHAPES,
+  MAX_BROWSE_OFFSET, parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };
