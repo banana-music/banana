@@ -37,7 +37,7 @@ const ERROR_CODES = [
   'bad-json', 'bad-envelope', 'bad-version', 'unknown-op', 'bad-payload', 'too-large', 'rate-limited',
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
-  'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'internal',
+  'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
 ];
 
 class Reject extends Error {

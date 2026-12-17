@@ -139,24 +139,39 @@
     // `play` never starts while the `seek` before it is still pending and a `pause` sent during a slow seek lands after it.
     // Everything else (sign-in, which waits for the user, API requests, state reads) stays independent so it cannot hold up playback.
     var SERIAL_OPS = { setQueue: 1, play: 1, pause: 1, next: 1, previous: 1, seek: 1, volume: 1 };
+    var MAX_PENDING_SERIAL = 32;
     var chain = Promise.resolve();
+    var pending = 0; // serial commands running or waiting
 
     function handleCommand(cmd) {
       if (!cmd || !SERIAL_OPS[cmd.op]) return dispatch(cmd);
-      var run = chain.then(function () {
-        return dispatch(cmd);
+      if (pending >= MAX_PENDING_SERIAL) {
+        send('error', { code: 'busy', message: 'too many player commands are waiting' }, cmd.id);
+        return Promise.resolve();
+      }
+      pending += 1;
+      var result;
+      // A slot ends when its command settles, fails, or has run for commandTimeoutMs since the slot began: the timer starts
+      // when the command starts, not when it was queued, so a hung command cannot use up the time of the ones behind it.
+      // dispatch reports its own errors to the host; a rejection here must still not break the chain.
+      var slot = chain.then(function () {
+        result = dispatch(cmd);
+        return new Promise(function (resolve) {
+          var timer = setTimeout(resolve, commandTimeoutMs);
+          var done = function () {
+            clearTimeout(timer);
+            resolve();
+          };
+          result.then(done, done);
+        });
       });
-      // The next command waits for this one to settle, whether it succeeded, failed or hung. dispatch reports its own
-      // errors to the host; a rejection here must still not break the chain.
-      chain = new Promise(function (resolve) {
-        var timer = setTimeout(resolve, commandTimeoutMs);
-        var done = function () {
-          clearTimeout(timer);
-          resolve();
-        };
-        run.then(done, done);
+      chain = slot;
+      slot.then(function () {
+        pending -= 1;
       });
-      return run;
+      return slot.then(function () {
+        return result;
+      });
     }
 
     async function dispatch(cmd) {

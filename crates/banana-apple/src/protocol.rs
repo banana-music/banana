@@ -370,7 +370,8 @@ wire_enum!(
         AlreadyConfigured = "already-configured", ConfigureFailed = "configure-failed", AuthFailed = "auth-failed",
         PlaybackFailed = "playback-failed", ApiFailed = "api-failed", ResponseTooLarge = "response-too-large",
         ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
-        PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Internal = "internal",
+        PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
+        Internal = "internal",
     }
 );
 

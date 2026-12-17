@@ -26,8 +26,11 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
-one before it to finish (success, failure, or 15 seconds without an answer), so `seek` then `play` never overlaps and a `pause` sent during
-a slow `seek` takes effect after it. `authorize`, `signOut`, `apiRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
+has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
+or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
+after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
 
 ## Events
 
@@ -42,7 +45,7 @@ a slow `seek` takes effect after it. `authorize`, `signOut`, `apiRequest`, `getS
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event internal`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal`.
 
 No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
 

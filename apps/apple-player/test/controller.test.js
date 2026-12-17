@@ -305,3 +305,51 @@ test('sign-in and API requests are not queued behind a pending seek', async () =
   gate.resolve();
   await seek;
 });
+
+test('the timeout of a command starts when its slot begins, not when it was queued', async () => {
+  const log = [];
+  const playGate = deferred();
+  const t = setup({
+    async seekToTime() { log.push('seek:start'); await new Promise(() => {}); },
+    async play() { log.push('play:start'); await playGate.promise; log.push('play:end'); },
+    async pause() { log.push('pause:start'); },
+  });
+  const ctl = createController({
+    getMusicKit: () => t.MK,
+    send: (op, payload, replyTo) => t.sent.push({ op, payload, replyTo }),
+    commandTimeoutMs: 100,
+  });
+  await configure(ctl);
+  // All three arrive together. The seek hangs and is given up on after 100 ms; play then starts and is still pending.
+  ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } });
+  ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  const pause = ctl.handleCommand({ id: 4, op: 'pause', payload: {} });
+  await new Promise((r) => setTimeout(r, 150));
+  // 150 ms after queueing, play has been running for about 50 ms of its own 100 ms: pause must still wait.
+  assert.deepEqual(log, ['seek:start', 'play:start']);
+  playGate.resolve();
+  await pause;
+  assert.deepEqual(log, ['seek:start', 'play:start', 'play:end', 'pause:start']);
+});
+
+test('at most 32 player commands wait; the next one is answered busy and not run', async () => {
+  const { t, log, gate } = slowSeek();
+  await configure(t.ctl);
+  const queued = [t.ctl.handleCommand({ id: 100, op: 'seek', payload: { s: 1 } })];
+  for (let i = 1; i < 32; i += 1) queued.push(t.ctl.handleCommand({ id: 100 + i, op: 'play', payload: {} }));
+  await flush();
+  const before = t.sent.length;
+  await t.ctl.handleCommand({ id: 999, op: 'pause', payload: {} });
+  const busy = t.sent.slice(before);
+  assert.deepEqual(busy.map((e) => [e.op, e.payload.code, e.replyTo]), [['error', 'busy', 999]]);
+  assert.equal(P.encodeEvent(busy[0].op, busy[0].payload, busy[0].replyTo).ok, true, 'busy is a valid host event');
+  // Commands that are not queued are not affected.
+  await t.ctl.handleCommand({ id: 1000, op: 'getState', payload: {} });
+  gate.resolve();
+  await Promise.all(queued);
+  assert.equal(log.filter((l) => l === 'play:start').length, 31);
+  assert.equal(log.includes('pause:start'), false, 'the refused command never ran');
+  // The queue has drained: new commands are accepted again.
+  await t.ctl.handleCommand({ id: 1001, op: 'pause', payload: {} });
+  assert.equal(log.at(-1), 'pause:start');
+});
