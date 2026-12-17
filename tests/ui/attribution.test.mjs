@@ -84,7 +84,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.ok(bar.includes(ESCAPED), 'the bar keeps the uploader');
   assert.deepEqual(hrefs(bar), [TRACK], 'the bar links the logo to the work');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
-  // takes the column's width (Sol's live check: the title and uploader rendered at 0px).
+  // takes the column's width (live testing found the title and uploader rendered at 0px).
   assert.match(bar, /^<div class="now" id="barNow">(?:<span class="art[^"]*">.*?<\/span>)<div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
 });
 

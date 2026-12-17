@@ -52,7 +52,7 @@ test('the number column keeps a gap before the cover when it is squeezed', () =>
   assert.equal(find('.tt .n .rowplay', 'left'), '12px');
 });
 
-// Sol's live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
+// The live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
 // off. These guard the rules behind the fix; only a live check can prove the pixels.
 test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () => {
   assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
