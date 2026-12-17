@@ -200,6 +200,7 @@ name = "banana-desktop"
 version = "0.0.0"
 dependencies = [
  "banana-api",
+ "banana-apple",
  "banana-audio",
  "banana-core",
  "banana-host",

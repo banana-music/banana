@@ -1,6 +1,13 @@
 #[cfg(all(feature = "cdp-test", not(debug_assertions)))]
 compile_error!("the cdp-test feature is only allowed in debug builds");
 
+#[cfg(all(feature = "apple-dev", not(debug_assertions)))]
+compile_error!("the apple-dev feature is only allowed in debug builds");
+
+// Setup stays dormant until the Apple route is wired.
+#[allow(dead_code)]
+mod apple;
+
 pub mod art;
 pub mod bridge;
 pub mod config;
