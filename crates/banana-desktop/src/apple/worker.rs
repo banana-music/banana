@@ -194,6 +194,12 @@ impl<P: HelperPort> Worker<P> {
         self.clock.elapsed()
     }
 
+    /// Before [`Worker::run`]: the developer token has `remaining` left now, for the card's early warning. The helper has
+    /// not reported yet, so there is no card status to send; `run` starts with the current one.
+    pub(crate) fn token_lifetime(&mut self, remaining: Duration) {
+        let _ = self.engine.token_lifetime(self.now(), remaining);
+    }
+
     pub(crate) fn handle(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
         match message {
             WorkerMsg::Requests(requests) => {

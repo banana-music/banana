@@ -1026,6 +1026,34 @@ fn apple_outbound_messages_have_exact_json() {
         serde_json::to_value(&status).unwrap(),
         json!({"op": "appleStatus", "payload": {"state": "unavailable", "reason": "helperFailing"}})
     );
+    // Every reason, with the wire names of the page's list (ui/js/logic/appleWire.js REASONS in S5).
+    for (reason, wire) in [
+        (AppleReason::DataDirUnusable, "dataDirUnusable"),
+        (AppleReason::AnotherInstance, "anotherInstance"),
+        (AppleReason::ConfigureFailed, "configureFailed"),
+        (AppleReason::TokenInvalid, "tokenInvalid"),
+        (AppleReason::TokenExpired, "tokenExpired"),
+        (AppleReason::TokenExpiring, "tokenExpiring"),
+        (AppleReason::HelperFailing, "helperFailing"),
+        (AppleReason::NoComponents, "noComponents"),
+        (AppleReason::CdmTimeout, "cdmTimeout"),
+        (AppleReason::CdmRejected, "cdmRejected"),
+        (AppleReason::SignInCancelled, "signInCancelled"),
+        (AppleReason::SignInDenied, "signInDenied"),
+        (AppleReason::SignInUnsupported, "signInUnsupported"),
+        (AppleReason::SignInFailed, "signInFailed"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
+    }
+    let status = Outbound::AppleStatus {
+        state: AppleState::Connected,
+        reason: Some(AppleReason::TokenExpiring),
+        click: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        json!({"op": "appleStatus", "payload": {"state": "connected", "reason": "tokenExpiring"}})
+    );
     for (state, wire) in [
         (AppleState::NotSetUp, "notSetUp"),
         (AppleState::NotInstalled, "notInstalled"),

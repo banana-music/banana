@@ -26,6 +26,9 @@ pub const TOKEN_COMMENT: &str = "Banana: Apple Music developer token";
 /// A token with less time left than this is treated as expired. The supervisor renews an hour before expiry
 /// (`Policy::token_refresh_margin`); a token inside that hour would make it restart the helper again and again while idle.
 pub const MIN_REMAINING: Duration = Duration::from_secs(2 * 3600);
+/// A token with less time left than this shows `tokenExpiring` on the Apple card: a week before it falls under
+/// [`MIN_REMAINING`] and Banana stops using it, so there is time to import a new one.
+pub const EXPIRY_WARNING: Duration = Duration::from_secs(MIN_REMAINING.as_secs() + 7 * 24 * 3600);
 /// The most the importer reads from stdin before giving up: a token plus a little room for a line ending.
 pub const MAX_INPUT_BYTES: usize = MAX_HELPER_TOKEN_BYTES + 16;
 

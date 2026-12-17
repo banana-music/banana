@@ -7,7 +7,7 @@
 
 use super::catalog::{Catalog, HelperLink, LinkRecv};
 use super::locate::{LocateError, locate};
-use super::token::{CredentialVault, StoredTokenSource, TokenProblem, probe, unix_now};
+use super::token::{CredentialVault, StoredTokenSource, TokenInfo, TokenProblem, probe, unix_now};
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
 use crate::art::MemoryArt;
 use crate::core_thread::{APPLE_ROUTE_READY, AppleSide, AppleStart, CoreMsg};
@@ -21,6 +21,7 @@ use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// What Apple Music does this run.
 #[derive(Debug)]
@@ -121,7 +122,7 @@ pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<Ap
     starter_with(
         APPLE_ROUTE_READY,
         banana_apple::APPLE_HOST_ENABLED,
-        || probe(&CredentialVault::new(), unix_now()).map(|_| ()),
+        || probe(&CredentialVault::new(), unix_now()),
         || locate(&local_app_data),
         art,
     )
@@ -131,7 +132,7 @@ pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<Ap
 fn starter_with(
     route_ready: bool,
     host_enabled: bool,
-    token: impl FnOnce() -> Result<(), TokenProblem>,
+    token: impl FnOnce() -> Result<TokenInfo, TokenProblem>,
     helper: impl FnOnce() -> Result<SpawnSpec, LocateError>,
     art: Arc<MemoryArt>,
 ) -> Option<AppleStart> {
@@ -139,7 +140,9 @@ fn starter_with(
     if !(route_ready && host_enabled) {
         return None;
     }
-    let decided = plan(route_ready, host_enabled, token(), helper())?;
+    let token = token();
+    let expires_at = token.as_ref().ok().map(|info| info.expires_at);
+    let decided = plan(route_ready, host_enabled, token.map(|_| ()), helper())?;
     Some(Box::new(
         move |core: Sender<CoreMsg>| -> Box<dyn AppleSide> {
             match decided {
@@ -147,7 +150,7 @@ fn starter_with(
                     status(&core, state, reason);
                     Box::new(StatusOnly)
                 }
-                Plan::Start(spec) => match start(spec, art, core.clone()) {
+                Plan::Start(spec) => match start(spec, art, core.clone(), expires_at) {
                     Some(live) => Box::new(live),
                     None => {
                         status(
@@ -163,8 +166,14 @@ fn starter_with(
     ))
 }
 
-/// Starts the supervisor, the catalog and the worker thread.
-fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<Live> {
+/// Starts the supervisor, the catalog and the worker thread. `expires_at` (Unix seconds) is when the developer token
+/// checked at startup runs out, for the card's early warning.
+fn start(
+    spec: SpawnSpec,
+    art: Arc<MemoryArt>,
+    core: Sender<CoreMsg>,
+    expires_at: Option<u64>,
+) -> Option<Live> {
     let config = SupervisorConfig {
         spec,
         policy: Policy::default(),
@@ -181,7 +190,7 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
     })
     .ok()?;
     let diagnostics = Box::new(move || lock(&handle).diagnostics());
-    let worker = Worker::new(
+    let mut worker = Worker::new(
         commander,
         catalog,
         diagnostics,
@@ -191,6 +200,9 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
         },
         tx.clone(),
     );
+    if let Some(expires_at) = expires_at {
+        worker.token_lifetime(Duration::from_secs(expires_at.saturating_sub(unix_now())));
+    }
     std::thread::Builder::new()
         .name("apple-worker".into())
         .spawn(move || {

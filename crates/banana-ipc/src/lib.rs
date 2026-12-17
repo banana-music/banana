@@ -211,6 +211,8 @@ pub enum AppleReason {
     ConfigureFailed,
     TokenInvalid,
     TokenExpired,
+    /// With `connected` or `signedOut`: the developer token runs out within days and needs replacing.
+    TokenExpiring,
     HelperFailing,
     // Protected playback
     NoComponents,

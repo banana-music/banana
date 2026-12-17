@@ -18,6 +18,7 @@
 //!   music (the loss is older than the resume age limit), or the user retried after a failure. A restart that restored the
 //!   item is invisible to the core.
 
+use super::token::EXPIRY_WARNING;
 use banana_apple::machine::{RESUME_MAX_AGE, Status};
 use banana_apple::protocol::{
     AuthState, Command as HelperCommand, ErrorCode, Event, NowPlaying, Playback, RestoreTarget,
@@ -142,6 +143,9 @@ pub(crate) struct AppleEngine {
     /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
     pause_retry_at: Option<Duration>,
     pause_retries: u8,
+    /// From when the card warns that the developer token runs out soon, and whether it does now.
+    token_warn_at: Option<Duration>,
+    token_expiring: bool,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -264,7 +268,28 @@ impl AppleEngine {
                 self.transport(now, &HelperCommand::Pause, helper, &mut out);
             }
         }
+        self.check_token(now, &mut out);
         out
+    }
+
+    /// The developer token has `remaining` left at `now`. Days before it runs out the card says so.
+    pub(crate) fn token_lifetime(&mut self, now: Duration, remaining: Duration) -> Vec<EngineOut> {
+        self.token_warn_at = Some(now + remaining.saturating_sub(EXPIRY_WARNING));
+        self.token_expiring = false;
+        let mut out = Vec::new();
+        self.check_token(now, &mut out);
+        out
+    }
+
+    /// Turns the token warning on once its time came, with a fresh card status when it shows one.
+    fn check_token(&mut self, now: Duration, out: &mut Vec<EngineOut>) {
+        if self.token_expiring || self.token_warn_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.token_expiring = true;
+        if matches!(self.status, Some(Status::Ready)) && self.signed_in.is_some() {
+            out.push(EngineOut::Event(self.status_event()));
+        }
     }
 
     /// The user pressed Retry on the Apple card.
@@ -638,12 +663,15 @@ impl AppleEngine {
                     Why::HelperFailing => AppleReason::HelperFailing,
                 }),
             ),
-            Some(Status::Ready) => match self.signed_in {
-                Some(true) => (AppleState::Connected, None),
-                // Until the helper says, the card shows it starting rather than guessing.
-                None => (AppleState::Starting, None),
-                Some(false) => (AppleState::SignedOut, None),
-            },
+            Some(Status::Ready) => {
+                let expiring = self.token_expiring.then_some(AppleReason::TokenExpiring);
+                match self.signed_in {
+                    Some(true) => (AppleState::Connected, expiring),
+                    // Until the helper says, the card shows it starting rather than guessing.
+                    None => (AppleState::Starting, None),
+                    Some(false) => (AppleState::SignedOut, expiring),
+                }
+            }
         };
         AppleEvent::Status { state, reason }
     }
@@ -1646,5 +1674,80 @@ mod tests {
         );
         engine.notice(ms(0), Notice::Status(Status::Recovering), &mut helper);
         assert_eq!(status(&engine), (AppleState::Recovering, None));
+    }
+
+    fn auth_status(state: AuthState) -> Notice {
+        event(Event::AuthStatus(AuthStatus {
+            configured: true,
+            state,
+            reason: None,
+        }))
+    }
+
+    fn status_events(out: &[EngineOut]) -> Vec<(AppleState, Option<AppleReason>)> {
+        out.iter()
+            .filter_map(|o| match o {
+                EngineOut::Event(AppleEvent::Status { state, reason }) => Some((*state, *reason)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// S5 contract: days before the developer token runs out, `connected` and `signedOut` carry `tokenExpiring`, once the
+    /// time comes and without a restart.
+    #[test]
+    fn the_card_warns_days_before_the_token_runs_out() {
+        use crate::apple::token::EXPIRY_WARNING;
+        let hour = Duration::from_secs(3600);
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        assert!(status_events(&engine.token_lifetime(ms(0), EXPIRY_WARNING + hour)).is_empty());
+        assert!(status_events(&engine.tick(hour - ms(1), &mut helper)).is_empty());
+        assert_eq!(
+            status_events(&engine.tick(hour, &mut helper)),
+            [(AppleState::Connected, Some(AppleReason::TokenExpiring))],
+            "the warning arrives when the time comes"
+        );
+        assert!(
+            status_events(&engine.tick(hour + ms(1), &mut helper)).is_empty(),
+            "once"
+        );
+        let out = engine.notice(hour, auth_status(AuthState::SignedOut), &mut helper);
+        assert_eq!(
+            status_events(&out),
+            [(AppleState::SignedOut, Some(AppleReason::TokenExpiring))]
+        );
+        // Other states keep their own reason.
+        engine.notice(hour, Notice::Status(Status::Recovering), &mut helper);
+        assert!(matches!(
+            engine.status_event(),
+            AppleEvent::Status {
+                state: AppleState::Recovering,
+                reason: None
+            }
+        ));
+        // A token already inside the window warns at once.
+        let mut engine = AppleEngine::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        assert_eq!(
+            status_events(&engine.token_lifetime(ms(0), EXPIRY_WARNING - hour)),
+            [(AppleState::Connected, Some(AppleReason::TokenExpiring))]
+        );
+        // Plenty of time left: no warning.
+        let mut engine = AppleEngine::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        engine.token_lifetime(ms(0), EXPIRY_WARNING * 4);
+        engine.tick(hour, &mut helper);
+        assert!(matches!(
+            engine.status_event(),
+            AppleEvent::Status {
+                state: AppleState::Connected,
+                reason: None
+            }
+        ));
     }
 }
