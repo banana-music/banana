@@ -214,6 +214,11 @@ fn main() {
                     json!({"configured": true, "state": "signedOut"}),
                     id,
                 );
+                if mode == "stall-once" && runs == 1 {
+                    // The first run stops reading its stdin, so the host's write queue fills up, then it fails.
+                    std::thread::sleep(std::time::Duration::from_millis(3000));
+                    exit(1);
+                }
                 if mode.starts_with("page-crash") && configures == 1 {
                     emit(
                         &mut out,

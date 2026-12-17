@@ -2041,7 +2041,7 @@ fn machine_with_target(playing: bool) -> Machine {
 }
 
 #[test]
-fn a_user_transport_command_cancels_a_pending_restore() {
+fn a_user_pause_cancels_the_restore_play_and_keeps_its_position() {
     let mut m = ready_machine(secs(86_400));
     m.step(secs(10), Input::Event(queue_ab()));
     m.step(secs(11), Input::Event(playback(Playback::Playing)));
@@ -2049,10 +2049,10 @@ fn a_user_transport_command_cancels_a_pending_restore() {
     m.step(secs(13), Input::Event(crashed()));
     let a = reconfigure(&mut m, secs(15));
     assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
-    // The user pauses before the restored track reports.
+    // The user pauses before the restored track reports: no play, but the track does not start over at 0.
     m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
-    assert!(sent(&a).is_empty(), "no seek and no play: {a:?}");
+    assert_eq!(sent(&a), ["seek 30.5"], "the position and no play");
 }
 
 #[test]
@@ -2206,13 +2206,24 @@ fn only_the_target_track_gets_the_restore() {
 }
 
 #[test]
-fn a_user_transport_command_cancels_a_target_restore_too() {
+fn a_user_pause_cancels_the_target_restore_play_and_keeps_its_position() {
     let mut m = machine_with_target(true);
     m.step(secs(13), Input::Event(crashed()));
     reconfigure(&mut m, secs(15));
     m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
-    assert!(sent(&a).is_empty(), "{a:?}");
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+/// S-1, PROBE4: a pause in the restore window, then the fresh page reports 0 and crashes again. The position survives.
+#[test]
+fn a_pause_in_the_restore_window_then_a_second_crash_keeps_the_position() {
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    assert_eq!(sent(&reconfigure(&mut m, secs(22))), ["setQueue b None"]);
+    m.step(secs(23), Input::UserTransport(UserTransport::Pause));
+    m.step(secs(23), Input::Event(time_at(0.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(24)), ["seek 30.5"]);
 }
 
 /// TPROBE7: the user drags the slider in the second after a restart. Their seek replaces the restore's seek, and the music that
@@ -2255,15 +2266,21 @@ fn a_seek_then_a_pause_inside_the_restore_window_gives_nothing() {
     assert!(sent(&a).is_empty(), "{a:?}");
 }
 
+/// S-1, PROBE6: the user's own play inside the restore window starts the music; the restore still brings the position back.
+/// A queue change replaces the item, so nothing of the restore is left.
 #[test]
-fn play_and_queue_commands_inside_the_restore_window_cancel_the_whole_restore() {
-    for kind in [UserTransport::Play, UserTransport::Queue] {
-        let mut m = machine_with_target(true);
+fn a_play_inside_the_restore_window_keeps_the_seek_and_a_queue_change_cancels_all() {
+    for (playing, kind, expected) in [
+        (true, UserTransport::Play, vec!["seek 30.5"]),
+        (false, UserTransport::Play, vec!["seek 30.5"]),
+        (true, UserTransport::Queue, vec![]),
+    ] {
+        let mut m = machine_with_target(playing);
         m.step(secs(13), Input::Event(crashed()));
         reconfigure(&mut m, secs(15));
         m.step(secs(16), Input::UserTransport(kind));
         let a = m.step(secs(17), Input::Event(track("b")));
-        assert!(sent(&a).is_empty(), "{kind:?}: {a:?}");
+        assert_eq!(sent(&a), expected, "playing={playing} {kind:?}");
     }
 }
 
@@ -2436,6 +2453,149 @@ fn a_play_dropped_while_recovering_does_not_start_music_that_was_paused() {
     );
 }
 
+/// N-1, PROBE3: the user presses pause, then play, while the helper recovers. Both are dropped; the music that was playing
+/// when the helper was lost comes back.
+#[test]
+fn a_dropped_pause_then_a_dropped_play_brings_the_resume_back() {
+    // The target path.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    m.step(secs(21), Input::UserTransportDropped(UserTransport::Pause));
+    m.step(secs(21), Input::UserTransportDropped(UserTransport::Play));
+    assert_eq!(sent(&reconfigure(&mut m, secs(22))), ["setQueue b None"]);
+    assert_eq!(
+        sent(&m.step(secs(24), Input::Event(track("b")))),
+        ["seek 30.5", "play"]
+    );
+    // The mirror path.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    m.step(secs(14), Input::UserTransportDropped(UserTransport::Pause));
+    m.step(secs(14), Input::UserTransportDropped(UserTransport::Play));
+    reconfigure(&mut m, secs(15));
+    assert_eq!(
+        sent(&m.step(secs(17), Input::Event(track("b")))),
+        ["seek 30.5", "play"]
+    );
+    // Inside the restore window, when both writes fail while the helper is ready.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    reconfigure(&mut m, secs(22));
+    m.step(secs(23), Input::UserTransportDropped(UserTransport::Pause));
+    m.step(secs(23), Input::UserTransportDropped(UserTransport::Play));
+    assert_eq!(
+        sent(&m.step(secs(24), Input::Event(track("b")))),
+        ["seek 30.5", "play"]
+    );
+}
+
+#[test]
+fn a_dropped_play_brings_back_only_what_a_dropped_pause_took() {
+    // A delivered command in between is the user's latest word: the play that was put aside is gone.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    reconfigure(&mut m, secs(22));
+    m.step(secs(23), Input::UserTransportDropped(UserTransport::Pause));
+    m.step(secs(23), Input::UserTransport(UserTransport::Seek(40.0)));
+    m.step(secs(23), Input::UserTransportDropped(UserTransport::Play));
+    assert!(sent(&m.step(secs(24), Input::Event(track("b")))).is_empty());
+    // A manual retry starts clean, also for a play put aside by a dropped pause.
+    let mut m = machine_playing_target();
+    let mut now = secs(20);
+    m.step(now, Input::Event(crashed()));
+    m.step(now, Input::UserTransportDropped(UserTransport::Pause));
+    m.step(now, Input::Exited(Some(1)));
+    for _ in 0..4 {
+        now += secs(10);
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+        m.step(now, Input::Exited(Some(1)));
+    }
+    assert_eq!(
+        m.status(),
+        Status::Unavailable(UnavailableReason::HelperFailing)
+    );
+    assert!(spawns(&m.step(now, Input::Retry)));
+    m.step(now, Input::UserTransportDropped(UserTransport::Play));
+    m.step(now, Input::Spawned);
+    reconfigure(&mut m, now + secs(2));
+    let a = m.step(now + secs(4), Input::Event(track("b")));
+    assert!(!sent(&a).contains(&"play".to_owned()), "{a:?}");
+}
+
+/// N-2, PROBE5: the owner sets the same track again at the user's new position while the seek is landing.
+#[test]
+fn setting_the_same_target_at_the_seek_position_keeps_older_reports_out() {
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::UserTransport(UserTransport::Seek(70.0)));
+    set_target(&mut m, secs(40), Some(target("b", 70.0, true)));
+    m.step(secs(41), Input::Event(time_at(31.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(42)), ["seek 70", "play"]);
+    // A target somewhere else, or for another track, is a new start: reports are followed at once.
+    for t in [target("b", 90.0, true), target("c", 70.0, true)] {
+        let mut m = machine_playing_target();
+        m.step(secs(40), Input::UserTransport(UserTransport::Seek(70.0)));
+        let id = t.id.clone();
+        set_target(&mut m, secs(40), Some(t));
+        m.step(secs(41), Input::Event(track(&id)));
+        m.step(secs(41), Input::Event(time_at(31.0)));
+        m.step(secs(42), Input::Event(crashed()));
+        reconfigure(&mut m, secs(44));
+        let a = m.step(secs(46), Input::Event(track(&id)));
+        assert_eq!(sent(&a), ["seek 31", "play"], "{id}");
+    }
+}
+
+/// N-3, PROBE12: a seek that reached the helper and then could not be written again is not carried over the reports that
+/// follow it.
+#[test]
+fn a_seek_that_fails_to_write_while_ready_is_not_carried() {
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::UserTransport(UserTransport::Seek(80.0)));
+    m.step(
+        secs(20),
+        Input::UserTransportDropped(UserTransport::Seek(80.0)),
+    );
+    m.step(secs(22), Input::Event(time_at(80.5)));
+    m.step(secs(40), Input::Event(time_at(200.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(41)), ["seek 200", "play"]);
+}
+
+/// PROBE7: a planned restart for a new token, and the user pauses while it closes the helper.
+#[test]
+fn a_pause_dropped_during_a_planned_restart_stops_the_restore_from_playing() {
+    let ttl = secs(4 * 3600);
+    let hard = secs(2) + ttl - secs(120);
+    let mut m = ready_machine(ttl);
+    set_target(&mut m, secs(5), Some(target("b", 61.0, true)));
+    assert!(closes(&m.step(hard, Input::Tick)));
+    assert!(m.is_planned_restart());
+    m.step(hard, Input::UserTransportDropped(UserTransport::Pause));
+    m.step(hard + secs(1), Input::Exited(Some(0)));
+    m.step(hard + secs(1), Input::Spawned);
+    assert_eq!(
+        sent(&reconfigure(&mut m, hard + secs(3))),
+        ["setQueue b None"]
+    );
+    let a = m.step(hard + secs(5), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 61"]);
+}
+
+/// PROBE8: the restore window ran out before the restored track reported, and the fresh page then said 0. A second loss still
+/// goes back to the restore's position.
+#[test]
+fn a_lapsed_restore_window_still_carries_its_position_into_the_next_loss() {
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::Event(time_at(100.0)));
+    m.step(secs(41), Input::Event(crashed()));
+    assert_eq!(sent(&reconfigure(&mut m, secs(43))), ["setQueue b None"]);
+    m.step(secs(80), Input::Event(time_at(0.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(81)), ["seek 100", "play"]);
+}
+
 #[test]
 fn user_transport_kinds_come_from_the_command() {
     assert_eq!(UserTransport::of(&Command::Play), Some(UserTransport::Play));
@@ -2532,7 +2692,7 @@ fn handle_log(sb: &Sandbox) -> Vec<String> {
 }
 
 #[test]
-fn a_pause_inside_the_restore_window_gives_no_seek_and_no_play() {
+fn a_pause_inside_the_restore_window_keeps_the_position_and_does_not_play() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
     wait_status(&handle, Status::Ready);
@@ -2540,11 +2700,17 @@ fn a_pause_inside_the_restore_window_gives_no_seek_and_no_play() {
     wait_status(&handle, Status::Ready);
     // The queue is restored; the helper reports the restored track about a second later. The user pauses before that.
     handle.send(&Command::Pause).expect("sent");
-    eventually(|| sb.read("received.log").contains("\npause\n"));
-    std::thread::sleep(Duration::from_millis(1800));
+    eventually(|| sb.read("received.log").contains("\nseek "));
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         handle_log(&sb),
-        ["configure", "configure", "setQueue a,b start=1", "pause"]
+        [
+            "configure",
+            "configure",
+            "setQueue a,b start=1",
+            "pause",
+            "seek 30.5"
+        ]
     );
     handle.shutdown();
 }
@@ -2798,6 +2964,78 @@ fn pause_is_never_held_back_by_the_in_flight_limit() {
     eventually(|| pauses() == 2);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(plays(), 8, "the play after the pauses was not sent");
+    handle.shutdown();
+}
+
+/// The helper stops reading its stdin, so the host's write queue fills and a pause cannot be written. The restore after the
+/// helper fails still knows the user paused.
+#[test]
+fn a_pause_that_cannot_be_written_stops_the_next_restore_from_playing() {
+    let sb = Sandbox::new("stall-once");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("z", 12.0, true)))
+        .expect("target");
+    // Fill the write queue with commands that are not transport, so the in-flight limit plays no part.
+    // Small batches with a pause between them, so the drop notices never outrun the notice queue.
+    let mut full = false;
+    for _ in 0..2_000 {
+        for _ in 0..16 {
+            handle.send(&Command::GetState).expect("sent");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        while let Ok(n) = handle.notices().try_recv() {
+            if matches!(
+                n,
+                Notice::Dropped {
+                    reason: DropReason::Unwritable,
+                    ..
+                }
+            ) {
+                full = true;
+            }
+        }
+        if full {
+            break;
+        }
+    }
+    assert!(full, "the write queue never filled");
+    while handle
+        .notices()
+        .recv_timeout(Duration::from_millis(100))
+        .is_ok()
+    {}
+    // The writer thread can still take a line now and then, so a pause may slip into the queue; the next one is refused.
+    let mut seen = Vec::new();
+    let mut refused = false;
+    for _ in 0..10 {
+        let pause = handle
+            .send(&Command::Pause)
+            .expect("accepted by the handle");
+        let end = Instant::now() + Duration::from_millis(100);
+        while !refused && Instant::now() < end {
+            if let Ok(n) = handle.notices().recv_timeout(Duration::from_millis(20)) {
+                refused = matches!(n, Notice::Dropped { id, reason: DropReason::Unwritable } if id == pause);
+                seen.push(n);
+            }
+        }
+        if refused {
+            break;
+        }
+    }
+    assert!(refused, "no pause was refused as unwritable: {seen:?}");
+    eventually(|| sb.read("received.log").contains("seek 12.0"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "configure",
+            "setQueue z start=null",
+            "seek 12.0"
+        ]
+    );
     handle.shutdown();
 }
 

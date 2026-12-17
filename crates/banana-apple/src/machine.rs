@@ -141,8 +141,10 @@ pub enum Input {
     /// [`UserTransport`]). A play, pause or seek also updates the restore target.
     UserTransport(UserTransport),
     /// A user transport command that did not reach the helper because it was not ready (or could not be written). The user's
-    /// intent still counts for the next restore: a pause means do not resume, a seek is the position to restore, a play
-    /// marks the target as playing (it does not start music that was not playing when the helper was lost).
+    /// intent still counts for the next restore: a pause means do not resume, a seek is the position to restore (only when
+    /// the helper is not ready; a ready helper's own time reports stay in charge), a play marks the target as playing and
+    /// brings back only a resume that a dropped pause took away (it never starts music that was not playing when the helper
+    /// was lost).
     UserTransportDropped(UserTransport),
     /// The queue owner's idea of the current track, or `None` to fall back to the machine's own mirror of helper events.
     SetRestoreTarget(Option<RestoreTarget>),
@@ -150,10 +152,11 @@ pub enum Input {
 
 /// A user transport command, as far as a pending restore is concerned.
 ///
-/// * `Pause` cancels the restore's seek and its play: the user wants silence.
+/// * `Pause` and `Play` cancel only the restore's play: the user's own command decides whether music plays, and the restore
+///   still brings back the position, so the track does not start over at 0.
 /// * `Seek` cancels only the restore's seek: the user chose a new position, and music that was playing keeps playing there.
-/// * `Play` and the queue commands (`setQueue`, `next`, `previous`) cancel the whole restore; a different track is
-///   dropped by the id match anyway.
+/// * The queue commands (`setQueue`, `next`, `previous`) cancel the whole restore; a different track is dropped by the id
+///   match anyway.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UserTransport {
     Play,
@@ -226,6 +229,8 @@ pub struct Machine {
     target: Option<RestoreTarget>,
     /// A seek that was just sent (position, until when): `time` reports far from it are older than the seek.
     seek_settle: Option<(f64, Duration)>,
+    /// A resume intent a dropped pause took away (with when the music stopped), for a dropped play to bring back.
+    paused_resume: Option<Option<Duration>>,
     /// The helper was fully configured at some point, so a restart is a recovery.
     configured_once: bool,
     token_expires: Option<Duration>,
@@ -265,6 +270,7 @@ impl Machine {
             current_track: None,
             target: None,
             seek_settle: None,
+            paused_resume: None,
             configured_once: false,
             token_expires: None,
             playback: Playback::Idle,
@@ -402,9 +408,15 @@ impl Machine {
             Input::UserTransport(kind) => {
                 if self.phase == Phase::Ready {
                     self.carry_seek = None;
+                    self.paused_resume = None;
                     match (kind, self.restore.as_mut()) {
                         // A new position from the user: the restore's seek is stale, its play still stands.
                         (UserTransport::Seek(_), Some(restore)) => restore.seek = None,
+                        // The user's own pause or play decides whether music plays; the restore still brings back the
+                        // position, so the track does not start over at 0.
+                        (UserTransport::Pause | UserTransport::Play, Some(restore)) => {
+                            restore.play = false;
+                        }
                         _ => self.restore = None,
                     }
                 }
@@ -413,27 +425,56 @@ impl Machine {
             Input::UserTransportDropped(kind) => {
                 match kind {
                     UserTransport::Pause => {
-                        // The user wants silence: nothing is resumed by the next restore.
-                        self.resume_playing = false;
-                        self.resume_since = None;
+                        // The user wants silence: nothing is resumed by the next restore. The intent is kept aside, so a
+                        // later play that is dropped too can bring it back.
                         if let Some(restore) = self.restore.as_mut() {
-                            restore.play = false;
+                            if std::mem::take(&mut restore.play) {
+                                self.paused_resume = Some(restore.since);
+                            }
+                        } else if std::mem::take(&mut self.resume_playing) {
+                            self.paused_resume = Some(self.resume_since.take());
+                        }
+                    }
+                    UserTransport::Play => {
+                        // Only the intent a dropped pause took away comes back; a play never starts music that was not
+                        // playing when the helper was lost.
+                        if let Some(since) = self.paused_resume.take() {
+                            if let Some(restore) = self.restore.as_mut() {
+                                restore.play = true;
+                            } else {
+                                self.resume_playing = true;
+                                self.resume_since = since;
+                            }
                         }
                     }
                     UserTransport::Seek(seconds) => {
                         // The next restore goes to the user's position, over a position carried from an earlier loss.
-                        self.carry_seek = Some(seconds);
+                        // While ready the helper is still running (the write failed), so its time reports stay in
+                        // charge and nothing is carried.
+                        if self.phase != Phase::Ready {
+                            self.carry_seek = Some(seconds);
+                        }
                         if let Some(restore) = self.restore.as_mut() {
                             restore.seek = Some(seconds);
                         }
                     }
-                    UserTransport::Play | UserTransport::Queue => {}
+                    UserTransport::Queue => {}
                 }
                 self.follow_user(now, kind);
             }
             Input::SetRestoreTarget(target) => {
+                // The same track at the position of a seek that is still landing keeps the settle, so older reports do
+                // not move it back; anything else starts fresh.
+                let keeps_settle = match (&self.target, &target, self.seek_settle) {
+                    (Some(old), Some(new), Some((at, _))) => {
+                        old.id == new.id && (new.position_s - at).abs() <= SEEK_LANDED_S
+                    }
+                    _ => false,
+                };
                 self.target = target;
-                self.seek_settle = None;
+                if !keeps_settle {
+                    self.seek_settle = None;
+                }
             }
             Input::Shutdown => match self.phase {
                 Phase::Spawning
@@ -514,6 +555,7 @@ impl Machine {
     fn forget_resume(&mut self) {
         self.resume_playing = false;
         self.resume_since = None;
+        self.paused_resume = None;
         self.carry_seek = None;
         self.restore = None;
     }
