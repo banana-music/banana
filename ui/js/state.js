@@ -1,5 +1,6 @@
 import {DEMO} from './demo.js';
 import {identKey} from './logic/clean.js';
+import {SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 
 /* ---------- Library model ---------- */
@@ -28,14 +29,23 @@ export function songFromMeta(tr) {
  const k = identKey(tr.identity);
  if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
  const id = 'x' + (++Lib.extra);
- const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: tr.identity, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
+ const ident = tr.identity;
+ const service = ident && typeof ident === 'object' && typeof ident.spotify === 'string' ? 'spotify' : ident && typeof ident === 'object' && typeof ident.soundcloud === 'string' ? 'soundcloud' : null;
+ const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: ident, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
+ if (service) { s.service = service; s.serviceId = ident[service]; }
  Lib.songs.set(id, s); Lib.byIdent.set(k, id);
  return id;
 }
 export function metaOf(id) {
  // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
  const s = song(id); if (!s || s.sc) return null;
- const m = {identity: s.identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
+ // Provider songs play by their own service id; the qualified library id never becomes the playback identity.
+ let identity = s.identity;
+ if (s.service === 'spotify' || s.service === 'soundcloud') {
+  const serviceId = s.serviceId || (identity && identity[s.service]);
+  if (typeof serviceId === 'string') identity = {[s.service]: serviceId};
+ }
+ const m = {identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
  if (s.libraryId != null) m.libraryId = s.libraryId;
  return m;
 }
@@ -50,7 +60,8 @@ export const DEFAULT_SETTINGS = {
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  watchFolders: true, preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false,
- mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true
+ mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
+ showService: true, syncPlaylists: 'launch'
 };
 export const store = (() => {
  let s = null;
@@ -68,13 +79,17 @@ export const store = (() => {
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
   playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
   plSort: ['recent', 'name', 'songs'].includes(s.plSort) ? s.plSort : 'recent',
+  plService: ['all', ...SERVICES].includes(s.plService) ? s.plService : 'all',
+  plGroup: s.plGroup === true,
+  plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
+   ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   resume: s.resume || null
  };
 })();
 export let saveTimer = 0;
 function write() {
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, resume: store.resume}));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and

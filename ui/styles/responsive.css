@@ -23,6 +23,15 @@
  .now,.nowin{gap:8px}
  .now .mini{padding:4px 6px}
 }
+/* Short windows: tighten the fixed sidebar chrome so the playlist scroll area keeps its room above the player. */
+@media (max-height:640px){
+ .side{padding-top:12px;padding-bottom:12px}
+ .brand{margin-bottom:10px}
+ .navitem{height:38px}
+ .rule{margin:12px 0 10px}
+ .side .navitem.settings{margin-top:2px}
+ .pllist{margin-top:4px}
+}
 @container main (max-width:1000px){
  .topbar,.view{--pad:28px}
  .hero{grid-template-columns:minmax(0,1fr) 36%}
@@ -37,6 +46,11 @@
  .pagehead h1{font-size:36px}
 }
 @container main (max-width:760px){
+ .hero{grid-template-columns:minmax(0,1fr);height:auto}
+ .hero .copy{padding:24px 28px 20px}
+ .hero h1{font-size:36px}
+ .hero .acts{flex-wrap:wrap}
+ .hero .art{height:auto;aspect-ratio:16/9}
  .topsongs{grid-template-columns:minmax(0,1fr)}
  .tt th.al,.tt td.al{display:none}
  .colhead{flex-direction:column;align-items:flex-start}

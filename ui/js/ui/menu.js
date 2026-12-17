@@ -7,7 +7,24 @@ export let menuOpener = null;
 export function openMenu(btn, items, opts = {}) {
  closeMenu();
  const m = $('#menu');
- m.innerHTML = (opts.title ? '<div class="mh" id="menuTitle">' + esc(opts.title) + '</div>' : '') + items.map(it => it === '-' ? '<div class="sep" role="separator"></div>' : '<button role="' + (it.checked !== undefined ? 'menuitemradio' : 'menuitem') + '"' + (it.checked !== undefined ? ' aria-checked="' + it.checked + '"' : '') + ' tabindex="-1" data-mi="' + esc(it.id) + '">' + esc(it.label) + (it.checked !== undefined ? icon('check', 2.2).replace('<svg', '<svg class="tick"') : '') + '</button>').join('');
+ const parts = [opts.title ? '<div class="mh" id="menuTitle">' + esc(opts.title) + '</div>' : ''];
+ let openGroup = null;
+ for (const it of items) {
+  const group = it !== '-' ? it.group || null : null;
+  if (group !== openGroup) {
+   if (openGroup) parts.push('</div>');
+   if (group) parts.push('<div role="group" aria-labelledby="menu-g-' + esc(group) + '">');
+   openGroup = group;
+  }
+  if (it === '-') { parts.push('<div class="sep" role="separator"></div>'); continue; }
+  if (it.heading) { parts.push('<div class="mh mh-sub"' + (group ? ' id="menu-g-' + esc(group) + '"' : '') + '>' + esc(it.heading) + '</div>'); continue; }
+  const checked = it.checked !== undefined;
+  const role = it.checkbox ? 'menuitemcheckbox' : checked ? 'menuitemradio' : 'menuitem';
+  const mark = it.icon !== undefined || it.blankIcon ? '<span class="mi-ic">' + (it.icon || '') + '</span>' : '';
+  parts.push('<button role="' + role + '"' + (checked ? ' aria-checked="' + it.checked + '"' : '') + ' tabindex="-1" data-mi="' + esc(it.id) + '">' + mark + '<span class="mi-t">' + esc(it.label) + '</span>' + (checked ? icon('check', 2.2).replace('<svg', '<svg class="tick"') : '') + '</button>');
+ }
+ if (openGroup) parts.push('</div>');
+ m.innerHTML = parts.join('');
  if (opts.title) m.setAttribute('aria-labelledby', 'menuTitle'); else m.removeAttribute('aria-labelledby');
  m.hidden = false; m._items = items; m._onPick = opts.onPick;
  const r = opts.at ? {left: opts.at.x, bottom: opts.at.y, right: opts.at.x, top: opts.at.y} : btn.getBoundingClientRect();

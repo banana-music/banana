@@ -173,7 +173,7 @@ test('settings that work stay adjustable', () => {
 });
 
 test('every settings section renders labelled, inline-style-free controls', () => {
-  assert.deepEqual(SECTIONS.map(s => s[0]), ['playback', 'audio', 'library', 'appearance', 'shortcuts', 'system']);
+  assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'system']);
   for (const [id] of SECTIONS) {
     const html = sectionHtml(id);
     assert.ok(html.length > 100, id + ' has content');

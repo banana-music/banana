@@ -1,8 +1,10 @@
-import {appleCardHtml, appleLocks} from '../apple.js';
+import {AP, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
+import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
+import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -12,9 +14,10 @@ export const APP_VERSION = '0.0.0';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
- ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
+ ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
 ];
 export let settingsTab = 'playback';
+let openedOnce = false;
 // A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
@@ -55,9 +58,38 @@ export const pick = (k, label, desc, opts, disabled) => {
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' + ks.map(k => '<kbd class="kbd">' + k + '</kbd>').join('') + '</span>';
+const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
+function accountRowsHtml() {
+ if (P.active) {
+  return SERVICES.map(id => {
+   const a = P.accounts[id] || {status: 'disconnected', account: ''};
+   const canAct = providerActionsAvailable() || (id === 'apple' && appleOn());
+   const off = !canAct;
+   if (a.status === 'connected') return accountRow(id, 'Connected as ' + (a.account || 'your account') + ' ' + MIDDLE_DOT + ' ' + plural(servicePlaylistCount(id), 'playlist', 'playlists'), 'accountDisconnect', 'Disconnect', off);
+   if (a.status === 'syncFailed') return accountRow(id, 'Couldn\'t sync. Sign in again to bring your playlists back.', 'accountSignIn', 'Sign in again', off);
+   return accountRow(id, off ? 'Not connected. Connecting this service is coming in a later update.' : 'Not connected', 'accountConnect', 'Connect', off);
+  }).join('');
+ }
+ const rows = [];
+ const providerHost = hasOp('providerAction');
+ if (appleOn()) {
+  if (appleConnected()) {
+   const count = servicePlaylistCount('apple');
+   rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else {
+   rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
+  }
+ }
+ for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
+ return rows.join('');
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
+  case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
+   seg('syncPlaylists', 'Sync playlists', 'Edits you make in Banana will go back to the service they came from. Syncing arrives in a later update.', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']]),
+   sw('showService', 'Show which service each playlist is from', 'Only appears when two or more services are connected.')
+  ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
    sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
@@ -122,20 +154,22 @@ export function renderSettings(focusTab) {
  const title = SECTIONS.find(s => s[0] === settingsTab)[1];
  const scroll = d.querySelector('.sbody') ? d.querySelector('.sbody').scrollTop : 0;
  d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Changes save as you go</div></div>' +
-  '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
+  '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
  $$('#settings input[type=range]').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
  if (focusTab) $('#tab-' + settingsTab).focus();
 }
 export let settingsOpener = null;
-export function openSettings() { const d = $('#settings'); if (d.open) return; settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
+ const panelFocused = inside && a === inside;
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
  renderSettings();
- if (sel) { const n = $('#settings .sbody ' + sel); if (n && !n.disabled) n.focus({preventScroll: true}); }
+ const target = panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ if (target && !target.disabled) target.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {

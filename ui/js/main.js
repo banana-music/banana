@@ -4,9 +4,11 @@ import {retryAppleArtist} from './appleArtist.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
+import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, isSc, looksLikeSoundCloud} from './soundcloud.js';
@@ -17,11 +19,24 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
-import {PLS, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
+import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
+P.onChange = () => { renderPlaylists(); if (route.name === 'playlist' || route.name === 'liked') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
+P.retryHook = service => { if (hasOp('providerAction')) send('providerAction', {service, action: 'retry', quiet: true}); };
+function providerAccountAction(service, action, trusted) {
+ if (P.active && P.fixture) { beginProviderAction(service, action); return; }
+ if (service === 'apple') {
+  if (action === 'disconnect') { appleSignOut(); return; }
+  if (action === 'signIn' || action === 'connect') { appleSignIn(trusted); return; }
+  if (action === 'retry') { appleRetry(); return; }
+ }
+ if (!hasOp('providerAction')) { toast((serviceName(service) || 'That service') + ' actions are coming in a later update.'); return; }
+ if (!beginProviderAction(service, action)) return;
+ send('providerAction', {service, action});
+}
 /* ---------- Events ---------- */
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
@@ -30,7 +45,7 @@ document.addEventListener('click', e => {
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
- const act = b.dataset.act, id = b.dataset.id;
+ const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   case 'back': back(); break;
@@ -40,7 +55,7 @@ document.addEventListener('click', e => {
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'like': toggleLike(id); break;
   case 'playSong': A.playSong(id); break;
-  case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b)); break; }
+  case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
   case 'playTop': A.playSong(id, ctxFromEl(b)); break;
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
@@ -59,7 +74,7 @@ document.addEventListener('click', e => {
    const kind = b.dataset.kind;
    if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next'}, {id: 'artist', label: 'Go to artist'}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
    else { const p = Lib.playlists.get(id); const items = [{id: 'next', label: 'Play next'}]; if (p.local) items.push({id: 'rename', label: 'Rename'}, {id: 'delete', label: 'Delete playlist'}); openMenu(b, items, {align: 'right', onPick: mi => {
-    if (mi === 'next') A.queueNext(p.songIds);
+    if (mi === 'next') A.queueNext(p.songIds, p);
     else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
     else if (mi === 'delete') { const i = store.playlists.findIndex(x => x.id === id); if (i >= 0) { const [gone] = store.playlists.splice(i, 1); save(); loadLibrary(Lib.data); go({name: 'home'}, {replace: true}); toast('Deleted ' + gone.title, () => { store.playlists.splice(i, 0, gone); save(); loadLibrary(Lib.data); renderPlaylists(); }); } }
    }}); }
@@ -67,8 +82,15 @@ document.addEventListener('click', e => {
   }
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
-  case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, [{id: 'recent', label: 'Recently played', checked: store.plSort === 'recent'}, {id: 'name', label: 'Name', checked: store.plSort === 'name'}, {id: 'songs', label: 'Most songs', checked: store.plSort === 'songs'}], {title: 'Sort by', align: 'side', onPick: v => { store.plSort = v; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); }}); break;
+  case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;
+  case 'plClearService': store.plService = 'all'; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); { const back = $('#plSortBtn'); if (back) back.focus(); } break;
+  case 'plToggleGroup': { const group = b.dataset.group; if (!['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(group)) break; store.plCollapsed = {...store.plCollapsed, [group]: !store.plCollapsed[group]}; save(); renderPlaylists(); const again = $('#pllist [data-act="plToggleGroup"][data-group="' + group + '"]'); if (again) again.focus(); break; }
+  case 'plConnect': setSettingsTab('accounts'); openSettings(); break;
   case 'plNew': newPlaylist(); break;
+  case 'accountDisconnect': providerAccountAction(service, 'disconnect', e.isTrusted); break;
+  case 'accountSignIn': providerAccountAction(service, 'signIn', e.isTrusted); break;
+  case 'accountRetry': providerAccountAction(service, 'retry', e.isTrusted); break;
+  case 'accountConnect': providerAccountAction(service, 'connect', e.isTrusted); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;
@@ -92,14 +114,14 @@ document.addEventListener('click', e => {
   case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
-  case 'appleSettings': setSettingsTab('library'); openSettings(); break;
+  case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
  }
 });
 document.addEventListener('click', e => { if (e.target.closest('[data-set]') && !e.target.closest('[data-act]')) settingControl(e.target.closest('[data-set]')); });
 document.addEventListener('dblclick', e => {
- const tr = e.target.closest('.tt tbody tr'); if (!tr || e.target.closest('button')) return;
- A.playSong(tr.dataset.song, ctxFromEl(tr));
+ const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
+ A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
 document.addEventListener('contextmenu', e => {
  // A SoundCloud or Apple Music item has no song menu: it cannot be liked, added to a playlist or played next by id.
@@ -148,7 +170,7 @@ document.addEventListener('keydown', e => {
  }
  if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open) return;
- if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t)); return; }
+ if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && !isApple(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }
@@ -171,7 +193,9 @@ initMotion();
 initSlingshot();
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+addEventListener('pagehide', pauseSyncRetries);
+addEventListener('pageshow', resumeSyncRetries);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
 /* ---------- Start ---------- */
 try {
