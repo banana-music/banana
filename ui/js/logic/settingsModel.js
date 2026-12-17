@@ -1,6 +1,23 @@
 import {LIMITS} from './clean.js';
 import {clamp, count} from './util.js';
 
+export const LATER_NOTE = 'Coming in a later update.', ALWAYS_ON_NOTE = 'Always on for now. Choosing comes in a later update.';
+/* Settings the playback engine has no support for. Each one is shown disabled with what Banana really
+   does (value) and a note; a null value means the engine has no single answer, so no option shows as
+   chosen. Nothing here is saved or sent anywhere. Gapless is the engine's normal behaviour. */
+export const ENGINE_LOCKS = {
+ gapless: {value: true, note: ALWAYS_ON_NOTE},
+ crossfade: {value: false, note: LATER_NOTE},
+ crossfadeSec: {value: 6, note: LATER_NOTE},
+ normalization: {value: 'off', note: LATER_NOTE},
+ outputDevice: {value: 'default', note: LATER_NOTE},
+ exclusive: {value: false, note: LATER_NOTE},
+ sampleRate: {value: null, note: LATER_NOTE},
+ bitDepth: {value: null, note: LATER_NOTE},
+ resampler: {value: null, note: LATER_NOTE},
+ eq: {value: false, note: LATER_NOTE},
+ eqPreset: {value: 'flat', note: LATER_NOTE}
+};
 export const nat = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;

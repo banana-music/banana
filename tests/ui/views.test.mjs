@@ -1,7 +1,7 @@
 // What the page renders: host text is always escaped, and the Wave 5 copy and controls stay as shipped.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installEnv, localId } from './env.mjs';
+import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
 const { onBridge } = await import('../../ui/js/host.js');
@@ -19,7 +19,11 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf } = await import('../../ui/js/views/settings.js');
+const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { live } = await import('../../ui/js/host.js');
+const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
+const { BARS, MARK, icon } = await import('../../ui/js/ui/icons.js');
 const { toast } = await import('../../ui/js/ui/toast.js');
 
 const BAD = '"><button data-act="rescan">x</button><img src=x onerror=alert(1)>';
@@ -86,9 +90,7 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 });
 
 test('settings say what Banana really does', () => {
-  const note = 'Saved for later. Banana doesn\'t use these settings yet.';
-  assert.ok(sectionHtml('playback').includes(note));
-  assert.ok(sectionHtml('audio').includes(note));
+  assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
   assert.match(lib, /Use Rescan now to find new files\. Coming in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
   assert.match(lib, /Uses the cover inside the file before cover\.jpg\. Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
@@ -123,4 +125,117 @@ test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is of
   // Narrow windows still drop columns (this stub keeps the 40px page padding).
   view.clientWidth = 826; measureCols();
   assert.deepEqual(cols(), [3, 4]);
+});
+
+// R3 chrome: settings window, player bar, Now playing and motion.
+const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+
+test('settings the engine cannot honour are disabled and show what Banana really does', () => {
+  // A saved value from an older build must not change what a locked control shows.
+  Object.assign(store.settings, { crossfade: true, eq: true, exclusive: true, sampleRate: '96000', bitDepth: '16', resampler: 'fast', normalization: 'album', gapless: false });
+  const html = SECTIONS.map(([id]) => sectionHtml(id)).join('');
+  for (const [key, lock] of Object.entries(ENGINE_LOCKS)) {
+    const found = controls(html, key);
+    assert.ok(found.length >= 1, key + ' has a control');
+    for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
+    assert.ok(lockOf(key) === lock && lock.note, key + ' has a note');
+  }
+  assert.match(controls(html, 'gapless')[0], /aria-checked="true"/, 'gapless shows the engine\'s real behaviour');
+  assert.match(controls(html, 'crossfade')[0], /aria-checked="false"/);
+  assert.match(controls(html, 'eq')[0], /aria-checked="false"/);
+  assert.match(controls(html, 'normalization').find(c => c.includes('data-val="off"')), /aria-checked="true"/);
+  assert.equal(controls(html, 'normalization').filter(c => c.includes('aria-checked="true"')).length, 1);
+  assert.equal(controls(html, 'sampleRate').filter(c => c.includes('aria-checked="true"')).length, 0, 'no rate is shown as chosen');
+  assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
+  assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
+  assert.equal(valueOf('crossfadeSec'), 6);
+  assert.ok(html.includes('Fades the end of one song into the next. ' + LATER_NOTE));
+  assert.ok(html.includes('No silence between tracks, for live albums and DJ mixes. ' + ALWAYS_ON_NOTE));
+  assert.match(html, /<output id="xfOut">6 s<\/output>/);
+  assert.equal(lockOf('resume') !== null, live, 'resume is real only where the page restores the last song');
+});
+
+test('settings that work stay adjustable', () => {
+  store.settings.theme = 'dark';
+  const html = SECTIONS.map(([id]) => sectionHtml(id)).join('');
+  for (const key of ['theme', 'accent', 'showNowPlaying', 'reduceMotion']) {
+    const found = controls(html, key);
+    assert.ok(found.length >= 1, key);
+    for (const c of found) assert.doesNotMatch(c, / disabled|data-locked/, key + ' is adjustable');
+  }
+  assert.equal(controls(html, 'theme').length, 3, 'Dark, Light and Match system');
+  assert.match(controls(html, 'theme').find(c => c.includes('data-val="dark"')), /aria-checked="true"/);
+  assert.ok(html.includes('<span class="val">Banana ' + APP_VERSION + '</span>'), 'the version comes from APP_VERSION');
+});
+
+test('every settings section renders labelled, inline-style-free controls', () => {
+  assert.deepEqual(SECTIONS.map(s => s[0]), ['playback', 'audio', 'library', 'appearance', 'shortcuts', 'system']);
+  for (const [id] of SECTIONS) {
+    const html = sectionHtml(id);
+    assert.ok(html.length > 100, id + ' has content');
+    // Attribute values are dropped first: an escaped hostile folder name may contain "onerror=" as plain text.
+    assert.doesNotMatch(html.replace(/="[^"]*"/g, '=""'), /<[^>]*\s(?:style|on[a-z]+)=|<script/i, id);
+    for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' labels a control');
+    for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' describes a control');
+    // A control is labelled by its row, by an aria-label, or by its own text (the folder buttons).
+    for (const m of html.matchAll(/<(button|select|input)\b([^>]*)>([^<]*)/g)) assert.ok(/aria-label|aria-labelledby/.test(m[2]) || m[3].trim(), id + ': ' + m[0] + ' is labelled');
+  }
+  assert.match(sectionHtml('shortcuts'), /Space[^]*Ctrl[^]*Ctrl[^]*<kbd class="kbd">\/<\/kbd>[^]*<kbd class="kbd">L<\/kbd>[^]*<kbd class="kbd">,<\/kbd>/);
+});
+
+test('reduced motion follows the app setting or the OS preference, live', () => {
+  assert.equal(shouldReduce(false, false), false);
+  assert.equal(shouldReduce(true, false), true);
+  assert.equal(shouldReduce(false, true), true);
+  assert.equal(shouldReduce(true, true), true);
+  const q = '(prefers-reduced-motion: reduce)';
+  store.settings.reduceMotion = false;
+  env.os.set(q, false);
+  initMotion();
+  assert.equal(env.classes.has('reduce-motion'), false, 'full motion by default');
+  env.os.set(q, true);
+  assert.equal(env.classes.has('reduce-motion'), true, 'the OS asks for less motion');
+  env.os.set(q, false);
+  assert.equal(env.classes.has('reduce-motion'), false, 'and stops asking');
+  store.settings.reduceMotion = true;
+  assert.equal(applyMotion(), true);
+  assert.equal(env.classes.has('reduce-motion'), true, 'the setting alone is enough');
+  env.os.set(q, true); env.os.set(q, false);
+  assert.equal(env.classes.has('reduce-motion'), true, 'the OS going back to normal does not undo the setting');
+  store.settings.reduceMotion = false; applyMotion();
+  assert.equal(env.classes.has('reduce-motion'), false);
+  assert.equal(env.classes.has('reduce'), false, 'the old class name is gone');
+});
+
+test('the playing indicator and Shuffle glyph are inline SVG with nothing to inject', () => {
+  assert.match(BARS, /^<svg class="bars" viewBox="12 24 96 60" aria-hidden="true">/);
+  assert.equal((BARS.match(/<rect /g) || []).length, 7, 'seven waveform bars');
+  assert.equal((MARK.match(/<rect /g) || []).length, 7);
+  assert.doesNotMatch(BARS + icon('shuffle'), /style|<i>|<span/);
+  const shuffle = icon('shuffle');
+  assert.equal((shuffle.match(/<path /g) || []).length, 2);
+  assert.match(shuffle, /M4 4\.5 19\.5 20M4 19\.5 9\.6 14M14\.4 10 19\.5 4\.5/, 'two crossing arrows with a gap where they meet');
+});
+
+test('Now playing shows the song, its heart and the real queue', () => {
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.np', size: 3, title: 'Album' }]) });
+  store.likes.delete(localId(1));
+  const t = n => ({ identity: { local: localId(n) }, title: 'Song ' + n, artist: 'Artist One', album: 'Album', durationMs: 180000 });
+  onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 1, track: t(1) }, availability: { state: 'confirmed' } }, lane: [{ entry: { id: 2, track: t(2) }, availability: { state: 'queued' } }, { entry: { id: 3, track: t(3) }, availability: { state: 'unavailable', reason: 'fileMissing' } }], picks: [], playing: true, position_ms: 0, can_next: true } });
+  renderNP();
+  const np = env.el('#np').innerHTML;
+  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
+  assert.match(np, /<h3 class="ellipsis">Song 1<\/h3>/);
+  assert.match(np, /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/);
+  assert.match(np, /<h2 id="uph">Up next<\/h2><button class="linkbtn" data-act="clearQ">Clear<\/button>/);
+  assert.equal((np.match(/class="uprow"/g) || []).length, 2, 'only the real queue, nothing invented');
+  assert.match(np, /data-act="jump" data-key="2" aria-label="Play Song 2 by Artist One now">[^]*<span class="tm">3:00<\/span>/);
+  assert.match(np, /<span class="ar warn ellipsis db">File not found<\/span><\/span><\/button><button class="mini" data-act="skipU" data-key="3">Skip<\/button><button class="mini" data-act="retryU" data-key="3">Retry<\/button>/);
+  assert.doesNotMatch(np, /npwarn/, 'an available current song shows no warning');
+  assert.equal(S.cur.song, localId(1));
+  // Nothing queued: the empty line and no Clear button.
+  onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 1, track: t(1) }, availability: { state: 'confirmed' } }, lane: [], picks: [], playing: true, position_ms: 0, can_next: false } });
+  renderNP();
+  assert.match(env.el('#np').innerHTML, /<div class="upempty">Nothing queued\. Songs you play next show up here\.<\/div>/);
+  assert.doesNotMatch(env.el('#np').innerHTML, /clearQ/);
 });

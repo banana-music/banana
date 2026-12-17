@@ -1,6 +1,6 @@
 import {applySettings} from '../appearance.js';
-import {hasOp, send} from '../host.js';
-import {scanLines} from '../logic/settingsModel.js';
+import {hasOp, live, send} from '../host.js';
+import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
 import {H, HOST_KEYS, Lib, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -17,49 +17,61 @@ export let settingsTab = 'playback';
 // A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
-export const LOCK_NOTE = 'Not adjustable in the demo yet.', LATER_NOTE = 'Coming in a later update.';
+export const LOCK_NOTE = 'Not adjustable in the demo yet.';
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The scanner does not do these yet, so each shows what it really does and cannot be changed.
-export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: 'Always on for now. Choosing comes in a later update.'}};
+export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: ALWAYS_ON_NOTE}};
+// Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
 export const lockOf = k => {
- if (Object.prototype.hasOwnProperty.call(FIXED, k)) return FIXED[k];
- if (!Object.prototype.hasOwnProperty.call(LOCKED, k)) return null;
+ if (own(FIXED, k)) return FIXED[k];
+ if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
+ if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
+ if (!own(LOCKED, k)) return null;
  if (H.settings) return HOST_KEYS.includes(k) ? null : {value: false, note: LATER_NOTE};
  return {value: LOCKED[k], note: LOCK_NOTE};
 };
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
-// The playback engines take none of these yet: they are kept in this window only.
-export const ENGINE_NOTE = '<p class="snote">Saved for later. Banana doesn\'t use these settings yet.</p>';
+// What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+const describe = (k, desc) => { const lock = lockOf(k); return lock ? (desc ? desc + ' ' : '') + lock.note : desc; };
+const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
- const lock = lockOf(k), locked = !!lock, on = lock ? lock.value : hostOwned(k) ? H.settings[k] : !!store.settings[k];
- const d = locked ? (desc ? desc + ' ' : '') + lock.note : desc;
- return row(k, label, d, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + on + '" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || locked ? ' disabled' : '') + (locked ? ' data-locked="true"' : '') + '></button>');
+ const d = describe(k, desc);
+ return row(k, label, d, '<button class="switch" role="switch" data-set="' + k + '" aria-checked="' + !!valueOf(k) + '" aria-labelledby="lbl-' + k + '"' + lockAttrs(k, d, disabled) + '></button>');
 };
-export const seg = (k, label, desc, opts, disabled) => row(k, label, desc, '<div class="seg" role="radiogroup" aria-labelledby="lbl-' + k + '">' + opts.map(([v, t]) => '<button role="radio" data-set="' + k + '" data-val="' + v + '" aria-checked="' + (String(store.settings[k]) === v) + '" tabindex="' + (String(store.settings[k]) === v ? 0 : -1) + '"' + (disabled ? ' disabled' : '') + '>' + t + '</button>').join('') + '</div>');
+export const seg = (k, label, desc, opts, disabled) => {
+ const d = describe(k, desc), cur = valueOf(k), off = disabled || isLocked(k);
+ return row(k, label, d, '<div class="seg" role="radiogroup" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + '>' + opts.map(([v, t]) => '<button role="radio" data-set="' + k + '" data-val="' + v + '" aria-checked="' + (String(cur) === v) + '" tabindex="' + (String(cur) === v ? 0 : -1) + '"' + (off ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '') + '>' + t + '</button>').join('') + '</div>');
+};
+export const pick = (k, label, desc, opts, disabled) => {
+ const d = describe(k, desc), cur = String(valueOf(k)), off = disabled || isLocked(k);
+ return row(k, label, d, '<span class="select"><select data-set="' + k + '" aria-labelledby="lbl-' + k + '"' + (d ? ' aria-describedby="dsc-' + k + '"' : '') + (off ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '') + '>' + opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' + icon('down', 2) + '</span>', off ? 'off' : '');
+};
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' + ks.map(k => '<kbd class="kbd">' + k + '</kbd>').join('') + '</span>';
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
-  case 'playback': return ENGINE_NOTE + group('Between songs', [
+  case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
    sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
-   row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + st.crossfadeSec + '" aria-labelledby="lbl-crossfadeSec"' + (st.crossfade ? '' : ' disabled') + '><output id="xfOut">' + st.crossfadeSec + ' s</output></div>', st.crossfade ? '' : 'off')
+   row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + valueOf('crossfadeSec') + '" aria-labelledby="lbl-crossfadeSec" disabled data-locked="true"><output id="xfOut">' + valueOf('crossfadeSec') + ' s</output></div>', 'off')
   ]) + group('Volume', [
    seg('normalization', 'Volume normalization', 'Evens out loudness using ReplayGain tags.', [['off', 'Off'], ['track', 'Track'], ['album', 'Album']]),
    sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
   ]);
-  case 'audio': return ENGINE_NOTE + group('Output', [
-   row('outputDevice', 'Output device', '', '<span class="select"><select data-set="outputDevice" aria-labelledby="lbl-outputDevice">' + outputDevices().map(([v, t]) => '<option value="' + esc(v) + '"' + (st.outputDevice === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' + icon('down', 2) + '</span>'),
+  case 'audio': return group('Output', [
+   pick('outputDevice', 'Output device', '', outputDevices()),
    sw('exclusive', 'Exclusive mode', 'Takes over the device so nothing else changes your audio. Other apps go silent while Banana plays.')
   ]) + group('Format', [
    seg('sampleRate', 'Sample rate', 'Match source plays each file at its own rate, with no resampling.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
    seg('bitDepth', 'Bit depth', '', [['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
-   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']], st.sampleRate === 'source' && false)
+   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
    sw('eq', 'Equalizer', 'Ten-band EQ with presets.'),
-   row('eqPreset', 'Preset', '', '<span class="select"><select data-set="eqPreset" aria-labelledby="lbl-eqPreset"' + (st.eq ? '' : ' disabled') + '>' + [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']].map(([v, t]) => '<option value="' + v + '"' + (st.eqPreset === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' + icon('down', 2) + '</span>', st.eq ? '' : 'off')
+   pick('eqPreset', 'Preset', '', [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']])
   ]);
   case 'library': {
    const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
@@ -126,7 +138,6 @@ export function setSetting(k, v) {
  if (isLocked(k) || hostOwned(k)) return store.settings;
  store.settings[k] = v; save();
  const st = store.settings;
- if (k === 'crossfade' || k === 'eq' || k === 'crossfadeSec') renderSettings();
  applySettings();
  return st;
 }

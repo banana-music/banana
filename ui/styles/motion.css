@@ -1,11 +1,31 @@
-/* Reduced motion: the setting and the OS preference */
-.reduce *,.reduce *::before,.reduce *::after{animation:none!important;transition:none!important}
-.reduce .card:hover .open .art,.reduce .circ:hover .open .art{transform:none;box-shadow:none}
-.reduce .bars i{transform:scaleY(.7)}
-.reduce .bars i:nth-child(2){transform:scaleY(1)}.reduce .bars i:nth-child(3){transform:scaleY(.5)}.reduce .bars i:nth-child(4){transform:scaleY(.8)}
+/* Motion. Hover lifts, fades and pop-ins are declared next to the controls that use them; this file owns
+   the playing indicator, the dialog entrance and everything that turns motion off. */
+
+/* Playing indicator: seven waveform bars that rise and fall, offset so they ripple. Paused holds them. */
+.bars rect{transform-box:fill-box;transform-origin:50% 50%;animation:wave 1.1s ease-in-out infinite}
+.bars rect:nth-child(1){animation-delay:-.1s}.bars rect:nth-child(2){animation-delay:-.45s}.bars rect:nth-child(3){animation-delay:-.8s}.bars rect:nth-child(4){animation-delay:-.25s}.bars rect:nth-child(5){animation-delay:-.65s}.bars rect:nth-child(6){animation-delay:-.35s}.bars rect:nth-child(7){animation-delay:-.9s}
+.bars.paused rect{animation-play-state:paused}
+@keyframes wave{0%,100%{transform:scaleY(.45)}50%{transform:scaleY(1)}}
+
+/* Settings window: the dimmed backdrop fades in, the window pops in */
+dialog[open]{animation:pop var(--t) var(--ease)}
+dialog[open]::backdrop{animation:veil var(--t) ease-out}
+@keyframes veil{from{opacity:0}to{opacity:1}}
+
+/* Controls: a small press on the main play button */
+.ctl.big{transition:background var(--t-fast),transform var(--t-fast) var(--ease)}
+.ctl.big:active:not(:disabled){transform:scale(.94)}
+
+/* Reduced motion: the in-app setting and the OS preference both put .reduce-motion on <html>
+   (motion.js). Hover lifts, fades, menu and dialog pop-ins and the moving bars all stop. The startup
+   reveal in layout.css outranks these rules (id selector) so the page still shows after 3 s. */
+.reduce-motion *,.reduce-motion *::before,.reduce-motion *::after{animation:none!important;transition:none!important}
+.reduce-motion dialog::backdrop{animation:none!important}
+.reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
+.reduce-motion .hoverplay{transform:none}
+.reduce-motion .ctl.big:active:not(:disabled){transform:none}
 @media (prefers-reduced-motion:reduce){
+ /* Before motion.js has run, or if it never does */
  *,*::before,*::after{animation:none!important;transition:none!important}
- .card:hover .open .art,.circ:hover .open .art{transform:none;box-shadow:none}
- .bars i{transform:scaleY(.7)}
- .bars i:nth-child(2){transform:scaleY(1)}.bars i:nth-child(3){transform:scaleY(.5)}.bars i:nth-child(4){transform:scaleY(.8)}
+ dialog::backdrop{animation:none!important}
 }

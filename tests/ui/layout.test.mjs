@@ -196,3 +196,41 @@ test('the search placeholder keeps 4.5:1 contrast on its field', () => {
     assert.ok((hi + 0.05) / (lo + 0.05) >= 4.5, name + ' placeholder contrast ' + ((hi + 0.05) / (lo + 0.05)).toFixed(2));
   }
 });
+
+// R3 chrome: motion and the player chrome.
+test('reduced motion stops hover lifts, fades, pop-ins and the moving bars, and the startup reveal still runs', () => {
+  const m = css['motion.css'];
+  assert.match(m, /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
+  assert.match(m, /\.reduce-motion dialog::backdrop\{animation:none!important\}/);
+  assert.match(m, /\.reduce-motion \.card:hover \.open \.art,\.reduce-motion \.circ:hover \.open \.art\{transform:none;box-shadow:none\}/);
+  // The OS preference also works before motion.js has run.
+  const media = all.find(([mm]) => typeof mm === 'string' && mm.includes('prefers-reduced-motion'));
+  assert.ok(media, 'a prefers-reduced-motion block');
+  assert.ok(Object.values(css).every(src => !/\.reduce(?![-\w])/.test(src)), 'the old .reduce class is gone');
+  // The reveal rule is an id selector, so the blanket "animation:none" above cannot switch it off.
+  const reveal = all.find(([, sels]) => sels.includes('html:not(.ready) #app'));
+  assert.ok(reveal && /animation:boot-reveal 0s 3s forwards!important/.test(reveal[2]));
+  assert.ok(/#app/.test(reveal[1][0]), 'outranks .reduce-motion *');
+});
+
+test('the playing indicator moves only through motion.css and holds still when paused', () => {
+  assert.match(css['motion.css'], /\.bars rect\{[^}]*animation:wave 1\.1s ease-in-out infinite\}/);
+  assert.match(css['motion.css'], /\.bars\.paused rect\{animation-play-state:paused\}/);
+  assert.match(css['motion.css'], /@keyframes wave\{0%,100%\{transform:scaleY\(\.45\)\}50%\{transform:scaleY\(1\)\}\}/);
+  assert.doesNotMatch(css['components.css'], /animation:wave|@keyframes eq|\.bars i/);
+  assert.equal(find('.bars', 'width'), '19px');
+  assert.equal(find('.bars', 'color'), 'var(--accent-text)');
+});
+
+test('the player bar times sit at the ends of the seek bar, like the HANDOFF', () => {
+  assert.equal(find('.prog', 'grid-template-columns'), 'minmax(40px,auto) minmax(0,1fr) minmax(40px,auto)');
+  assert.equal(find('.prog .tm:last-child', 'text-align'), 'right');
+  assert.equal(find('.prog .tm:first-child', 'text-align'), null, 'the first time keeps the start alignment');
+});
+
+test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () => {
+  assert.equal(find('.np', 'padding'), '0 23px 0 24px');
+  assert.equal(find('.uprow', 'min-height'), '52px');
+  assert.equal(find('.uplist', 'gap'), '8px');
+  assert.equal(find('.uprow .art', 'width'), '40px');
+});

@@ -1,7 +1,8 @@
 import {newPlaylist, songMenu, toggleLike} from './actions.js';
-import {applySettings, mqDark, mqMotion} from './appearance.js';
+import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {back, fwd, go, route} from './router.js';
@@ -153,7 +154,7 @@ $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid =
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
-mqMotion.addEventListener('change', applySettings);
+initMotion();
 
 /* ---------- Start ---------- */
 try {

@@ -9,7 +9,7 @@ export const P = {
  settings: '<path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.8l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4.5M12 8h.01"/>',
  left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', down: '<path d="m6 9 6 6 6-6"/>',
- shuffle: '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>',
+ shuffle: '<path d="M4 4.5 19.5 20M4 19.5 9.6 14M14.4 10 19.5 4.5"/><path d="M15 20h5v-5M15 4h5v5"/>',
  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
  repeat1: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1.5v5"/>',
  queue: '<path d="M3 6h13M3 12h13M3 18h8M18 14v8M14 18h8"/>',
@@ -26,5 +26,8 @@ export const F = {
  more: '<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>'
 };
 export const icon = (n, sw = 1.8) => F[n] ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + F[n] + '</svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + sw + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[n] + '</svg>';
-export const BARS = '<span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
-export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor"><rect x="16" y="62" width="8" height="18" rx="4"/><rect x="29.3" y="49.75" width="8" height="22.1" rx="4"/><rect x="42.7" y="33.4" width="8" height="31.05" rx="4"/><rect x="56" y="28" width="8" height="34" rx="4"/><rect x="69.3" y="33.4" width="8" height="31.05" rx="4"/><rect x="82.7" y="49.75" width="8" height="22.1" rx="4"/><rect x="96" y="62" width="8" height="18" rx="4"/></g></svg>';
+/* The waveform mark: seven rounded bars on an arc. MARK is the logo; BARS is the same shape as the
+   playing indicator, whose bars motion.css lets move (and holds still when motion is reduced). */
+export const WAVE = '<rect x="16" y="62" width="8" height="18" rx="4"/><rect x="29.3" y="49.75" width="8" height="22.1" rx="4"/><rect x="42.7" y="33.4" width="8" height="31.05" rx="4"/><rect x="56" y="28" width="8" height="34" rx="4"/><rect x="69.3" y="33.4" width="8" height="31.05" rx="4"/><rect x="82.7" y="49.75" width="8" height="22.1" rx="4"/><rect x="96" y="62" width="8" height="18" rx="4"/>';
+export const BARS = '<svg class="bars" viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
+export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
