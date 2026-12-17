@@ -142,13 +142,35 @@ mod tests {
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(tag: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("banana-locate-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            let _ = fs::remove_dir_all(verbatim_path(&path));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+        fn new(tag: &str, max_utf16_units: usize) -> Self {
+            let name = format!("bl-{tag}-{}", std::process::id());
+            let mut roots: Vec<PathBuf> = std::env::temp_dir()
+                .ancestors()
+                .map(Path::to_path_buf)
+                .collect();
+            if let Ok(cwd) = std::env::current_dir() {
+                for ancestor in cwd.ancestors() {
+                    if !roots.iter().any(|root| root == ancestor) {
+                        roots.push(ancestor.to_path_buf());
+                    }
+                }
+            }
+            for root in roots {
+                if root.as_os_str().is_empty() || !root.is_absolute() {
+                    continue;
+                }
+                let extra = 1 + utf16_len(Path::new(&name));
+                if utf16_len(&root) + extra > max_utf16_units {
+                    continue;
+                }
+                let path = root.join(&name);
+                let _ = fs::remove_dir_all(&path);
+                let _ = fs::remove_dir_all(verbatim_path(&path));
+                if fs::create_dir(&path).is_ok() {
+                    return Self(path);
+                }
+            }
+            panic!("no writable temporary root within {max_utf16_units} UTF-16 units for {name}");
         }
 
         fn path(&self) -> &Path {
@@ -197,7 +219,7 @@ mod tests {
 
     #[test]
     fn bundled_helper_reports_missing_and_checks_resolved_paths() {
-        let scratch = Scratch::new("bundle");
+        let scratch = Scratch::new("bundle", 200);
         let root = scratch.path().join("install");
         let executable = root.join("banana.exe");
         let bundle = root.join("apple-player");
@@ -234,7 +256,8 @@ mod tests {
     fn resolved_helper_paths_are_not_verbatim() {
         // Widevine's VMP check fails for an electron.exe started by a \\?\ path (castLabs VMP Lab: PLATFORM_TAMPERED for the
         // same signed build that is PLATFORM_SOFTWARE_VERIFIED by its plain path), and Apple then refuses every licence.
-        let resolved = launcher_path(&std::env::temp_dir());
+        let scratch = Scratch::new("plain", 240);
+        let resolved = launcher_path(scratch.path());
         assert!(
             !resolved.as_os_str().to_string_lossy().starts_with(r"\\?\"),
             "{}",
@@ -295,7 +318,7 @@ mod tests {
 
     #[test]
     fn bundled_helper_near_the_path_limit_compares_canonical_paths() {
-        let scratch = Scratch::new("limit-bundle");
+        let scratch = Scratch::new("limit-bundle", 240);
         let filler_len = 248 - utf16_len(scratch.path()) - 1;
         assert!(filler_len > 0 && filler_len <= 255);
         let root = scratch.path().join("r".repeat(filler_len));
@@ -326,7 +349,7 @@ mod tests {
 
     #[test]
     fn trailing_dot_plain_spelling_keeps_the_canonical_target() {
-        let scratch = Scratch::new("dot");
+        let scratch = Scratch::new("dot", 240);
         let plain = scratch.path().join("music");
         let dotted_verbatim = verbatim_path(&scratch.path().join("music."));
         fs::create_dir(&plain).unwrap();
@@ -359,10 +382,11 @@ mod tests {
 
     #[test]
     fn accented_path_of_133_utf16_units_is_passed_plain() {
-        let scratch = Scratch::new("accent");
+        // This root leaves room for the 133-unit path while keeping its UTF-8 spelling over 259 bytes.
+        let scratch = Scratch::new("accent", 68);
         let remaining = 133usize
             .checked_sub(utf16_len(scratch.path()) + 1)
-            .expect("scratch path is short");
+            .expect("scratch fits the fixture");
         assert!(remaining > 0);
         let dir = scratch.path().join("\u{1E01}".repeat(remaining));
         fs::create_dir(&dir).unwrap();
@@ -381,7 +405,7 @@ mod tests {
 
     #[test]
     fn plain_path_limit_is_259_utf16_units_on_disk() {
-        let scratch = Scratch::new("limit-fs");
+        let scratch = Scratch::new("limit-fs", 240);
         for (total, converts) in [(259usize, true), (260usize, false)] {
             let remaining = total
                 .checked_sub(utf16_len(scratch.path()) + 1)
