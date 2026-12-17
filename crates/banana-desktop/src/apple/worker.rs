@@ -21,7 +21,9 @@
 //! * W9: after `Recovering` or `Unavailable` the supervisor's new diagnostics lines go to the local log, never to an event.
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
 
-use super::catalog::{Catalog, CatalogError, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending};
+use super::catalog::{
+    Catalog, CatalogError, MAX_IN_FLIGHT, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending,
+};
 use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, Held, MemoryArt};
 use banana_api::apple_json::{AppleArtist, AppleSong, ArtworkTemplate, SongList};
@@ -141,6 +143,9 @@ impl ThumbFor {
         }
     }
 }
+
+/// Catalog slots that the optional artist lookups after a search leave free.
+const ARTIST_REF_RESERVE: usize = 2;
 
 /// A catalog request waiting for its answer.
 enum Waiting {
@@ -369,6 +374,7 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::SignOut => {
                 self.storefront = None;
+                self.drop_artist_work();
                 // Nothing of the signed out account's searches is waiting for an image any more.
                 self.thumb_queue.clear();
                 self.thumb_waiters.clear();
@@ -388,6 +394,19 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Artist pages and artist lookups of an earlier account are not answered: the host forgot them with that account, and a
+    /// late answer must not name its artists or songs to the next one.
+    fn drop_artist_work(&mut self) {
+        self.waiting.retain(|waiting| {
+            !matches!(
+                waiting,
+                Waiting::Artist(..)
+                    | Waiting::Artists(_)
+                    | Waiting::Storefront(_, AfterStorefront::Artist(..))
+            )
+        });
+    }
+
     fn send(&mut self, command: &HelperCommand, out: &mut Vec<WorkerOut>) {
         if self.port.send(command).is_err() {
             out.push(WorkerOut::Log("apple command not sent".into()));
@@ -405,6 +424,7 @@ impl<P: HelperPort> Worker<P> {
                     if signed_in && !self.signed_in {
                         // A new sign-in may be another account: read its storefront for the evidence.
                         self.storefront = None;
+                        self.drop_artist_work();
                         self.with_storefront(AfterStorefront::Account, out);
                     }
                     if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
@@ -809,6 +829,11 @@ impl<P: HelperPort> Worker<P> {
             })
             .collect();
         for chunk in ids.chunks(MAX_LOOKUP_IDS) {
+            // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
+            // artist page, which the user is waiting for.
+            if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
+                break;
+            }
             match self.catalog.songs_with_artists(&storefront, chunk) {
                 Ok(pending) => self.waiting.push(Waiting::Artists(pending)),
                 Err(_) => break,

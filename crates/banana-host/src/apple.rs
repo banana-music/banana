@@ -32,6 +32,9 @@ pub const SEARCH_ART_QUERIES: usize = 8;
 /// are forgotten first.
 pub const APPLE_ARTIST_CAP: usize = 512;
 
+/// Artist requests that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
+pub const APPLE_ARTIST_REQUESTS: usize = 16;
+
 /// How many of the latest artist pages may still receive pictures. The page keeps the same number of artists.
 pub const ARTIST_ART_PAGES: usize = 8;
 
@@ -150,6 +153,9 @@ pub(super) struct Apple {
     /// The artists the page may open, and the order to forget them in.
     artists: HashSet<CatalogId>,
     artist_order: VecDeque<CatalogId>,
+    /// Artist requests the page made that no answer has settled yet, as (request id, artist asked for), oldest first. An
+    /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
+    artist_requests: VecDeque<(u32, CatalogId)>,
     /// The latest artist pages and the pictures of each that are not sent yet: the artist, its albums and its songs by kind
     /// and catalog id. A picture is accepted only for a page and an item in here, and once.
     artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,
@@ -311,6 +317,17 @@ impl Router {
                 songs,
                 albums,
             } => {
+                // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
+                let Some(asked) = self.take_artist_request(request) else {
+                    return Vec::new();
+                };
+                // The page of another artist than the one asked for is no answer: it ends the request as not found.
+                if asked != artist {
+                    return vec![Outbound::AppleArtistFailed {
+                        request,
+                        code: AppleArtistFailure::NotFound,
+                    }];
+                }
                 let songs: Vec<TrackMeta> = songs
                     .into_iter()
                     .filter(|track| matches!(track.identity, TrackIdentity::Catalog(_)))
@@ -374,6 +391,9 @@ impl Router {
                 }]
             }
             AppleEvent::ArtistFailed { request, failure } => {
+                if self.take_artist_request(request).is_none() {
+                    return Vec::new();
+                }
                 vec![Outbound::AppleArtistFailed {
                     request,
                     code: failure,
@@ -465,6 +485,19 @@ impl Router {
         }
     }
 
+    /// The artist a live request asked for, and the request is over.
+    fn take_artist_request(&mut self, request: u32) -> Option<CatalogId> {
+        let at = self
+            .apple
+            .artist_requests
+            .iter()
+            .position(|(known, _)| *known == request)?;
+        self.apple
+            .artist_requests
+            .remove(at)
+            .map(|(_, artist)| artist)
+    }
+
     fn allow_apple_artist(&mut self, artist: CatalogId) {
         let apple = &mut self.apple;
         if apple.artists.insert(artist.clone()) {
@@ -521,13 +554,16 @@ impl Router {
                     (Some(known), Some(newer)) => known.compare(newer),
                     _ => AccountMatch::Unknown,
                 };
-                if result != AccountMatch::Confirmed {
-                    self.forget_apple_account();
-                }
+                let mut outbound = if result != AccountMatch::Confirmed {
+                    self.forget_apple_account()
+                } else {
+                    Vec::new()
+                };
                 self.apple.evidence = evidence;
-                let mut outbound = self
-                    .apply(Input::Account(AccountEvent::Reauthorized { result }))
-                    .0;
+                outbound.extend(
+                    self.apply(Input::Account(AccountEvent::Reauthorized { result }))
+                        .0,
+                );
                 outbound.push(self.snapshot_message(self.session.snapshot()));
                 outbound
             }
@@ -548,8 +584,9 @@ impl Router {
         }
     }
 
-    /// Account data the route holds: the remembered tracks. The evidence stays, to compare the next sign-in with.
-    fn forget_apple_account(&mut self) {
+    /// Account data the route holds: the remembered tracks and artists. The evidence stays, to compare the next sign-in with.
+    /// The artist requests still waiting end with a calm failure each, so a page does not wait for an answer that is dropped.
+    fn forget_apple_account(&mut self) -> Vec<Outbound> {
         self.apple.allowed.clear();
         self.apple.allowed_order.clear();
         // Covers of an earlier account's searches are not sent on, and its artists can no longer be opened.
@@ -557,14 +594,22 @@ impl Router {
         self.apple.artists.clear();
         self.apple.artist_order.clear();
         self.apple.artist_art.clear();
+        self.apple
+            .artist_requests
+            .drain(..)
+            .map(|(request, _)| Outbound::AppleArtistFailed {
+                request,
+                code: AppleArtistFailure::AppleUnavailable,
+            })
+            .collect()
     }
 
     /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
     fn apple_wipe(&mut self) -> Vec<Outbound> {
-        self.forget_apple_account();
+        let mut outbound = self.forget_apple_account();
         self.apple.signed_in = false;
         self.apple.evidence = None;
-        let mut outbound = self.apply(Input::Account(AccountEvent::SignedOut)).0;
+        outbound.extend(self.apply(Input::Account(AccountEvent::SignedOut)).0);
         outbound.extend(
             self.apply(Input::Account(AccountEvent::Reauthorized {
                 result: AccountMatch::Confirmed,
@@ -640,10 +685,12 @@ impl Router {
                 Vec::new()
             }
             Inbound::AppleArtist { artist } => {
-                // Only an artist this router handed to the page: the same rule as for a catalog track.
+                // Only an artist this router handed to the page: the same rule as for a catalog track. One it no longer holds
+                // (forgotten after the cap) ends the request with its own code, so the page can say so at once.
                 if !self.apple.artists.contains(artist) {
-                    return Some(vec![Outbound::Error {
-                        code: IpcError::NotAllowed,
+                    return Some(vec![Outbound::AppleArtistFailed {
+                        request: id,
+                        code: AppleArtistFailure::NotListed,
                     }]);
                 }
                 if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
@@ -651,6 +698,10 @@ impl Router {
                         request: id,
                         code: AppleArtistFailure::AppleUnavailable,
                     }]);
+                }
+                self.apple.artist_requests.push_back((id, artist.clone()));
+                while self.apple.artist_requests.len() > APPLE_ARTIST_REQUESTS {
+                    self.apple.artist_requests.pop_front();
                 }
                 self.apple.requests.push(AppleRequest::Artist {
                     request: id,
@@ -1713,6 +1764,7 @@ mod tests {
         songs: Vec<TrackMeta>,
         albums: Vec<AppleAlbum>,
     ) -> Vec<Outbound> {
+        ask_artist(router, request, "5765");
         router.apple_event(AppleEvent::ArtistPage {
             request,
             artist: cid("5765"),
@@ -1720,6 +1772,21 @@ mod tests {
             songs,
             albums,
         })
+    }
+
+    /// The page asks for an artist the router knows: the request is live until an answer settles it.
+    fn ask_artist(router: &mut Router, request: u32, artist: &str) {
+        router.allow_apple_artist(cid(artist));
+        let out = open_artist(router, request, artist);
+        assert!(out.is_empty(), "{out:?}");
+        router.take_apple_requests();
+    }
+
+    fn not_listed(out: &[Outbound], request: u32) -> bool {
+        matches!(
+            out,
+            [Outbound::AppleArtistFailed { request: r, code: AppleArtistFailure::NotListed }] if *r == request
+        )
     }
 
     fn open_artist(router: &mut Router, id: u32, artist: &str) -> Vec<Outbound> {
@@ -1749,11 +1816,8 @@ mod tests {
     #[test]
     fn the_page_may_open_only_artists_the_router_handed_out_and_only_while_connected() {
         let (mut router, _) = router();
-        // Nobody has named this artist yet.
-        assert!(refused(
-            &open_artist(&mut router, 3, "5765"),
-            IpcError::NotAllowed
-        ));
+        // Nobody has named this artist yet: the request ends at once with its own code.
+        assert!(not_listed(&open_artist(&mut router, 3, "5765"), 3));
         assert!(router.take_apple_requests().is_empty());
         // The artist of a song the router knows is named by a `TrackArtists` event.
         found(&mut router, &[apple("100", "Song")]);
@@ -1773,10 +1837,7 @@ mod tests {
             (tracks[0].id.as_str(), tracks[0].artist.as_str()),
             ("100", "5765")
         );
-        assert!(refused(
-            &open_artist(&mut router, 4, "777"),
-            IpcError::NotAllowed
-        ));
+        assert!(not_listed(&open_artist(&mut router, 4, "777"), 4));
         assert!(open_artist(&mut router, 5, "5765").is_empty());
         assert_eq!(
             router.take_apple_requests(),
@@ -1975,6 +2036,7 @@ mod tests {
                 AppleArtistFailure::AppleUnavailable,
             ),
         ] {
+            ask_artist(&mut router, 9, "5765");
             let out = router.apple_event(AppleEvent::ArtistFailed {
                 request: 9,
                 failure,
@@ -1983,7 +2045,24 @@ mod tests {
                 matches!(out.as_slice(), [Outbound::AppleArtistFailed { request: 9, code: c }] if *c == code),
                 "{out:?}"
             );
+            // The request is over: the same answer again, or one for a request nobody made, is dropped.
+            assert!(
+                router
+                    .apple_event(AppleEvent::ArtistFailed {
+                        request: 9,
+                        failure
+                    })
+                    .is_empty()
+            );
         }
+        assert!(
+            router
+                .apple_event(AppleEvent::ArtistFailed {
+                    request: 77,
+                    failure: AppleArtistFailure::NotFound
+                })
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1998,8 +2077,8 @@ mod tests {
         }
         assert_eq!(router.apple.artists.len(), APPLE_ARTIST_CAP);
         assert!(
-            refused(&open_artist(&mut router, 1, "10000"), IpcError::NotAllowed),
-            "the oldest is forgotten"
+            not_listed(&open_artist(&mut router, 1, "10000"), 1),
+            "the oldest is forgotten, and the page is told so"
         );
         let newest = format!("{}", 10_000 + APPLE_ARTIST_CAP as u32 + 9);
         assert!(open_artist(&mut router, 2, &newest).is_empty());
@@ -2008,6 +2087,193 @@ mod tests {
         router.relay(Inbound::AppleSignOut);
         assert!(router.apple.artists.is_empty() && router.apple.artist_art.is_empty());
         assert!(picture(&mut router, 7, ArtistArtKind::Artist, "5765", COVER).is_empty());
+    }
+
+    #[test]
+    fn an_artist_page_nobody_asked_for_changes_nothing() {
+        let (mut router, _) = router();
+        let out = router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: vec![apple("100", "t")],
+            albums: vec![album("500")],
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(router.apple.artists.is_empty());
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "t").identity)
+                .is_none()
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Artist, "5765", COVER).is_empty());
+        // A request settles once: its page is taken, and a second answer for it is dropped.
+        let out = artist_page(&mut router, 6, vec![apple("100", "t")], Vec::new());
+        assert_eq!(out.len(), 1);
+        let out = router.apple_event(AppleEvent::ArtistPage {
+            request: 6,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: vec![apple("101", "u")],
+            albums: Vec::new(),
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            router
+                .allowed_apple_track(&apple("101", "u").identity)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_page_in_flight_at_sign_out_is_dropped_and_cannot_refill_the_allowlist() {
+        let (mut router, _) = router();
+        ask_artist(&mut router, 5, "5765");
+        ask_artist(&mut router, 6, "5766");
+        // The page signs out: each waiting request ends with a calm failure that names it.
+        let out = router.relay(Inbound::AppleSignOut);
+        let failed: Vec<(u32, AppleArtistFailure)> = out
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::AppleArtistFailed { request, code } => Some((*request, *code)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                (5, AppleArtistFailure::AppleUnavailable),
+                (6, AppleArtistFailure::AppleUnavailable)
+            ]
+        );
+        // Their pages arrive late: nothing is accepted, and the artist cannot be opened after a reconnect.
+        for request in [5, 6] {
+            let out = router.apple_event(AppleEvent::ArtistPage {
+                request,
+                artist: cid("5765"),
+                name: PlainText::sanitize("Band"),
+                songs: vec![apple("100", "t")],
+                albums: vec![album("500")],
+            });
+            assert!(out.is_empty(), "{out:?}");
+        }
+        assert!(
+            router
+                .apple_event(AppleEvent::ArtistFailed {
+                    request: 5,
+                    failure: AppleArtistFailure::NotFound
+                })
+                .is_empty()
+        );
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        assert!(not_listed(&open_artist(&mut router, 7, "5765"), 7));
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "t").identity)
+                .is_none()
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Artist, "5765", COVER).is_empty());
+    }
+
+    #[test]
+    fn another_account_ends_the_waiting_artist_requests_too() {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        ask_artist(&mut router, 5, "5765");
+        // The same account again keeps the request.
+        let out = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        assert!(
+            !out.iter()
+                .any(|m| matches!(m, Outbound::AppleArtistFailed { .. }))
+        );
+        // Another account: the request ends, and its page is dropped when it comes.
+        let out = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "bb",
+        ))));
+        assert!(
+            out.iter().any(|m| matches!(
+                m,
+                Outbound::AppleArtistFailed {
+                    request: 5,
+                    code: AppleArtistFailure::AppleUnavailable
+                }
+            )),
+            "{out:?}"
+        );
+        let out = router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: Vec::new(),
+            albums: Vec::new(),
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(router.apple.artists.is_empty());
+    }
+
+    #[test]
+    fn a_page_of_another_artist_than_the_one_asked_for_is_not_an_answer() {
+        let (mut router, _) = router();
+        ask_artist(&mut router, 5, "5765");
+        let out = router.apple_event(AppleEvent::ArtistPage {
+            request: 5,
+            artist: cid("9999"),
+            name: PlainText::sanitize("Someone else"),
+            songs: vec![apple("100", "t")],
+            albums: vec![album("500")],
+        });
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleArtistFailed {
+                    request: 5,
+                    code: AppleArtistFailure::NotFound
+                }]
+            ),
+            "{out:?}"
+        );
+        assert!(!router.apple.artists.contains(&cid("9999")));
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "t").identity)
+                .is_none()
+        );
+        assert!(picture(&mut router, 5, ArtistArtKind::Artist, "9999", COVER).is_empty());
+        assert!(picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).is_empty());
+    }
+
+    #[test]
+    fn waiting_artist_requests_are_capped_and_the_oldest_answer_is_dropped() {
+        let (mut router, _) = router();
+        for n in 0..=APPLE_ARTIST_REQUESTS as u32 {
+            ask_artist(&mut router, 100 + n, "5765");
+        }
+        assert_eq!(router.apple.artist_requests.len(), APPLE_ARTIST_REQUESTS);
+        let page = |router: &mut Router, request: u32| {
+            router.apple_event(AppleEvent::ArtistPage {
+                request,
+                artist: cid("5765"),
+                name: PlainText::sanitize("Band"),
+                songs: Vec::new(),
+                albums: Vec::new(),
+            })
+        };
+        assert!(
+            page(&mut router, 100).is_empty(),
+            "the oldest was forgotten"
+        );
+        assert_eq!(page(&mut router, 101).len(), 1);
+        assert_eq!(
+            router.apple.artist_requests.len(),
+            APPLE_ARTIST_REQUESTS - 1
+        );
     }
 
     /// The status in a reply, when there is exactly one.

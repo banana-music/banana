@@ -1177,6 +1177,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleArtistFailure::AppleUnavailable, "appleUnavailable"),
         (AppleArtistFailure::AppleBusy, "appleBusy"),
         (AppleArtistFailure::NotFound, "notFound"),
+        (AppleArtistFailure::NotListed, "notListed"),
     ] {
         assert_eq!(
             serde_json::to_value(Outbound::AppleArtistFailed { request: 6, code }).unwrap(),

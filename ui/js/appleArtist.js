@@ -70,13 +70,21 @@ export function requestAppleArtist(id) {
 }
 export const retryAppleArtist = requestAppleArtist;
 
+/* The host no longer holds this artist (it forgot it after its cap): no song links to it any more, so no link sends a request
+   that cannot work. Searching for a song of the artist names it again. */
+function forgetArtistLink(artist) {
+ let any = false;
+ for (const s of Lib.songs.values()) if (s.apple && s.appleArtistId === artist) { delete s.appleArtistId; any = true; }
+ if (any) onPlayerChange();
+}
+
 /* Called when an artist page is drawn. An artist with no entry (never asked, or pushed out of the cache) is asked now, and so is
    a failed one when the page got here by navigating, so Back never shows a stale failure. A page redrawn for any other reason
    leaves the entry as it is. */
 export function ensureAppleArtist(id, navigated) {
  if (!live || !appleConnected()) return;
  const entry = AA.cache.get(id);
- if (!entry || (navigated && entry.state === 'failed')) requestAppleArtist(id);
+ if (!entry || (navigated && entry.state === 'failed' && entry.error !== 'notListed')) requestAppleArtist(id);
 }
 
 const pendingFor = request => Number.isSafeInteger(request) && AA.pending.has(request) ? AA.pending.get(request) : null;
@@ -86,6 +94,8 @@ export function onAppleArtistPage(p) {
  const a = cleanArtistPage(p);
  const entry = a && pendingFor(a.request);
  if (!entry) return;
+ // The page must be the artist that was asked for: another artist's page is no answer, so it never takes this route.
+ if (a.artist !== entry.key) { settle(entry, 'failed', 'unavailable'); return; }
  entry.name = a.name;
  entry.songs = a.songs.map(appleTrackId);
  entry.albums = a.albums;
@@ -96,7 +106,9 @@ export function onAppleArtistFailed(p) {
  const f = cleanArtistFailed(p);
  const entry = f && pendingFor(f.request);
  if (!entry) return;
- settle(entry, 'failed', f.code === 'appleBusy' ? 'busy' : f.code === 'notFound' ? 'notFound' : 'unavailable');
+ const error = f.code === 'appleBusy' ? 'busy' : f.code === 'notFound' ? 'notFound' : f.code === 'notListed' ? 'notListed' : 'unavailable';
+ if (error === 'notListed') forgetArtistLink(entry.key);
+ settle(entry, 'failed', error);
 }
 
 /* One picture, sent after the page. It belongs to the page that has this request in the cache and to an item that page named:
@@ -109,7 +121,7 @@ export function onAppleArtistArt(p) {
  for (const e of AA.cache.values()) if (e.id === a.request) { entry = e; break; }
  if (!entry || entry.state !== 'done') return;
  let changed = false;
- if (a.kind === 'artist') { if (entry.art !== a.art) { entry.art = a.art; changed = true; } }
+ if (a.kind === 'artist') { if (a.id === entry.key && entry.art !== a.art) { entry.art = a.art; changed = true; } }
  else if (a.kind === 'album') { const al = entry.albums.find(x => x.id === a.id); if (al && al.art !== a.art) { al.art = a.art; changed = true; } }
  else {
   const s = entry.songs.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
@@ -124,6 +136,9 @@ export function onAppleTrackArtists(p) {
  if (!appleConnected()) return;
  let changed = false;
  for (const {id, artist} of cleanTrackArtists(p)) {
+  // An artist the host named again is open to ask for again: a page that ended as out of date starts over.
+  const held = AA.cache.get(artist);
+  if (held && held.state === 'failed' && held.error === 'notListed') { AA.cache.delete(artist); changed = true; }
   const sid = Lib.byIdent.get(identKey({catalog: id})), s = sid === undefined ? null : Lib.songs.get(sid);
   if (!s || !s.apple || s.appleArtistId === artist) continue;
   s.appleArtistId = artist; changed = true;

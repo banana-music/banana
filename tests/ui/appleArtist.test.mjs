@@ -98,7 +98,8 @@ test('the page keeps only well formed artist messages and cuts them to the host\
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'appleBusy' }), { request: 3, code: 'appleBusy' });
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'somethingNew' }), { request: 3, code: 'appleUnavailable' }, 'an unknown code still ends the request');
   for (const bad of [undefined, null, [], 'x', {}, { code: 'notFound' }, { request: 'x', code: 'notFound' }]) assert.equal(wire.cleanArtistFailed(bad), null, JSON.stringify(bad));
-  assert.deepEqual(wire.ARTIST_FAILURES, ['appleUnavailable', 'appleBusy', 'notFound']);
+  assert.deepEqual(wire.ARTIST_FAILURES, ['appleUnavailable', 'appleBusy', 'notFound', 'notListed']);
+  assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'notListed' }), { request: 3, code: 'notListed' });
   assert.deepEqual(wire.ARTIST_ART_KINDS, ['artist', 'album', 'song']);
 });
 
@@ -403,6 +404,62 @@ test('signing out forgets the artists the host named, so no link goes to a refus
   status('recovering');
   status('connected');
   assert.equal(songOf('g2').appleArtistId, '78');
+});
+
+test('a page for another artist than the route\'s never renders under it, and neither do its pictures', () => {
+  reset();
+  const { request } = open('5765');
+  // The host answers the request with the page of a different artist: it is not an answer.
+  withTimers(() => page(request, { artist: '9999', name: 'Someone Else', songs: [track('m1', 'Foreign song')] }));
+  assert.doesNotMatch(view(), /Someone Else/);
+  assert.equal(artistData.appleArtistOf('5765').state, 'failed');
+  assert.equal(artistData.appleArtistOf('5765').name, '', 'nothing of it was kept');
+  assert.equal(songOf('m1'), undefined, 'its songs were not taken in either');
+  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.match(view(), /data-act="appleArtistRetry"/);
+  assert.equal(artistData.AA.pending.size, 0);
+  // A good page after Try again works, and the artist's picture must name that artist.
+  again();
+  const second = nextArtist;
+  withTimers(() => page(second));
+  assert.match(view(), /<h1>The Band<\/h1>/);
+  withTimers(t => { art(second, 'artist', '9999', ART_A); assert.equal(t.length, 0); });
+  assert.equal(artistData.appleArtistOf('5765').art, undefined, 'a picture of a third artist is refused');
+  withTimers(t => { art(second, 'artist', '5765', ART_B); assert.equal(t.length, 1); fire(t); });
+  assert.equal(artistData.appleArtistOf('5765').art, ART_B);
+  assert.ok(imgs(view()).includes(ART_B) && !imgs(view()).includes(ART_A));
+});
+
+test('an artist the host no longer holds ends at once with a clear state, drops its stale links and can be found again', () => {
+  reset();
+  apple.appleSearch('stale link');
+  results(nextQuery, [track('n1', 'Stale song'), track('n2', 'Other song')]);
+  trackArtists([{ id: 'n1', artist: '4242' }, { id: 'n2', artist: '4343' }]);
+  assert.equal(songOf('n1').appleArtistId, '4242');
+  const { request } = open('4242');
+  assert.equal(artistData.AA.pending.size, 1);
+  // The host answers the request with its own code, not with an error that names nothing.
+  withTimers(t => { failed(request, 'notListed'); assert.equal(t.length, 0); });
+  assert.equal(artistData.AA.pending.size, 0, 'no request is left waiting for the timeout');
+  assert.equal(artistData.appleArtistOf('4242').state, 'failed');
+  assert.match(view(), /This artist link is out of date/);
+  assert.match(view(), /<h1>Artist<\/h1>/);
+  assert.doesNotMatch(view(), /appleArtistRetry/, 'Try again would send the same refused request');
+  assert.equal(songOf('n1').appleArtistId, undefined, 'the stale link is gone');
+  assert.equal(songOf('n2').appleArtistId, '4343', 'other links stay');
+  assert.doesNotMatch(artistLinkHtml(songOf('n1')), /appleArtist/);
+  // Going to the page again by navigating does not send the refused request again.
+  env.take();
+  withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '4242' }); });
+  assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), []);
+  // A search that names the artist again lets it be asked for again, and the open page starts over.
+  apple.appleSearch('stale link');
+  results(nextQuery, [track('n1', 'Stale song')]);
+  withTimers(() => trackArtists([{ id: 'n1', artist: '4242' }]));
+  assert.equal(songOf('n1').appleArtistId, '4242');
+  assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '4242' }]]);
+  assert.match(view(), /Loading from Apple Music/);
+  status('unavailable');
 });
 
 // ---------- strings and code rules ----------

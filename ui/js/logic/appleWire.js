@@ -28,8 +28,9 @@ export const WIRE = {
      appleArtistPage {request, artist, name, songs, albums}   request is the id of the appleArtist message; at most 20 songs
                                                (track metadata) and 24 albums ({id, name, year?, trackCount?})
      appleArtistArt {request, kind, id, art_url}  one picture after the page, kind artist|album|song, id the catalog id
-     appleArtistFailed {request, code}         code appleUnavailable, appleBusy or notFound */
-export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound'];
+     appleArtistFailed {request, code}         code appleUnavailable, appleBusy, notFound or notListed (the host no longer holds
+                                               the artist) */
+export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed'];
 export const ARTIST_ART_KINDS = ['artist', 'album', 'song'];
 export const MAX_ARTIST_SONGS = 20;
 export const MAX_ARTIST_ALBUMS = 24;

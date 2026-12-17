@@ -405,6 +405,9 @@ pub enum AppleArtistFailure {
     AppleBusy,
     /// Apple has no such artist in this storefront.
     NotFound,
+    /// The host no longer holds this artist: it was forgotten after the cap or with a sign out. Searching for a song of the
+    /// artist names it again.
+    NotListed,
 }
 
 /// What a picture on an artist page is for.

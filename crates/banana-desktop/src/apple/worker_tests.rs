@@ -70,6 +70,12 @@ struct Answers {
     artist_songs: Vec<String>,
     artist_albums: Vec<String>,
     artist_art: Art,
+    /// The artist page names this id instead of the one asked for.
+    artist_answers_as: Option<String>,
+    /// The answers to artist pages, and to lookups that ask for artists, wait here until a test lets them go.
+    hold_artist: bool,
+    hold_refs: bool,
+    held: Vec<Notice>,
 }
 
 /// Artwork of the songs a search returns.
@@ -209,10 +215,14 @@ impl HelperLink for Link {
             if let Some(url) = template(&format!("artist-{artist}"), a.artist_art) {
                 attributes["artwork"] = json!({"url": url});
             }
+            let named = a
+                .artist_answers_as
+                .clone()
+                .unwrap_or_else(|| artist.to_owned());
             answer(
                 id,
                 a.artist_status,
-                json!({"data": [{"id": artist, "type": "artists", "attributes": attributes,
+                json!({"data": [{"id": named, "type": "artists", "attributes": attributes,
                     "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums}}}]}),
             )
         } else if params.contains_key("include") {
@@ -239,7 +249,13 @@ impl HelperLink for Link {
                 .collect();
             answer(id, None, json!({"data": found}))
         };
-        a.inbox.push_back(notice);
+        let held = (a.hold_artist && path.contains("/artists/"))
+            || (a.hold_refs && params.contains_key("include"));
+        if held {
+            a.held.push(notice);
+        } else {
+            a.inbox.push_back(notice);
+        }
         Ok(id)
     }
 
@@ -1484,6 +1500,191 @@ fn an_artist_page_that_cannot_be_read_is_a_calm_failure_that_says_why() {
     );
     // After the storefront read failed, the artist itself was never asked for.
     assert!(rig.sent().iter().all(|p| !p.contains("artists")));
+}
+
+/// Everything of artist pages and artist lookups in some output.
+fn artist_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AppleEvent::ArtistPage { .. }
+                    | AppleEvent::ArtistFailed { .. }
+                    | AppleEvent::ArtistArt { .. }
+                    | AppleEvent::TrackArtists(_)
+            )
+        })
+        .count()
+}
+
+/// Lets the held answers go, as if the helper answered now.
+fn release(rig: &Rig) {
+    let mut a = rig.link.0.lock().unwrap();
+    let held = std::mem::take(&mut a.held);
+    a.inbox.extend(held);
+}
+
+/// Polls until the catalog has been asked for a path that contains `part`.
+fn wait_for_request(rig: &mut Rig, part: &str) {
+    for _ in 0..200 {
+        rig.drain(Duration::from_millis(10));
+        if rig.sent().iter().any(|p| p.contains(part)) {
+            return;
+        }
+    }
+    panic!("never asked for {part}: {:?}", rig.sent());
+}
+
+#[test]
+fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_artist = true;
+            a.artist_songs = vec!["201".into()];
+            a.artist_albums = vec!["301".into()];
+            a.artist_art = Art::Own;
+        }
+        rig.send(artist_request(9, "5765"));
+        wait_for_request(&mut rig, "/artists/");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Artist(9, _))),
+            "the page is waiting"
+        );
+        if new_sign_in {
+            // Signed out and in again as someone else: the earlier account's page is not answered.
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        assert!(
+            !rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Artist(..))),
+            "new_sign_in {new_sign_in}"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(artist_traffic(&late), 0, "{late:?}");
+    }
+}
+
+#[test]
+fn an_artist_read_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
+    let mut rig = new_rig(&[]);
+    rig.send(artist_request(9, "5765"));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Artist(9, _))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(artist_traffic(&late), 0, "{late:?}");
+    assert!(rig.sent().iter().all(|p| !p.contains("/artists/")));
+}
+
+#[test]
+fn the_artists_of_results_in_flight_at_sign_out_are_never_reported() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().hold_refs = true;
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { .. }))
+    });
+    wait_for_request(&mut rig, "/songs");
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Artists(_)))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(
+        !rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Artists(_)))
+    );
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(artist_traffic(&late), 0, "{late:?}");
+}
+
+#[test]
+fn a_page_for_another_artist_than_the_one_asked_for_is_a_failure_and_names_nothing() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_answers_as = Some("9999".into());
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out)[..],
+            [AppleEvent::ArtistFailed {
+                request: 9,
+                failure: AppleArtistFailure::AppleUnavailable
+            }]
+        ),
+        "{out:?}"
+    );
+    let more = rig.drain(Duration::from_millis(300));
+    assert_eq!(
+        artist_traffic(&more),
+        0,
+        "no songs, artists or pictures: {more:?}"
+    );
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn artist_lookups_after_a_search_leave_two_catalog_slots_free() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().hold_refs = true;
+    let ids = numbered("7", 25);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::None);
+    let lookups = |rig: &Rig| rig.sent().iter().filter(|p| p.ends_with("/songs")).count();
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { .. }))
+    });
+    wait_for_request(&mut rig, "/songs");
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(lookups(&rig), 2, "two lookups for 25 results");
+    assert_eq!(rig.worker.catalog.in_flight(), 2);
+    // Another search while both wait: its results arrive, and no lookup takes a third slot.
+    rig.send(search(8));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { query_id: 8, .. }))
+    });
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(
+        lookups(&rig),
+        2,
+        "no more lookups while two slots are in use"
+    );
+    assert!(rig.worker.catalog.in_flight() <= 2);
 }
 
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.

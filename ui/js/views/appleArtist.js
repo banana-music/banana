@@ -26,7 +26,7 @@ export function viewAppleArtist(id) {
  if (!e || e.state === 'loading') return head(ARTIST_LINES.title) + note(ARTIST_LINES.loading);
  if (e.state === 'failed') {
   const text = ARTIST_LINES[e.error] || ARTIST_LINES.unavailable;
-  const retry = e.error === 'notFound' ? '' : '<p><button class="btn ghost" data-act="appleArtistRetry" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button></p>';
+  const retry = e.error === 'notFound' || e.error === 'notListed' ? '' : '<p><button class="btn ghost" data-act="appleArtistRetry" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button></p>';
   return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
  }
  const src = {cover: fallbackCover(id), art: e.art};

@@ -424,6 +424,22 @@ fn an_artist_answer_the_parser_rejects_is_a_decode_error_and_bad_ids_are_never_s
 }
 
 #[test]
+fn an_artist_answer_for_another_artist_than_the_one_asked_for_is_refused() {
+    let (catalog, link, _) = plain();
+    let asked = catalog.artist(&us(), &catalog_id("5765")).expect("sent");
+    let same = catalog.artist(&us(), &catalog_id("7")).expect("sent");
+    sent_at_least(&link, 2);
+    let page = |id: &str| {
+        json!({"data": [{"id": id, "type": "artists", "attributes": {"name": "Band"},
+            "views": {"top-songs": {"data": []}, "full-albums": {"data": []}}}]})
+    };
+    link.push(answer_ok(link.id_of(0), page("9999")));
+    link.push(answer_ok(link.id_of(1), page("7")));
+    assert_eq!(settle(asked).map(drop), Err(CatalogError::Decode));
+    assert_eq!(settle(same).expect("the artist asked for").id.as_str(), "7");
+}
+
+#[test]
 fn only_read_paths_the_helper_allows_are_ever_built() {
     let (catalog, link, _) = plain();
     let pending = [

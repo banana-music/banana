@@ -415,7 +415,16 @@ impl Catalog {
             "views".to_owned(),
             ParamValue::Text("top-songs,full-albums".to_owned()),
         )]);
-        self.submit(path, params, apple_json::parse_artist_page)
+        // The answer must be the artist that was asked for: another artist's page is refused as a whole.
+        let wanted = id.clone();
+        self.submit(path, params, move |data| {
+            let page = apple_json::parse_artist_page(data)?;
+            if page.id == wanted {
+                Ok(page)
+            } else {
+                Err(AppleJsonError::WrongShape)
+            }
+        })
     }
 
     /// One song by catalog id (`GET /v1/catalog/<storefront>/songs/<id>`).
@@ -803,7 +812,7 @@ impl Catalog {
         &self,
         path: String,
         params: BTreeMap<String, ParamValue>,
-        parse: fn(&Value) -> Result<T, AppleJsonError>,
+        parse: impl FnOnce(&Value) -> Result<T, AppleJsonError> + Send + 'static,
     ) -> Result<Pending<T>, CatalogError> {
         self.submit_command(Command::ApiRequest { path, params }, parse)
     }
