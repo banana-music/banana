@@ -39,6 +39,19 @@ pub(crate) const SETTLE: Duration = Duration::from_millis(1_500);
 pub(crate) const SEEK_SETTLE: Duration = Duration::from_secs(10);
 /// A `time` report this close to the seek position shows the seek landed.
 pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
+/// How long after a refused pause the engine sends it again, and how often at most.
+pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
+pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// Transport commands remembered for matching a refusal to its command.
+const SENT_MEMORY: usize = 32;
+
+/// The transport command a helper id was given to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sent {
+    Play,
+    Pause,
+    Other,
+}
 
 /// The helper as the engine sees it.
 pub(crate) trait HelperPort {
@@ -107,6 +120,11 @@ pub(crate) struct AppleEngine {
     /// Since when the helper has been recovering, to tell a restore that could not resume.
     recovering_since: Option<Duration>,
     restarted_reported: bool,
+    /// Transport commands sent, newest last, to tell which one a refusal is about.
+    sent: std::collections::VecDeque<(u32, Sent)>,
+    /// A refused pause is sent again at this time; and how many times it was sent again since the user paused.
+    pause_retry_at: Option<Duration>,
+    pause_retries: u8,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -152,12 +170,14 @@ impl AppleEngine {
             PlayerCommand::LoadWindow(window) => self.load(now, window, helper, &mut out),
             PlayerCommand::Play => {
                 self.want_playing = true;
+                self.pause_retry_at = None;
                 if self.current.is_some() && !self.settled_as(now, Playback::Playing) {
                     self.transport(now, &HelperCommand::Play, helper, &mut out);
                 }
             }
             PlayerCommand::Pause => {
                 self.want_playing = false;
+                self.pause_retries = 0;
                 if self.current.is_some() && !self.settled_as(now, Playback::Paused) {
                     self.transport(now, &HelperCommand::Pause, helper, &mut out);
                 }
@@ -216,6 +236,16 @@ impl AppleEngine {
             self.pending_seek = None;
             self.send_seek(now, position_ms, helper, &mut out);
         }
+        if self.pause_retry_at.is_some_and(|at| now >= at) {
+            self.pause_retry_at = None;
+            if !self.want_playing
+                && self.current.is_some()
+                && self.reported != Some(Playback::Paused)
+            {
+                self.pause_retries += 1;
+                self.transport(now, &HelperCommand::Pause, helper, &mut out);
+            }
+        }
         out
     }
 
@@ -266,14 +296,79 @@ impl AppleEngine {
         let mut out = Vec::new();
         match notice {
             Notice::Status(status) => self.on_status(now, status, &mut out),
-            Notice::Dropped { reason, .. } => out.push(EngineOut::Log(match reason {
-                DropReason::NotReady => "apple command dropped: not ready",
-                DropReason::Unwritable => "apple command dropped: unwritable",
-                DropReason::Busy => "apple command dropped: busy",
-            })),
+            Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
         }
         out
+    }
+
+    /// A transport command the helper never got. The page hears about it calmly; a refused play shows the item paused,
+    /// since nothing plays; a refused pause is sent again a few times while the helper runs, so the music does stop.
+    fn on_dropped(
+        &mut self,
+        now: Duration,
+        id: u32,
+        reason: DropReason,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        out.push(EngineOut::Log(match reason {
+            DropReason::NotReady => "apple command dropped: not ready",
+            DropReason::Unwritable => "apple command dropped: unwritable",
+            DropReason::Busy => "apple command dropped: busy",
+        }));
+        let Some(index) = self.sent.iter().position(|(sent, _)| *sent == id) else {
+            return;
+        };
+        let (_, kind) = self.sent.remove(index).unwrap_or((id, Sent::Other));
+        out.push(EngineOut::Event(AppleEvent::CommandFailed {
+            busy: reason == DropReason::Busy,
+        }));
+        match kind {
+            // While the helper is not ready the restore already knows about the pause; nothing plays until it is back.
+            Sent::Pause if reason != DropReason::NotReady => {
+                if !self.want_playing && self.pause_retries < PAUSE_RETRIES {
+                    self.pause_retry_at = Some(now + PAUSE_RETRY);
+                }
+            }
+            Sent::Play => {
+                if let Some(current) = self.current.as_ref().filter(|c| c.accepted)
+                    && self.want_playing
+                {
+                    let (entry, position_ms) = (current.entry, current.position_ms);
+                    self.want_playing = false;
+                    out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                        entry,
+                        position_ms,
+                    })));
+                    self.feed_target(helper);
+                }
+            }
+            Sent::Pause | Sent::Other => {}
+        }
+    }
+
+    /// Sends a command to the helper and remembers transport commands by id.
+    fn send_command(
+        &mut self,
+        command: &HelperCommand,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        match helper.send(command) {
+            Ok(id) => {
+                let kind = match command {
+                    HelperCommand::Play => Sent::Play,
+                    HelperCommand::Pause => Sent::Pause,
+                    _ => Sent::Other,
+                };
+                if self.sent.len() >= SENT_MEMORY {
+                    self.sent.pop_front();
+                }
+                self.sent.push_back((id, kind));
+            }
+            Err(_) => out.push(EngineOut::Log("apple command not sent: supervisor stopped")),
+        }
     }
 
     fn load(
@@ -357,9 +452,7 @@ impl AppleEngine {
             commands.push(HelperCommand::Play);
         }
         for command in &commands {
-            if helper.send(command).is_err() {
-                out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
-            }
+            self.send_command(command, helper, out);
         }
         self.last_transport = Some(now);
         self.reported = None;
@@ -383,9 +476,7 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        if helper.send(command).is_err() {
-            out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
-        }
+        self.send_command(command, helper, out);
         self.last_transport = Some(now);
     }
 
@@ -693,6 +784,8 @@ mod tests {
     struct FakeHelper {
         log: Vec<String>,
         retries: u32,
+        /// The id of the last command sent.
+        last_id: u32,
     }
 
     impl HelperPort for FakeHelper {
@@ -706,7 +799,8 @@ mod tests {
                 HelperCommand::Next | HelperCommand::Previous => "never".into(),
                 _ => "other".into(),
             });
-            Ok(1)
+            self.last_id += 1;
+            Ok(self.last_id)
         }
         fn set_restore_target(
             &mut self,
@@ -1017,6 +1111,91 @@ mod tests {
             ["target a1 179.5 stopped"],
             "a local item or nothing comes next"
         );
+    }
+
+    fn dropped(id: u32, reason: DropReason) -> Notice {
+        Notice::Dropped { id, reason }
+    }
+
+    fn failed_commands(out: &[EngineOut]) -> Vec<bool> {
+        out.iter()
+            .filter_map(|out| match out {
+                EngineOut::Event(AppleEvent::CommandFailed { busy }) => Some(*busy),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Sol finding 2: a refused play shows the item paused and tells the page; an unknown id only logs.
+    #[test]
+    fn a_refused_play_is_a_calm_failure_and_shows_the_item_paused() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+        engine.player(ms(6_000), PlayerCommand::Play, &mut helper);
+        let play = helper.last_id;
+        helper.take();
+        let out = engine.notice(ms(6_100), dropped(play, DropReason::Busy), &mut helper);
+        assert_eq!(failed_commands(&out), [true]);
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Paused {
+                entry: entry(1),
+                position_ms: 0
+            }]
+        );
+        assert_eq!(helper.take(), ["target a1 0 stopped"]);
+        // A refusal nobody sent from here (a catalog read, say) is only logged.
+        let out = engine.notice(ms(6_200), dropped(999, DropReason::NotReady), &mut helper);
+        assert!(
+            failed_commands(&out).is_empty() && reports(&out).is_empty(),
+            "{out:?}"
+        );
+    }
+
+    /// Sol finding 2: a refused pause is sent again, a few times at most, so the music does stop.
+    #[test]
+    fn a_refused_pause_is_sent_again_until_it_goes_through() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+        helper.take();
+        let mut now = ms(5_000);
+        for _ in 0..PAUSE_RETRIES {
+            let out = engine.notice(now, dropped(helper.last_id, DropReason::Busy), &mut helper);
+            assert_eq!(failed_commands(&out), [true]);
+            assert!(engine.tick(now + PAUSE_RETRY / 2, &mut helper).is_empty());
+            assert!(helper.take().is_empty(), "not before the retry time");
+            now += PAUSE_RETRY;
+            engine.tick(now, &mut helper);
+            assert_eq!(helper.take(), ["pause"]);
+        }
+        // The limit is reached: the next refusal is reported, not retried.
+        engine.notice(
+            now,
+            dropped(helper.last_id, DropReason::Unwritable),
+            &mut helper,
+        );
+        engine.tick(now + PAUSE_RETRY * 4, &mut helper);
+        assert!(helper.take().is_empty());
+        // While the helper is not ready the restore keeps the pause: no retry. A play in between cancels a retry.
+        let (mut engine, mut helper) = playing(0);
+        engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+        engine.notice(
+            ms(5_000),
+            dropped(helper.last_id, DropReason::NotReady),
+            &mut helper,
+        );
+        engine.tick(ms(9_000), &mut helper);
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+        engine.player(ms(10_000), PlayerCommand::Pause, &mut helper);
+        engine.notice(
+            ms(10_000),
+            dropped(helper.last_id, DropReason::Busy),
+            &mut helper,
+        );
+        engine.player(ms(10_100), PlayerCommand::Play, &mut helper);
+        helper.take();
+        engine.tick(ms(12_000), &mut helper);
+        assert!(helper.take().is_empty(), "the user wants music again");
     }
 
     /// Sol finding 1: a time report from before a seek must not move the core or the restore target back.

@@ -62,6 +62,11 @@ pub enum AppleEvent {
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
+    /// A play, pause or seek for the Apple item never reached the helper: busy, or the helper is not available now. The
+    /// page shows a calm failure; nothing is retried by the page.
+    CommandFailed {
+        busy: bool,
+    },
     /// Artwork for an Apple entry, as an `/art/` route path. Shown only while that entry is current.
     Art {
         entry: EntryId,
@@ -207,6 +212,13 @@ impl Router {
                 Vec::new()
             }
             AppleEvent::Account(account) => self.apple_account(account),
+            AppleEvent::CommandFailed { busy } => vec![Outbound::Error {
+                code: if busy {
+                    IpcError::AppleBusy
+                } else {
+                    IpcError::AppleUnavailable
+                },
+            }],
             AppleEvent::Art { entry, path } => {
                 if self.apple.active != Some(entry) || !is_art_path(&path) {
                     return Vec::new();
@@ -721,6 +733,18 @@ mod tests {
         // The next item has none until its own art arrives.
         let moved = play_now(&mut router, apple("2", "Two"));
         assert_eq!(art_in(&moved), Some(None));
+    }
+
+    #[test]
+    fn a_refused_apple_command_reaches_the_page_as_a_calm_error() {
+        let (mut router, _) = router();
+        for (busy, code) in [
+            (true, IpcError::AppleBusy),
+            (false, IpcError::AppleUnavailable),
+        ] {
+            let out = router.apple_event(AppleEvent::CommandFailed { busy });
+            assert!(refused(&out, code), "{out:?}");
+        }
     }
 
     #[test]
