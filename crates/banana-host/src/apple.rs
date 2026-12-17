@@ -404,13 +404,17 @@ impl Router {
                 }
                 out
             }
+            // Both get the card's status at once, also when nothing changed: the page waits for one before it turns these
+            // buttons on again. The worker's status that follows replaces it.
             Inbound::AppleSignOut => {
                 self.apple.requests.push(AppleRequest::SignOut);
-                self.apple_wipe()
+                let mut out = self.apple_wipe();
+                out.extend(self.apple_status());
+                out
             }
             Inbound::AppleRetry => {
                 self.apple.requests.push(AppleRequest::Retry);
-                Vec::new()
+                self.apple_status().into_iter().collect()
             }
             Inbound::AppleSearch { query } => {
                 if query.len() > MAX_QUERY_BYTES {
@@ -1309,6 +1313,61 @@ mod tests {
             IpcError::Bounds
         ));
         assert!(router.take_apple_requests().is_empty());
+    }
+
+    /// The status in a reply, when there is exactly one.
+    fn status_in(out: &[Outbound]) -> Option<(AppleState, Option<AppleReason>, Option<u32>)> {
+        let mut statuses = out.iter().filter_map(|message| match message {
+            Outbound::AppleStatus {
+                state,
+                reason,
+                click,
+            } => Some((*state, *reason, *click)),
+            _ => None,
+        });
+        let status = statuses.next();
+        assert!(statuses.next().is_none(), "one status: {out:?}");
+        status
+    }
+
+    /// The page waits for a status after Retry and Sign out before it turns those buttons on again, so each gets the
+    /// card's status at once, also when nothing changed. The worker's status that follows replaces it.
+    #[test]
+    fn retry_and_sign_out_always_get_a_fresh_apple_status() {
+        for (state, reason) in [
+            (AppleState::Connected, None),
+            (AppleState::Connected, Some(AppleReason::TokenExpiring)),
+            (AppleState::SignedOut, None),
+            (AppleState::Unavailable, Some(AppleReason::HelperFailing)),
+        ] {
+            for sign_out in [false, true] {
+                let message = if sign_out {
+                    Inbound::AppleSignOut
+                } else {
+                    Inbound::AppleRetry
+                };
+                let (mut router, _) = router();
+                let status = router.apple_event(AppleEvent::Status { state, reason });
+                let (_, _, click) = status_in(&status).expect("a status");
+                router.take_apple_requests();
+                let out = router.relay(message);
+                assert_eq!(
+                    status_in(&out),
+                    Some((state, reason, click)),
+                    "sign out {sign_out} in {state:?}"
+                );
+                let expected = if sign_out {
+                    AppleRequest::SignOut
+                } else {
+                    AppleRequest::Retry
+                };
+                assert_eq!(router.take_apple_requests().first(), Some(&expected));
+                // The Sign in value it carries still works.
+                if let Some(click) = click {
+                    assert!(router.relay(Inbound::AppleSignIn { click }).is_empty());
+                }
+            }
+        }
     }
 
     #[test]
