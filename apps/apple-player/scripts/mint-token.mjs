@@ -13,7 +13,10 @@
 //     working tree (this repo or any other) or in the folders shared with other agents, judged both by the path as
 //     written and by its real location behind junctions, file symlinks and subst drives. A file that cannot be
 //     resolved, or that has other names (hard links), is refused, and the resolved file is the one that is read;
-//   - a default importer found in a folder other agents can write is refused; pass --importer to a trusted copy;
+//   - the importer, the default one or one given with --importer (a path, not a name looked up on PATH), gets the same
+//     checks: it is refused in a folder other agents can write, also behind a junction or file link, and the resolved
+//     file is the one launched. It may have one second name, the copy cargo keeps beside it in deps/ (same file id),
+//     and no other;
 //   - stray arguments are refused without echoing them, in case they are a pasted token or key;
 //   - the token is never printed, never written to a file and never put on a command line or in the environment. It goes
 //     to the importer on stdin, and the importer stores it in Windows Credential Manager;
@@ -44,19 +47,48 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const UNRESOLVED = 'a path that cannot be resolved to a real file';
 const HARD_LINKED = 'a file that has other names (hard links), so it may also live somewhere else';
 
+const WIN = process.platform === 'win32';
+/** The name cargo gives the importer's copy in target/<profile>/deps/: no hash on Windows (MSVC), a 16 hex hash elsewhere. */
+const CARGO_TWIN = new RegExp(`^banana_musickit_token(-[0-9a-f]{16})?${WIN ? '\\.exe' : ''}$`);
+const samePath = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * True when the second name of the file at `real` (already resolved, `st` its bigint stat) is the copy cargo itself keeps
+ * in the deps/ folder beside it: exactly two names, the deps/ folder is a real folder there (not a junction elsewhere),
+ * and exactly one regular file in it under the cargo name has the same file id on the same volume. Anything else, or any
+ * error, is false, so the caller keeps refusing.
+ */
+function onlyCargoTwin(real, st) {
+  if (st.nlink !== 2n || st.ino === 0n) return false;
+  try {
+    const deps = path.join(path.dirname(real), 'deps');
+    if (!samePath(fs.realpathSync.native(deps), deps)) return false;
+    const twins = fs.readdirSync(deps).filter((name) => {
+      if (!CARGO_TWIN.test(name)) return false;
+      const t = fs.lstatSync(path.join(deps, name), { bigint: true });
+      return t.isFile() && t.ino === st.ino && t.dev === st.dev;
+    });
+    return twins.length === 1;
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
  * Where a path really leads. For an existing file the whole path is resolved (`real`), so a file symlink, a junction or a
  * subst drive anywhere in it cannot hide the real location; if that fails, `problem` says so and the caller must refuse
  * (fail closed). For a missing file only the folder can be resolved; the file cannot be read from there anyway.
+ * `cargoTwin` (importers only) lets a file keep the one extra name cargo gives it in deps/; key files never get that.
  */
-function locate(p) {
+function locate(p, { cargoTwin = false } = {}) {
   const written = path.resolve(p);
   if (fs.existsSync(written)) {
     try {
       const real = fs.realpathSync.native(written);
       // A hard link is the same file under another name, possibly inside a repo or a shared folder. It cannot be followed,
-      // so a file with more than one name is refused.
-      if (fs.statSync(real).nlink > 1) return { written, real, problem: HARD_LINKED };
+      // so a file with more than one name is refused, except for an importer whose only other name is cargo's own copy.
+      const st = fs.statSync(real, { bigint: true });
+      if (st.nlink > 1n && !(cargoTwin && onlyCargoTwin(real, st))) return { written, real, problem: HARD_LINKED };
       return { written, real, problem: null };
     } catch (_) {
       return { written, real: null, problem: UNRESOLVED };
@@ -152,24 +184,38 @@ export function mintToken({ p8Path, p8Pem, teamId, keyId, ttlSeconds = DEFAULT_D
 }
 
 /**
- * The importer next to a local build of this repo: `{ command }`, or `{ refused }` when that build sits in a folder other
- * agents can write (they could replace the importer and receive the token), or null when there is no build.
+ * Checks an importer path, as written and as resolved: `{ command }`, the resolved file to launch (so the program that runs
+ * is the one that was checked), or `{ refused }` when it sits in a folder other agents can write (they could replace it and
+ * receive the token), cannot be resolved, or has a second name other than cargo's deps/ copy. A missing file is passed on
+ * as its resolved path, and launching it then fails.
+ */
+export function resolveImporter(p) {
+  const loc = locate(p, { cargoTwin: true });
+  for (const full of [loc.written, loc.real]) {
+    const shared = full && sharedPlace(full);
+    if (shared) return { refused: shared };
+  }
+  if (loc.problem) return { refused: loc.problem };
+  return { command: loc.real || loc.written };
+}
+
+/**
+ * The importer next to a local build of this repo, checked by resolveImporter, or null when there is no build.
  */
 export function defaultImporter(root = repoRoot) {
-  const exe = process.platform === 'win32' ? 'banana-musickit-token.exe' : 'banana-musickit-token';
+  const exe = WIN ? 'banana-musickit-token.exe' : 'banana-musickit-token';
   for (const profile of ['release', 'debug']) {
     const candidate = path.join(root, 'target', profile, exe);
-    if (!fs.existsSync(candidate)) continue;
-    const loc = locate(candidate);
-    for (const full of [loc.written, loc.real]) {
-      const shared = full && sharedPlace(full);
-      if (shared) return { refused: shared };
-    }
-    if (loc.problem) return { refused: loc.problem };
-    // Launch the resolved file, so the program that runs is the one that was checked.
-    return { command: loc.real };
+    if (fs.existsSync(candidate)) return resolveImporter(candidate);
   }
   return null;
+}
+
+/** The user-facing sentence for a refused importer. The path is not repeated: it may be a pasted secret. */
+function importerRefusal(problem, flag) {
+  const what = flag ? 'the importer given with --importer is refused' : 'the built banana-musickit-token is refused';
+  const fix = flag ? 'Use a copy in a private folder' : 'Pass --importer <path> to a copy you trust';
+  return problem === UNRESOLVED || problem === HARD_LINKED ? `${what}: it is ${problem}. ${fix}` : `${what}: it sits in ${problem}. ${fix}`;
 }
 
 /** The user-facing sentence for a refused key file. */
@@ -223,11 +269,11 @@ export function main(argv, { env = process.env, importer, write = (s) => process
   if (key.problem) fail(keyRefusal(key.problem));
   const days = a.days === undefined ? DEFAULT_DAYS : Number(a.days);
   if (!Number.isFinite(days)) fail('--days must be a number');
-  let target = importer || (a.importer ? { command: a.importer } : null);
+  let target = importer;
   if (!target) {
-    const found = defaultImporter();
+    const found = a.importer ? resolveImporter(a.importer) : defaultImporter();
     if (!found) fail('could not find banana-musickit-token. Build Banana first or pass --importer <path>');
-    if (found.refused) fail(`the built banana-musickit-token sits in ${found.refused}. Pass --importer <path> to a copy you trust`);
+    if (found.refused) fail(importerRefusal(found.refused, Boolean(a.importer)));
     target = found;
   }
   // Read the resolved file, the one that was checked, not the alias that was written.
