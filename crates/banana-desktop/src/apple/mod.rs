@@ -6,6 +6,7 @@ pub(crate) mod engine;
 pub(crate) mod locate;
 /// The developer token store. Public for the `banana-musickit-token` importer; nothing else uses it while the gates are off.
 pub mod token;
+pub(crate) mod worker;
 
 #[cfg(test)]
 mod catalog_tests;

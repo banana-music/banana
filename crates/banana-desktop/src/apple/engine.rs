@@ -191,6 +191,13 @@ impl AppleEngine {
         out
     }
 
+    /// The Apple item the engine plays now: its entry and catalog id.
+    pub(crate) fn current_item(&self) -> Option<(EntryId, &str)> {
+        self.current
+            .as_ref()
+            .map(|current| (current.entry, current.id.as_str()))
+    }
+
     /// The time passed: sends the last scrub seek once the spacing allows it.
     pub(crate) fn tick(&mut self, now: Duration, helper: &mut impl HelperPort) -> Vec<EngineOut> {
         let mut out = Vec::new();
