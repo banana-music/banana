@@ -1,4 +1,4 @@
-﻿//! Tests for the Apple worker. The helper is two stand-ins: a port that records the engine's commands, and a catalog link
+//! Tests for the Apple worker. The helper is two stand-ins: a port that records the engine's commands, and a catalog link
 //! that answers `apiRequest`s from canned, synthetic JSON. Art comes from a fetcher that returns a tiny PNG.
 
 use super::*;
@@ -4285,9 +4285,187 @@ fn busy_admission_keeps_the_cursor_and_refuses_refresh_without_replacing_state()
         "the preserved cursor is admitted once a slot is free"
     );
     assert!(
-        !rig.worker.browse.cursors.contains_key(&cursor),
-        "admission consumes the cursor"
+        rig.worker.browse.cursors.contains_key(&cursor),
+        "the cursor stays tied to the active load-more until its page is stored"
     );
+    rig.release_all_browse();
+    rig.settle_browse_work();
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+    assert!(
+        !rig.worker.browse.cursors.contains_key(&cursor),
+        "a successful load-more consumes the cursor it was asked with"
+    );
+}
+
+#[test]
+fn a_terminal_retryable_load_more_failure_keeps_the_cursor_for_the_same_cursor_retry() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let first =
+        page_for(&rig.browse(740, req(AppleBrowseView::LibrarySongs)), 740).expect("first page");
+    let cursor = first.5.clone().expect("cursor");
+
+    // The load-more is accepted and exhausts its bounded retries on a transient server failure.
+    rig.script_browse([
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+    ]);
+    let out = rig.browse(
+        741,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 741)
+            .expect("terminal retryable failure")
+            .4,
+        AppleBrowseFailure::Offline
+    );
+    assert_eq!(
+        rig.browse_sent(),
+        [
+            ("librarySongs".to_string(), 25, 0),
+            ("librarySongs".to_string(), 25, 25),
+            ("librarySongs".to_string(), 25, 25),
+            ("librarySongs".to_string(), 25, 25),
+        ]
+    );
+    assert!(
+        rig.worker.browse.cursors.contains_key(&cursor),
+        "the same cursor survives a terminal retryable failure while its page and revision are live"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("owning collection");
+    assert_eq!(songs.revision, 1);
+    assert!(songs.pages.iter().any(|page| page.offset == 0));
+
+    // Retrying that identical cursor is accepted as a fresh read instead of InvalidRequest, and succeeds.
+    let out = rig.browse(
+        742,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let retried = page_for(&out, 742).expect("retry with the same cursor succeeds");
+    assert_eq!(retried.4.len(), 1);
+    assert!(retried.5.is_some(), "the successor page has its own cursor");
+    assert_eq!(
+        rig.browse_sent().last(),
+        Some(&("librarySongs".to_string(), 25, 25)),
+        "the retry fetched offset 25 once more"
+    );
+    assert!(
+        !rig.worker.browse.cursors.contains_key(&cursor),
+        "the cursor is consumed once the retried read stores its page"
+    );
+}
+
+#[test]
+fn coalesced_reads_bound_waiters_and_jobs_with_correlated_busy() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    // A single in-flight read may coalesce at most MAX_BROWSE_WAITERS inbound ids in total.
+    rig.hold_browse();
+    let first_id = 800;
+    rig.send(browse_msg(first_id, req(AppleBrowseView::LibrarySongs)));
+    rig.drain(Duration::from_millis(40));
+    for id in first_id + 1..first_id + MAX_BROWSE_WAITERS as u32 {
+        rig.send(browse_msg(id, req(AppleBrowseView::LibrarySongs)));
+    }
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(
+        rig.browse_sent().len(),
+        1,
+        "one upstream read for the coalesced ids"
+    );
+    let waiters_before = rig.worker.browse.jobs[0].waiters.len();
+    assert_eq!(waiters_before, MAX_BROWSE_WAITERS);
+
+    let overflow_id = first_id + MAX_BROWSE_WAITERS as u32;
+    let out = rig.send(browse_msg(overflow_id, req(AppleBrowseView::LibrarySongs)));
+    let failure = failure_for(&out, overflow_id).expect("correlated Busy past the waiter bound");
+    assert_eq!(failure.0, overflow_id);
+    assert_eq!(failure.1, generation);
+    assert_eq!(failure.2, AppleBrowseView::LibrarySongs);
+    assert_eq!(failure.4, AppleBrowseFailure::Busy);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), MAX_BROWSE_WAITERS);
+    assert!(!rig.worker.browse.active_ids.contains(&overflow_id));
+    assert_eq!(rig.browse_sent().len(), 1);
+
+    rig.release_all_browse();
+    let out = rig.until(|seen| pages(seen).len() >= MAX_BROWSE_WAITERS);
+    assert_eq!(pages(&out).len(), MAX_BROWSE_WAITERS);
+    for id in first_id..first_id + MAX_BROWSE_WAITERS as u32 {
+        assert!(page_for(&out, id).is_some(), "waiter {id} answered once");
+    }
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+
+    // A full job table also refuses a matching coalescing request with Busy instead of adding a waiter.
+    for n in 0..MAX_BROWSE_JOBS {
+        rig.worker.browse.detail_refs.insert(
+            format!("q{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.q{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let shelf = |n: usize| AppleBrowseRequest {
+        view: AppleBrowseView::Recommendations,
+        detail: Some(detail_ref(
+            ResourceNamespace::Catalog,
+            ResourceKind::Shelf,
+            &format!("q{n}"),
+        )),
+        cursor: None,
+        refresh: false,
+    };
+    rig.hold_browse();
+    for n in 0..MAX_BROWSE_JOBS {
+        rig.send(browse_msg(820 + n as u32, shelf(n)));
+    }
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(rig.worker.browse.jobs.len(), MAX_BROWSE_JOBS);
+    let waiters_before: Vec<usize> = rig
+        .worker
+        .browse
+        .jobs
+        .iter()
+        .map(|job| job.waiters.len())
+        .collect();
+    let out = rig.send(browse_msg(830, shelf(0)));
+    let failure = failure_for(&out, 830).expect("correlated Busy at the job bound");
+    assert_eq!(failure.0, 830);
+    assert_eq!(failure.1, generation);
+    assert_eq!(failure.4, AppleBrowseFailure::Busy);
+    assert_eq!(rig.worker.browse.jobs.len(), MAX_BROWSE_JOBS);
+    assert_eq!(
+        rig.worker
+            .browse
+            .jobs
+            .iter()
+            .map(|job| job.waiters.len())
+            .collect::<Vec<_>>(),
+        waiters_before,
+        "no waiter joined a full job table"
+    );
+    assert!(!rig.worker.browse.active_ids.contains(&830));
+
     rig.release_all_browse();
     rig.settle_browse_work();
     assert!(rig.worker.browse.jobs.is_empty());

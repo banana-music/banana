@@ -547,6 +547,23 @@ impl Router {
                     return Vec::new();
                 }
                 let items = bounded_browse_items(items);
+                let Some(items) = fit_browse_page(
+                    id,
+                    generation,
+                    &request,
+                    &collection,
+                    items,
+                    next_cursor.clone(),
+                ) else {
+                    return vec![Outbound::AppleBrowseFailed {
+                        id,
+                        provider: ResourceProvider::AppleMusic,
+                        generation,
+                        view: request.view,
+                        detail: request.detail,
+                        code: AppleBrowseFailure::Malformed,
+                    }];
+                };
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
                 vec![Outbound::AppleBrowsePage {
@@ -1059,6 +1076,52 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
         .take(MAX_APPLE_BROWSE_ROWS)
         .map(bound_item)
         .collect()
+}
+
+/// Removes one display item from the tail of a page, preferring nested shelf rows so a long shelf is shortened before
+/// whole items disappear. Returns false when nothing is left to trim.
+fn trim_browse_item_tail(items: &mut Vec<AppleBrowseItem>) -> bool {
+    if let Some(AppleBrowseItem::Shelf(shelf)) = items.last_mut()
+        && !shelf.items.is_empty()
+    {
+        shelf.items.pop();
+        return true;
+    }
+    items.pop().is_some()
+}
+
+/// Returns the longest prefix of a bounded page that encodes inside one transport frame. Per-row and per-card text
+/// limits alone do not bound the encoded JSON because escaping expands quote-heavy text and shelves nest rows, so the
+/// real IPC encoder is the authority. `None` means even an empty page cannot fit and the caller must fail correlated.
+fn fit_browse_page(
+    id: u32,
+    generation: u64,
+    request: &AppleBrowseRequest,
+    collection: &CollectionScope,
+    mut items: Vec<AppleBrowseItem>,
+    next_cursor: Option<String>,
+) -> Option<Vec<AppleBrowseItem>> {
+    loop {
+        let candidate = Outbound::AppleBrowsePage {
+            id,
+            provider: ResourceProvider::AppleMusic,
+            generation,
+            view: request.view,
+            detail: request.detail.clone(),
+            collection: collection.clone(),
+            items: items.clone(),
+            next_cursor: next_cursor.clone(),
+        };
+        match banana_ipc::encode(&candidate) {
+            Ok(_) => return Some(items),
+            Err(IpcError::TooLarge) => {
+                if !trim_browse_item_tail(&mut items) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The playable catalog tracks of a browse page, nested shelf rows included.
@@ -3579,6 +3642,118 @@ mod tests {
             }
         }
         banana_ipc::encode(&out[0]).expect("the bounded page fits one transport frame");
+    }
+
+    #[test]
+    fn nested_recommendation_shelves_with_quote_heavy_text_stay_inside_one_encoded_frame() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::Recommendations);
+        router.relay_with_id(71, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        // Each string is at the per-card limit before JSON escaping; quotes double its encoded size.
+        let quotes = "\"".repeat(banana_ipc::MAX_APPLE_CARD_TEXT_BYTES);
+        let mut original_songs = Vec::new();
+        let mut items = Vec::new();
+        for shelf in 0..4u32 {
+            let mut nested = Vec::new();
+            for card in 0..9u32 {
+                nested.push(AppleBrowseItem::Card(AppleBrowseCard {
+                    reference: apple_ref(
+                        ResourceNamespace::Catalog,
+                        ResourceKind::Album,
+                        &format!("d{shelf}{card}"),
+                    ),
+                    title: quotes.clone(),
+                    subtitle: Some(quotes.clone()),
+                    track_count: Some(10),
+                    art_key: None,
+                }));
+            }
+            let song_id = format!("75{shelf}");
+            original_songs.push(song_id.clone());
+            nested.push(browse_song_row(
+                &format!("w1-21-{shelf}"),
+                apple(&song_id, "Nested row"),
+                AppleRowAvailability::Playable,
+            ));
+            items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(
+                    ResourceNamespace::Catalog,
+                    ResourceKind::Shelf,
+                    &format!("d{shelf}"),
+                ),
+                title: quotes.clone(),
+                items: nested,
+            }));
+        }
+        assert!(
+            serde_json::to_vec(&items).unwrap().len() > banana_ipc::MAX_FRAME_BYTES,
+            "the unbounded nested page would not fit one frame"
+        );
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 71,
+            generation: 1,
+            scope: 21,
+            collection: browse_collection(1),
+            request,
+            items,
+            next_cursor: Some("k9".into()),
+        });
+        let [Outbound::AppleBrowsePage { items: emitted, .. }] = out.as_slice() else {
+            panic!("expected one bounded page, got {out:?}");
+        };
+        let frame = banana_ipc::encode(&out[0]).expect("the complete encoded nested page fits");
+        assert!(frame.len() <= 4 + banana_ipc::MAX_FRAME_BYTES);
+        let mut emitted_songs = Vec::new();
+        let mut nested_count = 0usize;
+        for item in emitted {
+            match item {
+                AppleBrowseItem::Shelf(shelf) => {
+                    assert!(shelf.title.len() <= banana_ipc::MAX_APPLE_CARD_TEXT_BYTES);
+                    assert!(shelf.items.len() <= banana_ipc::MAX_APPLE_SHELF_ITEMS);
+                    nested_count += shelf.items.len();
+                    for nested in &shelf.items {
+                        match nested {
+                            AppleBrowseItem::Card(card) => {
+                                assert!(card.title.len() <= banana_ipc::MAX_APPLE_CARD_TEXT_BYTES);
+                                assert!(card.subtitle.as_ref().is_some_and(|subtitle| {
+                                    subtitle.len() <= banana_ipc::MAX_APPLE_CARD_TEXT_BYTES
+                                }));
+                            }
+                            AppleBrowseItem::Song(row) => {
+                                if let TrackIdentity::Catalog(id) = &row.track.identity {
+                                    emitted_songs.push(id.as_str().to_owned());
+                                }
+                            }
+                            AppleBrowseItem::Shelf(_) => panic!("no nested shelf expected"),
+                        }
+                    }
+                }
+                other => panic!("expected shelves only, got {other:?}"),
+            }
+        }
+        assert!(nested_count < 40, "the tail was trimmed to fit the frame");
+        // Only rows that actually survived the encoded-page fit were admitted to the allowlist.
+        assert!(!emitted_songs.is_empty());
+        assert!(emitted_songs.len() < original_songs.len());
+        assert_eq!(router.apple.allowed.len(), emitted_songs.len());
+        for id in &emitted_songs {
+            let identity = TrackIdentity::Catalog(CatalogId::new(id).unwrap());
+            assert!(
+                router.apple.allowed.contains_key(&identity),
+                "{id} admitted"
+            );
+        }
+        for id in &original_songs {
+            if !emitted_songs.contains(id) {
+                let identity = TrackIdentity::Catalog(CatalogId::new(id).unwrap());
+                assert!(
+                    !router.apple.allowed.contains_key(&identity),
+                    "trimmed row {id} is never admitted"
+                );
+            }
+        }
     }
 
     #[test]

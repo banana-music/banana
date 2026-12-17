@@ -191,6 +191,8 @@ pub(crate) const BROWSE_CACHE_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_BROWSE_IN_FLIGHT: usize = 2;
 /// Most accepted browse jobs waiting for a slot or coalesced at once.
 pub(crate) const MAX_BROWSE_JOBS: usize = 8;
+/// Most waiters one pending browse read may coalesce, including the request that started it.
+pub(crate) const MAX_BROWSE_WAITERS: usize = 8;
 /// Default page size; clamped to each endpoint's own limit before it is sent.
 pub(crate) const BROWSE_PAGE_ROWS: usize = 25;
 /// Attempts per page request: the first try and at most two retries.
@@ -1581,6 +1583,9 @@ impl<P: HelperPort> Worker<P> {
                 collection_revision,
                 cursor.offset,
                 false,
+                request.view,
+                request.detail.clone(),
+                out,
             ) {
                 return;
             }
@@ -1618,12 +1623,12 @@ impl<P: HelperPort> Worker<P> {
                 debug_assert!(served, "the cached successor was found just above");
                 return;
             }
-            // Admission comes before the cursor is consumed: a full wait queue refuses Busy and leaves the one-shot
-            // handle live for a later try.
+            // Admission comes before anything changes: a full wait queue refuses Busy and leaves the handle live.
+            // The cursor stays tied to this active read and is consumed only when its successor page is stored, so a
+            // terminal retryable failure leaves the owning page's handle usable for another try.
             if !self.admit_browse_job(id, request.view, request.detail.clone(), out) {
                 return;
             }
-            self.browse.cursors.remove(cursor_handle);
             self.push_browse_job(
                 id,
                 request,
@@ -1638,7 +1643,17 @@ impl<P: HelperPort> Worker<P> {
         }
 
         if request.refresh {
-            if self.coalesce_browse(id, &key, generation, current_revision, 0, true) {
+            if self.coalesce_browse(
+                id,
+                &key,
+                generation,
+                current_revision,
+                0,
+                true,
+                request.view,
+                request.detail.clone(),
+                out,
+            ) {
                 return;
             }
             if let Some(collection) = self.browse.collections.get(&key)
@@ -1701,7 +1716,17 @@ impl<P: HelperPort> Worker<P> {
         ) {
             return;
         }
-        if self.coalesce_browse(id, &key, generation, current_revision, 0, false) {
+        if self.coalesce_browse(
+            id,
+            &key,
+            generation,
+            current_revision,
+            0,
+            false,
+            request.view,
+            request.detail.clone(),
+            out,
+        ) {
             return;
         }
         self.enqueue_browse_job(
@@ -1864,7 +1889,10 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Joins an identical pending read: same generation, collection, revision, offset and refresh intent.
+    /// Joins an identical pending read: same generation, collection, revision, offset and refresh intent. Both the
+    /// job table and each job's waiter list are bounded; a coalescing request past either bound gets a correlated Busy
+    /// reply and changes no state.
+    #[allow(clippy::too_many_arguments)]
     fn coalesce_browse(
         &mut self,
         id: u32,
@@ -1873,21 +1901,33 @@ impl<P: HelperPort> Worker<P> {
         revision: u64,
         offset: u32,
         refresh: bool,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        out: &mut Vec<WorkerOut>,
     ) -> bool {
-        if let Some(job) = self.browse.jobs.iter_mut().find(|job| {
+        if self.browse.jobs.len() >= MAX_BROWSE_JOBS {
+            out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
+            return true;
+        }
+        let matching = self.browse.jobs.iter().position(|job| {
             job.generation == generation
                 && &job.key == key
                 && job.revision == revision
                 && job.offset == offset
                 && job.refresh == refresh
-        }) {
-            if !job.waiters.contains(&id) {
-                job.waiters.push(id);
-            }
-            self.browse.active_ids.insert(id);
+        });
+        let Some(index) = matching else {
+            return false;
+        };
+        if self.browse.jobs[index].waiters.len() >= MAX_BROWSE_WAITERS {
+            out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
             return true;
         }
-        false
+        if !self.browse.jobs[index].waiters.contains(&id) {
+            self.browse.jobs[index].waiters.push(id);
+        }
+        self.browse.active_ids.insert(id);
+        true
     }
 
     /// Admits and queues a browse job for a first page. Nothing has been consumed or replaced at this point, so a
@@ -2252,6 +2292,19 @@ impl<P: HelperPort> Worker<P> {
         } else {
             None
         };
+        // A load-more that reached a stored page consumes the cursor that led to it. A failed read never reaches
+        // here, so its originating cursor stays tied to the still-live owning page and revision for a later retry.
+        if let Some(handle) = &job.template.cursor {
+            let owned = self.browse.cursors.get(handle).is_some_and(|cursor| {
+                cursor.generation == job.generation
+                    && cursor.key == job.key
+                    && cursor.revision == job.revision
+                    && cursor.offset == job.offset
+            });
+            if owned {
+                self.browse.cursors.remove(handle);
+            }
+        }
         for waiter in job.waiters {
             if !self.browse.active_ids.remove(&waiter) {
                 continue;
