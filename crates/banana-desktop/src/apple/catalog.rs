@@ -53,6 +53,11 @@ pub const MAX_LOOKUP_IDS: usize = 20;
 /// How often the drain thread looks for notices and expired requests when the link is quiet.
 const DRAIN_POLL: Duration = Duration::from_millis(5);
 
+/// The views of the core artist read, of the smaller fallback and of the optional read (Apple's `views` parameter).
+const ARTIST_CORE_VIEWS: &str = "top-songs,full-albums";
+const ARTIST_SONG_VIEWS: &str = "top-songs";
+const ARTIST_EXTRA_VIEWS: &str = "latest-release,similar-artists";
+
 /// The limits a catalog runs with. A value can only tighten [`MAX_IN_FLIGHT`] and [`REQUEST_TIMEOUT`], never loosen them, so a
 /// test can use a short timeout and production cannot be configured past the rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,20 +406,46 @@ impl Catalog {
         self.submit(path, params, apple_json::parse_songs)
     }
 
-    /// An artist with the content of its page (`GET /v1/catalog/<storefront>/artists/<id>?views=top-songs,full-albums`).
+    /// An artist with the core of its page: top songs and full albums
+    /// (`GET /v1/catalog/<storefront>/artists/<id>?views=top-songs,full-albums`).
     pub fn artist(
         &self,
         storefront: &StorefrontId,
         id: &CatalogId,
     ) -> Result<Pending<AppleArtist>, CatalogError> {
+        self.artist_read(storefront, id, ARTIST_CORE_VIEWS)
+    }
+
+    /// Only the top songs of an artist: the smaller read to fall back to when the core read is too large for the helper.
+    pub fn artist_songs_only(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<AppleArtist>, CatalogError> {
+        self.artist_read(storefront, id, ARTIST_SONG_VIEWS)
+    }
+
+    /// The optional views of an artist page: the latest release and the similar artists. A separate read, so a large answer
+    /// here never costs the core page.
+    pub fn artist_extras(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<AppleArtist>, CatalogError> {
+        self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS)
+    }
+
+    fn artist_read(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+        views: &str,
+    ) -> Result<Pending<AppleArtist>, CatalogError> {
         if !is_catalog_song_id(id.as_str()) {
             return Err(CatalogError::InvalidRequest);
         }
         let path = catalog_path(storefront, &format!("artists/{}", id.as_str()))?;
-        let params = BTreeMap::from([(
-            "views".to_owned(),
-            ParamValue::Text("top-songs,full-albums".to_owned()),
-        )]);
+        let params = BTreeMap::from([("views".to_owned(), ParamValue::Text(views.to_owned()))]);
         // The answer must be the artist that was asked for: another artist's page is refused as a whole.
         let wanted = id.clone();
         self.submit(path, params, move |data| {

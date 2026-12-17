@@ -4,8 +4,9 @@ import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {sampleImage} from '../ui/art.js';
 import {$, $$} from '../ui/dom.js';
+import {focusKey, restoreFocus} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
-import {viewAppleArtist} from './appleArtist.js';
+import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
@@ -28,11 +29,16 @@ export function renderView(opts = {}) {
   case 'search': ensureAppleSearch(route.q, !opts.keepFocus); html = viewSearch(route.q || ''); break;
   default: html = viewHome();
  }
+ // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
+ const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  v.innerHTML = html;
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
- $$('img[data-tint-src]', v).forEach(img => { if (img.complete) sampleImage(img); else img.addEventListener('load', () => { sampleImage(img); }, {once: true}); });
+ // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then.
+ const sampled = img => { sampleImage(img); if (route.name === 'appleArtist') tintAppleArtist(route.id); };
+ $$('img[data-tint-src]', v).forEach(img => { if (img.complete) sampled(img); else img.addEventListener('load', () => { sampled(img); }, {once: true}); });
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
+ if (focused) restoreFocus(v, focused);
  renderNav(); renderPlaylists(); markPlaying();
 }
 

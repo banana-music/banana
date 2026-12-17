@@ -8,7 +8,8 @@ import { installEnv, localLibrary } from './env.mjs';
 
 const env = installEnv();
 const { onBridge, A } = await import('../../ui/js/host.js');
-const { S, Lib, song, metaOf } = await import('../../ui/js/state.js');
+const stateModule = await import('../../ui/js/state.js');
+const { S, Lib, song, metaOf } = stateModule;
 const apple = await import('../../ui/js/apple.js');
 const artistData = await import('../../ui/js/appleArtist.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
@@ -81,7 +82,7 @@ test('the page keeps only well formed artist messages and cuts them to the host\
   assert.equal(clean.request, 7);
   assert.equal(clean.name, 'The Band');
   assert.deepEqual(clean.songs.map(t => t.title), ['One', 'Two'], 'a bad or repeated song is dropped');
-  assert.deepEqual(clean.albums, [{ id: '9', name: 'First', year: 2019, trackCount: 12, art: undefined }, { id: '7', name: 'Odd', year: null, trackCount: null, art: undefined }]);
+  assert.deepEqual(clean.albums, [{ id: '9', name: 'First', year: 2019, released: null, trackCount: 12, art: undefined }, { id: '7', name: 'Odd', year: null, released: null, trackCount: null, art: undefined }]);
   const many = wire.cleanArtistPage({ request: 1, artist: '1', name: 'X', songs: Array.from({ length: 60 }, (_, n) => track(String(n + 1))), albums: Array.from({ length: 60 }, (_, n) => ({ id: String(n + 1), name: 'A' + n })) });
   assert.deepEqual([many.songs.length, many.albums.length], [wire.MAX_ARTIST_SONGS, wire.MAX_ARTIST_ALBUMS]);
   for (const bad of [undefined, null, [], 'x', {}, { ...good, request: -1 }, { ...good, request: 1.5 }, { ...good, request: '7' }, { ...good, artist: BAD }, { ...good, artist: 5 }, { ...good, name: '   ' }, { ...good, name: 5 }]) {
@@ -100,7 +101,7 @@ test('the page keeps only well formed artist messages and cuts them to the host\
   for (const bad of [undefined, null, [], 'x', {}, { code: 'notFound' }, { request: 'x', code: 'notFound' }]) assert.equal(wire.cleanArtistFailed(bad), null, JSON.stringify(bad));
   assert.deepEqual(wire.ARTIST_FAILURES, ['appleUnavailable', 'appleBusy', 'notFound', 'notListed']);
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'notListed' }), { request: 3, code: 'notListed' });
-  assert.deepEqual(wire.ARTIST_ART_KINDS, ['artist', 'album', 'song']);
+  assert.deepEqual(wire.ARTIST_ART_KINDS, ['artist', 'album', 'song', 'similar']);
 });
 
 // ---------- artist links ----------
@@ -183,11 +184,11 @@ test('the page of an artist: name, top songs, albums, Play and Shuffle, all draw
   assert.match(html, /aria-label="Play &quot;&gt;/);
   assert.match(html, /<h2>Top songs<\/h2>/);
   assert.match(html, /<h2>Albums<\/h2>/);
-  assert.equal((html.match(/<tr tabindex="0" data-song=/g) || []).length, 3);
-  assert.match(html, /2019 · 12 songs/);
-  assert.equal((html.match(/<div class="card">/g) || []).length, 2);
+  assert.equal((html.match(/<button class="bigrow/g) || []).length, 3, 'each top song is one big row');
+  assert.match(html, /<span class="s">&quot;&gt;&lt;img src=x onerror=alert\(1\)&gt; · 2019<\/span>/, 'an album card says the artist and the year');
+  assert.equal((html.match(/<div class="card" role="group"/g) || []).length, 2);
   assert.doesNotMatch(html, /data-act="go" data-route="album"|data-act="playAlbum"/, 'albums only show: no album page exists for Apple Music');
-  assert.match(html, /Album pages aren&#39;t available|Album pages aren't available/);
+  assert.doesNotMatch(html, /Album pages/, 'a card that is not a button says nothing about being one');
   assert.match(html, /data-act="playCtx" data-ctx="appleArtist:5765"/);
   assert.match(html, /data-act="shuffleCtx" data-ctx="appleArtist:5765"/);
   assert.doesNotMatch(html, /data-act="like"/, 'an Apple song cannot be liked');
@@ -460,6 +461,318 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '4242' }]]);
   assert.match(view(), /Loading from Apple Music/);
   status('unavailable');
+});
+
+// ---------- the designed page: latest release, big rows, albums, fans also like, Follow ----------
+
+const WIDE = 1260;
+/* A Mitski-like page: six top songs with an album and a year each, a latest release, albums and similar artists. */
+const SONG_YEARS = { m1: 2018, m2: 2018, m3: 2018, m4: 2018, m5: 2018, m6: 2018 };
+function designed(request, extra = {}) {
+  const songs = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'].map((id, n) => track(id, 'Mitski song ' + (n + 1), { artist: 'Mitski', album: 'Be the Cowboy', durationMs: 193000 + n * 1000 }));
+  return page(request, {
+    artist: '5765', name: 'Mitski', songs,
+    albums: [{ id: '900', name: 'Be the Cowboy', year: 2018, released: '2018-08-17', trackCount: 14 }, { id: '901', name: 'Puberty 2', year: 2016, released: '2016-06-17', trackCount: 11 }],
+    latest: { id: '900', name: 'Be the Cowboy', year: 2018, released: '2018-08-17', trackCount: 14 },
+    similar: [{ id: '8001', name: 'Deftones' }, { id: '8002', name: 'Frank Ocean' }, { id: '8003', name: 'Radiohead' }],
+    years: [...Object.entries(SONG_YEARS).map(([id, year]) => ({ id, year })), { id: 'nobody', year: 1999 }],
+    ...extra
+  });
+}
+const wide = () => { env.el('#view').clientWidth = WIDE; };
+const openDesigned = (extra = {}) => { reset(); wide(); const { request } = open('5765'); withTimers(() => designed(request, extra)); return request; };
+const count = (html, re) => (html.match(re) || []).length;
+
+test('the wire keeps the latest release, similar artists and song years, and drops what is not sane', () => {
+  assert.equal(wire.cleanReleased('2018-08-17'), '2018-08-17');
+  for (const bad of ['2018-8-17', '2018-02-30', '2018-13-01', '0999-01-01', '2018', '2018-08-17T00:00:00Z', '"><b>', 20180817, null, undefined, {}]) assert.equal(wire.cleanReleased(bad), null, String(bad));
+  assert.equal(wire.cleanReleased('2020-02-29'), '2020-02-29', 'a leap day is a day');
+  const good = { request: 7, artist: '5765', name: 'Mitski', songs: [track('1', 'One'), track('2', 'Two')], albums: [],
+    latest: { id: '9', name: 'New', year: 2026, released: '2026-03-04', trackCount: 3 },
+    similar: [{ id: '5765', name: 'Itself' }, { id: '11', name: ' One ' }, { id: '11', name: 'Twice' }, { id: BAD, name: 'Bad id' }, { id: '12', name: '  ' }, { id: '13' }, null, 'x', { id: '14', name: 'Fine', extra: 1 }],
+    years: [{ id: '1', year: 2018 }, { id: '1', year: 1999 }, { id: '2', year: 'x' }, { id: '2', year: 99999 }, { id: '77', year: 2001 }, { id: BAD, year: 2001 }, null] };
+  const clean = wire.cleanArtistPage(good);
+  assert.deepEqual(clean.latest, { id: '9', name: 'New', year: 2026, released: '2026-03-04', trackCount: 3, art: undefined });
+  assert.deepEqual(clean.similar, [{ id: '11', name: 'One', art: undefined }, { id: '14', name: 'Fine', art: undefined }], 'never itself, twice or without a name');
+  assert.deepEqual([...clean.years], [['1', 2018]], 'one year, for a song the page has');
+  const many = wire.cleanArtistPage({ ...good, similar: Array.from({ length: 40 }, (_, n) => ({ id: String(100 + n), name: 'A' + n })) });
+  assert.equal(many.similar.length, wire.MAX_ARTIST_SIMILAR);
+  // All three are optional: an older host's page still reads.
+  const bare = wire.cleanArtistPage({ request: 1, artist: '1', name: 'X', songs: [], albums: [] });
+  assert.deepEqual([bare.latest, bare.similar, bare.years.size], [null, [], 0]);
+  for (const junk of [7, 'x', [], { id: BAD, name: 'x' }, { id: '9', name: '' }]) assert.equal(wire.cleanArtistPage({ ...good, latest: junk }).latest, null, JSON.stringify(junk));
+  assert.deepEqual(wire.cleanArtistPage({ ...good, similar: 'x', years: {} }).similar, []);
+  assert.equal(wire.MAX_ARTIST_SIMILAR, 10);
+});
+
+test('the done page follows the design: avatar, name, Shuffle, Play and Follow, then latest release and big top song rows', () => {
+  openDesigned();
+  const html = view();
+  // The head: centred avatar and name, then the three controls in the design's order.
+  assert.match(html, /^<div class="arthead"><span class="art avatar">/);
+  const acts = /<div class="artacts">([^]*?)<\/div><\/div>/.exec(html)[1];
+  assert.deepEqual([...acts.matchAll(/<button class="([^"]*)" data-act="(\w+)"/g)].map(m => [m[2], m[1]]), [['shuffleCtx', 'roundbtn'], ['playCtx', 'roundbtn play'], ['follow', 'btn ghost']]);
+  assert.match(acts, /aria-label="Shuffle Mitski"/);
+  assert.match(acts, /aria-label="Play Mitski"/);
+  assert.equal(count(html, /class="art avatar"/), 1, 'the photo is drawn once, with no blurred copy behind it');
+  assert.doesNotMatch(html, /class="banner"|blur|<table|<th |class="num"|concert/i, 'no banner, no table, no row numbers');
+  // Latest release: cover, date, title and song count.
+  const latest = /<section class="latest" aria-label="Latest release">([^]*?)<\/section>/.exec(html)[1];
+  assert.match(latest, /<h2>Latest release<\/h2>/);
+  assert.match(latest, /<div class="d">17 August 2018<\/div><div class="t">Be the Cowboy<\/div><div class="s">14 songs<\/div>/);
+  assert.doesNotMatch(latest, /<button|data-act/, 'no album page exists, so the card only shows');
+  // Top songs: two columns of three big rows, the whole row one button that plays the song.
+  const top = /<div class="topsongs" role="list">([^]*?)<\/div><\/section>/.exec(html)[1];
+  assert.equal(count(top, /<button class="bigrow/g), 6, 'six rows, though the page holds seven songs');
+  assert.equal(count(top, /role="listitem"/g), 6);
+  assert.match(top, /aria-label="Play Mitski song 1"/);
+  assert.match(top, /<span class="tl ellipsis db">Mitski song 1<\/span><span class="ar ellipsis db">Be the Cowboy · 2018<\/span><\/span><span class="tm">3:13<\/span>/);
+  assert.equal(count(top, /class="bplay"/g), 6, 'a play mark shows on hover');
+  assert.equal(count(top, /data-act="playTop" data-ctx="appleArtist:5765"/g), 6);
+  assert.doesNotMatch(top, /Mitski song 7/);
+  assert.match(html, /<h2>Top songs<\/h2>/);
+  // The latest release comes first in the grid, and the grid has two columns.
+  assert.match(html, /<div class="artgrid"><section class="latest"/);
+});
+
+test('a big row plays its own song and keeps the order after it', () => {
+  openDesigned();
+  const ctx = ctxs.get('appleArtist:5765');
+  assert.equal(ctx.ids.length, 7, 'Play and a row use every song of the page, not only the six drawn');
+  const rows = [...view().matchAll(/data-act="playTop" data-ctx="([^"]+)" data-id="([^"]+)"/g)];
+  assert.equal(rows.length, 6);
+  // What a click on a row does (main.js): play that song with the page's list as its context.
+  assert.match(read('ui/js/main.js'), /case 'playTop': A\.playSong\(id, ctxFromEl\(b\)\)/);
+  env.take();
+  const third = rows[2][2];
+  A.playSong(third, ctxs.get(rows[2][1]));
+  const calls = env.take();
+  assert.deepEqual(calls[0][1].track.identity, { catalog: 'm3' });
+  assert.deepEqual(calls.slice(1).map(c => c[1].track.identity.catalog), ['m7', 'm6', 'm5', 'm4'], 'the songs after it, sent last first');
+  assert.equal(calls[0][1].origin, 'pick');
+  // The song that plays is marked in its row.
+  snapshot(entry(1, 'm2'), []);
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.match(view(), /<button class="bigrow playing"[^>]*data-song="[^"]+"[^>]*aria-label="Play Mitski song 2"/);
+});
+
+test('Albums are cards with the artist and the year, and Fans also like are round artists that open their pages', () => {
+  openDesigned();
+  const html = view();
+  const albums = /<section class="sec" aria-label="Albums">([^]*?)<\/section>/.exec(html)[1];
+  assert.equal(count(albums, /<div class="card" role="group"/g), 2);
+  assert.match(albums, /<span class="t two" title="Be the Cowboy">Be the Cowboy<\/span><span class="s">Mitski · 2018<\/span>/);
+  assert.match(albums, /<span class="s">Mitski · 2016<\/span>/);
+  assert.doesNotMatch(albums, /<button|data-act|hoverplay/, 'no album page or album queue exists, so no card claims to play one');
+  const fans = /<section class="sec" aria-label="Fans also like">([^]*?)<\/section>/.exec(html)[1];
+  assert.match(fans, /<h2>Fans also like<\/h2>/);
+  assert.deepEqual([...fans.matchAll(/data-act="go" data-route="appleArtist" data-id="(\d+)" aria-label="Open ([^"]+)"/g)].map(m => [m[1], m[2]]), [['8001', 'Deftones'], ['8002', 'Frank Ocean'], ['8003', 'Radiohead']]);
+  assert.match(fans, /<span class="t ellipsis" title="Frank Ocean">Frank Ocean<\/span>/);
+  // A circle opens that artist's page through the route the host already allows.
+  for (const id of ['8001', '8002', '8003']) assert.equal(routeValid({ name: 'appleArtist', id }), true);
+  assert.ok(html.indexOf('aria-label="Albums"') < html.indexOf('aria-label="Fans also like"'), 'Albums, then Fans also like');
+  env.take();
+  withTimers(() => go({ name: 'appleArtist', id: '8002' }));
+  assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '8002' }]]);
+});
+
+test('a long album title is whole in its tooltip and in the label of its card, and a card that only shows says so', () => {
+  const long = 'Retired from Sad, New Career in Business and Other Long Titles';
+  openDesigned({ albums: [{ id: '903', name: long, year: 2013 }, { id: '904', name: BAD, year: 2020 }] });
+  const html = view();
+  assert.ok(html.includes('<div class="card" role="group" aria-label="' + long + ', Mitski · 2013"><span class="cv">'), 'the group is named by the whole title, artist and year');
+  assert.ok(html.includes('<span class="t two" title="' + long + '">' + long + '</span>'), 'the tooltip and the text are the whole title');
+  assert.ok(html.includes('aria-label="' + ESCAPED + ', Mitski · 2020"'), 'a hostile title is text in the label too');
+  assert.ok(!html.includes(BAD));
+  // Nothing on an album card or the latest release acts, so nothing on them looks like it does.
+  const cards = /<section class="sec" aria-label="Albums">[^]*?<\/section>/.exec(html)[0] + /<section class="latest"[^]*?<\/section>/.exec(html)[0];
+  assert.doesNotMatch(cards, /<button|<a |data-act|hoverplay|tabindex|role="button"|class="open"/);
+});
+
+test('Fans also like draws one row, and only what the host named', () => {
+  openDesigned({ similar: Array.from({ length: 10 }, (_, n) => ({ id: String(8100 + n), name: 'Artist ' + n })) });
+  assert.equal(count(view(), /<div class="circ">/g), 7, 'one row of the width the main area has');
+  openDesigned({ similar: [] });
+  assert.doesNotMatch(view(), /Fans also like|class="circ"/, 'nothing is made up when the host named no one');
+  openDesigned({ similar: undefined });
+  assert.doesNotMatch(view(), /Fans also like/);
+});
+
+test('Follow is a local switch: it says Follow or Following, is a pressed button and is never sent to Apple', () => {
+  openDesigned();
+  const key = 'apple.artist.5765';
+  const { store, save } = stateModule;
+  store.follows.delete(key);
+  assert.match(view(), new RegExp('<button class="btn ghost" data-act="follow" data-id="' + key.replace(/\./g, '\\.') + '" aria-pressed="false">Follow</button>'));
+  store.follows.add(key); save();
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.match(view(), /data-act="follow" data-id="apple\.artist\.5765" aria-pressed="true">Following<\/button>/);
+  // It is kept in the page's own saved state, on this PC.
+  stateModule.flushSave();
+  assert.ok(JSON.parse(localStorage.getItem(stateModule.KEY)).follows.includes(key));
+  // It is another artist's own switch.
+  withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '6000' }); });
+  withTimers(() => designed(nextArtist, { artist: '6000', name: 'Other' }));
+  assert.match(view(), /data-id="apple\.artist\.6000" aria-pressed="false">Follow</);
+  // main.js toggles the local set and saves it; nothing in it talks to the host or the helper.
+  const action = /case 'follow': \{[^\n]*\n/.exec(read('ui/js/main.js'))[0];
+  assert.match(action, /store\.follows/);
+  assert.match(action, /save\(\)/);
+  assert.doesNotMatch(action, /send\(|window\.banana|apple/i);
+  store.follows.delete(key); save();
+});
+
+test('partial data: no latest release, no albums, no years, no album names and no similar artists each leave a clean page', () => {
+  openDesigned({ latest: undefined, albums: [], similar: [], years: [] });
+  let html = view();
+  assert.match(html, /<div class="artgrid solo"><section aria-label="Top songs">/, 'Top songs take the whole width without a latest release');
+  assert.doesNotMatch(html, /class="latest"|<h2>Albums<\/h2>|Fans also like/);
+  assert.equal(count(html, /<button class="bigrow/g), 6);
+  assert.match(html, /<span class="ar ellipsis db">Be the Cowboy<\/span>/, 'no year: the album alone');
+  // A song with no album and no year falls back to its artist, and a latest release with only a year says only that.
+  openDesigned({ songs: [track('p1', 'Bare', { album: null, artist: 'Mitski' })], years: [], latest: { id: '9', name: 'Only a year', year: 2020 }, albums: [] });
+  html = view();
+  assert.match(html, /<span class="ar ellipsis db">Mitski<\/span>/);
+  assert.match(html, /<div class="d">2020<\/div><div class="t">Only a year<\/div>/);
+  assert.doesNotMatch(html, /<div class="s">/, 'no song count when Apple sent none');
+  // Songs and nothing else, then a latest release and nothing else.
+  openDesigned({ latest: undefined, albums: [], similar: [], years: [], songs: [] });
+  assert.match(view(), /Apple Music has no songs or albums for this artist/);
+  openDesigned({ albums: [], similar: [], years: [], songs: [] });
+  html = view();
+  assert.match(html, /No top songs/);
+  assert.match(html, /<section class="latest"/);
+  assert.doesNotMatch(html, /data-act="playCtx"|data-act="shuffleCtx"/);
+  assert.match(html, /data-act="follow"/, 'Follow stays');
+});
+
+test('pictures follow the designed page: the latest release cover, the similar artists and the artist', () => {
+  const request = openDesigned();
+  let html = view();
+  assert.deepEqual(imgs(html), []);
+  withTimers(t => { art(request, 'artist', '5765', ART_A); art(request, 'album', '900', ART_B); art(request, 'similar', '8002', ART_C); fire(t); });
+  html = view();
+  const latest = /<section class="latest"[^]*?<\/section>/.exec(html)[0];
+  assert.deepEqual(imgs(latest), [ART_B], 'the cover of an album is the latest release cover too');
+  assert.equal(count(html, new RegExp('src="' + ART_B + '"', 'g')), 2, 'and the album card');
+  const fans = /<section class="sec" aria-label="Fans also like">[^]*?<\/section>/.exec(html)[0];
+  assert.deepEqual(imgs(fans), [ART_C]);
+  assert.equal(artistData.appleArtistOf('5765').similar.find(a => a.id === '8002').art, ART_C);
+  // A picture of the wrong kind or for an artist the page did not name changes nothing.
+  withTimers(t => { art(request, 'similar', '5765', ART_A); art(request, 'similar', '9999', ART_A); art(request, 'artist', '8001', ART_A); art(request, 'similar', '8001', 'https://x.test/a.jpg'); assert.equal(t.length, 0); });
+  assert.equal(artistData.appleArtistOf('5765').similar.find(a => a.id === '8001').art, undefined);
+  assert.doesNotMatch(view(), /https?:|mzstatic/);
+});
+
+test('the glow behind the avatar takes the artist picture\'s colour once the picture has been read, without drawing the page again', async () => {
+  const request = openDesigned();
+  const { tintCache } = await import('../../ui/js/ui/art.js');
+  const { tintAppleArtist } = await import('../../ui/js/views/appleArtist.js');
+  const tint = () => env.el('#tint').style.background;
+  // Before the picture: the glow is the colour of the drawn avatar.
+  assert.match(tint(), /^radial-gradient\(/);
+  withTimers(t => { art(request, 'artist', '5765', ART_A); fire(t); });
+  assert.equal(tint(), 'none', 'a picture that is not read yet gives no glow');
+  const before = view();
+  tintCache.set(ART_A, 'rgb(140,46,36)');
+  tintAppleArtist('5765');
+  assert.match(tint(), /rgba\(140,46,36,0\.315\)/, 'the soft artist glow, from the picture');
+  assert.equal(view(), before, 'the page itself is not drawn again');
+  // Another artist's page is never tinted by this one's picture.
+  tintAppleArtist('9999');
+  assert.match(tint(), /rgba\(140,46,36/);
+  assert.match(read('ui/js/views/index.js'), /route\.name === 'appleArtist'\) tintAppleArtist\(route\.id\)/);
+  tintCache.delete(ART_A);
+});
+
+test('a hostile name, album or similar artist is text on the designed page', () => {
+  openDesigned({ name: BAD, latest: { id: '9', name: BAD, year: 2020, released: '2020-01-02', trackCount: 3 }, similar: [{ id: '8001', name: BAD }], albums: [{ id: '900', name: BAD, year: 2018 }] });
+  const html = view();
+  assert.ok(!html.includes(BAD));
+  assert.ok(html.includes(ESCAPED));
+  assert.doesNotMatch(html, /<img src=x/);
+});
+
+test('a page from the old host, with none of the new fields, still draws', () => {
+  reset(); wide();
+  const { request } = open('5765');
+  withTimers(() => page(request));
+  const html = view();
+  assert.match(html, /<div class="artgrid solo">/);
+  assert.equal(count(html, /<button class="bigrow/g), 3);
+  assert.match(html, /<h2>Albums<\/h2>/);
+});
+
+test('a page with only similar artists is a page with links, not an empty one', () => {
+  openDesigned({ songs: [], albums: [], latest: undefined, years: [] });
+  let html = view();
+  assert.match(html, /<h1>Mitski<\/h1>/);
+  assert.doesNotMatch(html, /Apple Music has no songs or albums/, 'the empty state is for a page with nothing');
+  assert.match(html, /<h2>Fans also like<\/h2>/);
+  assert.deepEqual([...html.matchAll(/data-act="go" data-route="appleArtist" data-id="(\d+)"/g)].map(m => m[1]), ['8001', '8002', '8003']);
+  assert.doesNotMatch(html, /class="artgrid|<h2>Top songs|<h2>Albums|data-act="playCtx"/, 'no block for what Apple did not send');
+  assert.match(html, /data-act="follow"/, 'Follow stays');
+  // With nothing at all, the empty state still says so.
+  openDesigned({ songs: [], albums: [], latest: undefined, years: [], similar: [] });
+  assert.match(view(), /Apple Music has no songs or albums for this artist/);
+});
+
+test('keyboard focus stays on the control that had it when the page is drawn again', async () => {
+  const { focusKey, restoreFocus } = await import('../../ui/js/ui/focus.js');
+  const node = attrs => ({ tagName: 'BUTTON', getAttribute: k => (k in attrs ? attrs[k] : null), focus(o) { this.focused = o; } });
+  // The key names the control by its action, id and label.
+  const row = node({ 'data-act': 'playTop', 'data-ctx': 'appleArtist:5765', 'data-id': 'x10', 'data-song': 'x10', 'aria-label': 'Play Nobody' });
+  const root = { contains: el => el === row, querySelector: sel => (sel === key ? next : null) };
+  const key = focusKey(root, row);
+  assert.equal(key, 'button[data-act="playTop"][data-id="x10"][data-ctx="appleArtist:5765"][data-song="x10"][aria-label="Play Nobody"]');
+  const next = node({});
+  assert.equal(restoreFocus(root, key), true);
+  assert.deepEqual(next.focused, { preventScroll: true }, 'focus returns without scrolling the page');
+  // Nothing to keep: focus outside the page, no focus, a control that says nothing, a control that is gone.
+  assert.equal(focusKey(root, node({ 'data-act': 'x' })), null, 'outside the root');
+  assert.equal(focusKey(root, null), null);
+  assert.equal(focusKey({ contains: () => true }, node({})), null);
+  assert.equal(restoreFocus({ querySelector: () => null }, key), false);
+  assert.equal(restoreFocus(root, null), false);
+
+  // The page: a picture arrives while Follow has focus, the page is drawn again, and Follow has focus again.
+  const request = openDesigned();
+  const view$ = env.el('#view');
+  const follow = node({ 'data-act': 'follow', 'data-id': 'apple.artist.5765', 'aria-label': null });
+  follow.getAttribute = k => ({ 'data-act': 'follow', 'data-id': 'apple.artist.5765' })[k] ?? null;
+  const fresh = node({});
+  const asked = [];
+  const realContains = view$.contains, realQuery = view$.querySelector, realActive = document.activeElement;
+  view$.contains = el => el === follow;
+  view$.querySelector = sel => { asked.push(sel); return sel.includes('data-act="follow"') ? fresh : null; };
+  document.activeElement = follow;
+  try {
+    withTimers(t => { art(request, 'artist', '5765', ART_A); fire(t); });
+  } finally { view$.contains = realContains; view$.querySelector = realQuery; document.activeElement = realActive; }
+  assert.deepEqual(asked, ['button[data-act="follow"][data-id="apple.artist.5765"]']);
+  assert.deepEqual(fresh.focused, { preventScroll: true });
+  // Going to a page is not a redraw: focus is not carried over.
+  asked.length = 0;
+  view$.contains = el => el === follow; view$.querySelector = sel => { asked.push(sel); return fresh; }; document.activeElement = follow;
+  try { withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '5765' }); }); } finally { view$.contains = realContains; view$.querySelector = realQuery; document.activeElement = realActive; }
+  assert.deepEqual(asked, []);
+  assert.match(read('ui/js/views/index.js'), /opts\.keepFocus \? focusKey\(v, document\.activeElement\)/);
+});
+
+test('the worker finishes an artist page before the page gives up on it', () => {
+  // The page ends a request after ARTIST_TIMEOUT_MS. The worker holds the core page for the optional views no longer than its
+  // own budget, so a valid core is shown, not a timeout, even when the optional reads are slow or lost.
+  const budget = /page_budget: Duration::from_secs\((\d+)\)/.exec(read('crates/banana-desktop/src/apple/worker.rs'));
+  const extras = /extras_wait: Duration::from_secs\((\d+)\)/.exec(read('crates/banana-desktop/src/apple/worker.rs'));
+  assert.ok(budget && extras, 'the default artist budget is in the worker');
+  assert.ok(+budget[1] * 1000 + 1000 <= artistData.ARTIST_TIMEOUT_MS, 'a second is left to deliver the page');
+  assert.ok(+extras[1] < +budget[1]);
+  // A core page that arrives late but inside the budget is drawn, never the timeout.
+  reset(); wide();
+  const { request } = open('5765');
+  withTimers(() => { designed(request, { latest: undefined, similar: [], years: [] }); assert.equal(artistData.appleArtistOf('5765').state, 'done'); });
+  assert.match(view(), /<h1>Mitski<\/h1>/);
+  assert.doesNotMatch(view(), /didn&#39;t answer|didn't answer/);
 });
 
 // ---------- strings and code rules ----------

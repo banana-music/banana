@@ -1131,35 +1131,72 @@ fn apple_outbound_messages_have_exact_json() {
         json!({"op": "appleSearchArt", "payload": {"query_id": 3, "id": "697195462", "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
     );
     // The artist page, its pictures, its failure and the artist references.
+    let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
         request: 5,
-        artist: banana_core::ids::CatalogId::new("5765").unwrap(),
+        artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
         songs: Vec::new(),
         albums: vec![
             AppleAlbum {
-                id: banana_core::ids::CatalogId::new("2001").unwrap(),
+                id: cid("2001"),
                 name: banana_core::track::PlainText::sanitize("First"),
                 year: Some(2019),
+                released: None,
                 track_count: Some(12),
             },
             AppleAlbum {
-                id: banana_core::ids::CatalogId::new("2002").unwrap(),
+                id: cid("2002"),
                 name: banana_core::track::PlainText::sanitize("Second"),
                 year: None,
+                released: None,
                 track_count: None,
             },
         ],
+        latest: None,
+        similar: Vec::new(),
+        years: Vec::new(),
     };
+    // The additive fields are left out when they are empty, so an older page sees the message it always saw.
     assert_eq!(
         serde_json::to_value(&page).unwrap(),
         json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [],
             "albums": [{"id": "2001", "name": "First", "year": 2019, "trackCount": 12}, {"id": "2002", "name": "Second"}]}})
     );
+    let full = Outbound::AppleArtistPage {
+        request: 5,
+        artist: cid("5765"),
+        name: banana_core::track::PlainText::sanitize("Band"),
+        songs: Vec::new(),
+        albums: Vec::new(),
+        latest: Some(AppleAlbum {
+            id: cid("2001"),
+            name: banana_core::track::PlainText::sanitize("First"),
+            year: Some(2019),
+            released: Some("2019-08-17".to_owned()),
+            track_count: Some(12),
+        }),
+        similar: vec![AppleSimilarArtist {
+            id: cid("77"),
+            name: banana_core::track::PlainText::sanitize("Other"),
+        }],
+        years: vec![AppleSongYear {
+            id: cid("301"),
+            year: 2018,
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&full).unwrap(),
+        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [], "albums": [],
+            "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
+            "similar": [{"id": "77", "name": "Other"}],
+            "years": [{"id": "301", "year": 2018}]}})
+    );
     for (kind, wire) in [
         (ArtistArtKind::Artist, "artist"),
         (ArtistArtKind::Album, "album"),
         (ArtistArtKind::Song, "song"),
+        (ArtistArtKind::Similar, "similar"),
     ] {
         let art = Outbound::AppleArtistArt {
             request: 5,

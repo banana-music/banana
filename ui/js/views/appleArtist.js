@@ -2,21 +2,65 @@ import {appleConnected, appleOn} from '../apple.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {ARTIST_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
-import {plural} from '../logic/util.js';
+import {fmt, longDate, plural} from '../logic/util.js';
+import {S, Lib, store} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {ctxs, setTint, shelfCols, trackTable} from './shared.js';
+import {circleCols, ctxs, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
    Drawn from the entry in appleArtist.js for the artist on screen, never from another one. Every state has a heading, so the
    page can take focus: not connected, loading, failed (with Try again unless Apple has no such artist), empty and done.
-   Songs play through the same Apple route as search rows. Albums have no page of their own yet, so their cards only show. */
+   The done page follows the HANDOFF's artist page without a banner (Apple's artist data has no banner image, so none is made
+   up): a soft glow from the artist picture, the round avatar, the name and Shuffle, Play and Follow; then the latest release
+   beside the top songs in two columns of big rows; then Albums and Fans also like.
+   Songs play through the same Apple route as search rows. Albums have no page of their own yet, so their cards and the latest
+   release only show: they are not buttons, take no focus and lift on no hover. Follow is a switch kept on this PC: it is not
+   sent to Apple. */
 
 export const SOURCE_KIND = 'appleArtist';
+/* The big rows of Top songs: two columns of three. The rest of the page's songs still play after them. */
+export const TOP_ROWS = 6;
 
 function head(title) { setTint(null); return '<div class="pagehead"><div><h1>' + esc(title) + '</h1></div></div>'; }
 const note = (text, cls = '') => '<div class="empty"><p' + (cls ? ' class="' + cls + '"' : '') + ' role="status">' + esc(text) + '</p></div>';
+
+/* The picture drawn for an artist until Apple's arrives, and for one that has none: a person, in colours taken from the id. */
+const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
+
+/* The local key of a followed Apple artist. */
+export const followKey = id => 'apple.artist.' + id;
+
+function followButton(id) {
+ const on = store.follows.has(followKey(id));
+ return '<button class="btn ghost" data-act="follow" data-id="' + esc(followKey(id)) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
+}
+
+/* One big row of Top songs: the whole row plays the song. */
+function topRow(sid, ctx, years) {
+ const s = Lib.songs.get(sid);
+ if (!s) return '';
+ const year = years.get(s.identity && s.identity.catalog);
+ const sub = [s.albumName, year].filter(Boolean).join(' · ') || s.artistName || '';
+ const playing = S.cur && S.cur.song === sid;
+ return '<div role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
+  '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
+  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button></div>';
+}
+
+function latestHtml(a) {
+ const date = a.released ? longDate(a.released) : a.year ? String(a.year) : '';
+ return '<section class="latest" aria-label="' + esc(ARTIST_LINES.latest) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.latest) + '</h2></div><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span>' +
+  (date ? '<div class="d">' + esc(date) + '</div>' : '') + '<div class="t">' + esc(a.name) + '</div>' + (a.trackCount ? '<div class="s">' + esc(plural(a.trackCount, 'song', 'songs')) + '</div>' : '') + '</section>';
+}
+
+/* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
+   paints it then, without drawing the page again. */
+export function tintAppleArtist(id) {
+ const e = appleArtistOf(id);
+ if (e && e.state === 'done') setTint(coverTint({cover: personCover(id), art: e.art}), 'glow');
+}
 
 export function viewAppleArtist(id) {
  if (!appleOn() || !appleConnected()) {
@@ -29,21 +73,30 @@ export function viewAppleArtist(id) {
   const retry = e.error === 'notFound' || e.error === 'notListed' ? '' : '<p><button class="btn ghost" data-act="appleArtistRetry" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button></p>';
   return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
  }
- const src = {cover: fallbackCover(id), art: e.art};
+ const src = {cover: personCover(id), art: e.art};
  setTint(coverTint(src), 'glow');
  const ids = e.songs;
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
  ctxs.set(ctx.key, ctx);
- const acts = ids.length ? '<div class="artacts"><button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button><button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button></div>' : '';
- let html = '<div class="arthead">' + artHtml(src, 'avatar') + '<h1>' + esc(e.name) + '</h1>' + acts + '</div>';
- if (!ids.length && !e.albums.length) return html + note(ARTIST_LINES.empty);
- html += '<section class="sec"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (ids.length ? trackTable(ids, ctx, {label: ARTIST_LINES.songs, likes: false}) : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
+ const play = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button><button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
+ let html = '<div class="arthead">' + artHtml(src, 'avatar') + '<h1>' + esc(e.name) + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
+ // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
+ if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
+ const latest = e.latest ? latestHtml(e.latest) : '';
+ const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, e.years)).join('');
+ const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
+ // Songs and the latest release are the main block; a page of similar artists alone goes straight to them.
+ if (ids.length || latest || e.albums.length) html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
  if (e.albums.length) {
-  const cards = e.albums.map(a => {
-   const sub = [a.year, a.trackCount ? plural(a.trackCount, 'song', 'songs') : ''].filter(Boolean).join(' · ');
-   return '<div class="card">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '<span class="t" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
-  }).join('');
-  html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div><p class="scmsg">' + esc(ARTIST_LINES.albumsNote) + '</p></section>';
+  // A card only shows: no button, no hover play and no link look. Its full name is its tooltip and the label of the group.
+  const cards = e.albums.map(a => { const sub = [e.name, a.year].filter(Boolean).join(' · '); return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>'; }).join('');
+  html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div></section>';
+ }
+ // Fans also like: only what the host named, one row. Each circle opens that artist's page.
+ const fans = e.similar.slice(0, circleCols);
+ if (fans.length) {
+  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span></div>').join('');
+  html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.fans) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.fans) + '</h2></div><div class="shelf" data-cols="' + circleCols + '">' + circles + '</div></section>';
  }
  return html;
 }

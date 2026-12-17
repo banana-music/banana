@@ -348,6 +348,33 @@ fn song_and_songs_use_the_songs_paths() {
 }
 
 #[test]
+fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_else() {
+    let (catalog, link, _) = plain();
+    let _songs = catalog
+        .artist_songs_only(&us(), &catalog_id("5765"))
+        .expect("sent");
+    let _extras = catalog
+        .artist_extras(&us(), &catalog_id("5765"))
+        .expect("sent");
+    sent_at_least(&link, 2);
+    let s = link.script();
+    for (n, views) in [(0, "top-songs"), (1, "latest-release,similar-artists")] {
+        assert_eq!(s.sent[n].1, "/v1/catalog/us/artists/5765");
+        assert_eq!(
+            s.sent[n].2.get("views"),
+            Some(&ParamValue::Text(views.into()))
+        );
+        assert_eq!(s.sent[n].2.len(), 1, "no other parameter");
+    }
+    assert!(
+        catalog
+            .artist_extras(&us(), &catalog_id("../x"))
+            .is_err_and(|e| e == CatalogError::InvalidRequest),
+        "a bad id is never sent"
+    );
+}
+
+#[test]
 fn songs_with_artists_asks_for_the_artists_and_artist_uses_the_artist_path() {
     let (catalog, link, _) = plain();
     let many = catalog

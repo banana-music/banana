@@ -25,15 +25,19 @@ export const WIRE = {
      appleArtist {artist}                      artist is the catalog id of an artist the host named in appleTrackArtists or on an
                                                artist page; the host refuses any other with notAllowed
      appleTrackArtists {tracks: [{id, artist}]}   the first artist of songs the page already has (id is the song's catalog id)
-     appleArtistPage {request, artist, name, songs, albums}   request is the id of the appleArtist message; at most 20 songs
-                                               (track metadata) and 24 albums ({id, name, year?, trackCount?})
-     appleArtistArt {request, kind, id, art_url}  one picture after the page, kind artist|album|song, id the catalog id
+     appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?}   request is the id of the appleArtist
+                                               message; at most 20 songs (track metadata) and 24 albums ({id, name, year?,
+                                               released?, trackCount?}); latest is one more album, the artist's latest release;
+                                               similar at most 10 {id, name} artists the page may open; years the release year of
+                                               some songs ({id, year}). The last three may be absent
+     appleArtistArt {request, kind, id, art_url}  one picture after the page, kind artist|album|song|similar, id the catalog id
      appleArtistFailed {request, code}         code appleUnavailable, appleBusy, notFound or notListed (the host no longer holds
                                                the artist) */
 export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed'];
-export const ARTIST_ART_KINDS = ['artist', 'album', 'song'];
+export const ARTIST_ART_KINDS = ['artist', 'album', 'song', 'similar'];
 export const MAX_ARTIST_SONGS = 20;
 export const MAX_ARTIST_ALBUMS = 24;
+export const MAX_ARTIST_SIMILAR = 10;
 export const STATES = ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected'];
 export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed'];
 export const ERRORS = ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed'];
@@ -99,21 +103,55 @@ export function cleanTrackArtists(p) {
  return out;
 }
 
-/* One artist page: the request it answers, the artist, plain track metadata for the songs and plain albums. Null when the
-   message is not one. A bad song or album is dropped; the rest stays. */
+/* A release date as the host sends it, YYYY-MM-DD, or null. A date that is not on the calendar is no date. */
+export function cleanReleased(v) {
+ if (typeof v !== 'string') return null;
+ const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+ if (!m) return null;
+ const y = +m[1], mo = +m[2], d = +m[3];
+ if (y < 1000 || y > 2999 || mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate()) return null;
+ return v;
+}
+const cleanYear = v => Number.isInteger(v) && v >= 1000 && v <= 2999 ? v : null;
+
+/* One album of an artist page, or null: a catalog id and a name, and the year, whole date and song count when they are sane. */
+function cleanAlbum(a) {
+ if (!record(a) || !isAppleId(a.id)) return null;
+ const title = str(a.name).trim();
+ if (!title) return null;
+ return {id: a.id, name: title, year: Number.isInteger(a.year) && a.year > 0 && a.year < 10000 ? a.year : null, released: cleanReleased(a.released), trackCount: Number.isInteger(a.trackCount) && a.trackCount > 0 && a.trackCount < 10000 ? a.trackCount : null, art: undefined};
+}
+
+/* One artist page: the request it answers, the artist, plain track metadata for the songs, plain albums, the latest release,
+   similar artists and the release years of songs. Null when the message is not one. A bad song, album or artist is dropped;
+   the rest stays. The latest release, similar artists and years are optional: a page without them draws without them. */
 export function cleanArtistPage(p) {
  if (!record(p) || !u32(p.request) || !isAppleId(p.artist)) return null;
  const name = str(p.name).trim();
  if (!name) return null;
  const albums = [], seen = new Set();
  for (const a of (Array.isArray(p.albums) ? p.albums : []).slice(0, MAX_ARTIST_ALBUMS)) {
-  if (!record(a) || !isAppleId(a.id) || seen.has(a.id)) continue;
+  const album = cleanAlbum(a);
+  if (!album || seen.has(album.id)) continue;
+  seen.add(album.id);
+  albums.push(album);
+ }
+ const latest = cleanAlbum(p.latest);
+ const similar = [], known = new Set([p.artist]);
+ for (const a of (Array.isArray(p.similar) ? p.similar : []).slice(0, MAX_ARTIST_SIMILAR)) {
+  if (!record(a) || !isAppleId(a.id) || known.has(a.id)) continue;
   const title = str(a.name).trim();
   if (!title) continue;
-  seen.add(a.id);
-  albums.push({id: a.id, name: title, year: Number.isInteger(a.year) && a.year > 0 && a.year < 10000 ? a.year : null, trackCount: Number.isInteger(a.trackCount) && a.trackCount > 0 && a.trackCount < 10000 ? a.trackCount : null, art: undefined});
+  known.add(a.id);
+  similar.push({id: a.id, name: title, art: undefined});
  }
- return {request: p.request, artist: p.artist, name, songs: cleanTracks(p.songs).slice(0, MAX_ARTIST_SONGS), albums};
+ const songs = cleanTracks(p.songs).slice(0, MAX_ARTIST_SONGS);
+ // A year belongs to a song the page has, and counts once.
+ const have = new Set(songs.map(t => t.identity.catalog)), years = new Map();
+ for (const y of (Array.isArray(p.years) ? p.years : []).slice(0, MAX_ARTIST_SONGS)) {
+  if (record(y) && isAppleId(y.id) && have.has(y.id) && !years.has(y.id) && cleanYear(y.year) !== null) years.set(y.id, y.year);
+ }
+ return {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
 }
 
 /* One picture on an artist page: the page request, what it is for, the catalog id and a local art route path. */

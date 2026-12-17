@@ -41,7 +41,14 @@
  .banner{height:300px}.banner h1,.arthead h1{font-size:54px}
  .arthead .avatar{width:180px;height:180px}
  .artgrid{grid-template-columns:minmax(0,1fr);gap:40px}
- .latest{display:none}
+ /* Latest release stacks above Top songs as a small card: the cover with its date, title and song count beside it */
+ .latest{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto 1fr auto auto auto 1fr;column-gap:20px}
+ .latest .sechead{grid-column:1/-1}
+ .latest .open,.latest .cv{grid-row:2/span 5}
+ .latest .art{width:132px;height:132px}
+ .latest .d{grid-row:3;margin-top:0}
+ .latest .t{grid-row:4;margin-top:2px}
+ .latest .s{grid-row:5}
  .plcards{grid-template-columns:repeat(2,minmax(0,1fr))}
  .pagehead h1{font-size:36px}
 }
