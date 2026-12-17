@@ -94,12 +94,11 @@ impl Tray {
     }
 
     pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), String> {
-        let Some(playing) = self.playback.transition(snapshot) else {
-            return Ok(());
-        };
-        self.icon
-            .set_icon(Some(tray_icon_image(playing)?))
-            .map_err(|_| "Banana could not update its tray icon.".to_owned())
+        self.playback.apply(snapshot, |playing| {
+            self.icon
+                .set_icon(Some(tray_icon_image(playing)?))
+                .map_err(|_| "Banana could not update its tray icon.".to_owned())
+        })
     }
 }
 
@@ -107,7 +106,11 @@ impl Tray {
 struct TrayPlayback(bool);
 
 impl TrayPlayback {
-    fn transition(&mut self, snapshot: &QueueSnapshot) -> Option<bool> {
+    fn apply<E>(
+        &mut self,
+        snapshot: &QueueSnapshot,
+        set_icon: impl FnOnce(bool) -> Result<(), E>,
+    ) -> Result<(), E> {
         let playing = matches!(
             snapshot,
             QueueSnapshot::Open {
@@ -117,7 +120,11 @@ impl TrayPlayback {
                 ..
             }
         );
-        (std::mem::replace(&mut self.0, playing) != playing).then_some(playing)
+        if self.0 != playing {
+            set_icon(playing)?;
+            self.0 = playing;
+        }
+        Ok(())
     }
 }
 
@@ -209,29 +216,61 @@ mod tests {
 
         assert_eq!((icon_ordinal(false), icon_ordinal(true)), (2, 1));
         let mut playback = TrayPlayback::default();
+        let mut transition = |snapshot: &QueueSnapshot| {
+            let mut update = None;
+            playback
+                .apply(snapshot, |playing| {
+                    update = Some(playing);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            update
+        };
         let mut pending = open(false, 0);
         let QueueSnapshot::Open { play_pending, .. } = &mut pending else {
             unreachable!();
         };
         *play_pending = true;
-        assert_eq!(playback.transition(&pending), None);
-        assert_eq!(playback.transition(&open(true, 0)), Some(true));
-        assert_eq!(playback.transition(&open(true, 120)), None);
-        assert_eq!(playback.transition(&open(false, 120)), Some(false));
-        assert_eq!(playback.transition(&QueueSnapshot::Locked { rev: 2 }), None);
-        assert_eq!(playback.transition(&open(true, 0)), Some(true));
+        assert_eq!(transition(&pending), None);
+        assert_eq!(transition(&open(true, 0)), Some(true));
+        assert_eq!(transition(&open(true, 120)), None);
+        assert_eq!(transition(&open(false, 120)), Some(false));
+        assert_eq!(transition(&QueueSnapshot::Locked { rev: 2 }), None);
+        assert_eq!(transition(&open(true, 0)), Some(true));
         let mut empty = open(false, 0);
         let QueueSnapshot::Open { current, .. } = &mut empty else {
             unreachable!();
         };
         *current = None;
-        assert_eq!(playback.transition(&empty), Some(false));
-        assert_eq!(playback.transition(&empty), None);
-        assert_eq!(playback.transition(&open(true, 0)), Some(true));
+        assert_eq!(transition(&empty), Some(false));
+        assert_eq!(transition(&empty), None);
+        assert_eq!(transition(&open(true, 0)), Some(true));
+        assert_eq!(transition(&QueueSnapshot::Locked { rev: 3 }), Some(false));
+    }
+
+    #[test]
+    fn failed_tray_icon_updates_are_retried_on_the_next_snapshot() {
+        use crate::shell::tests::open;
+
+        let mut playback = TrayPlayback::default();
+        let snapshot = open(true, 0);
         assert_eq!(
-            playback.transition(&QueueSnapshot::Locked { rev: 3 }),
-            Some(false)
+            playback.apply(&snapshot, |_| Err("tray unavailable")),
+            Err("tray unavailable")
         );
+        let mut attempted = None;
+        playback
+            .apply(&snapshot, |playing| {
+                attempted = Some(playing);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(attempted, Some(true));
+        playback
+            .apply(&snapshot, |_| -> Result<(), ()> {
+                panic!("already updated")
+            })
+            .unwrap();
     }
 
     fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {

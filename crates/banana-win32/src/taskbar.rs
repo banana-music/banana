@@ -1,6 +1,4 @@
 //! Native taskbar thumbnail toolbar. All handles belong to the window thread.
-#![allow(unsafe_code)]
-
 use std::{cell::Cell, rc::Rc};
 
 use tao::{platform::windows::WindowExtWindows, window::Window};
@@ -22,8 +20,9 @@ use windows::{
                 THB_ICON, THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
             },
             WindowsAndMessaging::{
-                DestroyIcon, GetWindowThreadProcessId, HICON, IMAGE_FLAGS, IMAGE_ICON, LoadImageW,
-                RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, WM_COMMAND, WM_NCDESTROY,
+                ChangeWindowMessageFilterEx, DestroyIcon, GetWindowThreadProcessId, HICON,
+                IMAGE_FLAGS, IMAGE_ICON, LoadImageW, MSGFLT_ALLOW, RegisterWindowMessageW,
+                SM_CXSMICON, SM_CYSMICON, WM_COMMAND, WM_NCDESTROY,
             },
         },
     },
@@ -47,9 +46,11 @@ struct Hook {
     window: Cell<HWND>,
     created: u32,
     dispatch: Box<dyn Fn(ThumbnailEvent) -> bool>,
+    message_filter_failed: Cell<bool>,
 }
 
 impl Hook {
+    #[allow(unsafe_code)]
     fn install(
         window: HWND,
         dispatch: impl Fn(ThumbnailEvent) -> bool + 'static,
@@ -63,6 +64,7 @@ impl Hook {
             window: Cell::new(window),
             created,
             dispatch: Box::new(dispatch),
+            message_filter_failed: Cell::new(false),
         });
         let id = Rc::into_raw(Rc::clone(&hook)) as usize;
         // SAFETY: the HWND belongs to this thread. The extra Rc lives until the subclass is removed.
@@ -71,9 +73,18 @@ impl Hook {
             unsafe { drop(Rc::from_raw(id as *const Self)) };
             return Err("SetWindowSubclass");
         }
+        for message in [created, WM_COMMAND] {
+            // SAFETY: the HWND is ours and on this thread. Explorer needs these two messages
+            // across integrity levels. The subclass only dispatches known thumbnail commands.
+            if unsafe { ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, None) }.is_err()
+            {
+                hook.message_filter_failed.set(true);
+            }
+        }
         Ok(hook)
     }
 
+    #[allow(unsafe_code)]
     fn remove(&self) {
         let window = self.window.get();
         if window.0.is_null() {
@@ -90,6 +101,12 @@ impl Hook {
     }
 }
 
+fn thumbnail_click(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<u16> {
+    (message == WM_COMMAND && lparam.0 == 0 && ((wparam.0 >> 16) & 0xffff) as u32 == THBN_CLICKED)
+        .then_some(wparam.0 as u16)
+}
+
+#[allow(unsafe_code)]
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -109,13 +126,8 @@ unsafe extern "system" fn window_proc(
     } else {
         let event = if message == hook.created {
             Some(ThumbnailEvent::Created)
-        } else if message == WM_COMMAND
-            && lparam.0 == 0
-            && ((wparam.0 >> 16) & 0xffff) as u32 == THBN_CLICKED
-        {
-            Some(ThumbnailEvent::Click(wparam.0 as u16))
         } else {
-            None
+            thumbnail_click(message, wparam, lparam).map(ThumbnailEvent::Click)
         };
         let handled = event.is_some_and(|event| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (hook.dispatch)(event)))
@@ -132,6 +144,7 @@ unsafe extern "system" fn window_proc(
 struct Apartment;
 
 impl Drop for Apartment {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: this balances successful initialization on the same window thread.
         unsafe { CoUninitialize() };
@@ -141,6 +154,7 @@ impl Drop for Apartment {
 struct OwnedIcon(HICON);
 
 impl Drop for OwnedIcon {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: LoadImageW without LR_SHARED transferred this icon to us.
         let _ = unsafe { DestroyIcon(self.0) };
@@ -162,6 +176,7 @@ impl std::fmt::Debug for ThumbnailToolbar {
 }
 
 impl ThumbnailToolbar {
+    #[allow(unsafe_code)]
     pub fn new(
         window: &Window,
         ordinals: &[u16],
@@ -218,6 +233,11 @@ impl ThumbnailToolbar {
         })
     }
 
+    pub fn message_filter_failed(&self) -> bool {
+        self.hook.message_filter_failed.get()
+    }
+
+    #[allow(unsafe_code)]
     pub fn add(&self, buttons: &[ThumbnailButton]) -> Result<(), &'static str> {
         let (window, buttons) = self.native_buttons(buttons)?;
         // SAFETY: the window still belongs to this thread and all icon handles remain owned.
@@ -234,6 +254,7 @@ impl ThumbnailToolbar {
         result.map_err(|_| "ITaskbarList3::ThumbBarAddButtons")
     }
 
+    #[allow(unsafe_code)]
     pub fn update(&self, buttons: &[ThumbnailButton]) -> Result<(), &'static str> {
         let (window, buttons) = self.native_buttons(buttons)?;
         // SAFETY: the window still belongs to this thread and all icon handles remain owned.
@@ -278,5 +299,19 @@ impl ThumbnailToolbar {
 impl Drop for ThumbnailToolbar {
     fn drop(&mut self) {
         self.hook.remove();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_only_thumbnail_click_notifications() {
+        let packed = WPARAM(((THBN_CLICKED as usize) << 16) | 0x5101);
+        assert_eq!(thumbnail_click(WM_COMMAND, packed, LPARAM(0)), Some(0x5101));
+        assert_eq!(thumbnail_click(WM_COMMAND, packed, LPARAM(1)), None);
+        assert_eq!(thumbnail_click(WM_COMMAND, WPARAM(0x5101), LPARAM(0)), None);
+        assert_eq!(thumbnail_click(WM_NCDESTROY, packed, LPARAM(0)), None);
     }
 }

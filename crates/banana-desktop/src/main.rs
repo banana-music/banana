@@ -493,7 +493,12 @@ mod desktop {
             let _ = taskbar_proxy.send_event(event);
             true
         }) {
-            Ok(toolbar) => Some(toolbar),
+            Ok(toolbar) => {
+                if toolbar.message_filter_failed() {
+                    log("taskbar message filter error ChangeWindowMessageFilterEx");
+                }
+                Some(toolbar)
+            }
             Err(error) => {
                 log(&format!("taskbar unavailable {error}"));
                 None
@@ -637,7 +642,8 @@ mod desktop {
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated) => {
-                    if let Some(toolbar) = &view.taskbar
+                    if !hidden
+                        && let Some(toolbar) = &view.taskbar
                         && let Err(error) = view.taskbar_controls.created(toolbar)
                     {
                         view.log_shell_error(error);
@@ -745,6 +751,7 @@ mod desktop {
                     match close_action(view.tray.is_some(), keep_in_tray) {
                         CloseOutcome::HideToTray => {
                             hidden = true;
+                            view.taskbar_controls.hidden();
                             view.window.set_visible(false);
                         }
                         CloseOutcome::EndSession => {

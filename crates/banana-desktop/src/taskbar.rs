@@ -65,9 +65,9 @@ impl Controls {
             (PLAY_ICON, "Play")
         };
         let (shuffle_icon, shuffle_tip) = if self.shuffle {
-            (SHUFFLE_ON_ICON, "Shuffle on (turn off)")
+            (SHUFFLE_ON_ICON, "Shuffle: on")
         } else {
-            (SHUFFLE_ICON, "Shuffle off (turn on)")
+            (SHUFFLE_ICON, "Shuffle: off")
         };
         [
             ThumbnailButton {
@@ -108,6 +108,10 @@ struct ToolbarState {
 }
 
 impl ToolbarState {
+    fn hidden(&mut self) {
+        self.ready = false;
+    }
+
     fn created(&mut self) {
         self.ready = true;
         self.applied = None;
@@ -135,6 +139,10 @@ impl ToolbarState {
 pub struct TaskbarControls(ToolbarState);
 
 impl TaskbarControls {
+    pub fn hidden(&mut self) {
+        self.0.hidden();
+    }
+
     pub fn created(&mut self, toolbar: &ThumbnailToolbar) -> Result<(), &'static str> {
         // Each notification starts a new taskbar button lifetime, including Explorer restarts.
         self.0.created();
@@ -249,12 +257,53 @@ mod tests {
                 (PREVIOUS_ICON, "Previous"),
                 (PLAY_ICON, "Play"),
                 (NEXT_ICON, "Next"),
-                (SHUFFLE_ICON, "Shuffle off (turn on)"),
+                (SHUFFLE_ICON, "Shuffle: off"),
             ]
         );
         assert_eq!(calls[1].1[1], (PAUSE_ICON, "Pause"));
-        assert_eq!(calls[1].1[3], (SHUFFLE_ON_ICON, "Shuffle on (turn off)"));
+        assert_eq!(calls[1].1[3], (SHUFFLE_ON_ICON, "Shuffle: on"));
         assert_eq!(calls[2].1[1], (PLAY_ICON, "Play"));
         assert_eq!(calls[2].1, calls[3].1);
+    }
+
+    #[test]
+    fn hidden_toolbar_waits_to_readd_and_retries_failed_calls() {
+        let mut state = ToolbarState::default();
+        state.created();
+        state.sync(|_, _| Ok(())).unwrap();
+        state.hidden();
+        state.desired.pause = true;
+        state.sync(|_, _| panic!("toolbar is hidden")).unwrap();
+        state.created();
+        assert_eq!(
+            state.sync(|op, _| {
+                assert_eq!(op, Operation::Add);
+                Err("Explorer unavailable")
+            }),
+            Err("Explorer unavailable")
+        );
+        state
+            .sync(|op, buttons| {
+                assert_eq!(op, Operation::Add);
+                assert_eq!(buttons[1].icon, PAUSE_ICON);
+                Ok(())
+            })
+            .unwrap();
+        state.desired.shuffle = true;
+        assert_eq!(
+            state.sync(|op, _| {
+                assert_eq!(op, Operation::Update);
+                Err("Explorer unavailable")
+            }),
+            Err("Explorer unavailable")
+        );
+        state
+            .sync(|op, buttons| {
+                assert_eq!(op, Operation::Update);
+                assert_eq!(buttons[3].icon, SHUFFLE_ON_ICON);
+                Ok(())
+            })
+            .unwrap();
+        state.sync(|_, _| panic!("already updated")).unwrap();
     }
 }
