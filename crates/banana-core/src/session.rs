@@ -665,21 +665,25 @@ impl Session {
         record: bool,
         changes: &mut Changes,
     ) {
-        let mut entries = pending
-            .tracks
-            .into_iter()
-            .enumerate()
-            .skip(pending.start_at as usize)
-            .map(|(position, track)| {
-                self.new_entry(
-                    track,
-                    Origin::Source {
-                        source: pending.source.clone(),
-                        position: position as u32,
-                        lane_seq: 0,
-                    },
-                )
-            });
+        // Unshuffled, the collection runs forward from the start. Shuffled, the start plays first and
+        // every other song of the collection follows in random order, including the ones before it, so
+        // a shuffle that starts on the last song still has a queue.
+        let start_at = pending.start_at as usize;
+        let mut tracks: Vec<_> = pending.tracks.into_iter().enumerate().collect();
+        let before: Vec<_> = tracks.drain(..start_at.min(tracks.len())).collect();
+        if self.shuffle {
+            tracks.extend(before);
+        }
+        let mut entries = tracks.into_iter().map(|(position, track)| {
+            self.new_entry(
+                track,
+                Origin::Source {
+                    source: pending.source.clone(),
+                    position: position as u32,
+                    lane_seq: 0,
+                },
+            )
+        });
         let Some(first) = entries.next() else { return };
         let mut lane: Vec<_> = entries.collect();
         if self.shuffle {
@@ -1159,6 +1163,13 @@ impl Session {
 
     fn started(&mut self, id: EntryId, changes: &mut Changes) {
         if self.current_is(id) {
+            return;
+        }
+        // An occurrence that was already current and has been left (Next, Previous, Jump) is not a
+        // handoff: the device plays out audio it was handed before a pause, so its Started report can
+        // arrive after the command that replaced it. Only an occurrence still in the queue, or one that
+        // never became current, can be one the engine moved on to.
+        if self.queue.played.contains(&id) && self.queue.find(id).is_none() {
             return;
         }
         let planned = self.queue.upcoming().next().map(|entry| entry.id);

@@ -27,7 +27,8 @@ export function quiet(n, kind, text) { Q = n > 0 ? {left: n, kind, text, until: 
 export const Sim = {
  hist: [], list: [], key: 0,
  entry(id) { return {key: ++this.key, song: id}; },
- start(ids, at, src) { if (!ids.length) return; this.list = ids.slice(); let order = ids.slice(at + 1); if (S.shuffle) order = shuffleArr(order); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
+ // Like the host: unshuffled runs forward from the start; shuffled plays the start, then every other song.
+ start(ids, at, src) { if (!ids.length) return; this.list = ids.slice(); const order = S.shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
  now(id) { if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(id); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(id); },
  next(ids) { S.up = ids.map(id => this.entry(id)).concat(S.up); this.sync(); },
  toggle() { if (!S.cur) { const r = store.recent[0]; if (r && song(r)) this.now(r); return; } S.posMs = position(); S.at = performance.now(); S.playing = !S.playing; this.sync(); },

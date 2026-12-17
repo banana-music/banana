@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { installEnv, localLibrary, localId } from './env.mjs';
 
 const env = installEnv();
-const { A, entryOf, onBridge, live } = await import('../../ui/js/host.js');
+const host = await import('../../ui/js/host.js');
+const { A, entryOf, onBridge, live } = host;
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
 const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
 const { localLibraryIds } = await import('../../ui/js/logic/libraryOrder.js');
@@ -87,4 +88,21 @@ test('queue availability reads the wire shapes and treats anything else as avail
   assert.equal(e('confirmed').unavailable, null);
   assert.equal(e({ reason: 'fileMissing' }).unavailable, null);
   assert.equal(entryOf({ availability: 'confirmed' }), null, 'no entry, no row');
+});
+
+// The silent demo engine (no desktop host) shuffles the way the core does: the start plays first and
+// every other song follows, so a shuffle that lands on the last song still has a queue.
+test('demo Shuffle queues every other song, even when it starts on the last one', () => {
+  const { Sim } = host;
+  const ids = useLibrary([{ id: 'al.a', size: 3 }, { id: 'al.b', size: 2 }]);
+  for (const at of [ids.length - 1, 0, 2]) {
+    S.shuffle = true; S.cur = null; S.up = [];
+    Sim.start(ids, at, LIBRARY);
+    assert.equal(S.cur.song, ids[at]);
+    assert.deepEqual(S.up.map(e => e.song).sort(), ids.filter((_, i) => i !== at).sort(), 'start ' + at);
+  }
+  S.shuffle = false; S.cur = null;
+  Sim.start(ids, 2, LIBRARY);
+  assert.deepEqual(S.up.map(e => e.song), ids.slice(3), 'unshuffled still runs forward from the start');
+  S.cur = null; S.up = []; S.playing = false; env.take();
 });
