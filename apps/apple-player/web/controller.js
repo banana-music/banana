@@ -64,9 +64,12 @@
     heavyRotation: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 8, defaultLimit: 8 },
     recentlyAdded: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
     librarySongs: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
+    libraryAlbums: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
+    libraryArtists: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
     libraryPlaylists: { keys: ['shape', 'limit', 'offset', 'language'], maxLimit: 25, defaultLimit: 25 },
     libraryPlaylistTracks: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
     libraryAlbumTracks: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
+    libraryArtistAlbums: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
     catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
@@ -129,6 +132,12 @@
       case 'librarySongs':
         path = '/v1/me/library/songs';
         break;
+      case 'libraryAlbums':
+        path = '/v1/me/library/albums';
+        break;
+      case 'libraryArtists':
+        path = '/v1/me/library/artists';
+        break;
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
         break;
@@ -137,6 +146,9 @@
         break;
       case 'libraryAlbumTracks':
         path = '/v1/me/library/albums/' + p.id + '/tracks';
+        break;
+      case 'libraryArtistAlbums':
+        path = '/v1/me/library/artists/' + p.id + '/albums';
         break;
       case 'catalogAlbumTracks':
         path = '/v1/catalog/' + p.storefront + '/albums/' + p.id + '/tracks';

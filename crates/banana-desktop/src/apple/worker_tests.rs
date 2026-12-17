@@ -175,9 +175,12 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
         BrowseRequest::HeavyRotation(page) => ("heavyRotation", page),
         BrowseRequest::RecentlyAdded(page) => ("recentlyAdded", page),
         BrowseRequest::LibrarySongs(page) => ("librarySongs", page),
+        BrowseRequest::LibraryAlbums(page) => ("libraryAlbums", page),
+        BrowseRequest::LibraryArtists(page) => ("libraryArtists", page),
         BrowseRequest::LibraryPlaylists(page) => ("libraryPlaylists", page),
         BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
         BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
+        BrowseRequest::LibraryArtistAlbums { page, .. } => ("libraryArtistAlbums", page),
         BrowseRequest::CatalogAlbumTracks { page, .. } => ("catalogAlbumTracks", page),
         BrowseRequest::CatalogPlaylistTracks { page, .. } => ("catalogPlaylistTracks", page),
         BrowseRequest::Genres { page, .. } => ("genres", page),
@@ -219,6 +222,51 @@ fn browse_data(request: &BrowseRequest) -> Value {
                     "attributes": {"name": "Recent List", "curatorName": "Library"}
                 }
             ]
+        }),
+        BrowseRequest::LibraryAlbums(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/albums?offset=25&limit=25",
+            "data": [
+                {"id": "l.one", "type": "library-albums", "attributes": {"name": "Library Album One", "artistName": "Album Artist", "trackCount": 10, "artwork": {"url": FAKE_ALBUM_ART}}},
+                {"id": "l.two", "type": "library-albums", "attributes": {"name": "Library Album Two", "artistName": "Second Artist", "trackCount": 4}}
+            ]
+        }),
+        BrowseRequest::LibraryAlbums(_) => json!({
+            "data": [
+                {"id": "l.three", "type": "library-albums", "attributes": {"name": "Library Album Three", "artistName": "Third Artist"}}
+            ]
+        }),
+        BrowseRequest::LibraryArtists(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/artists?offset=25&limit=25",
+            "data": [
+                {"id": "r.one", "type": "library-artists", "attributes": {"name": "Library Artist One", "inFavorites": true}},
+                {"id": "r.two", "type": "library-artists", "attributes": {"name": "Library Artist Two"}}
+            ]
+        }),
+        BrowseRequest::LibraryArtists(_) => json!({
+            "data": [
+                {"id": "r.three", "type": "library-artists", "attributes": {"name": "Library Artist Three"}}
+            ]
+        }),
+        BrowseRequest::LibraryArtistAlbums { id, page } if page.offset == 0 => json!({
+            "next": format!("/v1/me/library/artists/{id}/albums?offset=25&limit=25"),
+            "data": [
+                {"id": "l.one", "type": "library-albums", "attributes": {"name": "Library Album One", "artistName": "Album Artist", "trackCount": 10, "artwork": {"url": FAKE_ALBUM_ART}}},
+                {"id": "l.two", "type": "library-albums", "attributes": {"name": "Library Album Two", "artistName": "Album Artist", "trackCount": 4}}
+            ]
+        }),
+        BrowseRequest::LibraryArtistAlbums { .. } => json!({
+            "data": [
+                {"id": "l.three", "type": "library-albums", "attributes": {"name": "Library Album Three", "artistName": "Album Artist"}}
+            ]
+        }),
+        BrowseRequest::LibraryAlbumTracks { id, .. } if id == "l.one" => json!({
+            "data": [
+                lib_song("i.a1", "Mapped Album Track", Some("401")),
+                lib_song("i.aup", "Upload Album Track", None)
+            ]
+        }),
+        BrowseRequest::LibraryAlbumTracks { .. } => json!({
+            "data": [lib_song("i.a2", "Other Album Track", Some("402"))]
         }),
         BrowseRequest::LibraryPlaylists(page) => {
             let data = json!([
@@ -3054,6 +3102,221 @@ fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
         failure_for(&out, 98).expect("unknown reference").4,
         AppleBrowseFailure::NotFound
     );
+    assert_eq!(generation, 1);
+}
+
+#[test]
+fn library_albums_artists_and_artist_albums_open_through_typed_references() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    let card = |items: &[AppleBrowseItem], index: usize| -> AppleBrowseCard {
+        match &items[index] {
+            AppleBrowseItem::Card(card) => card.clone(),
+            other => panic!("card at {index}: {other:?}"),
+        }
+    };
+
+    // Library albums: album cards with their own library namespace, paging and track counts.
+    let out = rig.browse(100, req(AppleBrowseView::LibraryAlbums));
+    let albums = page_for(&out, 100).expect("library albums page");
+    assert_eq!(albums.1, generation);
+    assert_eq!(albums.3.view, AppleBrowseView::LibraryAlbums);
+    assert_eq!(rig.browse_sent(), [("libraryAlbums".to_string(), 25, 0)]);
+    assert_eq!(albums.4.len(), 2);
+    let first_album = card(&albums.4, 0);
+    assert_eq!(first_album.title, "Library Album One");
+    assert_eq!(first_album.subtitle.as_deref(), Some("Album Artist"));
+    assert_eq!(first_album.track_count, Some(10));
+    assert_eq!(first_album.reference.provider, ResourceProvider::AppleMusic);
+    assert_eq!(first_album.reference.namespace, ResourceNamespace::Library);
+    assert_eq!(first_album.reference.kind, ResourceKind::Album);
+    let album_ref = first_album.reference.clone();
+    let albums_cursor = albums.5.clone().expect("next albums cursor");
+    let out = rig.browse(
+        101,
+        AppleBrowseRequest {
+            cursor: Some(albums_cursor),
+            ..req(AppleBrowseView::LibraryAlbums)
+        },
+    );
+    let more_albums = page_for(&out, 101).expect("second albums page");
+    assert_eq!(card(&more_albums.4, 0).title, "Library Album Three");
+    assert_eq!(
+        rig.browse_sent().last(),
+        Some(&("libraryAlbums".to_string(), 25, 25))
+    );
+
+    // Opening a library album card reads its tracks: mapped rows playable, upload-only rows visible but unplayable.
+    let out = rig.browse(
+        102,
+        AppleBrowseRequest {
+            view: AppleBrowseView::AlbumTracks,
+            detail: Some(album_ref.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let tracks = page_for(&out, 102).expect("library album tracks");
+    assert_eq!(tracks.3.detail.as_ref(), Some(&album_ref));
+    assert_eq!(tracks.4.len(), 2);
+    let AppleBrowseItem::Song(mapped) = &tracks.4[0] else {
+        panic!("mapped album row");
+    };
+    assert_eq!(mapped.availability, AppleRowAvailability::Playable);
+    assert_eq!(mapped.track.title.as_str(), "Mapped Album Track");
+    assert!(matches!(
+        mapped.track.identity,
+        TrackIdentity::Catalog(ref id) if id.as_str() == "401"
+    ));
+    let AppleBrowseItem::Song(upload) = &tracks.4[1] else {
+        panic!("upload album row");
+    };
+    assert_eq!(upload.availability, AppleRowAvailability::UploadOnly);
+    assert_eq!(upload.track.title.as_str(), "Upload Album Track");
+    assert!(matches!(
+        upload.track.identity,
+        TrackIdentity::LibraryUpload(_)
+    ));
+    assert!(
+        rig.browse_sent()
+            .contains(&("libraryAlbumTracks".to_string(), 25, 0))
+    );
+
+    // A library album reference cannot open artist albums.
+    let out = rig.browse(
+        103,
+        AppleBrowseRequest {
+            view: AppleBrowseView::ArtistAlbums,
+            detail: Some(album_ref.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 103).expect("cross-resource refusal").4,
+        AppleBrowseFailure::InvalidRequest
+    );
+
+    // Library artists: artist cards with library artist references and bounded pages.
+    let out = rig.browse(104, req(AppleBrowseView::LibraryArtists));
+    let artists = page_for(&out, 104).expect("library artists page");
+    assert_eq!(artists.3.view, AppleBrowseView::LibraryArtists);
+    assert_eq!(
+        rig.browse_sent()
+            .iter()
+            .filter(|sent| sent.0 == "libraryArtists")
+            .cloned()
+            .collect::<Vec<_>>(),
+        [("libraryArtists".to_string(), 25, 0)]
+    );
+    assert_eq!(artists.4.len(), 2);
+    let first_artist = card(&artists.4, 0);
+    assert_eq!(first_artist.title, "Library Artist One");
+    assert_eq!(first_artist.subtitle, None);
+    assert_eq!(first_artist.track_count, None);
+    assert_eq!(
+        first_artist.reference.provider,
+        ResourceProvider::AppleMusic
+    );
+    assert_eq!(first_artist.reference.namespace, ResourceNamespace::Library);
+    assert_eq!(first_artist.reference.kind, ResourceKind::Artist);
+    let artist_ref = first_artist.reference.clone();
+    let artists_cursor = artists.5.clone().expect("next artists cursor");
+    let out = rig.browse(
+        105,
+        AppleBrowseRequest {
+            cursor: Some(artists_cursor),
+            ..req(AppleBrowseView::LibraryArtists)
+        },
+    );
+    let more_artists = page_for(&out, 105).expect("second artists page");
+    assert_eq!(card(&more_artists.4, 0).title, "Library Artist Three");
+    assert_eq!(
+        rig.browse_sent().last(),
+        Some(&("libraryArtists".to_string(), 25, 25))
+    );
+
+    // Opening an artist card lists that artist's library albums; those cards open album tracks.
+    let out = rig.browse(
+        106,
+        AppleBrowseRequest {
+            view: AppleBrowseView::ArtistAlbums,
+            detail: Some(artist_ref.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let artist_albums = page_for(&out, 106).expect("artist albums page");
+    assert_eq!(artist_albums.3.view, AppleBrowseView::ArtistAlbums);
+    assert_eq!(artist_albums.3.detail.as_ref(), Some(&artist_ref));
+    assert_eq!(artist_albums.4.len(), 2);
+    assert_eq!(card(&artist_albums.4, 0).title, "Library Album One");
+    assert_eq!(
+        card(&artist_albums.4, 0).reference.namespace,
+        ResourceNamespace::Library
+    );
+    assert_eq!(
+        card(&artist_albums.4, 0).reference.kind,
+        ResourceKind::Album
+    );
+    assert!(
+        rig.browse_sent()
+            .contains(&("libraryArtistAlbums".to_string(), 25, 0))
+    );
+    let artist_albums_cursor = artist_albums.5.clone().expect("next artist albums cursor");
+    let out = rig.browse(
+        107,
+        AppleBrowseRequest {
+            view: AppleBrowseView::ArtistAlbums,
+            detail: Some(artist_ref.clone()),
+            cursor: Some(artist_albums_cursor),
+            refresh: false,
+        },
+    );
+    let more_artist_albums = page_for(&out, 107).expect("second artist albums page");
+    assert_eq!(card(&more_artist_albums.4, 0).title, "Library Album Three");
+    assert_eq!(
+        rig.browse_sent().last(),
+        Some(&("libraryArtistAlbums".to_string(), 25, 25))
+    );
+
+    // An artist reference cannot open album or playlist tracks, and its handle cannot be relabelled into another
+    // namespace or provider.
+    for (id, view, detail) in [
+        (108, AppleBrowseView::AlbumTracks, artist_ref.clone()),
+        (109, AppleBrowseView::PlaylistTracks, artist_ref.clone()),
+        (
+            110,
+            AppleBrowseView::ArtistAlbums,
+            ResourceRef {
+                namespace: ResourceNamespace::Catalog,
+                ..artist_ref.clone()
+            },
+        ),
+        (
+            111,
+            AppleBrowseView::ArtistAlbums,
+            ResourceRef {
+                provider: ResourceProvider::Fixture,
+                ..artist_ref.clone()
+            },
+        ),
+    ] {
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                view,
+                detail: Some(detail),
+                cursor: None,
+                refresh: false,
+            },
+        );
+        assert_eq!(
+            failure_for(&out, id).expect("cross-resource refusal").4,
+            AppleBrowseFailure::InvalidRequest
+        );
+    }
     assert_eq!(generation, 1);
 }
 

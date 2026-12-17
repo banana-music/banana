@@ -3764,8 +3764,10 @@ mod tests {
                     "provider": "appleMusic",
                     "generation": 1,
                     "enabled": {
-                        "recommendations": true, "recent": true, "librarySongs": true, "favorites": false,
-                        "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true
+                        "recommendations": true, "recent": true, "librarySongs": true,
+                        "libraryAlbums": true, "libraryArtists": true, "favorites": false,
+                        "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
+                        "artistAlbums": true
                     }
                 }
             }])
@@ -3939,8 +3941,10 @@ mod tests {
                 "provider": "appleMusic",
                 "generation": 2,
                 "enabled": {
-                    "recommendations": true, "recent": true, "librarySongs": true, "favorites": false,
-                    "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true
+                    "recommendations": true, "recent": true, "librarySongs": true,
+                    "libraryAlbums": true, "libraryArtists": true, "favorites": false,
+                    "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
+                    "artistAlbums": true
                 }
             })
         );
@@ -4079,6 +4083,179 @@ mod tests {
                 "payload": {"id": 66, "provider": "appleMusic", "generation": 2, "view": "libraryPlaylists", "code": "timeout"}
             }])
         );
+    }
+
+    #[test]
+    fn library_albums_artists_and_artist_albums_route_with_typed_refs_and_gating() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let albums_request = browse_request(AppleBrowseView::LibraryAlbums);
+        let artists_request = browse_request(AppleBrowseView::LibraryArtists);
+        let artist_ref = apple_ref(ResourceNamespace::Library, ResourceKind::Artist, "d20");
+        let artist_albums_request = AppleBrowseRequest {
+            view: AppleBrowseView::ArtistAlbums,
+            detail: Some(artist_ref.clone()),
+            cursor: None,
+            refresh: false,
+        };
+        assert!(
+            router
+                .relay_with_id(110, Inbound::AppleBrowse(albums_request.clone()))
+                .is_empty()
+        );
+        assert!(
+            router
+                .relay_with_id(111, Inbound::AppleBrowse(artists_request.clone()))
+                .is_empty()
+        );
+        assert!(
+            router
+                .relay_with_id(112, Inbound::AppleBrowse(artist_albums_request.clone()))
+                .is_empty()
+        );
+        assert_eq!(
+            router.take_apple_requests(),
+            [
+                AppleRequest::Browse {
+                    id: 110,
+                    request: albums_request.clone(),
+                },
+                AppleRequest::Browse {
+                    id: 111,
+                    request: artists_request.clone(),
+                },
+                AppleRequest::Browse {
+                    id: 112,
+                    request: artist_albums_request.clone(),
+                },
+            ]
+        );
+
+        // Library album cards forward with their library namespace and keep their cursor.
+        let album_card = AppleBrowseItem::Card(AppleBrowseCard {
+            reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d21"),
+            title: "Library Album".into(),
+            subtitle: Some("Artist".into()),
+            track_count: Some(9),
+            art_key: None,
+        });
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 110,
+            generation: 1,
+            scope: 50,
+            collection: browse_collection(1),
+            request: albums_request.clone(),
+            items: vec![album_card.clone()],
+            next_cursor: Some("k1".into()),
+        });
+        let [
+            Outbound::AppleBrowsePage {
+                id: echoed_id,
+                view: AppleBrowseView::LibraryAlbums,
+                detail: None,
+                items,
+                next_cursor,
+                ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*echoed_id, 110);
+        assert_eq!(items, &[album_card]);
+        assert_eq!(next_cursor.as_deref(), Some("k1"));
+
+        // Library artist cards forward with an artist reference, and artist albums echo the exact detail scope.
+        let artist_card = AppleBrowseItem::Card(AppleBrowseCard {
+            reference: artist_ref.clone(),
+            title: "Library Artist".into(),
+            subtitle: None,
+            track_count: None,
+            art_key: None,
+        });
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 111,
+            generation: 1,
+            scope: 51,
+            collection: browse_collection(1),
+            request: artists_request.clone(),
+            items: vec![artist_card.clone()],
+            next_cursor: None,
+        });
+        assert_eq!(
+            json_out(&out)[0]["payload"]["items"],
+            serde_json::json!([artist_card])
+        );
+        assert_eq!(json_out(&out)[0]["payload"]["view"], "libraryArtists");
+        let artist_album = AppleBrowseItem::Card(AppleBrowseCard {
+            reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d22"),
+            title: "Artist Album".into(),
+            subtitle: Some("Library Artist".into()),
+            track_count: None,
+            art_key: None,
+        });
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 112,
+            generation: 1,
+            scope: 52,
+            collection: browse_collection(1),
+            request: artist_albums_request.clone(),
+            items: vec![artist_album.clone()],
+            next_cursor: None,
+        });
+        let [
+            Outbound::AppleBrowsePage {
+                view: AppleBrowseView::ArtistAlbums,
+                detail: Some(echoed),
+                items,
+                ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(echoed, &artist_ref);
+        assert_eq!(items, &[artist_album]);
+        // Cards never enter the play allowlist.
+        assert!(refused(
+            &play_now(&mut router, apple("999", "Never returned")),
+            IpcError::NotAllowed
+        ));
+
+        // Turning the new views off gives correlated Unavailable replies and queues nothing.
+        let mut gated = AppleBrowseEnabled::CONNECTED;
+        gated.library_albums = false;
+        gated.library_artists = false;
+        gated.artist_albums = false;
+        browse_state(&mut router, 1, gated);
+        for (id, request) in [
+            (113, albums_request),
+            (114, artists_request),
+            (115, artist_albums_request),
+        ] {
+            let out = router.relay_with_id(id, Inbound::AppleBrowse(request));
+            assert_eq!(
+                json_out(&out)[0]["payload"]["code"],
+                serde_json::json!("unavailable"),
+                "{out:?}"
+            );
+        }
+        assert!(router.take_apple_requests().is_empty());
+        // Missing detail for artist albums is a shape refusal, and Favorites stays honestly unavailable.
+        let out = router.relay_with_id(
+            116,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::ArtistAlbums)),
+        );
+        assert!(refused(&out, IpcError::Schema));
+        let out = router.relay_with_id(
+            117,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::Favorites)),
+        );
+        assert_eq!(
+            json_out(&out)[0]["payload"]["code"],
+            serde_json::json!("favoritesUnavailable")
+        );
+        assert!(router.take_apple_requests().is_empty());
     }
 
     #[test]

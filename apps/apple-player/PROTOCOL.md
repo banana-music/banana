@@ -39,9 +39,12 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `heavyRotation` | none | `/v1/me/history/heavy-rotation` | `limit`, `offset`, `l?` | 8 / 8 |
 | `recentlyAdded` | none | `/v1/me/library/recently-added` | `limit`, `offset`, `l?` | 25 / 25 |
 | `librarySongs` | none | `/v1/me/library/songs` | `limit`, `offset`, `l?` | 25 / 25 |
+| `libraryAlbums` | none | `/v1/me/library/albums` | `limit`, `offset`, `l?` | 25 / 25 |
+| `libraryArtists` | none | `/v1/me/library/artists` | `limit`, `offset`, `l?` | 25 / 25 |
 | `libraryPlaylists` | none | `/v1/me/library/playlists` | `limit`, `offset`, `l?` | 25 / 25 |
 | `libraryPlaylistTracks` | `id` | `/v1/me/library/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `libraryAlbumTracks` | `id` | `/v1/me/library/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `libraryArtistAlbums` | `id` | `/v1/me/library/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogAlbumTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogPlaylistTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
@@ -49,6 +52,9 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 
 The host parses the returned Apple body (never a raw `next` link) into bounded typed pages. `apiRequest` stays only for the
 existing storefront, search and lookup paths.
+
+Apple documents `libraryArtistAlbums` as the library artist's `albums` relationship. No library-artist songs relationship and no
+locale-independent Favorites enumeration route are documented, so neither has a shape here.
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that

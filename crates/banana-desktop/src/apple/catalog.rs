@@ -1,5 +1,5 @@
 //! Apple Music catalog reads through the helper: storefront, song search, song lookup and the typed Home/Library browse
-//! reads (recommendations, history, library songs, playlists, tracks, genres and charts).
+//! reads (recommendations, history, library songs, albums, artists, playlists, tracks, genres and charts).
 //!
 //! A request is an `apiRequest` command on the helper link. The helper answers with an `apiResult` (or an `error`) event whose
 //! `replyTo` is the id the link returned for the command, and that id is how a reply finds its request. Nothing else
@@ -22,9 +22,9 @@
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
-    self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryPlaylistsPage,
-    LibrarySongsPage, RecommendationsPage, SongList, TrackPage, is_catalog_song_id,
-    is_storefront_code,
+    self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
+    LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SongList,
+    TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
@@ -625,6 +625,46 @@ impl Catalog {
         })
     }
 
+    /// One page of library albums (`GET /v1/me/library/albums`).
+    pub fn library_albums(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<LibraryAlbumsPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::LIBRARY_ALBUMS_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::LibraryAlbums(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_albums(value, limit, offset, language.as_deref())
+        })
+    }
+
+    /// One page of library artists (`GET /v1/me/library/artists`).
+    pub fn library_artists(
+        &self,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<LibraryArtistsPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::LIBRARY_ARTISTS_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        let request = BrowseRequest::LibraryArtists(page);
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_artists(value, limit, offset, language.as_deref())
+        })
+    }
+
     /// One page of library playlists (`GET /v1/me/library/playlists`).
     pub fn library_playlists(
         &self,
@@ -700,6 +740,32 @@ impl Catalog {
         let id = album_id.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
             apple_json::parse_library_album_tracks(value, &id, limit, offset, language.as_deref())
+        })
+    }
+
+    /// One page of a library artist's albums (`GET /v1/me/library/artists/<id>/albums`).
+    pub fn library_artist_albums(
+        &self,
+        artist_id: &LibraryId,
+        limit: u8,
+        offset: u32,
+        language: Option<&str>,
+    ) -> Result<Pending<LibraryAlbumsPage>, CatalogError> {
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
+        resource_id(artist_id.as_str())?;
+        let request = BrowseRequest::LibraryArtistAlbums {
+            id: artist_id.as_str().to_owned(),
+            page,
+        };
+        let id = artist_id.as_str().to_owned();
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_artist_albums(value, &id, limit, offset, language.as_deref())
         })
     }
 
