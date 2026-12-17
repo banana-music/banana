@@ -275,7 +275,7 @@ test('a setting is stored at once, and a pending save is written before the page
 });
 
 // Sidebar slingshot: direction rules and the controller, driven with plain-object stand-ins for the DOM.
-const { createSling, entryDir, dirBetween, boxOf, pulled, PULL, ROW, GAP_IDS, syncSling, initSlingshot } = await import('../../ui/js/slingshot.js');
+const { createSling, entryDir, dirBetween, boxOf, pulled, isFar, FAR, PULL, ROW, GAP_IDS, syncSling, initSlingshot } = await import('../../ui/js/slingshot.js');
 
 function slingRig(reduced = false) {
   const side = { getBoundingClientRect: () => ({ left: 0, right: 240, top: 0, bottom: 900, width: 240, height: 900 }), contains: n => !!n && n.inSide === true };
@@ -340,9 +340,11 @@ test('slingshot: moving down the list throws the highlight down, moving up throw
   assert.equal(last().cls, 'sling on dn'); assert.equal(last().t, 66);
   assert.ok(writes.slice(n0).every(w => w.cls !== 'sling snap'), 'row to row never snaps or restarts');
   sling.over(ev(rows[3], 270));                          // a fast jump across the rule to a playlist row
-  assert.deepEqual([last().cls, last().t, last().b], ['sling on dn', 260, 900 - 312]);
+  assert.deepEqual([last().cls, last().t, last().b], ['sling on dn far', 260, 900 - 312]);
   sling.over(ev(rows[2], 130));
-  assert.equal(last().cls, 'sling on up'); assert.equal(last().t, 114);
+  assert.equal(last().cls, 'sling on up far'); assert.equal(last().t, 114);
+  sling.over(ev(rows[1], 70));
+  assert.equal(last().cls, 'sling on up', 'one row up is a near move again: the far class is gone'); assert.equal(last().t, 66);
   sling.over(ev(rows[0], 30));
   assert.equal(last().cls, 'sling on up'); assert.equal(last().t, 18);
   const before = writes.length;
@@ -358,7 +360,7 @@ test('slingshot: rapid sweeps end on the last row, with exactly that row\'s box 
   for (const i of seq) sling.over(ev(rows[i], rows[i].top + 10));
   const end = rows[seq[seq.length - 1]];
   assert.equal(last().t, end.top); assert.equal(last().b, 900 - (end.top + 44));
-  assert.ok(/^sling on (dn|up)$/.test(hl.className), 'no stray state class: ' + hl.className);
+  assert.ok(/^sling on (dn|up)( far)?$/.test(hl.className), 'no stray state class: ' + hl.className);
   assert.equal(sling.st.row, end);
 });
 
@@ -379,6 +381,54 @@ test('slingshot settles when the pointer leaves, and keeps the row across gaps',
   sling.over(ev(row, 30));
   sling.out(ev(row, 40, { relatedTarget: { inSide: false, closest: () => null } }));
   assert.equal(hl.className, 'sling', 'out of the sidebar: faded out');
+});
+
+test('slingshot: leaving the gap onto the brand, a header or the rule clears the highlight, wherever the exit began', () => {
+  for (const [name, dest] of [['brand', { id: '', className: 'brand' }], ['header', { id: 'plh' }], ['rule', { id: '', className: 'rule' }], ['sidebar padding', { id: '' }]]) {
+    const { sling, hl, mkRow, other, ev } = slingRig();
+    const library = mkRow('library', 66), nav = other('nav');
+    const to = { inSide: true, closest: () => null, ...dest };
+    sling.over(ev(library, 80));
+    sling.out(ev(library, 112, { relatedTarget: nav }));    // row -> gap: kept
+    assert.equal(hl.className, 'sling on dn', name + ': the gap keeps the highlight');
+    sling.out(ev(nav, 30, { relatedTarget: to }));          // the exit starts on the gap (not on the row)
+    assert.equal(hl.className, 'sling', name + ': gap to ' + name + ' clears it');
+    assert.equal(sling.st.row, null);
+  }
+  // Staying in the gaps, or going back onto a row, never clears it.
+  const { sling, hl, mkRow, other, ev } = slingRig();
+  const home = mkRow('home', 18), library = mkRow('library', 66);
+  sling.over(ev(library, 80));
+  sling.out(ev(library, 112, { relatedTarget: other('nav') }));
+  sling.out(ev(other('nav'), 114, { relatedTarget: other('pllist') }));
+  assert.equal(hl.className, 'sling on dn', 'gap to gap keeps it');
+  sling.out(ev(other('pllist'), 120, { relatedTarget: home }));
+  assert.equal(hl.className, 'sling on dn', 'gap to a row keeps it (the row\'s own over event moves it)');
+  // A pointer that never reached the brand through a gap: row straight to the brand clears it as before.
+  sling.out(ev(library, 62, { relatedTarget: { id: '', inSide: true, closest: () => null } }));
+  assert.equal(hl.className, 'sling', 'row to brand clears it');
+  // Nothing highlighted: an exit anywhere changes nothing.
+  sling.out(ev(other('nav'), 30, { relatedTarget: { id: '', inSide: true, closest: () => null } }));
+  assert.equal(hl.className, 'sling'); assert.equal(sling.st.row, null);
+});
+
+test('slingshot: the box is measured in the sidebar padding box, so a fractional border cannot shorten the overlay', () => {
+  // 125% scaling: the 1px right border is one physical pixel, 0.8 CSS px. Absolute insets resolve inside it.
+  const sideRect = { left: 0, right: 240, top: 0, bottom: 900 };
+  const rowOf = { getBoundingClientRect: () => ({ left: 16, right: 223.2, top: 50, bottom: 94 }) };
+  const withBorder = (r, extra = {}) => ({ getBoundingClientRect: () => sideRect, ownerDocument: { defaultView: { getComputedStyle: () => ({ borderLeftWidth: '0px', borderRightWidth: r, borderTopWidth: '0px', borderBottomWidth: '0px', ...extra }) } } });
+  assert.equal(boxOf(rowOf, withBorder('0.8px')).r, 240 - 0.8 - 223.2, 'right inset ends exactly at the row edge');
+  assert.ok(Math.abs(boxOf(rowOf, withBorder('0.8px')).r - 16) < 1e-9, 'a 16px inset on each side, like the left');
+  assert.equal(boxOf(rowOf, withBorder('1px')).r, 240 - 1 - 223.2);
+  assert.deepEqual(boxOf(rowOf, withBorder('0px')), { l: 16, r: 240 - 223.2, t: 50, b: 806 }, 'without a border it is the plain border box');
+  assert.deepEqual(boxOf(rowOf, withBorder('0.8px', { borderLeftWidth: '2px', borderTopWidth: '3px', borderBottomWidth: '1.5px' })), { l: 16 - 2, r: 240 - 0.8 - 223.2, t: 50 - 3, b: 900 - 1.5 - 94 }, 'all four borders count');
+  assert.deepEqual(boxOf(rowOf, { getBoundingClientRect: () => sideRect }), { l: 16, r: 240 - 223.2, t: 50, b: 806 }, 'no document: no borders');
+  // The controller writes the corrected inset.
+  const { sling, writes, side, mkRow, ev } = slingRig();
+  side.ownerDocument = { defaultView: { getComputedStyle: () => ({ borderLeftWidth: '0px', borderRightWidth: '0.8px', borderTopWidth: '0px', borderBottomWidth: '0px' }) } };
+  const row = mkRow('home', 18);
+  sling.over(ev(row, 30));
+  assert.equal(writes.slice(-4).find(w => w.k === '--sr').v, 240 - 0.8 - 224);
 });
 
 test('slingshot ignores touch, never focuses or clicks, and recovers when the lists re-render', () => {
@@ -419,7 +469,7 @@ test('slingshot with reduced motion is a plain fade: no travel, no pull', () => 
   assert.equal(writes[0].cls, 'sling snap'); assert.equal(writes.slice(0, 4).find(w => w.k === '--st').v, 18, 'no pull');
   sling.over(ev(b, 70));
   const second = writes.slice(8, 12);
-  assert.ok(second.every(w => w.cls === 'sling snap'), 'row to row: placed in the new row, then faded in');
+  assert.ok(second.every(w => w.cls === 'sling snap'), 'row to row: swapped at once, placed with transitions off');
   assert.equal(second.find(w => w.k === '--st').v, 66, 'no stretch between rows');
   assert.equal(last().t, 66); assert.ok(hl.className.startsWith('sling on'));
 });
@@ -430,4 +480,37 @@ test('slingshot rows are the sidebar options and the lists around them count as 
   assert.equal(typeof syncSling, 'function');
   syncSling();                      // before init there is nothing to sync, and it must not throw
   assert.equal(typeof initSlingshot, 'function');
+});
+
+test('slingshot: a long throw gets the far class, and every other move, leave and re-render clears it', () => {
+  assert.equal(FAR, 1.5);
+  assert.equal(isFar(48, 44), false, 'a neighbour (one row and its gap)');
+  assert.equal(isFar(66, 44), false, 'exactly 1.5 rows is still near');
+  assert.equal(isFar(67, 44), true);
+  assert.equal(isFar(-96, 44), true, 'direction does not matter');
+  assert.equal(isFar(112, 52), true, 'skipping one playlist row');
+  assert.equal(isFar(56, 52), false, 'the next playlist row');
+  const { sling, hl, mkRow, other, ev, point } = slingRig();
+  const rows = [mkRow('home', 18), mkRow('library', 66), mkRow('liked', 114), mkRow('golden', 260, 52), mkRow('night', 316, 52)];
+  sling.over(ev(rows[0], 30));
+  assert.equal(hl.className, 'sling on dn', 'the first row is never a throw');
+  sling.over(ev(rows[1], 70)); assert.equal(hl.className, 'sling on dn');
+  sling.over(ev(rows[4], 330)); assert.equal(hl.className, 'sling on dn far', 'a flick to a playlist row');
+  sling.over(ev(rows[3], 270)); assert.equal(hl.className, 'sling on up', 'the next row up is near: far is cleared');
+  sling.over(ev(rows[0], 30)); assert.equal(hl.className, 'sling on up far', 'a long throw back up');
+  sling.out(ev(rows[0], 62, { relatedTarget: other('brand') }));
+  assert.equal(hl.className, 'sling', 'leaving clears it');
+  sling.over(ev(rows[3], 270)); assert.equal(hl.className, 'sling on dn', 'a fresh entry is not a throw');
+  sling.over(ev(rows[0], 30)); assert.equal(hl.className, 'sling on up far');
+  rows[0].isConnected = false; point.el = rows[1];
+  sling.sync(); assert.equal(hl.className, 'sling on', 're-sync clears it');
+  rows[1].isConnected = true;
+  sling.over(ev(rows[4], 330)); assert.equal(hl.className, 'sling on dn far');
+  const old = rows[4]; old.isConnected = false;
+  sling.over(ev(rows[2], 130)); assert.equal(hl.className, 'sling on', 'a rebuilt row is placed in place, not thrown to');
+  // Reduced motion never throws, however far the move.
+  const quiet = slingRig(true), q = [quiet.mkRow('a', 18), quiet.mkRow('b', 316, 52)];
+  quiet.sling.over(quiet.ev(q[0], 30)); quiet.sling.over(quiet.ev(q[1], 330));
+  assert.doesNotMatch(quiet.hl.className, /far/);
+  assert.equal(quiet.hl.className, 'sling on dn');
 });

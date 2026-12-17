@@ -14,9 +14,12 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 
 /* Sidebar slingshot: moving down the list, the highlight's bottom edge is thrown ahead with a little overshoot while
    its top edge follows later, so it stretches out from the row it left and snaps into the next one; moving up mirrors it. */
-.sling{transition:opacity .14s ease-out}
-.sling.dn{transition:opacity .14s ease-out,bottom .3s cubic-bezier(.2,1.45,.4,1),top .46s cubic-bezier(.3,0,.2,1)}
-.sling.up{transition:opacity .14s ease-out,top .3s cubic-bezier(.2,1.45,.4,1),bottom .46s cubic-bezier(.3,0,.2,1)}
+.sling{transition:opacity var(--t-fast) ease-out}
+.sling.dn{transition:opacity var(--t-fast) ease-out,bottom var(--t-throw) cubic-bezier(.2,1.45,.4,1),top var(--t-trail) cubic-bezier(.3,0,.2,1)}
+.sling.up{transition:opacity var(--t-fast) ease-out,top var(--t-throw) cubic-bezier(.2,1.45,.4,1),bottom var(--t-trail) cubic-bezier(.3,0,.2,1)}
+/* Overshoot grows with the travel, so a long throw (more than 1.5 rows, slingshot.js) leads with a much softer curve */
+.sling.dn.far{transition:opacity var(--t-fast) ease-out,bottom var(--t-throw) cubic-bezier(.2,1.15,.4,1),top var(--t-trail) cubic-bezier(.3,0,.2,1)}
+.sling.up.far{transition:opacity var(--t-fast) ease-out,top var(--t-throw) cubic-bezier(.2,1.15,.4,1),bottom var(--t-trail) cubic-bezier(.3,0,.2,1)}
 .sling.snap{transition:none}
 
 /* Controls: a small press on the main play button */
@@ -28,8 +31,9 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
    reveal in layout.css outranks these rules (id selector) so the page still shows after 3 s. */
 .reduce-motion *,.reduce-motion *::before,.reduce-motion *::after{animation:none!important;transition:none!important}
 .reduce-motion dialog::backdrop{animation:none!important}
-/* The slingshot falls back to a plain fade: no travel, the highlight fades in on the row (slingshot.js) */
-.reduce-motion .sling{transition:opacity .15s linear!important}
+/* The slingshot falls back to a plain fade: no travel and no stretch. The highlight swaps rows at once and only
+   fades in when it first appears and out when it leaves (slingshot.js) */
+.reduce-motion .sling{transition:opacity var(--t-fast) linear!important}
 /* Slider thumbs fade in on hover; * does not reach that pseudo-element */
 .reduce-motion input[type=range]::-webkit-slider-thumb{transition:none!important}
 .reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
@@ -40,5 +44,5 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
  *,*::before,*::after{animation:none!important;transition:none!important}
  dialog::backdrop{animation:none!important}
  input[type=range]::-webkit-slider-thumb{transition:none!important}
- .sling{transition:opacity .15s linear!important}
+ .sling{transition:opacity var(--t-fast) linear!important}
 }

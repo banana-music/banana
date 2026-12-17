@@ -34,10 +34,12 @@
 .plrow .s{font-size:12px;color:var(--text2);line-height:16px}
 .plempty{padding:8px 12px;color:var(--faint);font-size:13px}
 .side .grow{flex:1}
-/* Slingshot highlight (slingshot.js): one overlay follows the pointer between the rows. Once it runs, the rows stop
-   painting their own hover; the current page keeps its own fill. Without the script the plain row hover stays. */
-.sling{position:absolute;z-index:3;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--hover);pointer-events:none;opacity:0}
+/* Slingshot highlight (slingshot.js): one overlay follows the pointer between the rows, under their text. Once it
+   runs, the rows stop painting their own hover; the current page keeps its own fill and hides the overlay. Without the script the plain row hover stays. */
+.sling{position:absolute;z-index:0;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--hover);pointer-events:none;opacity:0}
 .sling.on{opacity:1}
+/* The overlay sits under the rows: the opaque current-page fill hides it and labels stay clean over it. */
+.sling-on .navitem,.sling-on .plrow{position:relative;z-index:1}
 .sling-on .navitem:hover:not([aria-current]),.sling-on .plrow:hover:not([aria-current]){background:transparent}
 .side .navitem.settings{margin-top:8px}
 .demo{display:flex;align-items:center;gap:8px;padding:24px 12px 0;font-size:12px;color:var(--faint)}

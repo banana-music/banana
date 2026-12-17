@@ -245,6 +245,12 @@ test('the slingshot highlight is a click-through overlay placed with custom prop
   assert.equal(find('.sling', 'background'), 'var(--hover)');
   assert.equal(find('.sling', 'opacity'), '0');
   assert.equal(find('.sling.on', 'opacity'), '1');
+  // Stacking: the overlay is under the rows, so the opaque current-page fill hides it and labels stay clean.
+  assert.equal(find('.sling', 'z-index'), '0');
+  for (const s of ['.sling-on .navitem', '.sling-on .plrow']) { assert.equal(find(s, 'position'), 'relative', s); assert.equal(find(s, 'z-index'), '1', s); }
+  assert.equal(find('.navitem[aria-current="page"]', 'background'), 'var(--nav-on)');
+  assert.equal(find('.plrow[aria-current="page"]', 'background'), 'var(--s5)');
+  for (const k of ['--nav-on', '--s5']) for (const t of [dark, light]) if (t[k]) assert.match(t[k], /^(#[0-9A-Fa-f]{6}|var\(--s\d\))$/, k + ' is an opaque colour');
   for (const [prop, v] of [['left', 'var(--sl,0)'], ['right', 'var(--sr,0)'], ['top', 'var(--st,0)'], ['bottom', 'var(--sb,0)']]) assert.equal(find('.sling', prop), v);
   assert.equal(find('.side', 'position'), 'relative', 'the overlay is placed inside the sidebar');
   // The overlay draws the row hover only once the script runs; without it the plain row hover stays.
@@ -262,22 +268,34 @@ test('the slingshot throws the leading edge ahead with overshoot and lets the tr
   const dn = find('.sling.dn', 'transition'), up = find('.sling.up', 'transition');
   const parts = t => Object.fromEntries(t.split(/,(?![^(]*\))/).map(x => x.trim()).map(x => [x.split(' ')[0], x.slice(x.indexOf(' ') + 1)]));
   const d = parts(dn), u = parts(up);
-  // Down: the bottom edge leads (shorter, overshooting curve), the top edge trails (longer, plain ease).
-  assert.match(d.bottom, /^\.3s cubic-bezier\(\.2,1\.45,\.4,1\)$/);
-  assert.match(d.top, /^\.46s cubic-bezier\(\.3,0,\.2,1\)$/);
+  // Durations are tokens, not literals: the throw is shorter than the trail so the leading edge arrives first.
+  assert.equal(dark['--t-throw'], '.3s'); assert.equal(dark['--t-trail'], '.46s');
+  assert.ok(!('--t-throw' in light) && !('--t-trail' in light), 'motion tokens are theme-independent');
+  assert.ok(parseFloat(dark['--t-throw']) < parseFloat(dark['--t-trail']), 'the leading edge arrives first');
+  // Down: the bottom edge leads (overshooting curve), the top edge trails (plain ease).
+  assert.equal(d.bottom, 'var(--t-throw) cubic-bezier(.2,1.45,.4,1)');
+  assert.equal(d.top, 'var(--t-trail) cubic-bezier(.3,0,.2,1)');
   // Up mirrors it.
   assert.equal(u.top, d.bottom); assert.equal(u.bottom, d.top);
-  assert.ok(parseFloat(d.bottom) < parseFloat(d.top), 'the leading edge arrives first');
+  assert.equal(d.opacity, 'var(--t-fast) ease-out');
   assert.equal(find('.sling.snap', 'transition'), 'none', 'placing without travel');
-  // The overshoot is small: a restrained control point, not a bounce.
-  assert.ok(+/cubic-bezier\([^,]+,([\d.]+)/.exec(d.bottom)[1] <= 1.6);
+  // Overshoot of a CSS cubic-bezier(.., y1, .., 1): the peak of the curve above 1, as a share of the travel.
+  const peak = c => { const y1 = +/cubic-bezier\([^,]+,([\d.]+)/.exec(c)[1]; let m = 0; for (let i = 0; i <= 1000; i++) { const t = i / 1000; m = Math.max(m, 3 * (1 - t) ** 2 * t * y1 + 3 * (1 - t) * t * t + t ** 3); } return m - 1; };
+  assert.ok(peak(d.bottom) < 0.08, 'a neighbour move overshoots by ' + peak(d.bottom).toFixed(3) + ' of its travel');
+  // A long throw leads with a much softer curve, and the trailing edge keeps its own.
+  const fd = parts(find('.sling.dn.far', 'transition')), fu = parts(find('.sling.up.far', 'transition'));
+  assert.equal(fd.bottom, 'var(--t-throw) cubic-bezier(.2,1.15,.4,1)'); assert.equal(fd.top, d.top);
+  assert.equal(fu.top, fd.bottom); assert.equal(fu.bottom, fd.top);
+  assert.ok(peak(fd.bottom) < 0.02 && peak(fd.bottom) < peak(d.bottom) / 3, 'a long throw overshoots by only ' + peak(fd.bottom).toFixed(4) + ' of its travel');
+  // No other transition on the overlay carries a literal duration.
+  for (const [, sels, b] of all) if (sels.some(s => /\.sling/.test(s)) && /transition/.test(b)) assert.doesNotMatch(b, /[\s,]\.?\d+(\.\d+)?m?s[\s,;!]|[\s,]\.\d+s$/, sels.join() + ' uses a duration token');
 });
 
 test('reduced motion turns the slingshot into a plain fade, with or without motion.js', () => {
-  assert.equal(find('.reduce-motion .sling', 'transition'), 'opacity .15s linear!important');
+  assert.equal(find('.reduce-motion .sling', 'transition'), 'opacity var(--t-fast) linear!important');
   const media = all.find(([m, sels]) => typeof m === 'string' && m.includes('prefers-reduced-motion') && sels.includes('.sling'));
   assert.ok(media, 'the OS preference rule also covers the overlay');
-  assert.match(media[2], /transition:opacity \.15s linear!important/);
+  assert.match(media[2], /transition:opacity var\(--t-fast\) linear!important/);
   // The blanket reduce rule alone would remove the fade, so the overlay's own rule has to outrank it.
   assert.ok(/^\.reduce-motion \.sling$/.test('.reduce-motion .sling') && css['motion.css'].indexOf('.reduce-motion .sling') > css['motion.css'].indexOf('.reduce-motion *,'));
 });

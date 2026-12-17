@@ -10,6 +10,7 @@ import {$} from './ui/dom.js';
 export const ROW = '.navitem, .plrow';
 export const GAP_IDS = ['nav', 'pllist'];   // the lists around the rows: moving across a gap keeps the highlight
 export const PULL = 10;                      // px the highlight is pulled back toward where it came from
+export const FAR = 1.5;                      // a throw of more than this many rows gets the softer lead curve (motion.css)
 export const sign = n => n > 0 ? 1 : n < 0 ? -1 : 0;
 /* +1 = travelling down the list, -1 = up. */
 export const dirBetween = (fromTop, toTop) => sign(toTop - fromTop);
@@ -19,11 +20,22 @@ export function entryDir(y, top, height, lastY) {
  const dy = lastY == null ? 0 : y - lastY;
  return Math.abs(dy) >= 1 ? sign(dy) : y <= top + height / 2 ? 1 : -1;
 }
-/* A row's box as offsets inside the sidebar: left, right, top and bottom insets. */
-export function boxOf(row, side) {
- const r = row.getBoundingClientRect(), s = side.getBoundingClientRect();
- return {l: r.left - s.left, r: s.right - r.right, t: r.top - s.top, b: s.bottom - r.bottom};
+/* The sidebar's border widths in CSS px. At fractional display scaling a 1px border is one physical pixel
+   (0.8 CSS px at 125%), so these are read from the computed style, which keeps the fraction; clientLeft would round it. */
+export function bordersOf(side) {
+ const w = side.ownerDocument && side.ownerDocument.defaultView;
+ if (!w) return {l: 0, r: 0, t: 0, b: 0};
+ const c = w.getComputedStyle(side), px = v => parseFloat(v) || 0;
+ return {l: px(c.borderLeftWidth), r: px(c.borderRightWidth), t: px(c.borderTopWidth), b: px(c.borderBottomWidth)};
 }
+/* A row's box as insets inside the sidebar's padding box: absolute insets resolve there, inside the border, so the
+   overlay's edges match the row's edges exactly even with a fractional border (the sidebar has a 1px right border). */
+export function boxOf(row, side) {
+ const r = row.getBoundingClientRect(), s = side.getBoundingClientRect(), k = bordersOf(side);
+ return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: r.top - s.top - k.t, b: s.bottom - k.b - r.bottom};
+}
+/* Overshoot is a share of the travel, so a long throw (a fast flick past rows) uses a softer curve than a neighbour move. */
+export const isFar = (delta, rowHeight) => Math.abs(delta) > FAR * rowHeight;
 /* The box stretched back toward where the pointer came from (dir +1 came from above, -1 from below). */
 export const pulled = (box, dir, by = PULL) => dir > 0 ? {...box, t: box.t - by} : {...box, b: box.b - by};
 
@@ -31,7 +43,8 @@ export const pulled = (box, dir, by = PULL) => dir > 0 ? {...box, t: box.t - by}
 export function createSling(side, hl, doc = document, reduced = motionReduced) {
  const st = {row: null, x: null, y: null};
  const apply = b => { for (const [k, v] of [['--sl', b.l], ['--sr', b.r], ['--st', b.t], ['--sb', b.b]]) hl.style.setProperty(k, v + 'px'); };
- const show = dir => { hl.className = 'sling on' + (dir > 0 ? ' dn' : dir < 0 ? ' up' : ''); };
+ // The class is always rebuilt whole, so `far` and the direction never outlive the move they belong to.
+ const show = (dir, far) => { hl.className = 'sling on' + (dir > 0 ? ' dn' : dir < 0 ? ' up' : '') + (dir && far ? ' far' : ''); };
  const settle = () => { st.row = null; hl.className = 'sling'; };
  // Place the highlight on a row with no travel: transitions off, geometry set, then back on. `shown` keeps it
  // visible (a re-sync) instead of fading it in.
@@ -45,10 +58,11 @@ export function createSling(side, hl, doc = document, reduced = motionReduced) {
   // The row the highlight was on was rebuilt under the pointer (a click re-renders the lists): carry on in place.
   if (st.row && !st.row.isConnected) { st.row = row; place(box, box, 0, true); return; }
   if (st.row && motion) {
-   const dir = dirBetween(boxOf(st.row, side).t, box.t) || 1;
-   show(dir); apply(box);
+   const delta = box.t - boxOf(st.row, side).t, dir = sign(delta) || 1;
+   show(dir, isFar(delta, row.getBoundingClientRect().height)); apply(box);
   } else {
-   // First row (or reduced motion): appear in place, pulled out toward the side the pointer came from, and fade in.
+   // First row: appear in place, pulled out toward the side the pointer came from, and fade in. With reduced motion
+   // a row-to-row move swaps at once (no pull, no travel) and only entry and leave fade.
    const r = row.getBoundingClientRect(), dir = st.row ? dirBetween(boxOf(st.row, side).t, box.t) || 1 : entryDir(y, r.top, r.height, lastY);
    place(box, motion ? pulled(box, dir) : box, dir);
   }
@@ -67,8 +81,9 @@ export function createSling(side, hl, doc = document, reduced = motionReduced) {
   if (e.pointerType === 'touch' || e.target.isConnected === false) return;   // a removed row says goodbye: ignore it
   const to = e.relatedTarget;
   if (!to || !side.contains(to)) { settle(); return; }          // left the sidebar (or the window)
-  const from = rowOf(e.target);
-  if (from && from === st.row && !rowOf(to) && !GAP_IDS.includes(to.id)) settle();   // onto the brand, a header, the rule...
+  // The destination decides, wherever the exit began (a row, or a gap after the pointer already left the row):
+  // another row or a gap keeps the highlight; the brand, a header, the rule or the sidebar's padding clear it.
+  if (st.row && !rowOf(to) && !GAP_IDS.includes(to.id)) settle();
  };
  // After the lists re-render or the window changes size, the row under the pointer is a new element or has moved.
  function sync() {
