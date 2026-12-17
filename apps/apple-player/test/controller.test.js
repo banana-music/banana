@@ -195,6 +195,53 @@ test('apiRequest returns data or a bounded failure, always tied to the command i
   assert.deepEqual(t.sent[1], { op: 'apiResult', payload: { ok: false, code: 'api-failed', status: 403 }, replyTo: 9 });
 });
 
+test('an apiRequest answer the host would refuse for its size is a small refusal that carries the command id', async () => {
+  // 100000 euro signs are 100000 characters (under the preload's character check) but 300000 UTF-8 bytes (over the host's limit).
+  const answers = { huge: 'x'.repeat(400000), multibyte: '\u20ac'.repeat(100000), fine: 'ab '.repeat(70000), cyclic: null };
+  answers.cyclic = {};
+  answers.cyclic.self = answers.cyclic;
+  const t = setup({
+    api: {
+      async music(path) {
+        return { data: { data: [{ id: '1', blob: answers[path.split('/').pop()] }] } };
+      },
+    },
+  });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  let id = 20;
+  for (const name of ['huge', 'multibyte', 'cyclic']) {
+    id += 1;
+    await t.ctl.handleCommand({ id, op: 'apiRequest', payload: { path: `/v1/me/${name}` } });
+    const last = t.sent.at(-1);
+    assert.equal(last.op, 'error', name);
+    assert.deepEqual([last.payload.code, last.replyTo], ['response-too-large', id], name);
+    assert.ok(P.encodeEvent(last.op, last.payload, last.replyTo).ok, name);
+    assert.ok(Buffer.byteLength(JSON.stringify(last)) < 400, 'the refusal is small');
+  }
+  // A large answer that fits is sent as it is, and the host accepts the line.
+  await t.ctl.handleCommand({ id: 99, op: 'apiRequest', payload: { path: '/v1/me/fine' } });
+  const fine = t.sent.at(-1);
+  assert.deepEqual([fine.op, fine.replyTo], ['apiResult', 99]);
+  assert.equal(P.encodeEvent(fine.op, fine.payload, fine.replyTo).ok, true);
+});
+
+test('the size check sits at the edge of its limit, which the host accepts', async () => {
+  const limit = 250 * 1024;
+  const base = Buffer.byteLength(JSON.stringify({ op: 'apiResult', payload: { ok: true, data: { pad: '' } }, replyTo: 7 }));
+  for (const [delta, expected] of [[-1, 'apiResult'], [0, 'apiResult'], [1, 'error']]) {
+    const pad = 'ab '.repeat(limit).slice(0, limit - base + delta);
+    const t = setup({ api: { async music() { return { data: { pad } }; } } });
+    await configure(t.ctl);
+    t.sent.length = 0;
+    await t.ctl.handleCommand({ id: 7, op: 'apiRequest', payload: { path: '/v1/me/x' } });
+    const e = t.sent.at(-1);
+    assert.equal(e.op, expected, String(delta));
+    assert.equal(e.replyTo, 7);
+    assert.equal(P.encodeEvent(e.op, e.payload, e.replyTo).ok, true, String(delta));
+  }
+});
+
 test('CSP violations report the directive and host only', async () => {
   const t = setup();
   t.ctl.reportViolation('connect-src', 'https://evil.example/path?token=abc');

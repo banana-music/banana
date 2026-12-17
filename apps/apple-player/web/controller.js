@@ -41,12 +41,26 @@
     return m.slice(0, 200);
   }
 
+  // UTF-8 size of the event as the page sends it. A value that cannot be serialised counts as too large.
+  function eventBytes(op, payload, replyTo) {
+    var json;
+    try {
+      json = JSON.stringify({ op: op, payload: payload, replyTo: replyTo });
+    } catch (_) {
+      return Infinity;
+    }
+    if (typeof json !== 'string') return Infinity;
+    return typeof TextEncoder === 'function' ? new TextEncoder().encode(json).length : json.length * 3;
+  }
+
   function createController(deps) {
     var getMusicKit = deps.getMusicKit;
     var send = deps.send; // send(op, payload, replyTo)
     var now = deps.now || Date.now;
     // A player command that never settles (MusicKit stuck mid-seek) must not hold back the ones behind it for ever.
     var commandTimeoutMs = typeof deps.commandTimeoutMs === 'number' ? deps.commandTimeoutMs : 15000;
+    // Below the host's 256 KiB event limit by a margin for the envelope the main process adds.
+    var maxEventBytes = typeof deps.maxEventBytes === 'number' ? deps.maxEventBytes : 250 * 1024;
     var music = null;
     var lastTimeSent = 0;
     var lastTimeValue = -1;
@@ -266,7 +280,14 @@
             if (!needMusic(id)) return;
             try {
               var res = await music.api.music(p.path, p.params || {});
-              send('apiResult', { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res }, id);
+              var okResult = { ok: true, data: res && typeof res === 'object' && 'data' in res ? res.data : res };
+              // The host refuses an event over its size limit without reading which command it answers, so the size is checked
+              // here, where the command id is known. An answer that is too large becomes a small refusal that carries the id.
+              if (eventBytes('apiResult', okResult, id) > maxEventBytes) {
+                send('error', { code: 'response-too-large', message: 'the answer is too large' }, id);
+              } else {
+                send('apiResult', okResult, id);
+              }
             } catch (e) {
               var status = e && typeof e.status === 'number' ? e.status : undefined;
               var out = { ok: false, code: 'api-failed' };

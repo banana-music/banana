@@ -214,6 +214,21 @@ function parseCommand(line) {
   }
 }
 
+const COMMAND_PREFIX_RE = /^\{"v":1,"id":(0|[1-9][0-9]{0,9}),"op":"/;
+
+/**
+ * The id of a command line, read without parsing it: only the fixed start the host writes (`{"v":1,"id":<n>,"op":"`) is looked
+ * at, in at most the first 40 characters, so the cost does not depend on the line. For refusing a command that is not parsed at
+ * all (rate limiting), so the refusal can still say which command it answers. Anything else gives undefined.
+ */
+function peekCommandId(line) {
+  if (typeof line !== 'string') return undefined;
+  const m = COMMAND_PREFIX_RE.exec(line.slice(0, 40));
+  if (!m) return undefined;
+  const id = Number(m[1]);
+  return id <= 0xffffffff ? id : undefined;
+}
+
 // ---------- events (helper -> host) ----------
 
 function itemShape(item, withAlbum) {
@@ -383,5 +398,5 @@ function parsePageEvent(raw) {
 module.exports = {
   V, MAX_COMMAND_BYTES, MAX_EVENT_BYTES, MAX_IDS, MAX_QUEUE_ITEMS,
   COMMAND_OPS, EVENT_OPS, PAGE_EVENT_OPS, ERROR_CODES, PLAYBACK_STATES,
-  parseCommand, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
+  parseCommand, peekCommandId, encodeEvent, parsePageEvent, scrub, looksSecret, cleanText,
 };
