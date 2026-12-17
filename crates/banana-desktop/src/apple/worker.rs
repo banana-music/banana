@@ -7,30 +7,45 @@
 //!   sends `signOut`.
 //! * A sign-in reads the storefront for the account evidence. There is no library read path yet, so the library
 //!   fingerprint is unknown, and the router treats every later sign-in as a possible account switch (it fails closed).
-//! * Only the current Apple item gets art: one fetch per image at a time, off this thread, into the desktop's in-memory
+//! * The current Apple item gets art: one fetch per image at a time, off this thread, into the desktop's in-memory
 //!   store, reported as an `/art/` path.
+//! * Search results go out at once, without art. Then a small thumbnail of each of the first [`MAX_THUMBS`] results is
+//!   fetched, at most [`THUMB_THREADS`] at a time and never more than [`THUMB_QUEUE_CAP`] waiting, and each one is
+//!   reported on its own as a `SearchArt` event that names the query and the track. A thumbnail has the size of the now
+//!   playing art, so the song that plays from a result reuses it without a second download.
 //! * W9: after `Recovering` or `Unavailable` the supervisor's new diagnostics lines go to the local log, never to an event.
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
 
 use super::catalog::{Catalog, CatalogError, MAX_SEARCH_LIMIT, Pending};
 use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, MemoryArt};
-use banana_api::apple_json::SongList;
+use banana_api::apple_json::{AppleSong, SongList};
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
 use banana_apple::supervisor::Notice;
 use banana_core::account::AccountEvidence;
-use banana_core::ids::{CatalogId, EntryId, StorefrontId};
+use banana_core::ids::{CatalogId, EntryId, StorefrontId, TrackIdentity};
 use banana_core::player::WindowRev;
 use banana_host::{AppleAccount, AppleEvent, AppleRequest};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
 const POLL: Duration = Duration::from_millis(50);
+
+/// How many results of one search get a thumbnail: the first ones, which are the ones in view.
+pub(crate) const MAX_THUMBS: usize = 25;
+/// How many thumbnail downloads run at once.
+pub(crate) const THUMB_THREADS: usize = 4;
+/// How many thumbnail downloads may wait for a free thread. The oldest waiting one is dropped first.
+pub(crate) const THUMB_QUEUE_CAP: usize = 50;
+/// The side of a thumbnail, in pixels. The same as the player's now playing art, so one download serves both.
+const THUMB_EDGE: u16 = 300;
+/// The largest thumbnail kept. A search row shows a small cover, so this is far above what a real one weighs.
+pub(crate) const THUMB_MAX_BYTES: u64 = 256 * 1024;
 
 /// Messages into the worker.
 #[derive(Debug)]
@@ -41,6 +56,11 @@ pub(crate) enum WorkerMsg {
     /// An art fetch finished: the route path, or `None` when the image could not be used.
     Art {
         entry: EntryId,
+        source: String,
+        path: Option<String>,
+    },
+    /// A search thumbnail download finished: the route path, or `None` when the image could not be used.
+    Thumb {
         source: String,
         path: Option<String>,
     },
@@ -66,15 +86,29 @@ pub(crate) struct ArtPipe {
 impl ArtPipe {
     /// The image's `/art/` path, or `None` when it could not be fetched or is not a JPEG or PNG within the size limit.
     fn fetch(&self, url: &ArtworkUrl) -> Option<String> {
+        self.fetch_with(url, MAX_ART_BYTES, MemoryArt::insert)
+    }
+
+    /// Like [`ArtPipe::fetch`], for a search thumbnail: a smaller size limit and the store's thumbnail list.
+    fn fetch_thumb(&self, url: &ArtworkUrl) -> Option<String> {
+        self.fetch_with(url, THUMB_MAX_BYTES, MemoryArt::insert_thumb)
+    }
+
+    fn fetch_with(
+        &self,
+        url: &ArtworkUrl,
+        limit: u64,
+        put: fn(&MemoryArt, &str, ArtKind, Vec<u8>) -> String,
+    ) -> Option<String> {
         let bytes = self.fetcher.fetch(url).ok()?;
-        if bytes.len() as u64 > MAX_ART_BYTES {
+        if bytes.len() as u64 > limit {
             return None;
         }
         let kind = match sniff(&bytes)? {
             banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
             banana_apple::art::ArtKind::Png => ArtKind::Png,
         };
-        Some(self.store.insert(url.as_str(), kind, bytes))
+        Some(put(&self.store, url.as_str(), kind, bytes))
     }
 }
 
@@ -103,6 +137,13 @@ pub(crate) struct Worker<P: HelperPort> {
     logged_diagnostics: Vec<String>,
     art: Arc<ArtPipe>,
     art_in_flight: HashSet<String>,
+    /// Thumbnail sources waiting for a free thread, oldest first.
+    thumb_queue: VecDeque<ArtworkUrl>,
+    /// Who wants each thumbnail source that is queued or downloading: a source is downloaded once, however many tracks
+    /// name it.
+    thumb_waiters: HashMap<String, Vec<(u32, CatalogId)>>,
+    /// Thumbnail downloads running now.
+    thumbs_running: usize,
     /// Art threads report back through this.
     tx: Sender<WorkerMsg>,
     storefront: Option<StorefrontId>,
@@ -168,6 +209,9 @@ impl<P: HelperPort> Worker<P> {
             logged_diagnostics: Vec::new(),
             art: Arc::new(art),
             art_in_flight: HashSet::new(),
+            thumb_queue: VecDeque::new(),
+            thumb_waiters: HashMap::new(),
+            thumbs_running: 0,
             tx,
             storefront: None,
             waiting: Vec::new(),
@@ -218,6 +262,20 @@ impl<P: HelperPort> Worker<P> {
                 if let Some(path) = path.filter(|_| current == Some(entry)) {
                     out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                 }
+            }
+            WorkerMsg::Thumb { source, path } => {
+                self.thumbs_running = self.thumbs_running.saturating_sub(1);
+                let waiters = self.thumb_waiters.remove(&source).unwrap_or_default();
+                if let Some(path) = path {
+                    out.extend(waiters.into_iter().map(|(query_id, id)| {
+                        WorkerOut::Event(AppleEvent::SearchArt {
+                            query_id,
+                            id,
+                            path: path.clone(),
+                        })
+                    }));
+                }
+                self.start_thumbs(out);
             }
             WorkerMsg::Stop => {}
         }
@@ -306,8 +364,84 @@ impl<P: HelperPort> Worker<P> {
         self.logged_diagnostics = lines;
     }
 
+    /// Asks for the thumbnails of the first results of one search. Each one that is already held is reported now; the rest
+    /// wait for a download thread. A thumbnail wanted by several tracks is downloaded once.
+    fn queue_thumbs(&mut self, query_id: u32, songs: &[AppleSong], out: &mut Vec<WorkerOut>) {
+        for song in songs.iter().take(MAX_THUMBS) {
+            let TrackIdentity::Catalog(id) = &song.track.identity else {
+                continue;
+            };
+            let Some(url) = song
+                .artwork
+                .as_ref()
+                .and_then(|template| template.resolve(THUMB_EDGE))
+                .and_then(|url| ArtworkUrl::parse(&url))
+            else {
+                continue;
+            };
+            let source = url.as_str().to_owned();
+            if let Some(path) = self.art.store.find_source(&source) {
+                out.push(WorkerOut::Event(AppleEvent::SearchArt {
+                    query_id,
+                    id: id.clone(),
+                    path,
+                }));
+                continue;
+            }
+            let waiters = self.thumb_waiters.entry(source).or_default();
+            if waiters.is_empty() {
+                self.thumb_queue.push_back(url);
+            }
+            if !waiters
+                .iter()
+                .any(|(q, known)| *q == query_id && known == id)
+            {
+                waiters.push((query_id, id.clone()));
+            }
+        }
+        while self.thumb_queue.len() > THUMB_QUEUE_CAP {
+            if let Some(dropped) = self.thumb_queue.pop_front() {
+                self.thumb_waiters.remove(dropped.as_str());
+            }
+        }
+        self.start_thumbs(out);
+    }
+
+    /// Starts queued thumbnail downloads while there are free threads.
+    fn start_thumbs(&mut self, out: &mut Vec<WorkerOut>) {
+        while self.thumbs_running < THUMB_THREADS {
+            let Some(url) = self.thumb_queue.pop_front() else {
+                return;
+            };
+            let source = url.as_str().to_owned();
+            let art = Arc::clone(&self.art);
+            let tx = self.tx.clone();
+            let thread_source = source.clone();
+            let started = std::thread::Builder::new()
+                .name("apple-thumb".into())
+                .spawn(move || {
+                    let path = art.fetch_thumb(&url);
+                    let _ = tx.send(WorkerMsg::Thumb {
+                        source: thread_source,
+                        path,
+                    });
+                });
+            if started.is_err() {
+                self.thumb_waiters.remove(&source);
+                out.push(WorkerOut::Log("apple thumbnail fetch not started".into()));
+            } else {
+                self.thumbs_running += 1;
+            }
+        }
+    }
+
     fn fetch_art(&mut self, entry: EntryId, url: ArtworkUrl, out: &mut Vec<WorkerOut>) {
         let source = url.as_str().to_owned();
+        // A thumbnail of the same image from a search is reused: no second download.
+        if let Some(path) = self.art.store.adopt(&source) {
+            out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
+            return;
+        }
         if !self.art_in_flight.insert(source.clone()) {
             return;
         }
@@ -484,10 +618,14 @@ impl<P: HelperPort> Worker<P> {
             },
             Waiting::Search(query_id, pending) => match pending.try_result() {
                 None => self.waiting.push(Waiting::Search(query_id, pending)),
-                Some(Ok(list)) => out.push(WorkerOut::Event(AppleEvent::SearchResults {
-                    query_id,
-                    tracks: list.songs.into_iter().map(|song| song.track).collect(),
-                })),
+                Some(Ok(list)) => {
+                    // The tracks go out first, without art; the thumbnails follow one by one.
+                    out.push(WorkerOut::Event(AppleEvent::SearchResults {
+                        query_id,
+                        tracks: list.songs.iter().map(|song| song.track.clone()).collect(),
+                    }));
+                    self.queue_thumbs(query_id, &list.songs, out);
+                }
                 Some(Err(error)) => {
                     out.push(WorkerOut::Log(format!(
                         "apple search failed: {}",

@@ -1,5 +1,5 @@
 import {live, send} from './host.js';
-import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
+import {artUrl, cleanSearchArt, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
 import {route} from './router.js';
@@ -19,12 +19,14 @@ import {looksLikeSoundCloud} from './soundcloud.js';
 
 export const SEARCH_TIMEOUT_MS = 15000;
 export const WAIT_MS = 8000;
+/* Covers arrive one by one; the search page is drawn again once for a burst of them. */
+export const ART_REPAINT_MS = 150;
 
 /* status: the last appleStatus, or null while the page has never received one.
    sent: the sign-in click token last sent, so a token is used at most once and an older one never again.
    waiting: a Retry or Sign out is on its way; its button stays off until the next status, an error or WAIT_MS. */
 export const AP = {
- status: null, sent: null, waiting: null, waitTimer: 0,
+ status: null, sent: null, waiting: null, waitTimer: 0, artTimer: 0,
  cache: new Map(), pending: new Map()
 };
 export const appleOn = () => AP.status !== null;
@@ -102,6 +104,7 @@ function retire(entry) {
 function dropSearches() {
  for (const entry of AP.cache.values()) retire(entry);
  AP.cache.clear(); AP.pending.clear();
+ clearTimeout(AP.artTimer); AP.artTimer = 0;
 }
 function settle(entry, state, error = null) {
  retire(entry);
@@ -165,6 +168,22 @@ export function onAppleResults(p) {
  entry.ids = cleanTracks(p[WIRE.field.tracks]).map(appleTrackId);
  settle(entry, 'done');
 }
+/* The cover of one result, sent after the results. It belongs to the search that has this id in the cache and to a track that
+   search returned: anything else is dropped, so a late cover for a replaced or pushed out search never lands on other rows.
+   The song keeps it as `thumb`; the art of the queue entry, when the song plays, wins over it. A result with no cover keeps
+   the page's own placeholder. */
+export function onAppleSearchArt(p) {
+ const a = cleanSearchArt(p);
+ if (!a || !appleConnected()) return;
+ let entry = null;
+ for (const e of AP.cache.values()) if (e.id === a.queryId) { entry = e; break; }
+ if (!entry || entry.state !== 'done') return;
+ const s = entry.ids.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
+ if (!s || s.thumb === a.art) return;
+ s.thumb = a.art;
+ if (!s.art) s.art = a.art;
+ if (!AP.artTimer) AP.artTimer = setTimeout(() => { AP.artTimer = 0; repaintSearch(); }, ART_REPAINT_MS);
+}
 /* The host says one search failed. Only that search changes; a code it does not know still ends it, as unavailable. */
 export function onAppleSearchFailed(p) {
  const entry = pendingFor(p);
@@ -208,6 +227,6 @@ export function appleEntrySong(v) {
  const ms = +(tr.durationMs ?? tr.duration_ms);
  const id = appleTrackId({identity, title: str(tr.title), artist: str(tr.artist), album: str(tr.album) || null, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : null, libraryId: null});
  const s = Lib.songs.get(id);
- if (s && s.apple) s.art = artUrl(v[WIRE.field.artUrl]);
+ if (s && s.apple) s.art = artUrl(v[WIRE.field.artUrl]) || s.thumb;
  return id;
 }

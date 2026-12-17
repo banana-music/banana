@@ -72,6 +72,7 @@ pub(super) fn write_message(
         | Outbound::SettingsSaveFailed
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
+        | Outbound::AppleSearchArt { .. }
         | Outbound::AppleSearchFailed { .. }
         | Outbound::Error { .. } => UI,
     };

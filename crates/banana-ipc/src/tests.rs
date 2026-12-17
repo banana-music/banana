@@ -1075,6 +1075,16 @@ fn apple_outbound_messages_have_exact_json() {
         // The same field names as `searchResults`.
         json!({"op": "appleSearchResults", "payload": {"query_id": 3, "tracks": []}})
     );
+    // The cover of one result: the search, the track and a local art path, in the same snake case as the results.
+    let art = Outbound::AppleSearchArt {
+        query_id: 3,
+        id: "697195462".to_owned(),
+        art_url: "/art/0123456789abcdef0123456789abcdef.jpg".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value(&art).unwrap(),
+        json!({"op": "appleSearchArt", "payload": {"query_id": 3, "id": "697195462", "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
+    );
     // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
     for (code, wire) in [
         (AppleSearchFailure::AppleUnavailable, "appleUnavailable"),

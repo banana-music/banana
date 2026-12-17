@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::apple::catalog::{HelperLink, LinkRecv};
+use banana_api::apple_json::ArtworkTemplate;
 use banana_apple::art::ArtError;
 use banana_apple::machine::UnavailableReason as Why;
 use banana_apple::protocol::{
@@ -55,6 +56,41 @@ struct Answers {
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
     library_status: Option<u16>,
+    /// The songs a search returns, when a test sets them. Otherwise two, 101 and 102.
+    search_ids: Vec<String>,
+    /// What artwork those songs carry.
+    search_art: Art,
+}
+
+/// Artwork of the songs a search returns.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Art {
+    #[default]
+    None,
+    /// Each song has an image of its own.
+    Own,
+    /// Every song names the same image.
+    Shared,
+}
+
+fn template(id: &str, art: Art) -> Option<String> {
+    let name = match art {
+        Art::None => return None,
+        Art::Own => id,
+        Art::Shared => "shared",
+    };
+    Some(format!(
+        "https://is1-ssl.mzstatic.com/image/thumb/{name}/{{w}}x{{h}}bb.{{f}}"
+    ))
+}
+
+/// The address a thumbnail of this song is fetched from.
+fn thumb_url(id: &str, art: Art) -> String {
+    template(id, art)
+        .expect("a song with art")
+        .replace("{w}", "300")
+        .replace("{h}", "300")
+        .replace("{f}", "jpg")
 }
 
 #[derive(Clone, Default)]
@@ -107,10 +143,26 @@ impl HelperLink for Link {
                 .collect();
             answer(id, a.library_status, json!({"data": items}))
         } else if path.ends_with("/search") {
+            let ids: Vec<String> = if a.search_ids.is_empty() {
+                vec!["101".into(), "102".into()]
+            } else {
+                a.search_ids.clone()
+            };
+            let items: Vec<Value> = ids
+                .iter()
+                .map(|id| {
+                    let mut item = song(id);
+                    if let Some(url) = template(id, a.search_art) {
+                        item["attributes"]["artwork"] =
+                            json!({"url": url, "width": 3000, "height": 3000});
+                    }
+                    item
+                })
+                .collect();
             answer(
                 id,
                 a.search_status,
-                json!({"results": {"songs": {"data": [song("101"), song("102")]}}}),
+                json!({"results": {"songs": {"data": items}}}),
             )
         } else {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
@@ -138,13 +190,39 @@ impl HelperLink for Link {
 const PNG: [u8; 12] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
 
 #[derive(Default)]
-struct Fetcher(AtomicUsize);
+struct Fetcher {
+    /// Fetches started.
+    count: AtomicUsize,
+    /// Every address fetched, in order.
+    urls: Mutex<Vec<String>>,
+    running: AtomicUsize,
+    /// The most fetches that ran at the same time.
+    most: AtomicUsize,
+    /// When not 0, the size of the image every fetch returns.
+    size: AtomicUsize,
+    /// Every fetch fails.
+    broken: std::sync::atomic::AtomicBool,
+}
 
 impl ArtFetcher for Fetcher {
-    fn fetch(&self, _: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+    fn fetch(&self, url: &ArtworkUrl) -> Result<Vec<u8>, ArtError> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.urls.lock().unwrap().push(url.as_str().to_owned());
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(100));
-        Ok(PNG.to_vec())
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(ArtError::Fetch);
+        }
+        match self.size.load(Ordering::SeqCst) {
+            0 => Ok(PNG.to_vec()),
+            size => {
+                let mut body = PNG.to_vec();
+                body.resize(size, 0);
+                Ok(body)
+            }
+        }
     }
 }
 
@@ -478,7 +556,7 @@ fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
     rig.send(now_playing("zz", Some(ART)));
     rig.send(now_playing("a1", None));
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(rig.fetcher.0.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
     rig.send(now_playing("a1", Some(ART)));
     rig.send(now_playing("a1", Some(ART)));
     let out = rig.until(|seen| {
@@ -487,7 +565,7 @@ fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
             .any(|e| matches!(e, AppleEvent::Art { .. }))
     });
     assert_eq!(
-        rig.fetcher.0.load(Ordering::SeqCst),
+        rig.fetcher.count.load(Ordering::SeqCst),
         1,
         "one fetch in flight"
     );
@@ -511,6 +589,251 @@ fn only_the_current_item_gets_art_and_each_image_is_fetched_once_at_a_time() {
             .any(|e| matches!(e, AppleEvent::Art { .. })),
         "{late:?}"
     );
+}
+
+// ---------- search thumbnails ----------
+
+/// Sets what the fake catalog answers to a search.
+fn answer_search(rig: &Rig, ids: &[&str], art: Art) {
+    let mut answers = rig.link.0.lock().unwrap();
+    answers.search_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+    answers.search_art = art;
+}
+
+/// The covers in some output: query, track id and route path, in order.
+fn covers(out: &[WorkerOut]) -> Vec<(u32, String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::SearchArt { query_id, id, path } => {
+                Some((*query_id, id.as_str().to_owned(), path.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
+    ids.iter()
+        .map(|id| AppleSong {
+            track: slot(1, id).track,
+            artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
+        })
+        .collect()
+}
+
+fn numbered(prefix: &str, count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("{prefix}{n}")).collect()
+}
+
+#[test]
+fn search_results_go_out_first_without_art_then_each_cover_names_its_query_and_track() {
+    let mut rig = new_rig(&[]);
+    answer_search(&rig, &["101", "102"], Art::Own);
+    rig.send(search(7));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&first)[..],
+            [AppleEvent::SearchResults { query_id: 7, .. }]
+        ),
+        "the tracks are the first thing out, with no cover yet: {first:?}"
+    );
+    let rest = rig.until(|seen| covers(seen).len() == 2);
+    let mut got = covers(&rest);
+    got.sort();
+    assert_eq!(got.len(), 2);
+    for ((query_id, id, path), want) in got.iter().zip(["101", "102"]) {
+        assert_eq!((*query_id, id.as_str()), (7, want));
+        assert!(
+            path.starts_with("/art/") && path.ends_with(".png"),
+            "{path}"
+        );
+    }
+    assert_ne!(got[0].2, got[1].2, "an image each");
+    // Each image came from its own address, at the size of the now playing art.
+    let mut urls = rig.fetcher.urls.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [thumb_url("101", Art::Own), thumb_url("102", Art::Own)]
+    );
+    assert!(urls.iter().all(|url| url.contains("/300x300bb.jpg")));
+}
+
+#[test]
+fn results_with_no_artwork_start_no_download() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert_eq!(events(&out).len(), 1);
+    let late = rig.drain(Duration::from_millis(250));
+    assert!(covers(&late).is_empty());
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_image_wanted_by_several_tracks_is_fetched_once_and_each_track_gets_its_cover() {
+    let mut rig = new_rig(&[]);
+    answer_search(&rig, &["101", "102", "103"], Art::Shared);
+    rig.send(search(7));
+    let out = rig.until(|seen| covers(seen).len() == 3);
+    let got = covers(&out);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1, "one download");
+    assert!(
+        got.iter()
+            .all(|(query_id, _, path)| *query_id == 7 && *path == got[0].2)
+    );
+    let mut ids: Vec<_> = got.iter().map(|(_, id, _)| id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["101", "102", "103"]);
+    // A later search that names the same image gets its covers at once, with no download and no waiting for a thread.
+    answer_search(&rig, &["201"], Art::Shared);
+    rig.send(search(8));
+    let out = rig.until(|seen| covers(seen).len() == 1);
+    assert_eq!(covers(&out)[0].0, 8);
+    assert_eq!(covers(&out)[0].2, got[0].2);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn only_the_first_results_get_a_thumbnail_and_only_a_few_download_at_once() {
+    let mut rig = new_rig(&[]);
+    let ids = numbered("3", 40);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::Own);
+    rig.send(search(7));
+    let out = rig.until(|seen| covers(seen).len() == MAX_THUMBS);
+    let late = rig.drain(Duration::from_millis(300));
+    assert!(covers(&late).is_empty(), "no cover past the limit");
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), MAX_THUMBS);
+    let got: HashSet<String> = covers(&out).into_iter().map(|(_, id, _)| id).collect();
+    assert_eq!(got, ids[..MAX_THUMBS].iter().cloned().collect());
+    let most = rig.fetcher.most.load(Ordering::SeqCst);
+    assert!(
+        (2..=THUMB_THREADS).contains(&most),
+        "downloads run side by side, but never more than {THUMB_THREADS}: {most}"
+    );
+    assert_eq!(rig.worker.thumbs_running, 0);
+    assert!(rig.worker.thumb_queue.is_empty() && rig.worker.thumb_waiters.is_empty());
+}
+
+#[test]
+fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let all: Vec<Vec<String>> = (0..4)
+        .map(|q| numbered(&format!("{q}-"), MAX_THUMBS))
+        .collect();
+    for (q, ids) in all.iter().enumerate() {
+        let songs = songs_with_art(ids, Art::Own);
+        rig.worker.queue_thumbs(q as u32 + 1, &songs, &mut out);
+    }
+    // 100 images were asked for; four are downloading and no more than the cap are waiting.
+    assert_eq!(rig.worker.thumbs_running, THUMB_THREADS);
+    assert_eq!(rig.worker.thumb_queue.len(), THUMB_QUEUE_CAP);
+    assert_eq!(
+        rig.worker.thumb_waiters.len(),
+        THUMB_QUEUE_CAP + THUMB_THREADS,
+        "a dropped image keeps no waiter"
+    );
+    // The oldest waiting images went: the first search's, after its first four that were already downloading.
+    let waiting: HashSet<&str> = rig
+        .worker
+        .thumb_queue
+        .iter()
+        .map(|url| url.as_str())
+        .collect();
+    assert!(!waiting.contains(thumb_url("0-10", Art::Own).as_str()));
+    assert!(waiting.contains(thumb_url("3-24", Art::Own).as_str()));
+    assert!(covers(&out).is_empty());
+}
+
+#[test]
+fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
+    for (broken, size) in [(true, 0), (false, THUMB_MAX_BYTES as usize + 1)] {
+        let mut rig = new_rig(&[]);
+        rig.fetcher.broken.store(broken, Ordering::SeqCst);
+        rig.fetcher.size.store(size, Ordering::SeqCst);
+        answer_search(&rig, &["101", "102"], Art::Own);
+        rig.send(search(7));
+        let out = rig.until(|seen| !events(seen).is_empty());
+        assert!(matches!(
+            events(&out)[..],
+            [AppleEvent::SearchResults { .. }]
+        ));
+        let fetcher = Arc::clone(&rig.fetcher);
+        let late = rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 2);
+        let mut late = late;
+        late.extend(rig.drain(Duration::from_millis(300)));
+        assert!(covers(&late).is_empty(), "{late:?}");
+        assert_eq!(rig.worker.thumbs_running, 0);
+        assert!(rig.worker.thumb_waiters.is_empty());
+        // A good image after that works again.
+        rig.fetcher.broken.store(false, Ordering::SeqCst);
+        rig.fetcher.size.store(0, Ordering::SeqCst);
+        answer_search(&rig, &["103"], Art::Own);
+        rig.send(search(8));
+        let out = rig.until(|seen| covers(seen).len() == 1);
+        assert_eq!(covers(&out)[0].0, 8);
+    }
+    // A thumbnail is held to the small limit; the same size is fine for the now playing art.
+    let mut rig = new_rig(&[]);
+    rig.fetcher
+        .size
+        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+    rig.send(load(Some(slot(1, "a1")), [None, None]));
+    rig.send(now_playing(
+        "a1",
+        Some("https://is1-ssl.mzstatic.com/image/thumb/a.jpg"),
+    ));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Art { .. }))
+    });
+    assert_eq!(events(&out).len(), 1);
+}
+
+#[test]
+fn the_song_that_plays_from_a_result_reuses_the_thumbnail_without_another_download() {
+    let mut rig = new_rig(&[]);
+    answer_search(&rig, &["101"], Art::Own);
+    rig.send(search(7));
+    let out = rig.until(|seen| covers(seen).len() == 1);
+    let thumb = covers(&out)[0].2.clone();
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    let out = rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
+    let arts: Vec<_> = events(&out)
+        .into_iter()
+        .filter(|e| matches!(e, AppleEvent::Art { .. }))
+        .collect();
+    let [AppleEvent::Art { entry, path }] = arts[..] else {
+        panic!("the art is reported at once: {out:?}");
+    };
+    assert_eq!(*entry, EntryId::from_raw(1));
+    assert!(path.starts_with("/art/") && path.ends_with(".png"));
+    assert_ne!(
+        *path, thumb,
+        "a copy in the list that searches do not touch"
+    );
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "no second download"
+    );
+    // Another image for the same song is still fetched as before.
+    rig.send(now_playing(
+        "101",
+        Some("https://is1-ssl.mzstatic.com/image/thumb/other.jpg"),
+    ));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Art { .. }))
+    });
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
 }
 
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.

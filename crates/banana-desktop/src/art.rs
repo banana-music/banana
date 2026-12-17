@@ -134,9 +134,13 @@ pub trait ArtSource: Send + Sync {
 /// How many remote artwork images stay in memory. The oldest goes first.
 pub const MEMORY_ART_CAP: usize = 64;
 
-/// Artwork the host downloaded for a SoundCloud link, kept in memory only:
+/// How many Apple search thumbnails stay in memory, in a list of their own. A burst of searches pushes out older
+/// thumbnails only, never the SoundCloud or now playing artwork in the [`MEMORY_ART_CAP`] list.
+pub const THUMB_ART_CAP: usize = 50;
+
+/// Artwork the host downloaded for a SoundCloud link or an Apple item, kept in memory only:
 /// never written to disk, bounded by [`MEMORY_ART_CAP`] images of at most
-/// `banana_api::soundcloud::MAX_ARTWORK_BYTES` each.
+/// `banana_api::soundcloud::MAX_ARTWORK_BYTES` each, plus [`THUMB_ART_CAP`] search thumbnails.
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
@@ -146,6 +150,8 @@ pub struct MemoryArt {
 struct MemoryArtState {
     next: u64,
     entries: std::collections::VecDeque<MemoryArtEntry>,
+    /// Apple search thumbnails, oldest first.
+    thumbs: std::collections::VecDeque<MemoryArtEntry>,
 }
 
 struct MemoryArtEntry {
@@ -176,26 +182,23 @@ impl MemoryArt {
     /// Stores an image and returns the art route path it is served under
     /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
     pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
-        use std::hash::BuildHasher;
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = state
-            .entries
-            .iter()
-            .find(|entry| entry.source == source && entry.kind == kind)
-        {
+        self.insert_main(&mut state, source, kind, bytes.into())
+    }
+
+    /// Like [`MemoryArt::insert`], for an Apple search thumbnail: it goes in the thumbnail list, which is capped at
+    /// [`THUMB_ART_CAP`] and leaves the other list alone. An image already held under the same `source` in either list
+    /// keeps its key.
+    pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = Self::find(&state, source, Some(kind)) {
             return route_path(&found.key, kind);
         }
-        state.next = state.next.wrapping_add(1);
-        let low = self.seed.hash_one(("banana-art", state.next));
-        let high = self.seed.hash_one((state.next, "banana-art"));
-        let mut raw = [0u8; 16];
-        raw[..8].copy_from_slice(&low.to_le_bytes());
-        raw[8..].copy_from_slice(&high.to_le_bytes());
-        let key = ArtKey::from_bytes(raw);
-        if state.entries.len() >= MEMORY_ART_CAP {
-            state.entries.pop_front();
+        let key = self.fresh_key(&mut state);
+        if state.thumbs.len() >= THUMB_ART_CAP {
+            state.thumbs.pop_front();
         }
-        state.entries.push_back(MemoryArtEntry {
+        state.thumbs.push_back(MemoryArtEntry {
             key,
             kind,
             source: source.to_owned(),
@@ -204,12 +207,81 @@ impl MemoryArt {
         route_path(&key, kind)
     }
 
-    pub fn len(&self) -> usize {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+    /// The route path of an image already held under `source`, in either list, or `None`.
+    pub fn find_source(&self, source: &str) -> Option<String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
+    }
+
+    /// The route path of `source` in the main list. A thumbnail held for it is copied there, without a download, so a
+    /// later search cannot push out the artwork of the song that is playing. `None` when nothing is held for `source`.
+    pub fn adopt(&self, source: &str) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = state.entries.iter().find(|entry| entry.source == source) {
+            return Some(route_path(&found.key, found.kind));
+        }
+        let (kind, bytes) = state
+            .thumbs
+            .iter()
+            .find(|entry| entry.source == source)
+            .map(|entry| (entry.kind, Arc::clone(&entry.bytes)))?;
+        Some(self.insert_main(&mut state, source, kind, bytes))
+    }
+
+    fn find<'a>(
+        state: &'a MemoryArtState,
+        source: &str,
+        kind: Option<ArtKind>,
+    ) -> Option<&'a MemoryArtEntry> {
+        state
             .entries
-            .len()
+            .iter()
+            .chain(state.thumbs.iter())
+            .find(|entry| entry.source == source && kind.is_none_or(|kind| entry.kind == kind))
+    }
+
+    fn fresh_key(&self, state: &mut MemoryArtState) -> ArtKey {
+        use std::hash::BuildHasher;
+        state.next = state.next.wrapping_add(1);
+        let low = self.seed.hash_one(("banana-art", state.next));
+        let high = self.seed.hash_one((state.next, "banana-art"));
+        let mut raw = [0u8; 16];
+        raw[..8].copy_from_slice(&low.to_le_bytes());
+        raw[8..].copy_from_slice(&high.to_le_bytes());
+        ArtKey::from_bytes(raw)
+    }
+
+    fn insert_main(
+        &self,
+        state: &mut MemoryArtState,
+        source: &str,
+        kind: ArtKind,
+        bytes: Arc<[u8]>,
+    ) -> String {
+        if let Some(found) = state
+            .entries
+            .iter()
+            .find(|entry| entry.source == source && entry.kind == kind)
+        {
+            return route_path(&found.key, kind);
+        }
+        let key = self.fresh_key(state);
+        if state.entries.len() >= MEMORY_ART_CAP {
+            state.entries.pop_front();
+        }
+        state.entries.push_back(MemoryArtEntry {
+            key,
+            kind,
+            source: source.to_owned(),
+            bytes,
+        });
+        route_path(&key, kind)
+    }
+
+    /// Every image held, in both lists.
+    pub fn len(&self) -> usize {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state.entries.len() + state.thumbs.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -217,11 +289,11 @@ impl MemoryArt {
     }
 
     fn get(&self, key: &ArtKey, kind: ArtKind) -> Option<Arc<[u8]>> {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
             .entries
             .iter()
+            .chain(state.thumbs.iter())
             .find(|entry| entry.key == *key && entry.kind == kind)
             .map(|entry| Arc::clone(&entry.bytes))
     }

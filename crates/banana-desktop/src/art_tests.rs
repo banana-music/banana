@@ -377,3 +377,118 @@ fn memory_art_serves_only_listed_keys_with_their_type_and_stays_bounded() {
         "the oldest image leaves first"
     );
 }
+
+fn hex_of(path: &str) -> &str {
+    path.strip_prefix("/art/")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .map(|(hex, _)| hex)
+        .expect("an art route path")
+}
+
+/// Apple search thumbnails: served on the same route, kept in a list of their own, so a run of searches can never push
+/// out the artwork of the song that plays.
+#[test]
+fn thumbnails_are_served_capped_apart_and_never_push_out_the_main_list() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let playing = memory.insert(
+        "https://is1.mzstatic.com/playing.jpg",
+        ArtKind::Jpeg,
+        b"playing".to_vec(),
+    );
+    let first = memory.insert_thumb(
+        "https://is1.mzstatic.com/t0.jpg",
+        ArtKind::Jpeg,
+        b"t0".to_vec(),
+    );
+    assert_eq!(
+        memory.insert_thumb(
+            "https://is1.mzstatic.com/t0.jpg",
+            ArtKind::Jpeg,
+            b"again".to_vec()
+        ),
+        first,
+        "the same source keeps its key"
+    );
+    let served =
+        serve_art(&sources, "GET", &url(hex_of(&first), "jpg")).expect("a thumbnail is served");
+    assert_eq!(served.bytes, b"t0");
+    assert_eq!(served.headers[0], ("Content-Type", "image/jpeg"));
+    assert!(
+        serve_art(&sources, "GET", &url(hex_of(&first), "png")).is_none(),
+        "type must match"
+    );
+    // A run of searches fills only the thumbnail list.
+    for n in 1..THUMB_ART_CAP + 20 {
+        memory.insert_thumb(
+            &format!("https://is1.mzstatic.com/t{n}.jpg"),
+            ArtKind::Jpeg,
+            vec![1],
+        );
+    }
+    assert_eq!(
+        memory.len(),
+        1 + THUMB_ART_CAP,
+        "one main image and a full thumbnail list"
+    );
+    assert!(
+        serve_art(&sources, "GET", &url(hex_of(&first), "jpg")).is_none(),
+        "the oldest thumbnail leaves first"
+    );
+    assert!(
+        serve_art(&sources, "GET", &url(hex_of(&playing), "jpg")).is_some(),
+        "the playing art stays"
+    );
+    // The newest thumbnail is still there.
+    let last = memory
+        .find_source(&format!(
+            "https://is1.mzstatic.com/t{}.jpg",
+            THUMB_ART_CAP + 19
+        ))
+        .expect("the newest thumbnail");
+    assert!(serve_art(&sources, "GET", &url(hex_of(&last), "jpg")).is_some());
+}
+
+#[test]
+fn a_held_image_is_found_by_its_source_and_a_thumbnail_can_be_adopted_into_the_main_list() {
+    let memory = MemoryArt::default();
+    let source = "https://is1.mzstatic.com/shared.png";
+    assert_eq!(memory.find_source(source), None);
+    assert_eq!(memory.adopt(source), None, "nothing held, nothing adopted");
+    let thumb = memory.insert_thumb(source, ArtKind::Png, b"png".to_vec());
+    assert_eq!(memory.find_source(source), Some(thumb.clone()));
+    // Adopting copies the bytes into the main list under a new key; the thumbnail stays where it is.
+    let adopted = memory.adopt(source).expect("adopted");
+    assert_ne!(adopted, thumb);
+    assert!(adopted.ends_with(".png"));
+    assert_eq!(memory.len(), 2);
+    assert_eq!(
+        memory.adopt(source),
+        Some(adopted.clone()),
+        "adopting twice adds nothing"
+    );
+    assert_eq!(memory.len(), 2);
+    // Pushing every thumbnail out leaves the adopted copy.
+    for n in 0..THUMB_ART_CAP {
+        memory.insert_thumb(
+            &format!("https://is1.mzstatic.com/u{n}.png"),
+            ArtKind::Png,
+            vec![1],
+        );
+    }
+    assert_eq!(memory.find_source(source), Some(adopted));
+    // An image already in the main list is not copied into the thumbnail list.
+    let main = memory.insert(
+        "https://is1.mzstatic.com/main.png",
+        ArtKind::Png,
+        b"m".to_vec(),
+    );
+    assert_eq!(
+        memory.insert_thumb(
+            "https://is1.mzstatic.com/main.png",
+            ArtKind::Png,
+            b"m".to_vec()
+        ),
+        main
+    );
+}

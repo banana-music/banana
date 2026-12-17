@@ -12,7 +12,7 @@ import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
-import {appleEntrySong, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
+import {appleEntrySong, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {WIRE} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
@@ -275,6 +275,7 @@ export function onBridge(m) {
    case WIRE.out.status: onAppleStatus(m.payload); break;
    case WIRE.out.results: onAppleResults(m.payload); break;
    case WIRE.out.searchFailed: onAppleSearchFailed(m.payload); break;
+   case WIRE.out.searchArt: onAppleSearchArt(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
