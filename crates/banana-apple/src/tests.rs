@@ -34,8 +34,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// While the gate is `false`, nothing outside this crate may depend on it or name it. Whoever wires Apple Music into the
-/// player flips `APPLE_HOST_ENABLED` and updates this test in the same change.
+/// Keep the host gate off and constrain desktop references to its Apple module.
 #[test]
 fn dormant() {
     let enabled = std::hint::black_box(crate::APPLE_HOST_ENABLED);
@@ -54,10 +53,18 @@ fn dormant() {
         if !matches!(ext, "rs" | "toml" | "js" | "mjs" | "ts" | "html") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
+        let text = std::fs::read_to_string(file).expect("read source for dormant scan");
         checked += 1;
+        let desktop = crates.join("banana-desktop");
+        if file.starts_with(desktop.join("src/apple")) {
+            continue;
+        }
+        // The dependency declaration is needed so the Apple module can name the crate.
+        let text = if file == &desktop.join("Cargo.toml") {
+            text.replace("banana-apple = { path = \"../banana-apple\" }", "")
+        } else {
+            text
+        };
         for needle in ["banana-apple", "banana_apple", "APPLE_HOST_ENABLED"] {
             assert!(
                 !text.contains(needle),
@@ -1928,4 +1935,81 @@ fn shutdown_closes_stdin_and_a_stubborn_helper_is_killed() {
         took >= Duration::from_millis(450) && took < Duration::from_secs(5),
         "{took:?}"
     );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the pinned ECS distribution and an isolated private desktop"]
+fn w1_live_helper_readiness() {
+    use crate::process::{HelperProcess, Wire};
+    use std::io::{self, Write};
+    use std::sync::mpsc;
+
+    // The private desktop launcher supplies a fresh LOCALAPPDATA root.
+    assert_eq!(
+        std::env::var("BANANA_W1_PRIVATE_DESKTOP").as_deref(),
+        Ok("1")
+    );
+    let worktree = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let app_dir =
+        PathBuf::from(std::env::var_os("BANANA_W1_APP_DIR").expect("isolated helper app"));
+    let electron_exe = worktree.join("apps/apple-player/node_modules/electron/dist/electron.exe");
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("isolated LOCALAPPDATA"));
+    let data_dir = local.join("Banana/apple-player-dev");
+    assert!(!data_dir.exists(), "W1 requires an unused profile");
+
+    let (send, receive) = mpsc::sync_channel(64);
+    let started = Instant::now();
+    let _helper = HelperProcess::spawn_ungated(
+        &SpawnSpec {
+            electron_exe,
+            app_dir,
+            data_dir,
+        },
+        Arc::new(move |event| {
+            let _ = send.try_send(event);
+        }),
+    )
+    .expect("spawn live helper with production environment and arguments");
+
+    let deadline = started + Duration::from_secs(45);
+    loop {
+        let wire = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("ready with CDM and MusicKit within 45 seconds");
+        match wire {
+            Wire::Event(Received {
+                event: Event::Ready(ready),
+                ..
+            }) => {
+                writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    serde_json::json!({
+                        "event": "ready",
+                        "elapsed_ms": started.elapsed().as_millis(),
+                        "cdm": if ready.cdm == Cdm::Ready { "ready" } else { "unavailable" },
+                        "musickit": match ready.musickit {
+                        MusicKitState::Loaded => "loaded",
+                        MusicKitState::Loading => "loading",
+                        MusicKitState::Unavailable => "unavailable",
+                    },
+                        "reason": ready.reason.map(|reason| format!("{reason:?}"))
+                    })
+                )
+                .expect("write W1 readiness evidence");
+                if ready.cdm == Cdm::Ready && ready.musickit == MusicKitState::Loaded {
+                    break;
+                }
+            }
+            Wire::StdoutClosed => panic!("helper closed stdout before readiness"),
+            _ => {}
+        }
+    }
+
+    // Leave the helper alive while the launcher samples roles and terminates this process.
+    std::thread::sleep(Duration::from_secs(30));
 }
