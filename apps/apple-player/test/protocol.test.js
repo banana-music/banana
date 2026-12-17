@@ -202,6 +202,25 @@ test('page events: allowed ops only, strict envelope, ready is main-only', () =>
   assert.equal(P.parsePageEvent(ev({ op: 'musickit', payload: { state: 'loaded', extra: 1 } })).ok, false);
 });
 
+test('peekCommandId reads the id from the fixed start of a command line and nothing else', () => {
+  const line = (id, rest = '"op":"play","payload":{}}') => `{"v":1,"id":${id},${rest}`;
+  assert.equal(P.peekCommandId(line(0)), 0);
+  assert.equal(P.peekCommandId(line(41)), 41);
+  assert.equal(P.peekCommandId(line(4294967295)), 4294967295);
+  // Not a command id: out of range, signed, fractional, padded, reordered, or text smuggled into a payload.
+  for (const id of [4294967296, 99999999999, -1, 1.5, '01', '"7"', 'null']) assert.equal(P.peekCommandId(line(id)), undefined, String(id));
+  assert.equal(P.peekCommandId('{"id":5,"v":1,"op":"play","payload":{}}'), undefined);
+  assert.equal(P.peekCommandId(` ${line(5)}`), undefined);
+  assert.equal(P.peekCommandId('{"v":1,"op":"play","id":5,"payload":{}}'), undefined);
+  assert.equal(P.peekCommandId(`{"v":1,"op":"play","payload":{"id":5,"op":"x"}}`), undefined);
+  assert.equal(P.peekCommandId('x'.repeat(100000)), undefined);
+  assert.equal(P.peekCommandId(undefined), undefined);
+  assert.equal(P.peekCommandId(7), undefined);
+  // Whatever it returns, parseCommand agrees for a well formed line.
+  const real = line(1234);
+  assert.equal(P.peekCommandId(real), P.parseCommand(real).id);
+});
+
 test('rate limiter: burst, then refill', () => {
   const rl = new RateLimiter({ burst: 3, perSecond: 2 });
   assert.equal(rl.take(0), true);

@@ -5,6 +5,9 @@ mod loader;
 mod mock;
 mod storefront;
 
+pub mod apple_json;
+#[cfg(test)]
+mod apple_json_tests;
 pub mod soundcloud;
 #[cfg(test)]
 mod tests;

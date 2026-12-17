@@ -290,7 +290,9 @@ const limiter = new RateLimiter();
 const NEEDS_CDM = new Set(['configure', 'authorize', 'setQueue', 'play']);
 
 function handleLine(line) {
-  if (!limiter.take(Date.now())) return emitError('rate-limited', 'too many commands');
+  // A refused command is not parsed (that is the point of the limit), but its id is read from the fixed start of the line so the
+  // refusal reaches the request it belongs to instead of leaving it to time out.
+  if (!limiter.take(Date.now())) return emitError('rate-limited', 'too many commands', proto.peekCommandId(line));
   const cmd = proto.parseCommand(line);
   if (!cmd.ok) return emitError(cmd.code, 'command rejected', cmd.id);
   if (cmd.op === 'retryCdm') {

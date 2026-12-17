@@ -1,0 +1,563 @@
+//! Apple Music catalog reads through the helper: storefront, song search and song lookup.
+//!
+//! A request is an `apiRequest` command on the helper link. The helper answers with an `apiResult` (or an `error`) event whose
+//! `replyTo` is the id the link returned for the command, and that id is how a reply finds its request. Nothing else
+//! identifies one: a reply with an id nobody waits for (a request that timed out, a stray event) is dropped.
+//!
+//! * **At most [`MAX_IN_FLIGHT`] requests wait at once.** The fifth call fails at once with [`CatalogError::TooManyInFlight`];
+//!   nothing is queued and nothing is sent.
+//! * **Each request has [`REQUEST_TIMEOUT`].** A request the helper never answers ends with [`CatalogError::Timeout`] and frees
+//!   its slot; its reply, if one comes later, is ignored.
+//! * **Every way a request can fail is a typed [`CatalogError`]:** a command the supervisor dropped (not ready, unwritable,
+//!   busy), the helper's own refusals (`response-filtered`, `request-blocked`, `response-too-large`, `busy`, rate limits), an
+//!   HTTP status, a timeout and a response the parser rejects.
+//! * **One dedicated thread drains the link's notices** and routes each `apiResult` to its waiting request. Every other
+//!   notice goes unchanged to the `forward` callback, so the owner of the link still sees status, player and error events.
+//! * **Only read paths the helper allows exist.** There is no way to name a path: the builders below make
+//!   `/v1/me/storefront` and `/v1/catalog/<storefront>/search`, `/songs` and `/songs/<id>`, and refuse a storefront or an id
+//!   that is not a plain segment.
+//!
+//! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
+//! [`CatalogError::Stopped`] and drops the link.
+
+use banana_api::apple_json::{
+    self, AppleJsonError, SongList, is_catalog_song_id, is_storefront_code,
+};
+use banana_apple::protocol::{ApiResult, Command, ErrorCode, Event, ParamValue};
+use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
+use banana_core::ids::{CatalogId, StorefrontId};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Requests that may wait on the helper at once.
+pub const MAX_IN_FLIGHT: usize = 4;
+/// How long one request may wait for its answer.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest page the search endpoint gives.
+pub const MAX_SEARCH_LIMIT: u8 = 25;
+/// Longest search term, in bytes. The helper's own limit for a request parameter.
+pub const MAX_TERM_BYTES: usize = 256;
+/// Most ids in one lookup. The helper's 256 byte parameter limit may refuse a list of long ids sooner.
+pub const MAX_LOOKUP_IDS: usize = 20;
+/// How often the drain thread looks for notices and expired requests when the link is quiet.
+const DRAIN_POLL: Duration = Duration::from_millis(5);
+
+/// The limits a catalog runs with. A value can only tighten [`MAX_IN_FLIGHT`] and [`REQUEST_TIMEOUT`], never loosen them, so a
+/// test can use a short timeout and production cannot be configured past the rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogConfig {
+    pub max_in_flight: usize,
+    pub timeout: Duration,
+}
+
+impl Default for CatalogConfig {
+    fn default() -> Self {
+        Self {
+            max_in_flight: MAX_IN_FLIGHT,
+            timeout: REQUEST_TIMEOUT,
+        }
+    }
+}
+
+impl CatalogConfig {
+    pub(crate) fn clamped(self) -> Self {
+        Self {
+            max_in_flight: self.max_in_flight.clamp(1, MAX_IN_FLIGHT),
+            timeout: self.timeout.min(REQUEST_TIMEOUT),
+        }
+    }
+}
+
+/// Why a catalog request did not give a result. The text carries no request or response content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogError {
+    /// Refused before anything was sent: a storefront, id, term or limit the helper would not take.
+    InvalidRequest,
+    /// [`MAX_IN_FLIGHT`] requests are already waiting. Nothing was sent.
+    TooManyInFlight,
+    /// The supervisor dropped the command: the helper is not configured and healthy right now.
+    NotReady,
+    /// The supervisor dropped the command: the write queue to the helper is full or closed.
+    Unwritable,
+    /// The helper or the supervisor reported too many commands waiting. Never retried here.
+    Busy,
+    /// No answer within the request timeout.
+    Timeout,
+    /// The catalog or its link has stopped.
+    Stopped,
+    /// The helper withheld the answer because it looked like it carried a credential.
+    ResponseFiltered,
+    /// The answer was larger than the helper passes on.
+    ResponseTooLarge,
+    /// The helper refused the request's path or its network target.
+    RequestBlocked,
+    RateLimited,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    /// An HTTP 5xx answer.
+    Server,
+    /// The request failed without a more specific reason.
+    Failed,
+    /// The helper answered with an error code that has no entry above.
+    Helper(ErrorCode),
+    /// The answer arrived but is not a response the parser accepts.
+    Decode,
+}
+
+impl fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidRequest => "the request is not valid",
+            Self::TooManyInFlight => "too many catalog requests are waiting",
+            Self::NotReady => "the Apple Music helper is not ready",
+            Self::Unwritable => "the Apple Music helper cannot take commands right now",
+            Self::Busy => "the Apple Music helper is busy",
+            Self::Timeout => "the Apple Music helper did not answer in time",
+            Self::Stopped => "the Apple Music catalog has stopped",
+            Self::ResponseFiltered => "the answer was withheld by the helper",
+            Self::ResponseTooLarge => "the answer was too large",
+            Self::RequestBlocked => "the helper blocked the request",
+            Self::RateLimited => "Apple Music is rate limiting requests",
+            Self::Unauthorized => "Apple Music did not authorise the request",
+            Self::Forbidden => "Apple Music refused the request",
+            Self::NotFound => "Apple Music has no such item",
+            Self::Server => "Apple Music had a server error",
+            Self::Failed => "the request failed",
+            Self::Helper(_) => "the helper reported an error",
+            Self::Decode => "the answer could not be decoded",
+        })
+    }
+}
+
+impl std::error::Error for CatalogError {}
+
+/// What the catalog needs from the helper connection. The real one is the supervisor's [`Handle`]; tests use a link to the fake
+/// helper process.
+pub trait HelperLink: Send + 'static {
+    /// Queues a command and returns the id the helper will echo as `replyTo`.
+    fn send(&self, command: &Command) -> Result<u32, CommandError>;
+    /// The next notice if one is ready, without waiting.
+    fn try_notice(&self) -> LinkRecv;
+}
+
+/// One look at a link's notices.
+#[derive(Debug)]
+pub enum LinkRecv {
+    Notice(Notice),
+    Empty,
+    /// The link has ended: no notice will ever come again.
+    Closed,
+}
+
+impl HelperLink for Handle {
+    fn send(&self, command: &Command) -> Result<u32, CommandError> {
+        Handle::send(self, command)
+    }
+
+    fn try_notice(&self) -> LinkRecv {
+        match self.notices().try_recv() {
+            Ok(notice) => LinkRecv::Notice(notice),
+            Err(TryRecvError::Empty) => LinkRecv::Empty,
+            Err(TryRecvError::Disconnected) => LinkRecv::Closed,
+        }
+    }
+}
+
+/// Finishes one waiting request, given the helper's answer data or the reason there is none.
+type Complete = Box<dyn for<'a> FnOnce(Result<&'a Value, CatalogError>) + Send>;
+
+struct Waiter {
+    deadline: Instant,
+    complete: Complete,
+}
+
+/// How many ids of timed out requests are remembered, so that a late `error` or `dropped` for one of them is recognised.
+const RECENTLY_EXPIRED: usize = 64;
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<u32, Waiter>,
+    /// Ids of the most recent requests that timed out, oldest first. A late correlated notice for one of them is the end of
+    /// that request, not news for the owner of the link.
+    recently_expired: VecDeque<u32>,
+    closed: bool,
+}
+
+impl State {
+    fn remember_expired(&mut self, id: u32) {
+        if self.recently_expired.len() >= RECENTLY_EXPIRED {
+            self.recently_expired.pop_front();
+        }
+        self.recently_expired.push_back(id);
+    }
+
+    /// Forgets `id` and says whether it was a remembered expired request.
+    fn take_expired(&mut self, id: u32) -> bool {
+        match self.recently_expired.iter().position(|e| *e == id) {
+            Some(at) => {
+                self.recently_expired.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+struct Shared {
+    link: Mutex<Box<dyn HelperLink>>,
+    state: Mutex<State>,
+    stop: AtomicBool,
+    config: CatalogConfig,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A request that has been sent. Resolves once, with the result or the reason there is none, never later than the request
+/// timeout after it was sent.
+#[must_use = "a request that is never waited for still holds one of the in-flight slots until it is answered or times out"]
+pub struct Pending<T> {
+    rx: Receiver<Result<T, CatalogError>>,
+}
+
+impl<T> fmt::Debug for Pending<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pending").finish_non_exhaustive()
+    }
+}
+
+impl<T> Pending<T> {
+    /// Blocks until the request resolves.
+    pub fn wait(self) -> Result<T, CatalogError> {
+        self.rx.recv().unwrap_or(Err(CatalogError::Stopped))
+    }
+
+    /// The result if there is one yet. Once it returns `Some`, the request is done: do not call it again.
+    pub fn try_result(&self) -> Option<Result<T, CatalogError>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(CatalogError::Stopped)),
+        }
+    }
+}
+
+/// The catalog client: a link to the helper and the thread that drains it.
+pub struct Catalog {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Catalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Catalog")
+            .field("in_flight", &self.in_flight())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Catalog {
+    /// Starts the drain thread on `link`. `forward` receives every notice that is not the answer to a catalog request, in
+    /// order, on the drain thread: keep it short, or hand the notice on.
+    pub fn new(
+        link: impl HelperLink,
+        forward: impl FnMut(Notice) + Send + 'static,
+    ) -> Result<Self, CatalogError> {
+        Self::with_config(link, forward, CatalogConfig::default())
+    }
+
+    /// As [`Catalog::new`], with tighter limits (see [`CatalogConfig`]).
+    pub fn with_config(
+        link: impl HelperLink,
+        forward: impl FnMut(Notice) + Send + 'static,
+        config: CatalogConfig,
+    ) -> Result<Self, CatalogError> {
+        let shared = Arc::new(Shared {
+            link: Mutex::new(Box::new(link)),
+            state: Mutex::new(State::default()),
+            stop: AtomicBool::new(false),
+            config: config.clamped(),
+        });
+        let worker = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("apple-catalog".into())
+            .spawn(move || worker.drain(forward))
+            .map_err(|_| CatalogError::Stopped)?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// How many requests are waiting for an answer.
+    pub fn in_flight(&self) -> usize {
+        lock(&self.shared.state).pending.len()
+    }
+
+    /// The account's storefront (`GET /v1/me/storefront`).
+    pub fn storefront(&self) -> Result<Pending<StorefrontId>, CatalogError> {
+        self.submit(
+            "/v1/me/storefront".to_owned(),
+            BTreeMap::new(),
+            apple_json::parse_storefront,
+        )
+    }
+
+    /// One page of song search results (`GET /v1/catalog/<storefront>/search?types=songs`). `limit` is 1 to
+    /// [`MAX_SEARCH_LIMIT`]; `offset` pages through the results.
+    pub fn search_songs(
+        &self,
+        storefront: &StorefrontId,
+        term: &str,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<SongList>, CatalogError> {
+        let term = term.trim();
+        if term.is_empty()
+            || term.len() > MAX_TERM_BYTES
+            || term.chars().any(char::is_control)
+            || !(1..=MAX_SEARCH_LIMIT).contains(&limit)
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "search")?;
+        let params = BTreeMap::from([
+            ("types".to_owned(), ParamValue::Text("songs".to_owned())),
+            ("term".to_owned(), ParamValue::Text(term.to_owned())),
+            ("limit".to_owned(), ParamValue::Number(f64::from(limit))),
+            ("offset".to_owned(), ParamValue::Number(f64::from(offset))),
+        ]);
+        self.submit(path, params, apple_json::parse_search_songs)
+    }
+
+    /// Several songs by catalog id (`GET /v1/catalog/<storefront>/songs?ids=...`). A song the storefront does not have is
+    /// simply missing from the answer.
+    pub fn songs(
+        &self,
+        storefront: &StorefrontId,
+        ids: &[CatalogId],
+    ) -> Result<Pending<SongList>, CatalogError> {
+        if ids.is_empty()
+            || ids.len() > MAX_LOOKUP_IDS
+            || !ids.iter().all(|id| is_catalog_song_id(id.as_str()))
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let joined = ids
+            .iter()
+            .map(CatalogId::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        let path = catalog_path(storefront, "songs")?;
+        let params = BTreeMap::from([("ids".to_owned(), ParamValue::Text(joined))]);
+        self.submit(path, params, apple_json::parse_songs)
+    }
+
+    /// One song by catalog id (`GET /v1/catalog/<storefront>/songs/<id>`).
+    pub fn song(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<SongList>, CatalogError> {
+        if !is_catalog_song_id(id.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, &format!("songs/{}", id.as_str()))?;
+        self.submit(path, BTreeMap::new(), apple_json::parse_songs)
+    }
+
+    fn submit<T: Send + 'static>(
+        &self,
+        path: String,
+        params: BTreeMap<String, ParamValue>,
+        parse: fn(&Value) -> Result<T, AppleJsonError>,
+    ) -> Result<Pending<T>, CatalogError> {
+        let (tx, rx): (SyncSender<Result<T, CatalogError>>, _) = mpsc::sync_channel(1);
+        let complete: Complete = Box::new(move |outcome| {
+            let result = outcome.and_then(|data| parse(data).map_err(|_| CatalogError::Decode));
+            let _ = tx.try_send(result);
+        });
+        let command = Command::ApiRequest { path, params };
+        // The state stays locked from the cap check until the request is registered, so the drain thread cannot see the
+        // answer to a command before the catalog knows it is waiting for it.
+        let mut state = lock(&self.shared.state);
+        if state.closed {
+            return Err(CatalogError::Stopped);
+        }
+        if state.pending.len() >= self.shared.config.max_in_flight {
+            return Err(CatalogError::TooManyInFlight);
+        }
+        let id = lock(&self.shared.link)
+            .send(&command)
+            .map_err(|e| match e {
+                CommandError::Stopped => CatalogError::Stopped,
+                CommandError::Reserved | CommandError::Invalid(_) => CatalogError::InvalidRequest,
+            })?;
+        state.pending.insert(
+            id,
+            Waiter {
+                deadline: Instant::now() + self.shared.config.timeout,
+                complete,
+            },
+        );
+        Ok(Pending { rx })
+    }
+}
+
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.shared.close();
+    }
+}
+
+/// `/v1/catalog/<storefront>/<tail>`, or `InvalidRequest` when the storefront is not a two letter code.
+fn catalog_path(storefront: &StorefrontId, tail: &str) -> Result<String, CatalogError> {
+    if !is_storefront_code(storefront.as_str()) {
+        return Err(CatalogError::InvalidRequest);
+    }
+    Ok(format!("/v1/catalog/{}/{tail}", storefront.as_str()))
+}
+
+impl Shared {
+    fn drain(&self, mut forward: impl FnMut(Notice)) {
+        while !self.stop.load(Ordering::Acquire) {
+            // The link lock is not held while a notice is routed.
+            let next = lock(&self.link).try_notice();
+            match next {
+                LinkRecv::Notice(notice) => self.route(notice, &mut forward),
+                LinkRecv::Closed => {
+                    self.close();
+                    return;
+                }
+                LinkRecv::Empty => {
+                    self.expire(Instant::now());
+                    std::thread::sleep(DRAIN_POLL);
+                    continue;
+                }
+            }
+            self.expire(Instant::now());
+        }
+    }
+
+    fn route(&self, notice: Notice, forward: &mut impl FnMut(Notice)) {
+        let answered = match &notice {
+            Notice::Dropped { id, reason } => self.finish(*id, Err(drop_error(*reason))),
+            Notice::Event(received) => match (received.reply_to, &received.event) {
+                (Some(id), Event::ApiResult(result)) => {
+                    // An answer nobody waits for any more (a timed out request) is dropped, not passed on.
+                    self.finish(id, api_outcome(result));
+                    true
+                }
+                (Some(id), Event::Error(error)) => self.finish(id, Err(error_code(error.code))),
+                _ => false,
+            },
+            Notice::Status(_) => false,
+        };
+        if !answered {
+            forward(notice);
+        }
+    }
+
+    /// Resolves the request waiting under `id` and says whether the notice belonged to a catalog request. A request whose
+    /// deadline has passed by the time its answer is matched ends as a timeout whatever the answer says, so the result never
+    /// depends on how soon the drain thread got to it. An answer for a request that already expired (see
+    /// [`State::recently_expired`]) is consumed, not passed on as if it belonged to another command.
+    fn finish(&self, id: u32, outcome: Result<&Value, CatalogError>) -> bool {
+        let mut state = lock(&self.state);
+        let Some(waiter) = state.pending.remove(&id) else {
+            return state.take_expired(id);
+        };
+        let late = waiter.deadline <= Instant::now();
+        if late {
+            state.remember_expired(id);
+        }
+        drop(state);
+        (waiter.complete)(if late {
+            Err(CatalogError::Timeout)
+        } else {
+            outcome
+        });
+        true
+    }
+
+    fn expire(&self, now: Instant) {
+        let expired: Vec<Waiter> = {
+            let mut state = lock(&self.state);
+            let ids: Vec<u32> = state
+                .pending
+                .iter()
+                .filter(|(_, waiter)| waiter.deadline <= now)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    state.remember_expired(id);
+                    state.pending.remove(&id)
+                })
+                .collect()
+        };
+        for waiter in expired {
+            (waiter.complete)(Err(CatalogError::Timeout));
+        }
+    }
+
+    /// No request can start or finish any more: everything still waiting ends as stopped.
+    fn close(&self) {
+        let waiting: Vec<Waiter> = {
+            let mut state = lock(&self.state);
+            state.closed = true;
+            state.pending.drain().map(|(_, waiter)| waiter).collect()
+        };
+        for waiter in waiting {
+            (waiter.complete)(Err(CatalogError::Stopped));
+        }
+    }
+}
+
+fn drop_error(reason: DropReason) -> CatalogError {
+    match reason {
+        DropReason::NotReady => CatalogError::NotReady,
+        DropReason::Unwritable => CatalogError::Unwritable,
+        DropReason::Busy => CatalogError::Busy,
+    }
+}
+
+/// The data of a successful answer, or why there is none.
+fn api_outcome(result: &ApiResult) -> Result<&Value, CatalogError> {
+    if result.ok {
+        return result.data.as_ref().ok_or(CatalogError::Decode);
+    }
+    Err(match (result.status, result.code) {
+        (Some(401), _) => CatalogError::Unauthorized,
+        (Some(403), _) => CatalogError::Forbidden,
+        (Some(404), _) => CatalogError::NotFound,
+        (Some(429), _) => CatalogError::RateLimited,
+        (Some(500..=599), _) => CatalogError::Server,
+        (_, Some(code)) => error_code(code),
+        _ => CatalogError::Failed,
+    })
+}
+
+fn error_code(code: ErrorCode) -> CatalogError {
+    match code {
+        ErrorCode::ResponseFiltered => CatalogError::ResponseFiltered,
+        ErrorCode::ResponseTooLarge => CatalogError::ResponseTooLarge,
+        ErrorCode::RequestBlocked => CatalogError::RequestBlocked,
+        ErrorCode::RateLimited => CatalogError::RateLimited,
+        ErrorCode::Busy => CatalogError::Busy,
+        ErrorCode::ApiFailed => CatalogError::Failed,
+        other => CatalogError::Helper(other),
+    }
+}

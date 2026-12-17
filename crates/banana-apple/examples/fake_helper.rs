@@ -43,6 +43,53 @@ fn item(id: &str) -> Value {
     json!({"id": id, "title": "T", "artist": "A", "durationMs": 180_000})
 }
 
+/// A synthetic catalog song in Apple's resource shape, named after what was asked for.
+fn api_song(id: &str, name: &str) -> Value {
+    json!({
+        "id": id, "type": "songs",
+        "attributes": {
+            "name": name, "artistName": "Fake Artist", "albumName": "Fake Album", "durationInMillis": 200_000,
+            "playParams": {"id": id, "kind": "song"}
+        }
+    })
+}
+
+/// The `apiResult` payload for mode `api-apple`: Apple-shaped data derived from the request, so a test can tell which request a
+/// reply belongs to. The search term picks a fault: `unplayable` lists a song without playParams, `notfound` and `limited`
+/// answer with an HTTP status, `garbage` answers with data of the wrong shape.
+fn api_reply(path: &str, payload: &Value) -> Value {
+    let params = &payload["params"];
+    let ok = |data: Value| json!({"ok": true, "status": 200, "data": data});
+    if path == "/v1/me/storefront" {
+        return ok(json!({"data": [{"id": "us", "type": "storefronts"}]}));
+    }
+    if path.ends_with("/search") {
+        let term = params["term"].as_str().unwrap_or("");
+        let id = format!("9{}", term.bytes().map(u32::from).sum::<u32>());
+        return match term {
+            "notfound" => json!({"ok": false, "status": 404, "code": "api-failed"}),
+            "limited" => json!({"ok": false, "status": 429}),
+            "garbage" => ok(json!({"nope": 1})),
+            "unplayable" => ok(json!({"results": {"songs": {"data": [
+                {"id": "1", "type": "songs", "attributes": {"name": "No Play Params", "artistName": "Fake Artist"}},
+                api_song(&id, term)
+            ]}}})),
+            _ => ok(json!({"results": {"songs": {"data": [api_song(&id, term)]}}})),
+        };
+    }
+    if let Some(ids) = params["ids"].as_str() {
+        let songs: Vec<Value> = ids
+            .split(',')
+            .map(|i| api_song(i, &format!("Song {i}")))
+            .collect();
+        return ok(json!({"data": songs}));
+    }
+    if let Some(id) = path.rsplit_once("/songs/").map(|(_, id)| id) {
+        return ok(json!({"data": [api_song(id, &format!("Song {id}"))]}));
+    }
+    ok(json!({"data": []}))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(args.first().cloned().unwrap_or_default());
@@ -145,6 +192,8 @@ fn main() {
 
     let mut configures = 0u32;
     let mut crashed_on_seek = false;
+    // Mode `api-apple`: answers kept back until `release`.
+    let mut held: Vec<(Option<u64>, Value)> = Vec::new();
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -248,6 +297,37 @@ fn main() {
                 );
             }
             "seek" => log(&dir, &format!("seek {}", payload["s"])),
+            "apiRequest" if mode == "api-apple" => {
+                let path = payload["path"].as_str().unwrap_or("");
+                let term = payload["params"]["term"].as_str().unwrap_or("");
+                log(&dir, &format!("apiRequest {path} {term}"));
+                // Faults, chosen by the search term: `lost*` is never answered, `hold*` is answered only when `release`
+                // arrives (then in reverse order, before the answer to `release` itself).
+                match term {
+                    t if t.starts_with("lost") => {}
+                    t if t.starts_with("hold") => held.push((id, api_reply(path, payload))),
+                    "release" => {
+                        while let Some((held_id, reply)) = held.pop() {
+                            emit(&mut out, "apiResult", reply, held_id);
+                        }
+                        emit(&mut out, "apiResult", api_reply(path, payload), id);
+                    }
+                    code @ ("filtered" | "blocked" | "busy") => {
+                        let code = match code {
+                            "filtered" => "response-filtered",
+                            "blocked" => "request-blocked",
+                            _ => "busy",
+                        };
+                        emit(
+                            &mut out,
+                            "error",
+                            json!({"code": code, "message": "fake"}),
+                            id,
+                        );
+                    }
+                    _ => emit(&mut out, "apiResult", api_reply(path, payload), id),
+                }
+            }
             "apiRequest" => {
                 log(
                     &dir,

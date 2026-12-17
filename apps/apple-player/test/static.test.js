@@ -62,6 +62,12 @@ test('main process wires every guard', () => {
   assert.ok(!/@electron\/remote|enableRemoteModule/.test(main), 'no remote module');
 });
 
+test('a rate limited command is refused with its own id, read without parsing the line', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /limiter\.take\(Date\.now\(\)\)\)\s*return emitError\('rate-limited', 'too many commands', proto\.peekCommandId\(line\)\)/);
+  assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
+});
+
 test('preload exposes exactly send and onCommand', () => {
   const pre = read('preload.js');
   assert.equal((pre.match(/exposeInMainWorld/g) || []).length, 1);
