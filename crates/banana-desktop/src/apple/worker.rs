@@ -240,7 +240,7 @@ impl<P: HelperPort> Worker<P> {
                 self.engine_out(engine_out, out);
             }
             AppleRequest::SignIn => {
-                let engine_out = self.engine.sign_in(&mut self.port);
+                let engine_out = self.engine.sign_in(self.now(), &mut self.port);
                 self.engine_out(engine_out, out);
             }
             AppleRequest::SignOut => {

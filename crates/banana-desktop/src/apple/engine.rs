@@ -21,8 +21,8 @@
 use super::token::EXPIRY_WARNING;
 use banana_apple::machine::{RESUME_MAX_AGE, Status};
 use banana_apple::protocol::{
-    AuthReason, AuthState, Command as HelperCommand, ErrorCode, Event, NowPlaying, Playback,
-    Received, RestoreTarget,
+    AuthReason, AuthState, AuthStatus, Command as HelperCommand, ErrorCode, Event, NowPlaying,
+    Playback, Received, RestoreTarget,
 };
 use banana_apple::supervisor::{CommandError, Commander, DropReason, Notice};
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -47,6 +47,9 @@ pub(crate) const PAUSE_RETRIES: u8 = 3;
 /// Lookups of one upcoming item: the first try and at most two more after a failure, 2 s then 4 s later.
 pub(crate) const LOOKUP_TRIES: u8 = 3;
 pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
+/// A sign-in that MusicKit has not settled by now ends with a fresh card status, so the button never waits for ever. Long
+/// enough for an Apple ID sign-in with a second factor.
+pub(crate) const AUTHORIZE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 
 /// Where the catalog check of an upcoming item stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,8 +150,8 @@ pub(crate) struct AppleEngine {
     /// From when the card warns that the developer token runs out soon, and whether it does now.
     token_warn_at: Option<Duration>,
     token_expiring: bool,
-    /// The id of the authorize command of a sign-in attempt that has not ended yet.
-    signing_in: Option<u32>,
+    /// The id of the authorize command of a sign-in attempt that has not ended yet, and its deadline.
+    signing_in: Option<(u32, Duration)>,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -272,15 +275,25 @@ impl AppleEngine {
             }
         }
         self.check_token(now, &mut out);
+        // A sign-in that MusicKit never settled ends here; a late answer to it is only a state report.
+        if self.signing_in.is_some_and(|(_, deadline)| now >= deadline) {
+            self.signing_in = None;
+            out.push(EngineOut::Log("apple sign in timed out"));
+            out.push(self.sign_in_ended(Some(AppleReason::SignInFailed)));
+        }
         out
     }
 
     /// The user pressed Sign in: asks the helper to authorize.
     /// Whatever happens next, the attempt ends with a fresh card status (S5: the page's button never stays stuck).
-    pub(crate) fn sign_in(&mut self, helper: &mut impl HelperPort) -> Vec<EngineOut> {
+    pub(crate) fn sign_in(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+    ) -> Vec<EngineOut> {
         let mut out = Vec::new();
         match helper.send(&HelperCommand::Authorize) {
-            Ok(id) => self.signing_in = Some(id),
+            Ok(id) => self.signing_in = Some((id, now + AUTHORIZE_DEADLINE)),
             Err(_) => {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
@@ -288,6 +301,10 @@ impl AppleEngine {
             }
         }
         out
+    }
+
+    fn signing_in_id(&self) -> Option<u32> {
+        self.signing_in.map(|(id, _)| id)
     }
 
     /// The end of a sign-in attempt: the card status, with why it failed when it did.
@@ -420,7 +437,7 @@ impl AppleEngine {
         match notice {
             Notice::Status(status) => self.on_status(now, status, &mut out),
             // The authorize never reached the helper: the attempt ends here.
-            Notice::Dropped { id, .. } if self.signing_in == Some(id) => {
+            Notice::Dropped { id, .. } if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
                 out.push(EngineOut::Log("apple sign in dropped"));
                 out.push(self.sign_in_ended(None));
@@ -430,10 +447,14 @@ impl AppleEngine {
             Notice::Event(Received {
                 event: Event::Error(_),
                 reply_to: Some(id),
-            }) if self.signing_in == Some(id) => {
+            }) if self.signing_in_id() == Some(id) => {
                 self.signing_in = None;
                 out.push(self.sign_in_ended(Some(AppleReason::SignInFailed)));
             }
+            Notice::Event(Received {
+                event: Event::AuthStatus(auth),
+                reply_to,
+            }) => self.on_auth(&auth, reply_to, &mut out),
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
         }
         out
@@ -726,6 +747,51 @@ impl AppleEngine {
         AppleEvent::Status { state, reason }
     }
 
+    /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
+    fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        let signed_in = match auth.state {
+            AuthState::SignedIn => Some(true),
+            AuthState::SignedOut | AuthState::Failed => Some(false),
+            AuthState::Authorizing => None,
+        };
+        let Some(signed_in) = signed_in else {
+            return;
+        };
+        // A final state ends the sign-in attempt under way, also when nothing changed (a cancelled sign-in stays signed
+        // out). An answer to an older authorize, one that already ended at its deadline, is only a state report.
+        let attempt = match (self.signing_in, reply_to) {
+            (Some((id, _)), Some(answered)) => id == answered,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if attempt {
+            self.signing_in = None;
+        }
+        let changed = self.signed_in != Some(signed_in);
+        if changed {
+            self.signed_in = Some(signed_in);
+            if !signed_in {
+                out.push(EngineOut::Event(AppleEvent::Account(
+                    AppleAccount::SignedOut,
+                )));
+            }
+        }
+        if attempt {
+            let failure = match (auth.state, auth.reason) {
+                (AuthState::SignedIn, _) => None,
+                (_, Some(AuthReason::Cancelled)) => Some(AppleReason::SignInCancelled),
+                (_, Some(AuthReason::Denied)) => Some(AppleReason::SignInDenied),
+                (_, Some(AuthReason::Unsupported)) => Some(AppleReason::SignInUnsupported),
+                (_, Some(AuthReason::NotConfigured | AuthReason::Unknown))
+                | (AuthState::Failed, None) => Some(AppleReason::SignInFailed),
+                (_, None) => None,
+            };
+            out.push(self.sign_in_ended(failure));
+        } else if changed {
+            out.push(EngineOut::Event(self.status_event()));
+        }
+    }
+
     fn on_event(
         &mut self,
         now: Duration,
@@ -734,41 +800,7 @@ impl AppleEngine {
         out: &mut Vec<EngineOut>,
     ) {
         match event {
-            Event::AuthStatus(auth) => {
-                let signed_in = match auth.state {
-                    AuthState::SignedIn => Some(true),
-                    AuthState::SignedOut | AuthState::Failed => Some(false),
-                    AuthState::Authorizing => None,
-                };
-                let Some(signed_in) = signed_in else {
-                    return;
-                };
-                // A final state ends a sign-in attempt, also when nothing changed (a cancelled sign-in stays signed out).
-                let attempt = self.signing_in.take().is_some();
-                let changed = self.signed_in != Some(signed_in);
-                if changed {
-                    self.signed_in = Some(signed_in);
-                    if !signed_in {
-                        out.push(EngineOut::Event(AppleEvent::Account(
-                            AppleAccount::SignedOut,
-                        )));
-                    }
-                }
-                if attempt {
-                    let failure = match (auth.state, auth.reason) {
-                        (AuthState::SignedIn, _) => None,
-                        (_, Some(AuthReason::Cancelled)) => Some(AppleReason::SignInCancelled),
-                        (_, Some(AuthReason::Denied)) => Some(AppleReason::SignInDenied),
-                        (_, Some(AuthReason::Unsupported)) => Some(AppleReason::SignInUnsupported),
-                        (_, Some(AuthReason::NotConfigured | AuthReason::Unknown))
-                        | (AuthState::Failed, None) => Some(AppleReason::SignInFailed),
-                        (_, None) => None,
-                    };
-                    out.push(self.sign_in_ended(failure));
-                } else if changed {
-                    out.push(EngineOut::Event(self.status_event()));
-                }
-            }
+            Event::AuthStatus(auth) => self.on_auth(&auth, None, out),
             Event::NowPlaying(NowPlaying::Item(track)) => {
                 if let Some(current) = &mut self.current
                     && current.id == track.id
@@ -1809,7 +1841,7 @@ mod tests {
             (AuthState::Failed, None, Some(AppleReason::SignInFailed)),
             (AuthState::SignedOut, None, None),
         ] {
-            assert!(status_events(&engine.sign_in(&mut helper)).is_empty());
+            assert!(status_events(&engine.sign_in(ms(0), &mut helper)).is_empty());
             assert_eq!(helper.take(), ["other"], "authorize");
             assert!(
                 status_events(&engine.notice(
@@ -1826,7 +1858,7 @@ mod tests {
             );
         }
         // The authorize never reached the helper.
-        engine.sign_in(&mut helper);
+        engine.sign_in(ms(0), &mut helper);
         let out = engine.notice(
             ms(0),
             dropped(helper.last_id, DropReason::Busy),
@@ -1835,7 +1867,7 @@ mod tests {
         assert_eq!(status_events(&out), [signed_out]);
         assert!(failed_commands(&out).is_empty(), "not a transport failure");
         // The helper answered the authorize with an error.
-        engine.sign_in(&mut helper);
+        engine.sign_in(ms(0), &mut helper);
         let out = engine.notice(
             ms(0),
             Notice::Event(Received {
@@ -1852,18 +1884,95 @@ mod tests {
             [(AppleState::SignedOut, Some(AppleReason::SignInFailed))]
         );
         // A sign-in that works sends one status.
-        engine.sign_in(&mut helper);
+        engine.sign_in(ms(0), &mut helper);
         let out = engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
         assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
         // The helper restarting ends the attempt with its own status; a later report is not an answer to it.
         engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
-        engine.sign_in(&mut helper);
+        engine.sign_in(ms(0), &mut helper);
         let out = engine.notice(ms(0), Notice::Status(Status::Recovering), &mut helper);
         assert_eq!(status_events(&out), [(AppleState::Recovering, None)]);
         engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
         assert!(
             status_events(&engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper))
                 .is_empty()
+        );
+    }
+
+    fn auth_reply(state: AuthState, reason: Option<AuthReason>, reply_to: u32) -> Notice {
+        Notice::Event(Received {
+            event: Event::AuthStatus(AuthStatus {
+                configured: true,
+                state,
+                reason,
+            }),
+            reply_to: Some(reply_to),
+        })
+    }
+
+    /// Sol (98ec8ea) finding 2: an authorize that MusicKit never settles ends at a deadline with a fresh status, and a
+    /// late answer to an attempt that already ended does not end a newer one.
+    #[test]
+    fn a_sign_in_that_never_settles_ends_at_its_deadline() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        engine.sign_in(ms(1_000), &mut helper);
+        let first = helper.last_id;
+        engine.notice(ms(1_000), auth_status(AuthState::Authorizing), &mut helper);
+        assert!(
+            status_events(&engine.tick(ms(1_000) + AUTHORIZE_DEADLINE - ms(1), &mut helper))
+                .is_empty()
+        );
+        assert_eq!(
+            status_events(&engine.tick(ms(1_000) + AUTHORIZE_DEADLINE, &mut helper)),
+            [(AppleState::SignedOut, Some(AppleReason::SignInFailed))]
+        );
+        assert!(
+            status_events(&engine.tick(ms(2_000) + AUTHORIZE_DEADLINE, &mut helper)).is_empty(),
+            "once"
+        );
+        // A late failure of that attempt changes nothing.
+        let late = ms(3_000) + AUTHORIZE_DEADLINE;
+        assert!(
+            status_events(&engine.notice(
+                late,
+                auth_reply(AuthState::Failed, Some(AuthReason::Unknown), first),
+                &mut helper
+            ))
+            .is_empty()
+        );
+        // A newer attempt is not ended by a late answer to the old one, only by its own.
+        engine.sign_in(late, &mut helper);
+        let second = helper.last_id;
+        assert!(
+            status_events(&engine.notice(
+                late,
+                auth_reply(AuthState::SignedOut, Some(AuthReason::Cancelled), first),
+                &mut helper
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            status_events(&engine.notice(
+                late,
+                auth_reply(AuthState::SignedOut, Some(AuthReason::Denied), second),
+                &mut helper
+            )),
+            [(AppleState::SignedOut, Some(AppleReason::SignInDenied))]
+        );
+        // A late success is still the real state: the card shows it, without a sign-in reason.
+        engine.sign_in(late, &mut helper);
+        let third = helper.last_id;
+        engine.tick(late + AUTHORIZE_DEADLINE, &mut helper);
+        assert_eq!(
+            status_events(&engine.notice(
+                late + AUTHORIZE_DEADLINE,
+                auth_reply(AuthState::SignedIn, None, third),
+                &mut helper
+            )),
+            [(AppleState::Connected, None)]
         );
     }
 

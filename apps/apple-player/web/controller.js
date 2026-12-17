@@ -71,11 +71,12 @@
       if (reason) p.reason = reason;
       return p;
     }
-    function sendAuth(state, reason) {
+    // replyTo names the authorize a final state answers, so the host can tell a late answer to an attempt it already ended.
+    function sendAuth(state, reason, replyTo) {
       var p = authState();
       if (state) p.state = state;
       if (reason) p.reason = reason;
-      send('authStatus', p);
+      send('authStatus', p, replyTo);
     }
     function currentIndex() {
       return music && typeof music.nowPlayingItemIndex === 'number' && music.nowPlayingItemIndex >= 0 ? music.nowPlayingItemIndex : -1;
@@ -221,9 +222,9 @@
             sendAuth('authorizing');
             try {
               await music.authorize(); // the returned user token is intentionally not bound to anything
-              sendAuth();
+              sendAuth(undefined, undefined, id);
             } catch (e) {
-              sendAuth('failed', 'unknown');
+              sendAuth('failed', 'unknown', id);
               send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
             }
             return;

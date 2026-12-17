@@ -415,6 +415,12 @@ fn valid_events_parse() {
         r#"{"configured":true,"state":"failed","reason":"cancelled"}"#,
     ))
     .expect("auth");
+    // The final state of an authorize names the command it answers.
+    let answer = parse_event(
+        r#"{"v":1,"op":"authStatus","payload":{"configured":true,"state":"signedIn"},"replyTo":7}"#,
+    )
+    .expect("auth answer");
+    assert!(matches!(answer.event, Event::AuthStatus(_)) && answer.reply_to == Some(7));
     let s = parse_event(&line(
         "state",
         r#"{"playback":"playing","volume":0.4,"index":2}"#,
