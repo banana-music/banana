@@ -27,7 +27,7 @@ use banana_apple::protocol::{ApiResult, Command, ErrorCode, Event, ParamValue};
 use banana_apple::supervisor::{CommandError, DropReason, Handle, Notice};
 use banana_core::ids::{CatalogId, StorefrontId};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -178,10 +178,36 @@ struct Waiter {
     complete: Complete,
 }
 
+/// How many ids of timed out requests are remembered, so that a late `error` or `dropped` for one of them is recognised.
+const RECENTLY_EXPIRED: usize = 64;
+
 #[derive(Default)]
 struct State {
     pending: HashMap<u32, Waiter>,
+    /// Ids of the most recent requests that timed out, oldest first. A late correlated notice for one of them is the end of
+    /// that request, not news for the owner of the link.
+    recently_expired: VecDeque<u32>,
     closed: bool,
+}
+
+impl State {
+    fn remember_expired(&mut self, id: u32) {
+        if self.recently_expired.len() >= RECENTLY_EXPIRED {
+            self.recently_expired.pop_front();
+        }
+        self.recently_expired.push_back(id);
+    }
+
+    /// Forgets `id` and says whether it was a remembered expired request.
+    fn take_expired(&mut self, id: u32) -> bool {
+        match self.recently_expired.iter().position(|e| *e == id) {
+            Some(at) => {
+                self.recently_expired.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 struct Shared {
@@ -444,16 +470,26 @@ impl Shared {
         }
     }
 
-    /// Resolves the request waiting under `id`. False when none waits.
+    /// Resolves the request waiting under `id` and says whether the notice belonged to a catalog request. A request whose
+    /// deadline has passed by the time its answer is matched ends as a timeout whatever the answer says, so the result never
+    /// depends on how soon the drain thread got to it. An answer for a request that already expired (see
+    /// [`State::recently_expired`]) is consumed, not passed on as if it belonged to another command.
     fn finish(&self, id: u32, outcome: Result<&Value, CatalogError>) -> bool {
-        let waiter = lock(&self.state).pending.remove(&id);
-        match waiter {
-            Some(waiter) => {
-                (waiter.complete)(outcome);
-                true
-            }
-            None => false,
+        let mut state = lock(&self.state);
+        let Some(waiter) = state.pending.remove(&id) else {
+            return state.take_expired(id);
+        };
+        let late = waiter.deadline <= Instant::now();
+        if late {
+            state.remember_expired(id);
         }
+        drop(state);
+        (waiter.complete)(if late {
+            Err(CatalogError::Timeout)
+        } else {
+            outcome
+        });
+        true
     }
 
     fn expire(&self, now: Instant) {
@@ -466,7 +502,10 @@ impl Shared {
                 .map(|(id, _)| *id)
                 .collect();
             ids.into_iter()
-                .filter_map(|id| state.pending.remove(&id))
+                .filter_map(|id| {
+                    state.remember_expired(id);
+                    state.pending.remove(&id)
+                })
                 .collect()
         };
         for waiter in expired {

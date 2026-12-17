@@ -70,6 +70,8 @@ struct Script {
     closed: bool,
     send_error: Option<fn() -> CommandError>,
     echo: Option<Echo>,
+    /// How long `try_notice` holds a notice back after taking it, as a drain thread that woke up late would.
+    stall: Duration,
 }
 
 #[derive(Clone, Default)]
@@ -122,7 +124,14 @@ impl HelperLink for ScriptedLink {
     fn try_notice(&self) -> LinkRecv {
         let mut s = self.script();
         match s.inbox.pop_front() {
-            Some(notice) => LinkRecv::Notice(notice),
+            Some(notice) => {
+                let stall = s.stall;
+                drop(s);
+                if !stall.is_zero() {
+                    std::thread::sleep(stall);
+                }
+                LinkRecv::Notice(notice)
+            }
             None if s.closed => LinkRecv::Closed,
             None => LinkRecv::Empty,
         }
@@ -655,6 +664,88 @@ fn an_answer_after_the_timeout_is_ignored_and_does_not_reach_another_request() {
         forwarded.lock().expect("sink").is_empty(),
         "a late answer is dropped, not forwarded"
     );
+}
+
+#[test]
+fn a_reply_that_is_matched_after_the_deadline_is_a_timeout() {
+    let (catalog, link, forwarded) = scripted(quick(100));
+    let pending = catalog.search_songs(&us(), "slow", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    // The drain thread takes the reply in time and only gets to match it after the deadline.
+    link.script().stall = Duration::from_millis(400);
+    link.push(answer_ok(link.id_of(0), search_data(&["too late"])));
+    assert_eq!(settle(pending).map(drop), Err(CatalogError::Timeout));
+    assert_eq!(catalog.in_flight(), 0, "the slot is released once");
+    let next = catalog.search_songs(&us(), "next", 5, 0).expect("slot");
+    link.script().stall = Duration::ZERO;
+    link.push(answer_ok(link.id_of(1), search_data(&["next"])));
+    assert_eq!(
+        settle(next).expect("answered").songs[0]
+            .track
+            .title
+            .as_str(),
+        "next"
+    );
+    assert!(forwarded.lock().expect("sink").is_empty());
+}
+
+#[test]
+fn a_late_error_or_drop_for_an_expired_request_is_consumed_not_forwarded() {
+    let (catalog, link, forwarded) = scripted(quick(60));
+    let first = catalog.search_songs(&us(), "one", 5, 0).expect("sent");
+    let second = catalog.search_songs(&us(), "two", 5, 0).expect("sent");
+    sent_at_least(&link, 2);
+    let (id_one, id_two) = (link.id_of(0), link.id_of(1));
+    assert_eq!(settle(first).map(drop), Err(CatalogError::Timeout));
+    assert_eq!(settle(second).map(drop), Err(CatalogError::Timeout));
+    link.push(helper_error(Some(id_one), ErrorCode::ResponseTooLarge));
+    link.push(Notice::Dropped {
+        id: id_two,
+        reason: DropReason::Busy,
+    });
+    // A notice about some other command still reaches the owner of the link, in order, and so does one id seen twice.
+    link.push(helper_error(Some(9_999), ErrorCode::Busy));
+    link.push(helper_error(Some(id_one), ErrorCode::Busy));
+    let end = Instant::now() + Duration::from_secs(5);
+    while forwarded.lock().expect("sink").len() < 2 {
+        assert!(Instant::now() < end, "the other notices were not forwarded");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    let seen = forwarded.lock().expect("sink");
+    let ids: Vec<Option<u32>> = seen
+        .iter()
+        .map(|n| match n {
+            Notice::Event(r) => r.reply_to,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [Some(9_999), Some(id_one)],
+        "only the unrelated notice and the repeat are forwarded"
+    );
+}
+
+#[test]
+fn the_memory_of_expired_requests_is_bounded() {
+    let (catalog, link, forwarded) = scripted(quick(30));
+    let mut first_id = 0;
+    for n in 0..70 {
+        let pending = catalog.storefront().expect("sent");
+        sent_at_least(&link, n + 1);
+        if n == 0 {
+            first_id = link.id_of(0);
+        }
+        assert_eq!(settle(pending).map(drop), Err(CatalogError::Timeout));
+    }
+    // The oldest id has been forgotten, so its late error is treated like any other notice.
+    link.push(helper_error(Some(first_id), ErrorCode::Busy));
+    let end = Instant::now() + Duration::from_secs(5);
+    while forwarded.lock().expect("sink").is_empty() {
+        assert!(Instant::now() < end, "the notice was not forwarded");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 // ---------- typed errors ----------
