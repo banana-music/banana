@@ -661,7 +661,8 @@ impl Router {
         Ok(tracks)
     }
 
-    fn snapshot_message(&self, snapshot: QueueSnapshot) -> Outbound {
+    fn snapshot_message(&self, mut snapshot: QueueSnapshot) -> Outbound {
+        self.apple_art(&mut snapshot);
         if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {

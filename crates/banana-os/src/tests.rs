@@ -54,6 +54,7 @@ fn open_snapshot(current: Option<TrackMeta>, playing: bool, position_ms: u32) ->
                 origin: Origin::Pick,
             },
             availability: Availability::Confirmed,
+            art_url: None,
         }),
         playing,
         position_ms,

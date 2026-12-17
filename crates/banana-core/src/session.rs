@@ -124,6 +124,10 @@ pub enum Effect {
 pub struct EntryView {
     pub entry: Entry,
     pub availability: Availability,
+    /// Artwork the host fetched for this entry, as an `/art/` route path. The core never sets it; the host adds it to the
+    /// current Apple item's view.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub art_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +383,7 @@ impl Session {
         let view = |entry: &Entry| EntryView {
             entry: entry.clone(),
             availability: self.availability(entry),
+            art_url: None,
         };
         let upcoming_count = (self.queue.picks.len() + self.queue.lane.len()) as u32;
         let next_two_confirmed = self

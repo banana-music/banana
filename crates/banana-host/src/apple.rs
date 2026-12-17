@@ -12,7 +12,7 @@ use super::Router;
 use banana_core::account::{AccountEvidence, AccountMatch};
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
-use banana_core::session::{AccountEvent, Input};
+use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::TrackMeta;
 use banana_ipc::{AppleReason, AppleState, IpcError, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -62,6 +62,11 @@ pub enum AppleEvent {
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
+    /// Artwork for an Apple entry, as an `/art/` route path. Shown only while that entry is current.
+    Art {
+        entry: EntryId,
+        path: String,
+    },
 }
 
 /// The Apple account, as the helper reports it.
@@ -89,6 +94,8 @@ pub(super) struct Apple {
     click: Option<u32>,
     signed_in: bool,
     evidence: Option<AccountEvidence>,
+    /// Artwork of the current Apple entry.
+    art: Option<(EntryId, String)>,
 }
 
 impl std::fmt::Debug for Apple {
@@ -104,6 +111,21 @@ impl std::fmt::Debug for Apple {
 /// A Catalog identity is the only kind the Apple route plays. `LibraryUpload` stays refused until it is proven to play.
 pub(super) fn is_apple(slot: &WindowSlot) -> bool {
     matches!(slot.track.identity, TrackIdentity::Catalog(_))
+}
+
+/// An art route path: `/art/` then 32 lowercase hex digits and `.jpg` or `.png`, nothing else.
+fn is_art_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/art/") else {
+        return false;
+    };
+    let Some((hex, extension)) = rest.split_once('.') else {
+        return false;
+    };
+    hex.len() == 32
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && matches!(extension, "jpg" | "png")
 }
 
 /// An unpredictable value for the Sign in button, from the standard library's per-process random hash keys.
@@ -185,6 +207,28 @@ impl Router {
                 Vec::new()
             }
             AppleEvent::Account(account) => self.apple_account(account),
+            AppleEvent::Art { entry, path } => {
+                if self.apple.active != Some(entry) || !is_art_path(&path) {
+                    return Vec::new();
+                }
+                self.apple.art = Some((entry, path));
+                vec![self.snapshot_message(self.session.snapshot())]
+            }
+        }
+    }
+
+    /// Adds the current Apple entry's artwork to its view.
+    pub(super) fn apple_art(&self, snapshot: &mut QueueSnapshot) {
+        let Some((entry, path)) = self.apple.art.as_ref().filter(|_| self.apple.enabled) else {
+            return;
+        };
+        if let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = snapshot
+            && view.entry.id == *entry
+        {
+            view.art_url = Some(path.clone());
         }
     }
 
@@ -362,6 +406,9 @@ impl Apple {
             PlayerCommand::LoadWindow(window) => {
                 let current = window.current.as_ref().filter(|slot| is_apple(slot));
                 let previous = std::mem::replace(&mut self.active, current.map(|slot| slot.entry));
+                if self.active != previous {
+                    self.art = None;
+                }
                 let apple_next = window.next.clone().map(|slot| slot.filter(is_apple));
                 self.handed = current
                     .into_iter()
@@ -401,6 +448,7 @@ impl Apple {
             }
             PlayerCommand::ResetSession => {
                 self.active = None;
+                self.art = None;
                 self.handed.clear();
                 self.requests.push(AppleRequest::Player(command.clone()));
                 Some(command.clone())
@@ -632,6 +680,47 @@ mod tests {
 
     fn refused(outbound: &[Outbound], code: IpcError) -> bool {
         matches!(outbound, [Outbound::Error { code: got }] if *got == code)
+    }
+
+    fn art_in(outbound: &[Outbound]) -> Option<Option<String>> {
+        outbound.iter().find_map(|message| match message {
+            Outbound::Snapshot(QueueSnapshot::Open { current, .. }) => {
+                Some(current.as_ref().and_then(|view| view.art_url.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn only_the_current_apple_entry_shows_its_art() {
+        const ART: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+        let (mut router, _) = router();
+        found(&mut router, &[apple("1", "One"), apple("2", "Two")]);
+        play_now(&mut router, apple("1", "One"));
+        let entry = apple_window(&mut router).current.expect("current").entry;
+        let art = |entry, path: &str| AppleEvent::Art {
+            entry,
+            path: path.into(),
+        };
+        // Another entry, or anything that is not an art route path, is ignored.
+        let other = EntryId::from_raw(999_999);
+        assert!(router.apple_event(art(other, ART)).is_empty());
+        for bad in [
+            "https://is1-ssl.mzstatic.com/a.jpg",
+            "/art/0123456789ABCDEF0123456789abcdef.jpg",
+            "/art/0123456789abcdef0123456789abcdef.gif",
+            "/art/../0123456789abcdef0123456789abcd.jpg",
+        ] {
+            assert!(router.apple_event(art(entry, bad)).is_empty(), "{bad}");
+        }
+        let shown = router.apple_event(art(entry, ART));
+        assert_eq!(art_in(&shown), Some(Some(ART.into())));
+        // Later snapshots keep it while the entry is current.
+        let paused = command(&mut router, Command::TogglePlay);
+        assert_eq!(art_in(&paused), Some(Some(ART.into())));
+        // The next item has none until its own art arrives.
+        let moved = play_now(&mut router, apple("2", "Two"));
+        assert_eq!(art_in(&moved), Some(None));
     }
 
     #[test]
