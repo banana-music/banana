@@ -21,6 +21,7 @@ const BAD = '"><img src=x onerror=alert(1)>';
 const ESCAPED = '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;';
 const TRACK = 'https://soundcloud.com/artist/track';
 const MIX = 'https://soundcloud.com/curator/sets/mix';
+const SONG = 'https://soundcloud.com/curator/song';
 const ART = '/art/0123456789abcdef0123456789abcdef.jpg';
 const entry = (id, link, extra = {}, origin = {}) => ({
   entry: { id, track: { identity: { soundCloud: link }, title: 'Title', artist: 'Uploader', album: null, durationMs: null, ...extra }, origin: { soundCloud: origin } },
@@ -35,10 +36,12 @@ test('pasted links become the canonical public permalink or a named problem', ()
     ['https://soundcloud.com/artist/track', TRACK],
     ['  https://www.soundcloud.com/artist/track/?si=abc&utm_source=clipboard  ', TRACK],
     ['soundcloud.com/artist/track#t=1:00', TRACK],
-    ['https://m.soundcloud.com/curator/sets/mix', MIX],
+    ['https://m.soundcloud.com/curator/song', SONG],
     ['http://soundcloud.com/artist/track?in=curator/sets/mix', TRACK],
   ]) assert.deepEqual(parseLink(text), { link }, text);
   for (const [text, error] of [
+    [MIX, 'playlist'],
+    ['https://m.soundcloud.com/curator/sets/mix/?si=1', 'playlist'],
     ['https://on.soundcloud.com/AbCd', 'short'],
     ['https://soundcloud.com/artist/track/s-AbC123', 'private'],
     ['https://soundcloud.com/curator/sets/mix/s-AbC123', 'private'],
@@ -59,7 +62,7 @@ test('pasted links become the canonical public permalink or a named problem', ()
 });
 
 test('a SoundCloud item credits its uploader with a linked logo and the original page everywhere it plays', () => {
-  snapshot(entry(5, TRACK, { title: BAD, artist: BAD, durationMs: 200000 }, { thumbnailUrl: ART }), [entry(6, MIX, { title: 'Mix', artist: 'Curator' })]);
+  snapshot(entry(5, TRACK, { title: BAD, artist: BAD, durationMs: 200000 }, { thumbnailUrl: ART }), [entry(6, SONG, { title: 'Song', artist: 'Curator' })]);
   assert.equal(S.cur.song, 'sc.5');
   renderNP();
   const np = env.el('#np').innerHTML;
@@ -70,29 +73,67 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.ok(!np.includes('data-act="like"'), 'no like for an item outside the library');
   for (const a of links(np)) {
     assert.match(a, / target="_blank" rel="noopener noreferrer"/, a);
-    assert.match(a, /href="https:\/\/soundcloud\.com\/(?:artist\/track|curator\/sets\/mix)"/, a);
+    assert.match(a, /href="https:\/\/soundcloud\.com\/(?:artist\/track|curator\/song)"/, a);
   }
-  assert.deepEqual(hrefs(np), [TRACK, TRACK, MIX], 'Now playing: logo and text link; Up next: the row logo');
-  assert.match(np, /class="sclogo row" href="https:\/\/soundcloud\.com\/curator\/sets\/mix"[^>]*aria-label="Open Mix by Curator on SoundCloud"/);
+  assert.deepEqual(hrefs(np), [TRACK, TRACK, SONG], 'Now playing: logo and text link; Up next: the row logo');
+  assert.match(np, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"[^>]*aria-label="Open Song by Curator on SoundCloud"/);
+  assert.match(np, /<span class="scby">From SoundCloud, uploaded by /, 'the credit sentence is not an ellipsis span');
   assert.match(np, /<img class="logo-dark" alt="" src="\/img\/soundcloud-logo-white\.png"/);
   assert.match(np, /<img class="logo-light" alt="" src="\/img\/soundcloud-logo-black\.png"/);
   const bar = nowHtml(song(S.cur.song));
   assert.ok(bar.includes(ESCAPED), 'the bar keeps the uploader');
   assert.deepEqual(hrefs(bar), [TRACK], 'the bar links the logo to the work');
+  // The logo lives inside the text column, after the title and uploader, never as a sibling that
+  // takes the column's width (Sol's live check: the title and uploader rendered at 0px).
+  assert.match(bar, /^<div class="now" id="barNow">(?:<span class="art[^"]*">.*?<\/span>)<div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
 });
 
-test('a playlist credits the sound playing now and keeps the playlist on the album line', () => {
-  snapshot(entry(7, MIX, { title: 'First song', artist: 'Guest', album: 'Mix' }, { soundUrl: 'https://soundcloud.com/guest/first-song' }));
+// Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
+// build reused "bar" and "row" as modifiers; "bar" is the player bar's own grid, which made the logo
+// a 640px grid and pushed the title and uploader out of view.
+test('SoundCloud credit markup reuses no layout class', () => {
+  snapshot(entry(12, TRACK, { title: 'T', artist: 'U' }), [entry(13, SONG, { title: 'S', artist: 'C' })]);
+  renderNP();
+  const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'nptitle', 'sub', 'bigart', 'npwarn', 'open']);
+  const markup = [env.el('#np').innerHTML, nowHtml(song(S.cur.song)), sc.linkPanel(TRACK)].join('');
+  const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/)).filter(Boolean));
+  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
+  assert.deepEqual(odd, []);
+  assert.ok(!used.has('bar') && !used.has('row'), 'no player-bar or row class on credit markup');
+});
+
+test('an unavailable SoundCloud item keeps its uploader, logo and links beside the error', () => {
+  const down = (id, link, extra) => ({ ...entry(id, link, extra), availability: { state: 'unavailable', reason: 'soundCloudUnavailable' } });
+  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 2, current: down(14, TRACK, { title: 'Gone', artist: 'Uploader A' }), picks: [down(15, SONG, { title: 'Later', artist: 'Uploader B' })], lane: [], playing: false, positionMs: 0, shuffle: false, repeat: 'off', canNext: true, hasHistory: false } });
   renderNP();
   const np = env.el('#np').innerHTML;
-  assert.ok(np.includes('Guest · Mix'));
-  assert.ok(np.includes('uploaded by Guest'));
-  assert.deepEqual(hrefs(np).slice(0, 2), ['https://soundcloud.com/guest/first-song', 'https://soundcloud.com/guest/first-song']);
-  // The widget names the next sound: the same entry re-renders with the new credit.
-  snapshot(entry(7, MIX, { title: 'Second song', artist: 'Other', album: 'Mix' }));
-  const np2 = env.el('#np').innerHTML;
-  assert.ok(np2.includes('uploaded by Other'));
-  assert.deepEqual(hrefs(np2).slice(0, 2), [MIX, MIX], 'without a public page for the sound, the credit links the playlist');
+  const reason = esc("SoundCloud couldn't play this");
+  // Up next: the uploader stays above the reason, the logo links the work, Retry stays available.
+  const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
+  assert.match(row, /<span class="ar ellipsis db">Uploader B<\/span><span class="ar warn ellipsis db">/);
+  assert.ok(row.includes(reason));
+  assert.match(row, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"/);
+  assert.match(row, /data-act="retryU" data-key="15">Retry/);
+  // Now playing: the credit sentence and both links stay with the warning.
+  assert.ok(np.includes('From SoundCloud, uploaded by Uploader A'));
+  assert.ok(np.includes('>Open on SoundCloud</a>'));
+  assert.ok(np.includes('class="npwarn"'));
+  // The bar: uploader beside the reason, logo still linked.
+  const bar = nowHtml(song(S.cur.song));
+  assert.match(bar, /<div class="ar ellipsis">Uploader A · <span class="warn">/);
+  assert.ok(bar.includes(reason));
+  assert.deepEqual(hrefs(bar), [TRACK]);
+  assert.match(bar, /data-act="retryU" data-key="14">Retry/);
+});
+
+test('a playlist link is refused with a clear message and never reaches the host', () => {
+  sc.resetLink(); env.take();
+  const html = viewSearch(MIX);
+  assert.ok(html.includes(M.playlist));
+  assert.match(html, /data-act="scAdd" disabled>/);
+  addLink(MIX + '?si=abc');
+  assert.deepEqual(env.take(), []);
+  assert.equal(SC.state, 'failed');
 });
 
 test('remote artwork and malformed links from a snapshot never reach markup', () => {
@@ -146,12 +187,12 @@ test('a link SoundCloud never answers fails after the lookup window', () => {
   globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
   try {
     sc.resetLink();
-    addLink(MIX);
+    addLink(SONG);
     const [f, ms] = timers.find(([, ms]) => ms === LOOKUP_TIMEOUT_MS);
     assert.equal(ms, LOOKUP_TIMEOUT_MS);
     f();
     assert.equal(SC.state, 'failed');
-    assert.ok(viewSearch(MIX).includes(M.timeout));
+    assert.ok(viewSearch(SONG).includes(M.timeout));
   } finally { globalThis.setTimeout = real; env.take(); }
 });
 

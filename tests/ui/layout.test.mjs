@@ -52,6 +52,22 @@ test('the number column keeps a gap before the cover when it is squeezed', () =>
   assert.equal(find('.tt .n .rowplay', 'left'), '12px');
 });
 
+// Sol's live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
+// off. These guard the rules behind the fix; only a live check can prove the pixels.
+test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () => {
+  assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
+  assert.equal(find('.now .sclogo-bar img', 'height'), '10px');
+  assert.equal(find('.now .sclogo-bar:focus-visible', 'outline-offset'), '-2px', 'the ring is not clipped by the column');
+  assert.equal(find('.sccredit .scby', 'white-space'), 'normal');
+  assert.equal(find('.sccredit .scby', 'overflow-wrap'), 'anywhere');
+  // No SoundCloud rule may restyle the shared layout classes, and the logo has no rule as a grid.
+  for (const [, sels, body] of all) {
+    if (!sels.some(s => /\.sc|sclogo/.test(s))) continue;
+    for (const s of sels) assert.doesNotMatch(s, /\.(?:bar|row)\b/, s);
+    assert.notEqual(decl(body, 'display'), 'grid', sels.join(','));
+  }
+});
+
 test('Up next titles truncate to one line', () => {
   assert.equal(find('.uprow .tl', 'white-space'), 'nowrap');
   assert.equal(find('.uprow .tl', 'text-overflow'), 'ellipsis');

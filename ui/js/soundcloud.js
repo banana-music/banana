@@ -6,7 +6,7 @@ import {esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
 
 /* ---------- SoundCloud links and credit ----------
-   A pasted track or playlist link goes to the host, which reads its title, uploader and artwork from
+   A pasted track link goes to the host, which reads its title, uploader and artwork from
    SoundCloud and queues it. Every SoundCloud item shows its uploader, the SoundCloud logo linked to the
    work and a link to the original page wherever it can be played: Up next, Now playing and the bar. */
 
@@ -37,6 +37,9 @@ export function parseLink(text) {
  if (secret || url.searchParams.has('secret_token')) return {error: 'private'};
  const shape = parts.length === 2 ? !RESERVED_TRACKS.has(parts[1]) : parts.length === 3 && parts[1] === 'sets';
  if (!shape || RESERVED_OWNERS.has(parts[0])) return {error: 'notTrack'};
+ // A playlist's own credit would show while its tracks play, so only single tracks are added for now.
+ // The host refuses playlist links as well.
+ if (parts[1] === 'sets') return {error: 'playlist'};
  const link = 'https://soundcloud.com/' + parts.join('/');
  return SC_LINK.test(link) ? {link} : {error: 'notTrack'};
 }
@@ -44,14 +47,15 @@ export function parseLink(text) {
 export const MESSAGES = {
  adding: 'Getting the details from SoundCloud.',
  added: 'Added to Up next.',
- lookup: 'Couldn\'t open that link. Check that the track or playlist is public, then try again.',
+ lookup: 'Couldn\'t open that link. Check that the track is public, then try again.',
  busy: 'Another SoundCloud link is still loading. Try again in a moment.',
  timeout: 'SoundCloud didn\'t answer. Try again in a moment.',
  unavailable: 'SoundCloud isn\'t available right now.',
  desktop: 'SoundCloud links play in the Banana desktop app.',
  short: 'Short links don\'t work here. Open the link in your browser, then copy the full address.',
- private: 'Private links can\'t play here. Use a public track or playlist.',
- notTrack: 'That isn\'t a track or playlist link. Open the track or playlist on SoundCloud and copy its address.'
+ private: 'Private links can\'t play here. Use a public track.',
+ playlist: 'Playlists can\'t be added yet. Open a track from the playlist on SoundCloud and paste its link.',
+ notTrack: 'That isn\'t a SoundCloud track link. Open the track on SoundCloud and copy its address.'
 };
 export const LOOKUP_TIMEOUT_MS = 15000;
 
@@ -113,7 +117,8 @@ export const logoLabel = s => 'Open ' + s.title + ' by ' + s.artistName + ' on S
 /* Now playing: who made it, the linked logo, and a plain link to the original page. */
 export function scCredit(s) {
  const to = workLink(s);
- return '<div class="sccredit"><span class="ellipsis">From SoundCloud, uploaded by ' + esc(s.artistName) + '</span><span class="sclinks">' + scLogo(to, logoLabel(s)) + '<a class="textlink" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a></span></div>';
+ // The sentence wraps instead of truncating, so the uploader's full name always shows.
+ return '<div class="sccredit"><span class="scby">From SoundCloud, uploaded by ' + esc(s.artistName) + '</span><span class="sclinks">' + scLogo(to, logoLabel(s)) + '<a class="textlink" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a></span></div>';
 }
 
 /* The search page for a pasted link. */
@@ -129,5 +134,5 @@ export function linkPanel(q) {
   '<div class="scbox"><span class="scurl ellipsis">' + esc(shown) + '</span>' +
   '<button class="btn primary" data-act="scAdd"' + (adding || problem ? ' disabled' : '') + (adding ? ' aria-busy="true"' : '') + '>' + (adding ? 'Adding' : 'Add to queue') + '</button></div>' +
   '<p class="scmsg' + (warn ? ' warn' : '') + '" role="status">' + esc(msg) + '</p>' +
-  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track or playlist.</span></p></section>';
+  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track.</span></p></section>';
 }

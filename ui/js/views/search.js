@@ -11,7 +11,7 @@ import {canAdd, linkPanel, looksLikeSoundCloud, resetLink} from '../soundcloud.j
 export function viewSearch(q) {
  setTint(null);
  const t = q.trim().toLowerCase();
- if (!t) return '<div class="empty"><h2>Search your music</h2><p>Find songs, artists and albums.</p>' + (canAdd() ? '<p>Paste a SoundCloud track or playlist link to add it to your queue.</p>' : '') + '</div>';
+ if (!t) return '<div class="empty"><h2>Search your music</h2><p>Find songs, artists and albums.</p>' + (canAdd() ? '<p>Paste a SoundCloud track link to add it to your queue.</p>' : '') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
  const has = s => s.toLowerCase().includes(t);
  const local = [...Lib.songs.values()].filter(s => !s.transient && (has(s.title) || has(artistName(s)) || has(albumTitle(s)))).map(s => s.id);
