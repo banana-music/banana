@@ -198,6 +198,14 @@ fn main() {
     } else {
         0
     };
+    // Mode `failing-volume N`: answer the first N volume commands with a correlated `playback-failed`.
+    let mut volume_failures = if mode == "failing-volume" {
+        number.max(1)
+    } else {
+        0
+    };
+    // Mode `page-crash-fast-playing-busy-volume`: refuse the first volume command of the recreated page as busy.
+    let mut restore_volume_refused = false;
     // Mode `api-apple`: answers kept back until `release`.
     let mut held: Vec<(Option<u64>, Value)> = Vec::new();
     let stdin = std::io::stdin();
@@ -239,7 +247,9 @@ fn main() {
                         json!({"index": 1, "items": [item("a"), item("b")]}),
                         None,
                     );
-                    if mode == "page-crash-playing-slow" {
+                    if mode.starts_with("page-crash-playing-slow")
+                        || mode == "page-crash-fast-playing-busy-volume"
+                    {
                         emit(
                             &mut out,
                             "state",
@@ -272,7 +282,7 @@ fn main() {
                     &format!("setQueue {} start={}", ids.join(","), payload["startIndex"]),
                 );
                 let start = payload["startIndex"].as_u64().map_or(0, |i| i as usize);
-                if mode == "page-crash-playing-slow" && configures > 1 {
+                if mode.starts_with("page-crash-playing-slow") && configures > 1 {
                     // The restored track takes a while to report, so a user command can arrive first.
                     std::thread::sleep(std::time::Duration::from_millis(1200));
                 }
@@ -331,22 +341,46 @@ fn main() {
                 let level = payload["level"].as_f64().unwrap_or(0.0);
                 let verbose = matches!(
                     mode.as_str(),
-                    "slow-configure" | "busy-volume" | "volume-state" | "restart-once"
+                    "slow-configure"
+                        | "busy-volume"
+                        | "volume-state"
+                        | "restart-once"
+                        | "failing-volume"
+                        | "silent-volume"
+                        | "page-crash-fast-playing-busy-volume"
                 );
                 if verbose {
                     log(&dir, &format!("volume {level}"));
                 } else {
                     log(&dir, "volume");
                 }
-                if volume_refusals > 0 {
-                    volume_refusals -= 1;
+                let mut refuse_busy = volume_refusals > 0;
+                volume_refusals = volume_refusals.saturating_sub(1);
+                if mode == "page-crash-fast-playing-busy-volume"
+                    && configures > 1
+                    && !restore_volume_refused
+                {
+                    restore_volume_refused = true;
+                    refuse_busy = true;
+                }
+                if refuse_busy {
                     emit(
                         &mut out,
                         "error",
                         json!({"code": "busy", "message": "too many player commands are waiting"}),
                         id,
                     );
-                } else if matches!(mode.as_str(), "busy-volume" | "volume-state") {
+                } else if volume_failures > 0 {
+                    volume_failures = volume_failures.saturating_sub(1);
+                    emit(
+                        &mut out,
+                        "error",
+                        json!({"code": "playback-failed", "message": "volume setter failed"}),
+                        id,
+                    );
+                } else if !matches!(mode.as_str(), "silent-volume" | "crash-on-get-state") {
+                    // Like the real renderer, a successful volume write reports the page's state with the new level.
+                    // `crash-on-get-state` and `silent-volume` keep volume writes without a visible effect.
                     emit(
                         &mut out,
                         "state",

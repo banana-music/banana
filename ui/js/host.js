@@ -127,6 +127,9 @@ export function entryOf(v) {
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
  return {key: e.id, song: scSong(e) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
 }
+/* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
+   metadata-only snapshot that repeats the core's last position. */
+let appleSample = {key: null, ms: null};
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
@@ -145,11 +148,15 @@ export function applySnapshot(p) {
  if (!seekDrag) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
   const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
+  // A different snapshot position for the same Apple item is a new sample from the core (a seek or a clock
+  // correction); an equal position is a metadata-only snapshot repeating the core's last known position.
+  const freshSample = !(sameApple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
   if (!open) { S.posMs = 0; S.at = now; }
   else if (sameApple && S.playing && !S.playPending) {
    if (prevPlaying && !prevPending) {
-    // Metadata-only snapshots repeat the core's last position: never rewind an already-running Apple clock.
-    if (snapMs > heldPos) { S.posMs = snapMs; S.at = now; }
+    // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
+    // metadata snapshot never rewinds it.
+    if (freshSample) { S.posMs = snapMs; S.at = now; }
    } else {
     // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
     S.posMs = Math.max(snapMs, heldPos); S.at = now;
@@ -161,6 +168,7 @@ export function applySnapshot(p) {
   } else {
    S.posMs = snapMs; S.at = now;
   }
+  appleSample = open && S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
  }
  S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
  S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');

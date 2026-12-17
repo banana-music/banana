@@ -127,6 +127,7 @@ fn start_refuses_while_disabled() {
         policy: Policy::default(),
         app_name: "Banana".into(),
         app_build: "0".into(),
+        in_flight_expiry: Duration::from_secs(15),
     };
     assert_eq!(
         start(config, Tokens::ok()).unwrap_err(),
@@ -1623,6 +1624,8 @@ fn fake_exe() -> PathBuf {
 
 struct Sandbox {
     root: PathBuf,
+    /// How long a serial command may show no visible effect before the supervisor expires it.
+    expiry: Duration,
 }
 
 impl Sandbox {
@@ -1635,7 +1638,10 @@ impl Sandbox {
         ));
         std::fs::create_dir_all(root.join("app")).expect("app dir");
         std::fs::create_dir_all(root.join("data")).expect("data dir");
-        let sb = Self { root };
+        let sb = Self {
+            root,
+            expiry: Duration::from_secs(15),
+        };
         sb.mode(mode);
         sb
     }
@@ -1666,6 +1672,7 @@ impl Sandbox {
             policy,
             app_name: "Banana".into(),
             app_build: "0.0.0".into(),
+            in_flight_expiry: self.expiry,
         }
     }
 }
@@ -3405,6 +3412,197 @@ fn a_busy_volume_write_is_retried_with_the_latest_level_until_applied() {
         handle_log(&sb),
         ["configure", "volume 0.3", "volume 0.3"],
         "the busy refusal was retried once and not counted as applied"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_busy_volume_retry_runs_before_the_first_play() {
+    let sb = Sandbox::new("busy-volume 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    // Saved before the helper is ready: dropped as NotReady, kept for configure.
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.25", "volume 0.25", "play"],
+        "the first play waits until the busy-refused volume write is retried and applied"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_non_busy_volume_failure_is_retried_before_the_first_play_and_never_fails_playback() {
+    let sb = Sandbox::new("failing-volume 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    handle.send(&Command::Play).expect("sent");
+    let applied = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - 0.25).abs() < 0.001)),
+    );
+    assert!(
+        applied.iter().all(|n| !matches!(
+            n,
+            Notice::Event(r) if matches!(&r.event, Event::Error(e) if e.code == ErrorCode::PlaybackFailed)
+        )),
+        "the volume write's error is settled as a volume failure, not forwarded as a playback failure: {applied:?}"
+    );
+    eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.25", "volume 0.25", "play"],
+        "the playback-failed reply settles the volume write, retries it, and only then lets the first play through"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_user_volume_write_that_fails_playback_failed_is_retried_and_never_forwarded_as_a_playback_failure()
+ {
+    let sb = Sandbox::new("failing-volume 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .send(&Command::Volume { level: 0.3 })
+        .expect("accepted by the handle");
+    // The failed write is retried with the newest level and confirmed by its state report.
+    let applied = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - 0.3).abs() < 0.001)),
+    );
+    assert!(
+        applied.iter().all(|n| !matches!(
+            n,
+            Notice::Event(r) if matches!(&r.event, Event::Error(e) if e.code == ErrorCode::PlaybackFailed)
+        )),
+        "the volume write's error is settled as a volume failure, not forwarded as a playback failure: {applied:?}"
+    );
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.3", "volume 0.3"],
+        "the failed user volume write was settled and retried once"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_volume_level_that_keeps_failing_is_given_up_after_three_tries_and_play_is_not_blocked() {
+    let sb = Sandbox::new("failing-volume 99");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "volume 0.25",
+            "volume 0.25",
+            "volume 0.25",
+            "play"
+        ],
+        "three failed tries settle the level; the held play goes out and nothing retries after it"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        handle_log(&sb)
+            .iter()
+            .filter(|l| l.starts_with("volume"))
+            .count(),
+        3,
+        "no volume write retries after the page gave up on this level"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_volume_write_that_never_confirms_expires_and_releases_the_held_play() {
+    let mut sb = Sandbox::new("silent-volume");
+    sb.expiry = Duration::from_millis(200);
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "volume 0.25",
+            "volume 0.25",
+            "volume 0.25",
+            "play"
+        ],
+        "each unconfirmed write expires, is retried, and after the third try the held play is released"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_restore_play_waits_for_its_busy_refused_volume_write() {
+    let sb = Sandbox::new("page-crash-fast-playing-busy-volume");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    let log = handle_log(&sb);
+    assert_eq!(
+        &log[..4],
+        ["configure", "volume 0.25", "configure", "volume 0.25"],
+        "{log:?}"
+    );
+    assert!(log.contains(&"setQueue a,b start=1".to_owned()), "{log:?}");
+    assert_eq!(
+        log.iter().filter(|l| *l == "volume 0.25").count(),
+        3,
+        "the recreated page's busy-refused volume write was retried once: {log:?}"
+    );
+    assert_eq!(log.last().map(String::as_str), Some("play"), "{log:?}");
+    let applied = log
+        .iter()
+        .rposition(|l| l == "volume 0.25")
+        .expect("retried volume");
+    let play = log.iter().rposition(|l| l == "play").expect("play");
+    assert!(
+        applied < play,
+        "the restored play waits until the retried volume write is applied: {log:?}"
     );
     handle.shutdown();
 }

@@ -1025,6 +1025,31 @@ test('an Apple play intent is pending: clock held, Pause shown, Starting... show
   assert.equal(barCache.playing, false, 'a genuine pause shows Play');
 });
 
+test('a new lower Apple position sample corrects the clock while repeated metadata snapshots never rewind it', () => {
+  LOCAL();
+  status('connected');
+  const cur = entry(301, '960', { title: 'Long Apple Song', artist: 'Apple Artist' });
+  snapshot(cur, [], { playing: true, playPending: false, positionMs: 38000 });
+  assert.equal(S.posMs, 38000);
+  S.at -= 1000;
+  assert.ok(position() >= 39000, String(position()));
+  // A different position for the same Apple item is a new sample from the core: a real correction down is applied.
+  snapshot(cur, [], { playing: true, playPending: false, positionMs: 12000 });
+  assert.equal(S.posMs, 12000, 'a lower position sample corrects an overestimated clock');
+  assert.ok(position() < 12500, String(position()));
+  S.at -= 1000;
+  const running = position();
+  assert.ok(running >= 13000, String(running));
+  // Metadata-only snapshots repeat the core position: they never rewind the already-running clock.
+  for (let i = 0; i < 3; i += 1) snapshot(cur, [], { playing: true, playPending: false, positionMs: 12000 });
+  assert.ok(position() >= running, `metadata snapshots rewound the Apple clock: ${position()} < ${running}`);
+  // Another real lower sample is still applied.
+  S.at -= 1000;
+  snapshot(cur, [], { playing: true, playPending: false, positionMs: 5000 });
+  assert.equal(S.posMs, 5000, 'a later correction down is applied too');
+  assert.ok(position() < 5500, String(position()));
+});
+
 test('an Apple item uses the existing rows: its art only from the local art route, no like, no recents', () => {
   LOCAL();
   status('connected');
