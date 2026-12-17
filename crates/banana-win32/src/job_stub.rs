@@ -15,6 +15,13 @@ impl KillOnCloseJob {
         ))
     }
 
+    pub fn process_ids(&self) -> io::Result<Vec<u32>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "job objects exist only on Windows",
+        ))
+    }
+
     pub fn assign(&self, _child: &Child) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

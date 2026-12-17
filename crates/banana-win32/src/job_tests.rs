@@ -8,6 +8,8 @@ use crate::KillOnCloseJob;
 
 /// A child that would run for about a minute if left alone.
 fn long_child() -> Child {
+    // Any spawn in the program holds the spawn guard, so it cannot inherit another test's pipe ends.
+    let _spawn = crate::spawn_guard();
     Command::new("ping")
         .args(["-n", "60", "127.0.0.1"])
         .stdin(Stdio::null())
@@ -80,6 +82,7 @@ fn the_job_can_move_between_threads_and_children_can_be_added_later() {
 
 #[test]
 fn assigning_an_exited_child_reports_an_error_instead_of_panicking() {
+    let _spawn = crate::spawn_guard();
     let mut child = Command::new("cmd")
         .args(["/c", "exit", "0"])
         .stdin(Stdio::null())

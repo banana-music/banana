@@ -5,8 +5,9 @@
 //! * the executable, the app directory and the data directory are absolute and free of `..`;
 //! * the child gets an allowlisted environment only (never `NODE_OPTIONS`, `ELECTRON_*` or anything inherited by accident);
 //! * the only arguments are the app directory and `--data-dir=<abs>`: the test-only switches of the helper are never passed;
-//! * the child belongs to a kill-on-close Job Object from the moment after it starts. If the job cannot be set up, nothing is
-//!   spawned; if the child cannot be added, it is killed and the spawn fails;
+//! * the child is created inside a kill-on-close Job Object, so it is in the job before its first instruction and nothing it
+//!   starts can be outside it (`banana_win32::spawn_in_job`: `CreateProcessW` with a job list). If the job cannot be set up,
+//!   nothing is spawned. The child inherits exactly its three pipe ends and no other handle of Banana;
 //! * stdin is written by one thread through a bounded queue, so a stuck helper cannot block the supervisor, and dropping the
 //!   queue closes stdin (the helper's shutdown signal);
 //! * stdout is read by one thread with the framing cap and a rate limit; stderr is drained continuously and only a short tail
@@ -16,11 +17,10 @@
 
 use crate::framing::{Frame, LineReader, RateLimiter};
 use crate::protocol::{EncodedCommand, Received, parse_event};
-use banana_win32::KillOnCloseJob;
+use banana_win32::{ChildProcess, KillOnCloseJob, SpawnRequest, SpawnedProcess, spawn_in_job};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -137,7 +137,7 @@ pub enum SendError {
 
 #[derive(Debug)]
 pub struct HelperProcess {
-    child: Child,
+    child: ChildProcess,
     job: Option<KillOnCloseJob>,
     writer: Option<SyncSender<EncodedCommand>>,
     stderr_tail: Arc<StderrTail>,
@@ -169,30 +169,22 @@ impl HelperProcess {
     fn start_process(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
         spec.validate()?;
         let job = KillOnCloseJob::new().map_err(SpawnError::Job)?;
-        let mut command = Command::new(&spec.electron_exe);
-        command
-            .args(helper_args(spec))
-            .env_clear()
-            .envs(helper_env(std::env::vars_os()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(SpawnError::Start)?;
-        // Known gap, accepted for this dormant slice (availability only): the child runs for a moment before it joins the job.
-        // The planned fix for the wiring slice is to create it inside the job from the start, with
-        // PROC_THREAD_ATTRIBUTE_JOB_LIST on CreateProcessW; std does not expose the primary thread for CREATE_SUSPENDED.
-        if let Err(e) = job.assign(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SpawnError::Job(e));
-        }
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SpawnError::Start(io::Error::other("helper pipes missing")));
-        };
+        let args = helper_args(spec);
+        let env = helper_env(std::env::vars_os());
+        let SpawnedProcess {
+            process: child,
+            stdin,
+            stdout,
+            stderr,
+        } = spawn_in_job(
+            &job,
+            &SpawnRequest {
+                exe: &spec.electron_exe,
+                args: &args,
+                env: &env,
+            },
+        )
+        .map_err(SpawnError::Start)?;
 
         let stderr_tail = Arc::new(StderrTail::default());
         spawn_thread("apple-stderr", {
@@ -231,7 +223,7 @@ impl HelperProcess {
 
     /// `Some(code)` once the process has ended (`Some(None)` when it ended without a code).
     pub fn try_exit(&mut self) -> io::Result<Option<Option<i32>>> {
-        Ok(self.child.try_wait()?.map(|s| s.code()))
+        Ok(self.child.try_wait()?.map(Some))
     }
 
     /// Ends the process and everything it started, then reaps it.
@@ -316,8 +308,88 @@ pub fn looks_secret(text: &str) -> bool {
     false
 }
 
-/// Turns raw stderr bytes into log lines: the last few lines only, a line that looks like a credential replaced by
-/// `[filtered]`, control and bidi characters replaced by `?`, each line capped and prefixed with [`STDERR_PREFIX`].
+/// Runs of this many base64 or base64url characters are replaced by `[redacted]` in every kept line.
+const REDACT_RUN: usize = 32;
+
+/// Replaces every run of [`REDACT_RUN`] or more base64 or base64url characters with `[redacted]`. The rest of the line stays.
+fn redact_runs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run_start: Option<usize> = None;
+    let flush = |out: &mut String, from: usize, to: usize| {
+        if to - from >= REDACT_RUN {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(&line[from..to]);
+        }
+    };
+    for (at, c) in line.char_indices() {
+        let blob = u8::try_from(c).is_ok_and(is_blob_char);
+        match (blob, run_start) {
+            (true, None) => run_start = Some(at),
+            (false, Some(from)) => {
+                flush(&mut out, from, at);
+                run_start = None;
+                out.push(c);
+            }
+            (false, None) => out.push(c),
+            (true, Some(_)) => {}
+        }
+    }
+    if let Some(from) = run_start {
+        flush(&mut out, from, line.len());
+    }
+    out
+}
+
+/// Byte ranges of the credential-shaped parts of `text`: a JWT (from `eyJ` through the end of its signature) or a run of 200 or
+/// more base64 characters. `looks_secret(text)` is true exactly when this is not empty.
+fn secret_spans(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let run =
+        |from: usize, ok: fn(u8) -> bool| bytes[from..].iter().take_while(|b| ok(**b)).count();
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("eyJ") {
+        let begin = from + at;
+        let start = begin + 3;
+        let first = run(start, is_b64url);
+        let mut next = start + 1;
+        if first >= 8 && bytes.get(start + first) == Some(&b'.') {
+            let second_start = start + first + 1;
+            let second = run(second_start, is_b64url);
+            if second >= 8 && bytes.get(second_start + second) == Some(&b'.') {
+                let signature = second_start + second + 1;
+                let end = signature + run(signature, is_b64url);
+                spans.push((begin, end));
+                next = end;
+            }
+        }
+        from = next;
+    }
+    let mut run_start = None;
+    for (at, b) in bytes.iter().copied().chain(std::iter::once(0)).enumerate() {
+        match (is_blob_char(b), run_start) {
+            (true, None) => run_start = Some(at),
+            (false, Some(begin)) => {
+                if at - begin >= 200 {
+                    spans.push((begin, at));
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+/// Turns raw stderr bytes into log lines: the last few lines only, control and bidi characters replaced by `?`, every run of
+/// 32 or more base64 characters replaced by `[redacted]`, each line capped and prefixed with [`STDERR_PREFIX`].
+///
+/// Credentials are looked for in text with the log-unsafe characters deleted (not replaced), so zero-width or bidi characters
+/// slipped into a token do not hide it. A token can be wrapped over any number of lines, so all kept lines (at most
+/// [`DIAGNOSTIC_LINES`]) are scanned once as one text, joined without separators, and every line that a credential overlaps is
+/// replaced by `[filtered]`. A line that only borders a credential is kept; a line that starts with token characters right
+/// after one is overlapped, because there is no telling where the token ends.
 /// `cut` says older bytes were dropped, so the first line is a fragment and is skipped.
 pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
@@ -325,24 +397,49 @@ pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
     if cut {
         lines.next();
     }
-    let kept: Vec<String> = lines
+    let kept: Vec<&str> = lines
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty())
-        .map(|raw| {
-            let clean: String = raw
-                .chars()
+        .collect();
+    let kept = &kept[kept.len().saturating_sub(DIAGNOSTIC_LINES)..];
+
+    // Each line twice: with the unsafe characters deleted (for detection and redaction) and replaced (for display).
+    let stripped: Vec<String> = kept
+        .iter()
+        .map(|l| l.chars().filter(|c| !is_log_unsafe(*c)).collect())
+        .collect();
+    let shown: Vec<String> = kept
+        .iter()
+        .map(|l| {
+            l.chars()
                 .map(|c| if is_log_unsafe(c) { '?' } else { c })
-                .collect();
-            let body = if looks_secret(raw) || looks_secret(&clean) {
-                "[filtered]".to_owned()
-            } else {
-                clean.chars().take(DIAGNOSTIC_LINE_CHARS).collect()
-            };
-            format!("{STDERR_PREFIX}{body}")
+                .collect()
         })
         .collect();
-    let skip = kept.len().saturating_sub(DIAGNOSTIC_LINES);
-    kept.into_iter().skip(skip).collect()
+
+    let joined: String = stripped.concat();
+    let spans = secret_spans(&joined);
+    let mut start = 0usize;
+    let mut out = Vec::with_capacity(kept.len());
+    for (line, shown) in stripped.iter().zip(&shown) {
+        let end = start + line.len();
+        let overlapped = spans.iter().any(|(s, e)| *s < end && *e > start);
+        start = end;
+        let body = if overlapped {
+            "[filtered]".to_owned()
+        } else {
+            let redacted = redact_runs(line);
+            // A line with nothing redacted is shown with `?` where unsafe characters were, so they stay visible.
+            let text = if redacted == *line {
+                shown.as_str()
+            } else {
+                redacted.as_str()
+            };
+            text.chars().take(DIAGNOSTIC_LINE_CHARS).collect()
+        };
+        out.push(format!("{STDERR_PREFIX}{body}"));
+    }
+    out
 }
 
 impl Drop for HelperProcess {
@@ -539,6 +636,28 @@ mod tests {
     }
 
     #[test]
+    fn spans_agree_with_looks_secret() {
+        let samples = [
+            jwt_text(),
+            format!("a {} b", jwt_text()),
+            "x".repeat(200),
+            "x".repeat(199),
+            "eyJshort.also.short".to_owned(),
+            "plain text".to_owned(),
+            format!("{} and {}", jwt_text(), "y".repeat(210)),
+        ];
+        for sample in samples {
+            assert_eq!(
+                looks_secret(&sample),
+                !secret_spans(&sample).is_empty(),
+                "{sample}"
+            );
+        }
+        let token = jwt_text();
+        assert_eq!(secret_spans(&token), [(0, token.len())]);
+    }
+
+    #[test]
     fn the_secret_scrub_matches_the_helpers() {
         assert!(looks_secret(&jwt_text()));
         assert!(looks_secret(&format!("token {} end", jwt_text())));
@@ -573,6 +692,197 @@ mod tests {
             assert!(line.starts_with(STDERR_PREFIX));
             assert!(!line.chars().any(is_log_unsafe));
         }
+    }
+
+    fn token_parts() -> (String, String, String) {
+        (
+            format!("eyJ{}", "a".repeat(20)),
+            "b".repeat(40),
+            "c".repeat(30),
+        )
+    }
+
+    /// Splits `token` into two lines at `at`, with surrounding ordinary lines, and runs the redaction over the stderr text.
+    fn split_across_lines(token: &str, at: usize) -> Vec<String> {
+        let raw = format!("before.\n{}\n{}\n>> after\n", &token[..at], &token[at..]);
+        diagnostic_lines(raw.as_bytes(), false)
+    }
+
+    #[test]
+    fn a_token_split_across_two_lines_is_filtered_on_both_lines() {
+        let (head, payload, sig) = token_parts();
+        let token = format!("{head}.{payload}.{sig}");
+        let first_dot = head.len();
+        let second_dot = head.len() + 1 + payload.len();
+        // In the middle of a part, at the first dot (before and after it), at the second dot (before and after it).
+        for at in [
+            5,
+            first_dot,
+            first_dot + 1,
+            first_dot + 20,
+            second_dot,
+            second_dot + 1,
+            second_dot + 10,
+        ] {
+            let lines = split_across_lines(&token, at);
+            assert_eq!(
+                lines,
+                [
+                    "apple-helper: before.",
+                    "apple-helper: [filtered]",
+                    "apple-helper: [filtered]",
+                    "apple-helper: >> after",
+                ],
+                "split at {at}"
+            );
+        }
+    }
+
+    /// A JWT-shaped token of the real size: header, payload and a 86 character signature.
+    fn long_token() -> String {
+        format!(
+            "eyJ{}.{}.{}",
+            "h".repeat(34),
+            "p".repeat(120),
+            "s".repeat(86)
+        )
+    }
+
+    fn wrapped(text: &str, width: usize) -> Vec<String> {
+        text.as_bytes()
+            .chunks(width)
+            .map(|c| String::from_utf8(c.to_vec()).expect("ascii"))
+            .collect()
+    }
+
+    #[test]
+    fn a_token_wrapped_over_many_lines_is_filtered_on_every_line() {
+        let token = long_token();
+        let parts = wrapped(&token, 30);
+        assert_eq!(parts.len(), 9);
+        let raw = format!("before.\n{}\n>> after\n", parts.join("\n"));
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(lines.len(), 11);
+        assert_eq!(lines[0], "apple-helper: before.");
+        for line in &lines[1..10] {
+            assert_eq!(line, "apple-helper: [filtered]");
+        }
+        assert_eq!(lines[10], "apple-helper: >> after");
+        let all = lines.join("\n");
+        assert!(!all.contains("hhhh") && !all.contains("pppp") && !all.contains("ssss"));
+    }
+
+    #[test]
+    fn zero_width_characters_inside_a_token_do_not_hide_it() {
+        let token = long_token();
+        let spaced: String = token
+            .as_bytes()
+            .chunks(20)
+            .map(|c| String::from_utf8(c.to_vec()).expect("ascii"))
+            .collect::<Vec<_>>()
+            .join("\u{200B}");
+        let raw = format!("Authorization: {spaced}\n(next line)\n");
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            ["apple-helper: [filtered]", "apple-helper: (next line)"]
+        );
+        // The same trick on a plain 40 character run: the run is redacted and the rest of the line stays.
+        let run = format!("{}\u{200B}{}", "A".repeat(20), "B".repeat(20));
+        let raw = format!("key {run} end\n");
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(lines, ["apple-helper: key [redacted] end"]);
+        // Bidi controls and a deleted control character between token parts are handled the same way.
+        let mixed = format!(
+            "{}\u{202E}{}\u{1b}{}",
+            &token[..60],
+            &token[60..140],
+            &token[140..]
+        );
+        let lines = diagnostic_lines(mixed.as_bytes(), false);
+        assert_eq!(lines, ["apple-helper: [filtered]"]);
+    }
+
+    #[test]
+    fn a_line_that_continues_a_token_is_filtered_even_when_it_looks_ordinary() {
+        let token = long_token();
+        // The last 12 characters of the signature sit on the next line, followed by text.
+        let cut = token.len() - 12;
+        let raw = format!("{}\n{} trailing words\n", &token[..cut], &token[cut..]);
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            ["apple-helper: [filtered]", "apple-helper: [filtered]"]
+        );
+    }
+
+    #[test]
+    fn ordinary_crash_output_and_paths_survive_redaction() {
+        let raw = [
+            "[1216/101500.123:ERROR:crash.cc(77)] GPU process exited unexpectedly: exit_code=-1073741819",
+            "C:\\Users\\someone\\AppData\\Local\\Banana\\apple-player\\Cache\\Cache_Data\\f_000123",
+            "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.21.2361.0_x64__8wekyb3d8bbwe\\wt.exe",
+            "    at Object.<anonymous> (node:internal/modules/cjs/loader:1554:14)",
+            "Error: ENOENT: no such file or directory, open 'C:\\data\\player\\state.json'",
+            "https://js-cdn.music.apple.com/musickit/v3/musickit.js",
+        ];
+        let text = format!("{}\n", raw.join("\n"));
+        let lines = diagnostic_lines(text.as_bytes(), false);
+        let expected: Vec<String> = raw.iter().map(|l| format!("apple-helper: {l}")).collect();
+        assert_eq!(lines, expected);
+        // Twenty lines of ordinary text do not add up to a credential.
+        let many: String = (0..20)
+            .map(|i| format!("worker {i} finished the task and reported nothing unusual\n"))
+            .collect();
+        let lines = diagnostic_lines(many.as_bytes(), false);
+        assert_eq!(lines.len(), 20);
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("[filtered]") && !l.contains("[redacted]"))
+        );
+    }
+
+    #[test]
+    fn a_long_base64_blob_split_across_two_lines_is_filtered_on_both_lines() {
+        let blob = "Qw3+/x=".repeat(30);
+        let lines = split_across_lines(&blob, 100);
+        assert_eq!(lines[1], "apple-helper: [filtered]");
+        assert_eq!(lines[2], "apple-helper: [filtered]");
+    }
+
+    #[test]
+    fn a_32_character_run_in_normal_text_is_redacted_and_the_line_kept() {
+        let run32 = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+        assert_eq!(run32.len(), 32);
+        let raw = format!(
+            "request failed for key {run32} on host\nshort {} stays\nurl-safe {} and {}\n",
+            &run32[..31],
+            "a-b_c".repeat(7),
+            "x".repeat(40)
+        );
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: request failed for key [redacted] on host",
+                &format!("apple-helper: short {} stays", &run32[..31]),
+                "apple-helper: url-safe [redacted] and [redacted]",
+            ]
+        );
+    }
+
+    #[test]
+    fn redaction_keeps_ordinary_lines_untouched() {
+        let raw = "GPU process exited unexpectedly: exit_code=-1073741819\n[1216/101500.123:ERROR:crash.cc(77)] gone\n";
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: GPU process exited unexpectedly: exit_code=-1073741819",
+                "apple-helper: [1216/101500.123:ERROR:crash.cc(77)] gone",
+            ]
+        );
     }
 
     #[test]

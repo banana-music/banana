@@ -22,7 +22,7 @@
 //!   before the next track.
 
 use crate::protocol::{
-    Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback,
+    Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback, RestoreTarget,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -132,6 +132,11 @@ pub enum Input {
     Tick,
     Retry,
     Shutdown,
+    /// The user sent a transport command. A restore that is still waiting for its track is cancelled, because the user's
+    /// command is newer than the music the restore would bring back.
+    UserTransport,
+    /// The queue owner's idea of the current track, or `None` to fall back to the machine's own mirror of helper events.
+    SetRestoreTarget(Option<RestoreTarget>),
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +184,8 @@ pub struct Machine {
     restore: Option<Restore>,
     /// Id of the track the player last reported, to see a track boundary.
     current_track: Option<String>,
+    /// Where the queue owner says the music is. When set, a restore comes from it and not from the mirror below.
+    target: Option<RestoreTarget>,
     /// The helper was fully configured at some point, so a restart is a recovery.
     configured_once: bool,
     token_expires: Option<Duration>,
@@ -216,6 +223,7 @@ impl Machine {
             idle_since: None,
             restore: None,
             current_track: None,
+            target: None,
             configured_once: false,
             token_expires: None,
             playback: Playback::Idle,
@@ -241,6 +249,11 @@ impl Machine {
     /// User commands go to the helper only while it is configured and healthy.
     pub fn accepts_commands(&self) -> bool {
         self.phase == Phase::Ready
+    }
+
+    /// The helper was asked to end for a planned restart (token renewal) and is closing down.
+    pub fn is_planned_restart(&self) -> bool {
+        matches!(self.phase, Phase::PlannedRestart { .. })
     }
 
     pub fn restarts(&self) -> u32 {
@@ -345,6 +358,13 @@ impl Machine {
                 }
                 _ => {}
             },
+            Input::UserTransport => {
+                if self.phase == Phase::Ready {
+                    self.restore = None;
+                    self.carry_seek = None;
+                }
+            }
+            Input::SetRestoreTarget(target) => self.target = target,
             Input::Shutdown => match self.phase {
                 Phase::Spawning
                 | Phase::AwaitingReady { .. }
@@ -415,6 +435,13 @@ impl Machine {
     fn note_playing(&mut self, now: Duration) {
         self.fold_restore();
         if !self.configured_once {
+            return;
+        }
+        if let Some(target) = &self.target {
+            // The queue owner decides what was playing; the helper's own state is not consulted.
+            if target.playing {
+                self.mark_resume(now);
+            }
             return;
         }
         if self.playback == Playback::Ended {
@@ -641,7 +668,20 @@ impl Machine {
         let play = std::mem::take(&mut self.resume_playing)
             && since.is_some_and(|s| now.saturating_sub(s) <= RESUME_MAX_AGE);
         let carried = self.carry_seek.take();
-        if restore && !self.queue_ids.is_empty() {
+        if let (true, Some(target)) = (restore, self.target.as_ref()) {
+            // Restore from the queue owner: its one track, at its position, played only if it still wants it playing.
+            self.out.push(Action::Send(Command::SetQueue {
+                ids: vec![target.id.clone()],
+                start_index: None,
+            }));
+            self.restore = Some(Restore {
+                target: target.id.clone(),
+                seek: carried.or_else(|| (target.position_s >= 1.0).then_some(target.position_s)),
+                play: play && target.playing,
+                since,
+                until: now + RESTORE_WINDOW,
+            });
+        } else if restore && !self.queue_ids.is_empty() {
             let start_index = u32::try_from(self.queue_index)
                 .ok()
                 .filter(|i| (*i as usize) < self.queue_ids.len());
