@@ -371,6 +371,304 @@ test('an answer settles only the search it names, and shows only under that sear
   assert.deepEqual(env.take(), []);
 });
 
+// ---------- covers of the search rows ----------
+
+const COVER_A = '/art/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg';
+const COVER_B = '/art/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png';
+const cover = (queryId, id, art) => onBridge({ op: 'appleSearchArt', payload: { query_id: queryId, id, art_url: art } });
+const imgs = html => [...html.matchAll(/<img alt="" src="([^"]*)"/g)].map(m => m[1]);
+const songOf = catalog => [...Lib.songs.values()].find(s => s.apple && s.identity && s.identity.catalog === catalog);
+/* Runs the page's repaint timers that a cover started, and says how many it had set. */
+function coverTimers(fn) {
+  let count = 0;
+  withTimers(timers => { fn(); count = timers.length; for (const [f] of timers) f(); });
+  return count;
+}
+
+test('a cover reaches the row of its own search and track, and the page draws it from the local art route', () => {
+  status('connected');
+  apple.appleSearch('cover one');
+  const id = nextQuery;
+  results(id, [track('c1', 'Has cover'), track('c2', 'No cover'), track('c3', 'Late cover')]);
+  const before = section(viewSearch('cover one'));
+  assert.deepEqual(imgs(before), [], 'rows show the page\'s own cover until a picture arrives');
+  assert.equal((before.match(/<span class="art "><svg/g) || []).length, 3);
+  const timers = coverTimers(() => { cover(id, 'c1', COVER_A); cover(id, 'c3', COVER_B); });
+  assert.equal(timers, 1, 'a burst of covers draws the page once');
+  const after = section(viewSearch('cover one'));
+  assert.deepEqual(imgs(after), [COVER_A, COVER_B]);
+  assert.equal((after.match(/<span class="art "><svg/g) || []).length, 1, 'the row with no cover keeps its placeholder');
+  assert.ok(after.indexOf(COVER_A) < after.indexOf('No cover') && after.indexOf('No cover') < after.indexOf(COVER_B), 'each picture sits in its own row');
+  assert.equal(songOf('c1').art, COVER_A);
+  assert.equal(songOf('c2').art, undefined);
+  // The same cover again changes nothing and starts no timer.
+  assert.equal(coverTimers(() => cover(id, 'c1', COVER_A)), 0);
+  // Nothing remote is ever on the page.
+  assert.doesNotMatch(section(viewSearch('cover one')), /https?:|mzstatic/);
+});
+
+test('a late cover for a replaced, pushed out or unfinished search never lands on another row', () => {
+  status('connected');
+  const quiet = fn => coverTimers(fn);
+  apple.appleSearch('stale');
+  const old = nextQuery;
+  results(old, [track('s1', 'Stale one')]);
+  // The same words asked again start a new search with a new id; the old id is dead, also for its covers.
+  apple.appleSearch('stale');
+  const fresh = nextQuery;
+  assert.notEqual(old, fresh);
+  assert.equal(quiet(() => cover(old, 's1', COVER_A)), 0, 'the replaced search');
+  assert.equal(songOf('s1').art, undefined);
+  // While the new search is still waiting, no cover can belong to it yet.
+  assert.equal(quiet(() => cover(fresh, 's1', COVER_A)), 0, 'a search that has not answered');
+  assert.equal(songOf('s1').art, undefined);
+  results(fresh, [track('s1', 'Stale one'), track('s2', 'Stale two')]);
+  // A track the answer did not name, an id nobody asked and a search of other words are refused.
+  assert.equal(quiet(() => cover(fresh, 's9', COVER_A)), 0, 'a track the search did not return');
+  assert.equal(quiet(() => cover(fresh + 1000, 's1', COVER_A)), 0, 'a search nobody asked');
+  apple.appleSearch('other words');
+  const other = nextQuery;
+  results(other, [track('o1', 'Other')]);
+  assert.equal(quiet(() => cover(other, 's1', COVER_A)), 0, 'a track of another search');
+  assert.equal(songOf('s1').art, undefined);
+  assert.equal(imgs(section(viewSearch('stale'))).length, 0);
+  assert.equal(imgs(section(viewSearch('other words'))).length, 0);
+  // The right id and track work.
+  assert.equal(quiet(() => cover(fresh, 's2', COVER_B)), 1);
+  assert.deepEqual(imgs(section(viewSearch('stale'))), [COVER_B]);
+  assert.deepEqual(imgs(section(viewSearch('other words'))), []);
+  // Searches pushed out of the cache are dead too.
+  for (let n = 0; n < apple.CACHE_LIMIT; n++) { apple.appleSearch('filler ' + n); results(nextQuery, [track('f' + n, 'Filler ' + n)]); }
+  assert.equal(apple.searchOf('stale'), null);
+  assert.equal(quiet(() => cover(fresh, 's1', COVER_B)), 0, 'a search that left the cache');
+  // Leaving the connected state drops every search, and covers with them.
+  apple.appleSearch('last');
+  const last = nextQuery;
+  results(last, [track('l1', 'Last')]);
+  status('unavailable');
+  status('connected');
+  assert.equal(quiet(() => cover(last, 'l1', COVER_A)), 0, 'after the account left and came back');
+  assert.equal(apple.AP.artTimer, 0);
+});
+
+test('a repeat search that brings a new cover path for the same song draws the new path, and queue art still wins', () => {
+  status('connected');
+  const COVER_C = '/art/cccccccccccccccccccccccccccccccc.jpg';
+  const COVER_Q = '/art/dddddddddddddddddddddddddddddddd.jpg';
+  apple.appleSearch('again');
+  const first = nextQuery;
+  results(first, [track('r1', 'Again one'), track('r2', 'Again two')]);
+  coverTimers(() => { cover(first, 'r1', COVER_A); cover(first, 'r2', COVER_B); });
+  assert.deepEqual(imgs(section(viewSearch('again'))), [COVER_A, COVER_B]);
+  // The same words again: the host downloaded an evicted cover once more and issued a new path for it.
+  apple.appleSearch('again');
+  const second = nextQuery;
+  assert.notEqual(first, second);
+  results(second, [track('r1', 'Again one'), track('r2', 'Again two')]);
+  assert.equal(coverTimers(() => cover(second, 'r1', COVER_C)), 1);
+  assert.equal(songOf('r1').thumb, COVER_C);
+  assert.equal(songOf('r1').art, COVER_C, 'the row draws the new path');
+  const html = section(viewSearch('again'));
+  assert.ok(!html.includes(COVER_A), 'the old path is gone from the page');
+  assert.deepEqual(imgs(html), [COVER_C, COVER_B], 'the other song keeps the cover it had');
+  // The song plays: the art the queue entry brings wins over the thumbnail. A newer thumbnail changes the thumbnail only.
+  LOCAL();
+  snapshot(entry(71, 'r1', {}, { artUrl: COVER_Q }));
+  assert.equal(song(S.cur.song).art, COVER_Q);
+  apple.appleSearch('again');
+  const third = nextQuery;
+  results(third, [track('r1', 'Again one')]);
+  coverTimers(() => cover(third, 'r1', COVER_A));
+  assert.equal(songOf('r1').thumb, COVER_A);
+  assert.equal(songOf('r1').queueArt, COVER_Q);
+  assert.equal(songOf('r1').art, COVER_Q, 'queue art still wins');
+  // When the entry has no art any more, the newest thumbnail is drawn, not the first one.
+  snapshot(entry(72, 'r1'));
+  assert.equal(song(S.cur.song).art, COVER_A);
+  assert.equal(song(S.cur.song).queueArt, undefined);
+});
+
+test('queue art belongs to its queue entry: when the entry leaves, a repeat search draws the new thumbnail', () => {
+  status('connected');
+  LOCAL();
+  const COVER_Q2 = '/art/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.jpg';
+  const COVER_N = '/art/ffffffffffffffffffffffffffffffff.jpg';
+  apple.appleSearch('depart');
+  const first = nextQuery;
+  results(first, [track('d1', 'Depart one')]);
+  coverTimers(() => cover(first, 'd1', COVER_A));
+  // The song plays with queue art, then another song takes its place: the entry is gone from the snapshot.
+  snapshot(entry(91, 'd1', {}, { artUrl: COVER_Q2 }));
+  assert.equal(songOf('d1').art, COVER_Q2);
+  snapshot(entry(92, 'd2'));
+  assert.equal(songOf('d1').queueArt, undefined, 'the departed entry takes its art with it');
+  assert.equal(songOf('d1').art, COVER_A, 'the row goes back to its thumbnail');
+  // Repeat the search; the host brings a new cover path.
+  apple.appleSearch('depart');
+  const second = nextQuery;
+  results(second, [track('d1', 'Depart one')]);
+  coverTimers(() => cover(second, 'd1', COVER_N));
+  assert.equal(songOf('d1').art, COVER_N);
+  assert.deepEqual(imgs(section(viewSearch('depart'))), [COVER_N]);
+  // The same holds when the queue closes, and an entry that stays keeps its art across snapshots.
+  snapshot(entry(93, 'd1', {}, { artUrl: COVER_Q2 }));
+  snapshot(entry(93, 'd1', {}, { artUrl: COVER_Q2 }));
+  assert.equal(songOf('d1').art, COVER_Q2);
+  onBridge({ op: 'snapshot', payload: { state: 'closed' } });
+  assert.equal(songOf('d1').queueArt, undefined);
+  assert.equal(songOf('d1').art, COVER_N);
+  // A song in Up next that is not the current one holds no queue art either way.
+  snapshot(entry(94, 'd2'), [entry(95, 'd1')]);
+  assert.equal(songOf('d1').art, COVER_N);
+});
+
+test('a snapshot that changes a cover draws the open search page again: the real snapshot to page path', () => {
+  status('connected');
+  LOCAL();
+  const COVER_P = '/art/1111111111111111111111111111111a.jpg';
+  const COVER_Q3 = '/art/2222222222222222222222222222222b.jpg';
+  const COVER_T = '/art/3333333333333333333333333333333c.jpg';
+  apple.appleSearch('visible');
+  const first = nextQuery;
+  results(first, [track('v1', 'Visible one')]);
+  coverTimers(() => cover(first, 'v1', COVER_P));
+  setRoute({ name: 'search', q: 'visible' });
+  renderView();
+  const page = () => env.el('#view').innerHTML;
+  assert.ok(page().includes(COVER_P), 'the open page shows the thumbnail');
+  // The song plays with queue art: the snapshot draws the page again with it.
+  snapshot(entry(101, 'v1', {}, { artUrl: COVER_Q3 }));
+  assert.ok(page().includes(COVER_Q3) && !page().includes(COVER_P), 'queue art is on the open page');
+  // A repeat search brings a newer thumbnail; the queue art still wins on the page.
+  apple.appleSearch('visible');
+  const second = nextQuery;
+  results(second, [track('v1', 'Visible one')]);
+  coverTimers(() => cover(second, 'v1', COVER_T));
+  assert.ok(page().includes(COVER_Q3) && !page().includes(COVER_T));
+  // The entry leaves: the same snapshot that drops it draws the page again with the newer thumbnail.
+  snapshot(entry(102, 'v2'));
+  assert.equal(songOf('v1').art, COVER_T);
+  assert.ok(page().includes(COVER_T), 'the open page shows the newer thumbnail');
+  assert.ok(!page().includes(COVER_Q3) && !page().includes(COVER_P), 'no old path stays on the page');
+  // A snapshot that changes no cover does not draw the page again.
+  const before = page();
+  env.el('#view').innerHTML = 'untouched';
+  snapshot(entry(103, 'v2'));
+  assert.equal(page(), 'untouched');
+  env.el('#view').innerHTML = before;
+  setRoute({ name: 'home' });
+});
+
+test('a song that plays and is queued again keeps its cover, and an unchanged snapshot does not redraw the search page', () => {
+  status('connected');
+  LOCAL();
+  const COVER_R = '/art/4444444444444444444444444444444d.jpg';
+  const COVER_S = '/art/5555555555555555555555555555555e.jpg';
+  apple.appleSearch('twice');
+  const id = nextQuery;
+  results(id, [track('t1', 'Twice one')]);
+  coverTimers(() => cover(id, 't1', COVER_R));
+  setRoute({ name: 'search', q: 'twice' });
+  renderView();
+  const page = () => env.el('#view').innerHTML;
+  const playing = () => entry(111, 't1', {}, { artUrl: COVER_S });
+  const queued = () => entry(112, 't1');
+  // The song plays, and the same song is also next in the queue. The entry that has the art decides.
+  snapshot(playing(), [queued()]);
+  assert.equal(songOf('t1').art, COVER_S, 'the playing entry keeps its cover');
+  assert.equal(songOf('t1').queueArt, COVER_S);
+  assert.ok(page().includes(COVER_S), 'the first snapshot drew the page with it');
+  for (const order of [() => snapshot(playing(), [queued()]), () => snapshot(playing(), [queued()]), () => snapshot(playing(), [queued(), queued()])]) {
+    env.el('#view').innerHTML = 'untouched';
+    order();
+    assert.equal(page(), 'untouched', 'an identical snapshot does not replace the search page');
+    assert.equal(songOf('t1').art, COVER_S);
+  }
+  // The order of the entries does not matter: the queued entry first, the playing one after it.
+  env.el('#view').innerHTML = 'untouched';
+  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 3, current: entry(113, 't2'), picks: [queued(), playing()], lane: [], playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: true, hasHistory: false } });
+  assert.equal(songOf('t1').art, COVER_S);
+  assert.equal(page(), 'untouched');
+  // When the playing entry goes and only the queued one stays, the song goes back to its thumbnail, and the page is drawn again.
+  snapshot(entry(114, 't2'), [queued()]);
+  assert.equal(songOf('t1').art, COVER_R);
+  assert.ok(page().includes(COVER_R) && !page().includes(COVER_S));
+  setRoute({ name: 'home' });
+});
+
+test('only a well formed cover with a local art path is taken', () => {
+  status('connected');
+  apple.appleSearch('shape');
+  const id = nextQuery;
+  results(id, [track('p1', 'Shape')]);
+  const bad = [
+    { query_id: id, id: 'p1', art_url: 'https://is1-ssl.mzstatic.com/image/thumb/a/300x300bb.jpg' },
+    { query_id: id, id: 'p1', art_url: 'http://localhost/art/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg' },
+    { query_id: id, id: 'p1', art_url: '//localhost/art/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg' },
+    { query_id: id, id: 'p1', art_url: '/art/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.jpg' },
+    { query_id: id, id: 'p1', art_url: '/art/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gif' },
+    { query_id: id, id: 'p1', art_url: '/art/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg?x=1' },
+    { query_id: id, id: 'p1', art_url: '/art/../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg' },
+    { query_id: id, id: 'p1', art_url: 'javascript:alert(1)' },
+    { query_id: id, id: 'p1', art_url: 'data:image/png;base64,AAAA' },
+    { query_id: id, id: 'p1', art_url: BAD },
+    { query_id: id, id: 'p1', art_url: COVER_A + ' ' },
+    { query_id: id, id: 'p1', art_url: 7 },
+    { query_id: id, id: 'p1', art_url: null },
+    { query_id: id, id: 'p1', art_url: [COVER_A] },
+    { query_id: id, id: 'p1' },
+    { query_id: id, art_url: COVER_A },
+    { id: 'p1', art_url: COVER_A },
+    { queryId: id, id: 'p1', art_url: COVER_A },
+    { query_id: id, id: 'p1', artUrl: COVER_A },
+    { query_id: String(id), id: 'p1', art_url: COVER_A },
+    { query_id: id + 0.5, id: 'p1', art_url: COVER_A },
+    { query_id: -1, id: 'p1', art_url: COVER_A },
+    { query_id: [id], id: 'p1', art_url: COVER_A },
+    { query_id: id, id: 1, art_url: COVER_A },
+    { query_id: id, id: '', art_url: COVER_A },
+    { query_id: id, id: 'has space', art_url: COVER_A },
+    { query_id: id, id: ['p1'], art_url: COVER_A },
+    { query_id: id, id: { catalog: 'p1' }, art_url: COVER_A },
+    [id, 'p1', COVER_A], 'cover', 7, null, undefined, []
+  ];
+  for (const payload of bad) {
+    assert.equal(coverTimers(() => onBridge({ op: 'appleSearchArt', payload })), 0, JSON.stringify(payload));
+    assert.equal(songOf('p1').art, undefined, JSON.stringify(payload));
+  }
+  for (const payload of bad.filter(p => p && typeof p === 'object' && !Array.isArray(p))) assert.equal(wire.cleanSearchArt(payload), null, JSON.stringify(payload));
+  assert.deepEqual(wire.cleanSearchArt({ query_id: id, id: 'p1', art_url: COVER_A }), { queryId: id, id: 'p1', art: COVER_A });
+  assert.deepEqual(wire.cleanSearchArt({ query_id: id, id: 'p1', art_url: COVER_B, extra: 1 }), { queryId: id, id: 'p1', art: COVER_B }, 'extra fields are not kept');
+  // A cover for the account that is not connected is not taken either.
+  status('unavailable');
+  assert.equal(coverTimers(() => cover(id, 'p1', COVER_A)), 0);
+  status('connected');
+});
+
+test('search results never carry a picture address of their own, and an Apple song that plays keeps its row cover until the queue brings the art', () => {
+  status('connected');
+  // Track text with art fields of any kind is read as text only.
+  const withArt = track('q1', 'Pics', { art: COVER_A, artUrl: COVER_A, art_url: COVER_A, artwork: 'https://is1-ssl.mzstatic.com/a.jpg', thumbnailUrl: COVER_A });
+  assert.deepEqual(wire.cleanTracks([withArt]), [{ identity: { catalog: 'q1' }, title: 'Pics', artist: 'Artist', album: 'Album', durationMs: 180000, libraryId: null }]);
+  apple.appleSearch('plays');
+  const id = nextQuery;
+  results(id, [withArt]);
+  assert.equal(songOf('q1').art, undefined, 'no picture from the results themselves');
+  coverTimers(() => cover(id, 'q1', COVER_A));
+  assert.equal(songOf('q1').art, COVER_A);
+  // The song is queued and plays: the queue entry's art replaces the row cover, and the row cover comes back when it has none.
+  LOCAL();
+  snapshot(entry(61, 'q1', {}, { artUrl: COVER_B }));
+  assert.equal(song(S.cur.song).art, COVER_B);
+  snapshot(entry(62, 'q1'));
+  assert.equal(song(S.cur.song).art, COVER_A, 'no entry art: the cover from the search stays');
+  snapshot(entry(63, 'q2', {}));
+  assert.equal(song(S.cur.song).art, undefined, 'a song with no cover anywhere has none');
+  // A bad entry art falls back to the row cover as well.
+  snapshot(entry(64, 'q1', {}, { artUrl: 'https://is1-ssl.mzstatic.com/a.jpg' }));
+  assert.equal(song(S.cur.song).art, COVER_A);
+});
+
 test('a failure names its search: one search failing leaves the others waiting', () => {
   status('connected');
   apple.appleSearch('alpha');
@@ -832,8 +1130,8 @@ test('Apple items have no song menu, no like key and no library action in the pa
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
   assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed' });
-  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt' });
+  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
   assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);
@@ -883,5 +1181,6 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
   status('notInstalled');
   assert.equal(apple.AP.pending.size, 0);
   assert.equal(apple.AP.cache.size, 0);
+  assert.equal(apple.AP.artTimer, 0);
   assert.equal(apple.AP.waiting, null);
 });

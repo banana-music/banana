@@ -10,7 +10,7 @@
 
 use super::Router;
 use banana_core::account::{AccountEvidence, AccountMatch};
-use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::TrackMeta;
@@ -23,6 +23,9 @@ use std::hash::{BuildHasher, Hasher};
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
 pub const APPLE_ALLOWLIST_CAP: usize = 2_048;
+
+/// How many of the latest searches may still receive covers. The page keeps the same number of searches.
+pub const SEARCH_ART_QUERIES: usize = 8;
 
 /// Work for the Apple worker, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,13 @@ pub enum AppleEvent {
         query_id: u32,
         busy: bool,
     },
+    /// The cover of one result of an earlier `SearchResults`, as an `/art/` route path. The router sends it on only for a
+    /// track of that search, once, and while that search is among the latest [`SEARCH_ART_QUERIES`].
+    SearchArt {
+        query_id: u32,
+        id: CatalogId,
+        path: String,
+    },
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -98,6 +108,9 @@ pub(super) struct Apple {
     requests: Vec<AppleRequest>,
     allowed: HashMap<TrackIdentity, TrackMeta>,
     allowed_order: VecDeque<TrackIdentity>,
+    /// The latest searches and the catalog ids of their results that have no cover sent yet, oldest search first. A cover
+    /// is accepted only for a search and a track in here, and once.
+    search_art: VecDeque<(u32, HashSet<String>)>,
     state: Option<(AppleState, Option<AppleReason>)>,
     click: Option<u32>,
     /// An accepted Sign in click is waiting for the worker's status.
@@ -212,7 +225,42 @@ impl Router {
                     .take(MAX_APPLE_RESULTS)
                     .collect();
                 self.allow_apple_tracks(tracks.iter().cloned());
+                let ids = tracks
+                    .iter()
+                    .filter_map(|track| match &track.identity {
+                        TrackIdentity::Catalog(id) => Some(id.as_str().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                // An answer for a search id that is already listed replaces it.
+                self.apple
+                    .search_art
+                    .retain(|(known, _)| *known != query_id);
+                self.apple.search_art.push_back((query_id, ids));
+                while self.apple.search_art.len() > SEARCH_ART_QUERIES {
+                    self.apple.search_art.pop_front();
+                }
                 vec![Outbound::AppleSearchResults { query_id, tracks }]
+            }
+            AppleEvent::SearchArt { query_id, id, path } => {
+                // The path is checked first, so a refused one does not use up the track's one cover.
+                if !is_art_path(&path) {
+                    return Vec::new();
+                }
+                let waiting = self
+                    .apple
+                    .search_art
+                    .iter_mut()
+                    .find(|(known, _)| *known == query_id)
+                    .is_some_and(|(_, ids)| ids.remove(id.as_str()));
+                if !waiting {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleSearchArt {
+                    query_id,
+                    id: id.as_str().to_owned(),
+                    art_url: path,
+                }]
             }
             AppleEvent::SearchFailed { query_id, busy } => vec![Outbound::AppleSearchFailed {
                 query_id,
@@ -352,6 +400,8 @@ impl Router {
     fn forget_apple_account(&mut self) {
         self.apple.allowed.clear();
         self.apple.allowed_order.clear();
+        // Covers of an earlier account's searches are not sent on.
+        self.apple.search_art.clear();
     }
 
     /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
@@ -1313,6 +1363,156 @@ mod tests {
             IpcError::Bounds
         ));
         assert!(router.take_apple_requests().is_empty());
+    }
+
+    const COVER: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+
+    fn cover(router: &mut Router, query_id: u32, id: &str, path: &str) -> Vec<Outbound> {
+        router.apple_event(AppleEvent::SearchArt {
+            query_id,
+            id: CatalogId::new(id).unwrap(),
+            path: path.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_cover_goes_to_the_page_only_for_a_listed_search_and_track_and_only_once() {
+        let (mut router, _) = router();
+        // Nothing is listed yet: a cover for a search nobody answered is dropped.
+        assert!(cover(&mut router, 4, "10", COVER).is_empty());
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 4,
+            tracks: vec![apple("10", "t"), apple("11", "u")],
+        });
+        let out = cover(&mut router, 4, "10", COVER);
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleSearchArt { query_id: 4, id, art_url }] if id == "10" && art_url == COVER
+            ),
+            "{out:?}"
+        );
+        // The same cover again, a track the search did not return and another search: all dropped.
+        assert!(cover(&mut router, 4, "10", COVER).is_empty(), "once");
+        assert!(
+            cover(&mut router, 4, "99", COVER).is_empty(),
+            "not a result"
+        );
+        assert!(
+            cover(&mut router, 5, "11", COVER).is_empty(),
+            "not that search"
+        );
+        // The other track of the search still gets its cover.
+        assert_eq!(cover(&mut router, 4, "11", COVER).len(), 1);
+    }
+
+    #[test]
+    fn a_cover_must_be_a_local_art_path_and_a_refused_one_does_not_use_up_the_track() {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 4,
+            tracks: vec![apple("10", "t")],
+        });
+        for bad in [
+            "https://is1-ssl.mzstatic.com/image/a.jpg",
+            "//is1-ssl.mzstatic.com/image/a.jpg",
+            "http://localhost/art/0123456789abcdef0123456789abcdef.jpg",
+            "banana://localhost/art/0123456789abcdef0123456789abcdef.jpg",
+            "/art/0123456789ABCDEF0123456789abcdef.jpg",
+            "/art/0123456789abcdef0123456789abcdef.gif",
+            "/art/0123456789abcdef.jpg",
+            "/art/../0123456789abcdef0123456789abcdef.jpg",
+            "/art/0123456789abcdef0123456789abcdef.jpg?x=1",
+            "/art/0123456789abcdef0123456789abcdef.jpg ",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "",
+        ] {
+            assert!(cover(&mut router, 4, "10", bad).is_empty(), "{bad}");
+        }
+        // The track is still waiting for a good one.
+        assert_eq!(
+            cover(
+                &mut router,
+                4,
+                "10",
+                "/art/0123456789abcdef0123456789abcdef.png"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn covers_are_kept_for_the_latest_searches_only_and_a_new_answer_replaces_its_search() {
+        let (mut router, _) = router();
+        for query_id in 1..=SEARCH_ART_QUERIES as u32 {
+            router.apple_event(AppleEvent::SearchResults {
+                query_id,
+                tracks: vec![apple("10", "t")],
+            });
+        }
+        // One more search pushes out the oldest one.
+        let newest = SEARCH_ART_QUERIES as u32 + 1;
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: newest,
+            tracks: vec![apple("10", "t")],
+        });
+        assert!(
+            cover(&mut router, 1, "10", COVER).is_empty(),
+            "the oldest search"
+        );
+        assert_eq!(cover(&mut router, 2, "10", COVER).len(), 1);
+        assert_eq!(cover(&mut router, newest, "10", COVER).len(), 1);
+        assert!(router.apple.search_art.len() <= SEARCH_ART_QUERIES);
+        // An answer for a search id that is listed replaces it, so its covers are asked for again.
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 3,
+            tracks: vec![apple("20", "t")],
+        });
+        assert!(
+            cover(&mut router, 3, "10", COVER).is_empty(),
+            "the old answer is gone"
+        );
+        assert_eq!(cover(&mut router, 3, "20", COVER).len(), 1);
+    }
+
+    #[test]
+    fn a_search_answer_keeps_at_most_the_allowed_results_for_covers() {
+        let (mut router, _) = router();
+        let mut tracks: Vec<TrackMeta> = (0..40).map(|n| apple(&n.to_string(), "t")).collect();
+        tracks.insert(0, local(1));
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 4,
+            tracks,
+        });
+        let waiting = router
+            .apple
+            .search_art
+            .iter()
+            .find(|(known, _)| *known == 4)
+            .map(|(_, ids)| ids.len());
+        assert_eq!(waiting, Some(MAX_APPLE_RESULTS));
+        // Result number 26 was cut from the answer, so it gets no cover either.
+        assert!(cover(&mut router, 4, "30", COVER).is_empty());
+        assert_eq!(cover(&mut router, 4, "24", COVER).len(), 1);
+    }
+
+    #[test]
+    fn covers_stop_when_the_route_is_off_and_after_a_sign_out_or_another_account() {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 4,
+            tracks: vec![apple("10", "t"), apple("11", "u")],
+        });
+        router.relay(Inbound::AppleSignOut);
+        assert!(
+            cover(&mut router, 4, "10", COVER).is_empty(),
+            "a sign out forgets the searches"
+        );
+        let mut off = Router::new(HostMode::Demo);
+        assert!(!off.apple_enabled());
+        assert!(cover(&mut off, 4, "10", COVER).is_empty());
     }
 
     /// The status in a reply, when there is exactly one.

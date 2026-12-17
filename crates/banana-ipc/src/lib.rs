@@ -323,6 +323,14 @@ pub enum Outbound {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
     },
+    /// The cover of one result of an earlier `appleSearchResults`, sent after it, one message per cover. `query_id` is the
+    /// id of the `appleSearch` message, `id` the catalog id of the track, and `art_url` its local art route path
+    /// (`/art/<32 hex>.jpg|png`, never a remote URL). A result with no cover gets no message.
+    AppleSearchArt {
+        query_id: u32,
+        id: String,
+        art_url: String,
+    },
     /// An `appleSearch` that got no results: `query_id` is always the id of the `appleSearch` message it answers. Bounds
     /// and permission refusals stay on the normal `error` path.
     AppleSearchFailed {

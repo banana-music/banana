@@ -12,7 +12,7 @@ import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
-import {appleEntrySong, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
+import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {WIRE} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
@@ -130,8 +130,10 @@ export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
  S.locked = !open;
+ beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
  S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
+ const artChanged = endQueueArt();
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  if (!seekDrag) { S.posMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0; S.at = performance.now(); }
@@ -142,6 +144,7 @@ export function applySnapshot(p) {
  if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
  onPlayerChange();
+ if (artChanged) refreshSearchArt();
 }
 export const NOTICE = {
  added: k => 'Added ' + k.title + (k.then ? ' · Then ' + k.then : ' · Next in queue'),
@@ -275,6 +278,7 @@ export function onBridge(m) {
    case WIRE.out.status: onAppleStatus(m.payload); break;
    case WIRE.out.results: onAppleResults(m.payload); break;
    case WIRE.out.searchFailed: onAppleSearchFailed(m.payload); break;
+   case WIRE.out.searchArt: onAppleSearchArt(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
