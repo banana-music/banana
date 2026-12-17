@@ -156,7 +156,11 @@ test('signed out, Home shows local music first, then the way to connect in Setti
   status('signedOut');
   renderView({ keepFocus: true });
   const html = view();
-  assert.ok(html.indexOf('Jump back in') < html.indexOf(W.connect), 'local music comes first');
+  // Local music comes first: the featured playlist, then the connect line on the first screen, then the local shelves.
+  assert.ok(html.indexOf('<div class="hero">') >= 0 && html.indexOf('<div class="hero">') < html.indexOf(W.connect), 'local music comes first');
+  assert.ok(html.indexOf(W.connect) < html.indexOf('Jump back in'), 'the line is not left below every shelf');
+  assert.equal((html.match(/Connect Apple Music to see/g) || []).length, 1);
+  assert.match(html, /<\/div><\/section><section class="sec" aria-labelledby="src-apple"><div class="sechead"><h2 id="src-apple">Apple Music<\/h2>/, 'right after the featured playlist section');
   assert.match(html, /<p>Connect Apple Music to see your recommendations and library\.<\/p><button class="btn ghost" data-act="appleSettings"[^>]*>Open Settings<\/button>/);
   assert.deepEqual(browses(), [], 'no Apple data is asked for before the account is confirmed');
   // Connected but no browse state yet: no section, no request, no private data.
@@ -618,6 +622,24 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
   const css = read('ui/styles/components.css');
   assert.match(css, /\.shelf\{display:grid;grid-template-columns:repeat\(var\(--cols,6\),minmax\(0,1fr\)\);gap:20px\}/);
   assert.equal(shared.SHELF_MAX, 6);
+});
+
+test('at 760px and below a list page header stacks and its actions wrap, so Shuffle never runs off the pane', () => {
+  const css = read('ui/styles/responsive.css');
+  const at = css.indexOf('@container main (max-width:760px){');
+  assert.ok(at >= 0);
+  const block = css.slice(at, css.indexOf('\n}', at));
+  assert.match(block, /\n \.pagehead\{flex-direction:column;align-items:flex-start;gap:16px\}/);
+  assert.match(block, /\n \.pagehead \.acts\{flex-wrap:wrap\}/);
+  // Wider panes keep the side by side header.
+  assert.match(read('ui/styles/components.css'), /\.pagehead\{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;/);
+  // The album page puts both actions in that header, where the rule applies.
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('w1', 'Wide album')])]);
+  act('appleOpen', 'Open Wide album');
+  page(lastId('albumTracks'), 'albumTracks', [row(801, { position: 0 }), row(802, { position: 1 })], { detail: ref('album', 'w1'), next_cursor: 'k2' });
+  assert.match(view(), /<div class="pagehead"><div>[^]*?<\/div><div class="acts"><button class="btn primary" data-act="appleListPlay"[^>]*>[^]*?Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*>[^]*?Shuffle loaded songs<\/button><\/div><\/div>/);
+  back();
 });
 
 test('leaving Apple Music ends every waiting timer and request', () => {

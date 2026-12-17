@@ -65,6 +65,8 @@
  .tt th.al,.tt td.al{display:none}
  .colhead{flex-direction:column;align-items:flex-start}
  .colacts{flex-wrap:wrap}
+ .pagehead{flex-direction:column;align-items:flex-start;gap:16px}
+ .pagehead .acts{flex-wrap:wrap}
  .search{width:auto;flex:1;min-width:0}
  .topbar .circle{flex:none}
 }
