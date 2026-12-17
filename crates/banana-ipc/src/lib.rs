@@ -67,6 +67,7 @@ pub enum OpName {
     AppleRetry,
     AppleSearch,
     AppleArtist,
+    AppleBrowse,
     // Player
     PlayerReport,
     Authorized,
@@ -137,6 +138,9 @@ pub enum Inbound {
     AppleArtist {
         artist: banana_core::ids::CatalogId,
     },
+    /// A read-only Home or Library browse request. `detail` and `cursor` are opaque host-issued handles; no upstream
+    /// path, URL, ID or account credential crosses this boundary.
+    AppleBrowse(AppleBrowseRequest),
 }
 
 impl fmt::Debug for Inbound {
@@ -187,6 +191,16 @@ impl fmt::Debug for Inbound {
             Self::AppleArtist { artist } => f
                 .debug_struct("AppleArtist")
                 .field("artist", artist)
+                .finish(),
+            Self::AppleBrowse(request) => f
+                .debug_struct("AppleBrowse")
+                .field("view", &request.view)
+                .field(
+                    "detail",
+                    &request.detail.as_ref().map(|detail| detail.id.len()),
+                )
+                .field("cursor", &request.cursor.as_ref().map(String::len))
+                .field("refresh", &request.refresh)
                 .finish(),
         }
     }
@@ -375,6 +389,335 @@ pub enum Outbound {
         query_id: u32,
         code: AppleSearchFailure,
     },
+    /// The browse collections the connected account may read, sent after account authorization and whenever the worker
+    /// invalidates reads for a new account or storefront. `generation` rises with every invalidation.
+    AppleBrowseState {
+        provider: ResourceProvider,
+        generation: u64,
+        enabled: AppleBrowseEnabled,
+    },
+    /// One bounded Apple Music Home or Library page, answering an `appleBrowse` with `id`. `items` holds at most
+    /// [`MAX_APPLE_BROWSE_ROWS`] rows. `detail` is the typed reference the request carried, when it had one.
+    AppleBrowsePage {
+        id: u32,
+        provider: ResourceProvider,
+        generation: u64,
+        view: AppleBrowseView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<ResourceRef>,
+        collection: CollectionScope,
+        items: Vec<AppleBrowseItem>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
+    },
+    /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
+    AppleBrowseFailed {
+        id: u32,
+        provider: ResourceProvider,
+        generation: u64,
+        view: AppleBrowseView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<ResourceRef>,
+        code: AppleBrowseFailure,
+    },
+}
+
+/// Which music source a reference or collection belongs to. Apple Music is the first remote provider; `OnThisPc` is
+/// the local library, `SoundCloud` the existing widget route, and `Fixture` a synthetic provider used only by contract
+/// fixtures to prove shared types are not Apple-hardcoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResourceProvider {
+    AppleMusic,
+    OnThisPc,
+    SoundCloud,
+    Fixture,
+}
+
+/// Which namespace a resource ID or handle belongs to. Apple library and catalog IDs live in separate namespaces even
+/// when the resource kind and raw ID text are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResourceNamespace {
+    Catalog,
+    Library,
+    Local,
+    Fixture,
+}
+
+/// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists or shelves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResourceKind {
+    Song,
+    Album,
+    Playlist,
+    Shelf,
+}
+
+/// A typed resource reference: provider, namespace, kind and an opaque ID or host-issued handle. The handle is opaque
+/// to the page; the provider, namespace and kind stay explicit even when the handle encodes its scope.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResourceRef {
+    pub provider: ResourceProvider,
+    pub namespace: ResourceNamespace,
+    pub kind: ResourceKind,
+    pub id: String,
+}
+
+/// A provider-qualified remote collection or shelf identity and its current revision. Row actions carry this scope with
+/// an occurrence key and position so duplicate rows in a playlist queue in order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CollectionScope {
+    pub provider: ResourceProvider,
+    /// Opaque provider-issued collection key.
+    pub key: String,
+    /// Revision of the collection's page chain. Refresh bumps it and retires old handles.
+    pub revision: u64,
+}
+
+/// The views an `appleBrowse` request may name. Closed: the page cannot ask for an arbitrary API path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleBrowseView {
+    Recommendations,
+    Recent,
+    LibrarySongs,
+    Favorites,
+    LibraryPlaylists,
+    PlaylistTracks,
+    AlbumTracks,
+}
+
+/// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
+/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks` and `albumTracks`,
+/// optional for `recommendations` (a shelf reference) and refused elsewhere. `refresh` is explicit and always present;
+/// it cannot be combined with `cursor`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AppleBrowseRequest {
+    pub view: AppleBrowseView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ResourceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub refresh: bool,
+}
+
+/// Longest detail or cursor handle, in bytes.
+pub const MAX_APPLE_BROWSE_HANDLE_BYTES: usize = 64;
+/// Most rows one page carries.
+pub const MAX_APPLE_BROWSE_ROWS: usize = 25;
+/// Longest card title or subtitle, in bytes.
+pub const MAX_APPLE_CARD_TEXT_BYTES: usize = 512;
+/// Longest title, artist or album text in a browse song row, in bytes. Keeps a full page inside [`MAX_FRAME_BYTES`].
+pub const MAX_APPLE_ROW_TEXT_BYTES: usize = 256;
+/// Most items nested inside one recommendation shelf item.
+pub const MAX_APPLE_SHELF_ITEMS: usize = 10;
+
+fn is_handle_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_APPLE_BROWSE_HANDLE_BYTES
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+impl AppleBrowseRequest {
+    /// Checks view/detail rules and handle bounds. Shape mistakes are `Schema`; an over-long handle is `Bounds`.
+    /// Provider support is checked by the adapter that owns the view (the Apple route accepts `AppleMusic` only).
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if let Some(detail) = &self.detail {
+            if detail.id.len() > MAX_APPLE_BROWSE_HANDLE_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            if !is_handle_text(&detail.id) {
+                return Err(IpcError::Schema);
+            }
+            if !matches!(
+                detail.kind,
+                ResourceKind::Album | ResourceKind::Playlist | ResourceKind::Shelf
+            ) {
+                return Err(IpcError::Schema);
+            }
+            if !matches!(
+                detail.namespace,
+                ResourceNamespace::Catalog | ResourceNamespace::Library
+            ) {
+                return Err(IpcError::Schema);
+            }
+        }
+        if let Some(handle) = &self.cursor {
+            if handle.len() > MAX_APPLE_BROWSE_HANDLE_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            if !is_handle_text(handle) {
+                return Err(IpcError::Schema);
+            }
+        }
+        match self.view {
+            AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks => {
+                if self.detail.is_none() {
+                    return Err(IpcError::Schema);
+                }
+            }
+            AppleBrowseView::Recommendations => {}
+            _ => {
+                if self.detail.is_some() {
+                    return Err(IpcError::Schema);
+                }
+            }
+        }
+        if self.refresh && self.cursor.is_some() {
+            return Err(IpcError::Schema);
+        }
+        Ok(())
+    }
+}
+
+/// Which collections the worker may read for the current account generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AppleBrowseEnabled {
+    pub recommendations: bool,
+    pub recent: bool,
+    pub library_songs: bool,
+    pub favorites: bool,
+    pub library_playlists: bool,
+    pub playlist_tracks: bool,
+    pub album_tracks: bool,
+}
+
+impl Default for AppleBrowseEnabled {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl AppleBrowseEnabled {
+    /// No collection can be read.
+    pub const NONE: Self = Self {
+        recommendations: false,
+        recent: false,
+        library_songs: false,
+        favorites: false,
+        library_playlists: false,
+        playlist_tracks: false,
+        album_tracks: false,
+    };
+
+    /// Connected reads. Apple Favorites stays off until a supported, locale-independent read route is proven.
+    pub const CONNECTED: Self = Self {
+        recommendations: true,
+        recent: true,
+        library_songs: true,
+        favorites: false,
+        library_playlists: true,
+        playlist_tracks: true,
+        album_tracks: true,
+    };
+
+    pub fn is_enabled(&self, view: AppleBrowseView) -> bool {
+        match view {
+            AppleBrowseView::Recommendations => self.recommendations,
+            AppleBrowseView::Recent => self.recent,
+            AppleBrowseView::LibrarySongs => self.library_songs,
+            AppleBrowseView::Favorites => self.favorites,
+            AppleBrowseView::LibraryPlaylists => self.library_playlists,
+            AppleBrowseView::PlaylistTracks => self.playlist_tracks,
+            AppleBrowseView::AlbumTracks => self.album_tracks,
+        }
+    }
+}
+
+/// How a returned song row can be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleRowAvailability {
+    /// A catalog-mapped song the Apple engine may play.
+    Playable,
+    /// Visible but not playable by the Apple engine (for example an unmapped item).
+    Unavailable,
+    /// A library upload without a confirmed catalog identity.
+    UploadOnly,
+}
+
+/// A song row: trusted `TrackMeta` (the playback identity) plus display availability, a scoped opaque occurrence key
+/// and the row's position in its collection or shelf. Duplicate occurrences of the same recording have different
+/// occurrence keys and positions while sharing one playback identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleBrowseSongRow {
+    pub occurrence_key: String,
+    pub position: u32,
+    pub track: banana_core::track::TrackMeta,
+    pub availability: AppleRowAvailability,
+}
+
+/// An album or playlist card with a typed resource reference, bounded text and optional count or art key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleBrowseCard {
+    pub reference: ResourceRef,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_key: Option<String>,
+}
+
+/// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
+/// [`MAX_APPLE_SHELF_ITEMS`] nested items.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleBrowseShelf {
+    pub reference: ResourceRef,
+    pub title: String,
+    #[serde(default)]
+    pub items: Vec<AppleBrowseItem>,
+}
+
+/// One item of a browse page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AppleBrowseItem {
+    Song(AppleBrowseSongRow),
+    Card(AppleBrowseCard),
+    Shelf(AppleBrowseShelf),
+}
+
+/// Why a browse page request produced no page. A closed set: no raw helper text or upstream status reaches the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleBrowseFailure {
+    /// The helper did not answer within the request deadline.
+    Timeout,
+    /// A slot, queue or cooldown refused the request; the page may ask again later.
+    Busy,
+    /// Apple Music or the helper could not be reached.
+    Offline,
+    /// Apple refused the read (a generic 403 does not by itself mean signed out).
+    Forbidden,
+    /// The authorization is no longer valid.
+    Expired,
+    /// The answer was not a page this worker accepts.
+    Malformed,
+    /// No Apple Music account is connected.
+    NotConnected,
+    /// The detail reference or item does not exist for this account generation.
+    NotFound,
+    /// The detail reference, cursor or view shape is not valid for this request.
+    InvalidRequest,
+    /// The request was superseded by a refresh or newer read of the same collection, or its account generation ended.
+    Stale,
+    /// The collection cannot be read in this build.
+    Unavailable,
+    /// Apple Favorites has no verified, locale-independent read route yet.
+    FavoritesUnavailable,
 }
 
 /// Why an Apple Music search failed. A closed subset of [`IpcError`], with the same wire names.
@@ -491,6 +834,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleRetry
                 | AppleSearch
                 | AppleArtist
+                | AppleBrowse
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -652,6 +996,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
             Inbound::AppleArtist { artist }
+        }
+        AppleBrowse => {
+            let request: AppleBrowseRequest = parse(payload)?;
+            request.validate()?;
+            Inbound::AppleBrowse(request)
         }
         AppleSignOut | AppleRetry => {
             match payload {

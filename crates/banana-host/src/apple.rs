@@ -15,9 +15,11 @@ use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot}
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
-    AppleAlbum, AppleArtistFailure, AppleReason, AppleSearchFailure, AppleState, AppleTrackArtist,
-    ArtistArtKind, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS,
-    MAX_QUERY_BYTES, Outbound,
+    AppleAlbum, AppleArtistFailure, AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem,
+    AppleBrowseRequest, AppleBrowseView, AppleReason, AppleRowAvailability, AppleSearchFailure,
+    AppleState, AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError,
+    MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound,
+    ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -63,6 +65,11 @@ pub enum AppleRequest {
     Artist {
         request: u32,
         artist: CatalogId,
+    },
+    /// One read-only Apple Music Home or Library page. `id` is the inbound message id the answer carries.
+    Browse {
+        id: u32,
+        request: AppleBrowseRequest,
     },
 }
 
@@ -127,6 +134,34 @@ pub enum AppleEvent {
         entry: EntryId,
         path: String,
     },
+    /// The worker's account generation for browse reads and which collections may be read.
+    BrowseState {
+        generation: u64,
+        enabled: AppleBrowseEnabled,
+    },
+    /// A bounded browse page. `scope` names the worker-cached page record so its allowlist entries can be retired when
+    /// the worker evicts or replaces that record; `collection` is the provider-qualified collection key and revision.
+    BrowsePage {
+        id: u32,
+        generation: u64,
+        scope: u64,
+        collection: CollectionScope,
+        request: AppleBrowseRequest,
+        items: Vec<AppleBrowseItem>,
+        next_cursor: Option<String>,
+    },
+    /// The worker retired every cached row and detail reference of one page scope (eviction, refresh or invalidation).
+    BrowseScopeRetired {
+        generation: u64,
+        scope: u64,
+    },
+    BrowseFailed {
+        id: u32,
+        generation: u64,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        code: AppleBrowseFailure,
+    },
 }
 
 /// The Apple account, as the helper reports it.
@@ -148,7 +183,9 @@ pub(super) struct Apple {
     /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
     handed: HashSet<EntryId>,
     requests: Vec<AppleRequest>,
-    allowed: HashMap<TrackIdentity, TrackMeta>,
+    /// Tracks this route trusts, from search, lookup or a browse page. `scope` is `Some` only for rows that entered
+    /// through a browse page and names that worker page record.
+    allowed: HashMap<TrackIdentity, AllowedTrack>,
     allowed_order: VecDeque<TrackIdentity>,
     /// The latest searches and the catalog ids of their results that have no cover sent yet, oldest search first. A cover
     /// is accepted only for a search and a track in here, and once.
@@ -165,6 +202,9 @@ pub(super) struct Apple {
     /// The latest artist pages and the pictures of each that are not sent yet: the artist, its albums and its songs by kind
     /// and catalog id. A picture is accepted only for a page and an item in here, and once.
     artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,
+    /// The worker's browse account generation and enabled collections.
+    browse_generation: u64,
+    browse_enabled: AppleBrowseEnabled,
     state: Option<(AppleState, Option<AppleReason>)>,
     click: Option<u32>,
     /// An accepted Sign in click is waiting for the worker's status.
@@ -185,6 +225,18 @@ impl std::fmt::Debug for Apple {
             .field("allowed", &self.allowed.len())
             .finish_non_exhaustive()
     }
+}
+
+/// One allowlisted Apple track and every live origin that still exposes it.
+#[derive(Clone, Debug)]
+struct AllowedTrack {
+    track: TrackMeta,
+    /// `true` when search or lookup admitted this identity. Such admissions survive browse page retirement and are
+    /// cleared only with the whole account.
+    trusted: bool,
+    /// Every live browse page scope that has exposed this identity. The entry stays playable while any of them is
+    /// live, even if the most recent one is retired or evicted.
+    browse_scopes: HashSet<u64>,
 }
 
 /// A Catalog identity is the only kind the Apple route plays. `LibraryUpload` stays refused until it is proven to play.
@@ -464,7 +516,100 @@ impl Router {
                 self.apple.art = Some((entry, path));
                 vec![self.snapshot_message(self.session.snapshot())]
             }
+            AppleEvent::BrowseState {
+                generation,
+                enabled,
+            } => {
+                if generation != self.apple.browse_generation {
+                    // A new account generation: nothing a browse page gave the allowlist may be played any more.
+                    self.retire_all_browse();
+                    self.apple.browse_generation = generation;
+                }
+                self.apple.browse_enabled = enabled;
+                vec![Outbound::AppleBrowseState {
+                    provider: ResourceProvider::AppleMusic,
+                    generation,
+                    enabled,
+                }]
+            }
+            AppleEvent::BrowsePage {
+                id,
+                generation,
+                scope,
+                collection,
+                request,
+                items,
+                next_cursor,
+            } => {
+                if generation != self.apple.browse_generation
+                    || !self.apple.browse_enabled.is_enabled(request.view)
+                {
+                    return Vec::new();
+                }
+                let items = bounded_browse_items(items);
+                let tracks = playable_browse_tracks(&items);
+                self.allow_apple_browse_tracks(scope, tracks);
+                vec![Outbound::AppleBrowsePage {
+                    id,
+                    provider: ResourceProvider::AppleMusic,
+                    generation,
+                    view: request.view,
+                    detail: request.detail,
+                    collection,
+                    items,
+                    next_cursor,
+                }]
+            }
+            AppleEvent::BrowseScopeRetired { generation, scope } => {
+                if generation == self.apple.browse_generation {
+                    self.retire_browse_scope(scope);
+                }
+                Vec::new()
+            }
+            AppleEvent::BrowseFailed {
+                id,
+                generation,
+                view,
+                detail,
+                code,
+            } => vec![Outbound::AppleBrowseFailed {
+                id,
+                provider: ResourceProvider::AppleMusic,
+                generation,
+                view,
+                detail,
+                code,
+            }],
         }
+    }
+
+    /// Removes one worker page record from the allowlist. A track stays while another live browse scope or a search
+    /// or lookup admission still covers it.
+    fn retire_browse_scope(&mut self, scope: u64) {
+        let Apple {
+            allowed,
+            allowed_order,
+            ..
+        } = &mut self.apple;
+        allowed.retain(|_, entry| {
+            entry.browse_scopes.remove(&scope);
+            entry.trusted || !entry.browse_scopes.is_empty()
+        });
+        allowed_order.retain(|identity| allowed.contains_key(identity));
+    }
+
+    /// Removes every browse page origin (any generation). Tracks admitted by search or lookup stay allowlisted.
+    fn retire_all_browse(&mut self) {
+        let Apple {
+            allowed,
+            allowed_order,
+            ..
+        } = &mut self.apple;
+        allowed.retain(|_, entry| {
+            entry.browse_scopes.clear();
+            entry.trusted
+        });
+        allowed_order.retain(|identity| allowed.contains_key(identity));
     }
 
     /// Adds the current Apple entry's artwork to its view.
@@ -489,8 +634,63 @@ impl Router {
                 continue;
             }
             let identity = track.identity.clone();
-            if apple.allowed.insert(identity.clone(), track).is_none() {
-                apple.allowed_order.push_back(identity);
+            match apple.allowed.get_mut(&identity) {
+                Some(existing) => {
+                    // Search or lookup is a trusted admission and is never revoked by browse page retirement.
+                    existing.track = track;
+                    existing.trusted = true;
+                }
+                None => {
+                    apple.allowed.insert(
+                        identity.clone(),
+                        AllowedTrack {
+                            track,
+                            trusted: true,
+                            browse_scopes: HashSet::new(),
+                        },
+                    );
+                    apple.allowed_order.push_back(identity);
+                }
+            }
+            while apple.allowed_order.len() > APPLE_ALLOWLIST_CAP {
+                if let Some(oldest) = apple.allowed_order.pop_front() {
+                    apple.allowed.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    /// Adds the playable catalog rows of one browse page to the allowlist, recording this page scope as one of the
+    /// track's live origins without replacing the page scopes that already cover it.
+    fn allow_apple_browse_tracks(
+        &mut self,
+        scope: u64,
+        tracks: impl IntoIterator<Item = TrackMeta>,
+    ) {
+        let apple = &mut self.apple;
+        for track in tracks.into_iter().take(MAX_APPLE_RESULTS) {
+            if !matches!(track.identity, TrackIdentity::Catalog(_)) {
+                continue;
+            }
+            let identity = track.identity.clone();
+            match apple.allowed.get_mut(&identity) {
+                Some(existing) => {
+                    existing.browse_scopes.insert(scope);
+                    if !existing.trusted {
+                        existing.track = track;
+                    }
+                }
+                None => {
+                    apple.allowed.insert(
+                        identity.clone(),
+                        AllowedTrack {
+                            track,
+                            trusted: false,
+                            browse_scopes: HashSet::from([scope]),
+                        },
+                    );
+                    apple.allowed_order.push_back(identity);
+                }
             }
             while apple.allowed_order.len() > APPLE_ALLOWLIST_CAP {
                 if let Some(oldest) = apple.allowed_order.pop_front() {
@@ -543,7 +743,7 @@ impl Router {
     pub(super) fn allowed_apple_track(&self, identity: &TrackIdentity) -> Option<&TrackMeta> {
         self.apple
             .enabled
-            .then(|| self.apple.allowed.get(identity))
+            .then(|| self.apple.allowed.get(identity).map(|entry| &entry.track))
             .flatten()
     }
 
@@ -624,6 +824,7 @@ impl Router {
         self.apple.artists.clear();
         self.apple.artist_order.clear();
         self.apple.artist_art.clear();
+        self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let searches =
             self.apple
                 .search_requests
@@ -752,9 +953,134 @@ impl Router {
                 });
                 Vec::new()
             }
+            Inbound::AppleBrowse(request) => {
+                if let Err(code) = request.validate() {
+                    return Some(vec![Outbound::Error { code }]);
+                }
+                let generation = self.apple.browse_generation;
+                let failure = |code| {
+                    vec![Outbound::AppleBrowseFailed {
+                        id,
+                        provider: ResourceProvider::AppleMusic,
+                        generation,
+                        view: request.view,
+                        detail: request.detail.clone(),
+                        code,
+                    }]
+                };
+                if !matches!(self.apple.state, Some((AppleState::Connected, _)))
+                    || self.apple.browse_enabled == AppleBrowseEnabled::NONE
+                {
+                    return Some(failure(AppleBrowseFailure::NotConnected));
+                }
+                // This adapter owns Apple Music only; another provider's reference is refused as a cross-provider read.
+                if request
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.provider != ResourceProvider::AppleMusic)
+                {
+                    return Some(failure(AppleBrowseFailure::InvalidRequest));
+                }
+                if !self.apple.browse_enabled.is_enabled(request.view) {
+                    let code = match request.view {
+                        AppleBrowseView::Favorites => AppleBrowseFailure::FavoritesUnavailable,
+                        _ => AppleBrowseFailure::Unavailable,
+                    };
+                    return Some(failure(code));
+                }
+                self.apple.requests.push(AppleRequest::Browse {
+                    id,
+                    request: request.clone(),
+                });
+                Vec::new()
+            }
             _ => return None,
         })
     }
+}
+
+/// Clips display text on a character boundary so it fits the byte bound.
+fn clip_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// The most rows a page handed to the page carries, nested shelf items included per shelf, with row and card text
+/// clamped so the encoded message stays inside one transport frame.
+fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
+    use banana_core::track::PlainText;
+    use banana_ipc::{
+        AppleRowAvailability, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
+        MAX_APPLE_ROW_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS,
+    };
+    fn bound_item(item: AppleBrowseItem) -> AppleBrowseItem {
+        match item {
+            AppleBrowseItem::Song(mut row) => {
+                let clip = |text: &PlainText| {
+                    PlainText::sanitize(&clip_text(text.as_str(), MAX_APPLE_ROW_TEXT_BYTES))
+                };
+                row.track.title = clip(&row.track.title);
+                row.track.artist = clip(&row.track.artist);
+                row.track.album = row.track.album.as_ref().map(clip);
+                if matches!(row.track.identity, TrackIdentity::Catalog(_))
+                    && matches!(
+                        row.availability,
+                        AppleRowAvailability::Unavailable | AppleRowAvailability::UploadOnly
+                    )
+                {
+                    row.availability = AppleRowAvailability::Unavailable;
+                }
+                AppleBrowseItem::Song(row)
+            }
+            AppleBrowseItem::Card(mut card) => {
+                card.title = clip_text(&card.title, MAX_APPLE_CARD_TEXT_BYTES);
+                card.subtitle = card
+                    .subtitle
+                    .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
+                card.art_key = None;
+                AppleBrowseItem::Card(card)
+            }
+            AppleBrowseItem::Shelf(mut shelf) => {
+                shelf.title = clip_text(&shelf.title, MAX_APPLE_CARD_TEXT_BYTES);
+                shelf.items.truncate(MAX_APPLE_SHELF_ITEMS);
+                shelf.items = shelf.items.into_iter().map(bound_item).collect();
+                AppleBrowseItem::Shelf(shelf)
+            }
+        }
+    }
+    items
+        .into_iter()
+        .take(MAX_APPLE_BROWSE_ROWS)
+        .map(bound_item)
+        .collect()
+}
+
+/// The playable catalog tracks of a browse page, nested shelf rows included.
+fn playable_browse_tracks(items: &[AppleBrowseItem]) -> Vec<TrackMeta> {
+    fn collect(items: &[AppleBrowseItem], out: &mut Vec<TrackMeta>) {
+        for item in items {
+            match item {
+                AppleBrowseItem::Song(row) => {
+                    if row.availability == AppleRowAvailability::Playable
+                        && matches!(row.track.identity, TrackIdentity::Catalog(_))
+                    {
+                        out.push(row.track.clone());
+                    }
+                }
+                AppleBrowseItem::Shelf(shelf) => collect(&shelf.items, out),
+                AppleBrowseItem::Card(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(items, &mut out);
+    out
 }
 
 impl Apple {
@@ -862,7 +1188,10 @@ mod tests {
     use banana_core::session::{Command, QueueSnapshot};
     use banana_core::soundcloud::Permalink;
     use banana_core::track::PlainText;
-    use banana_ipc::{Inbound, LibAlbum, LibArtist, LibSong, LocalLibrary};
+    use banana_ipc::{
+        AppleBrowseCard, AppleBrowseShelf, AppleBrowseSongRow, Inbound, LibAlbum, LibArtist,
+        LibSong, LocalLibrary, ResourceKind, ResourceNamespace,
+    };
     use banana_playback::{EngineError, EngineKind, PlaybackEngine};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -2786,5 +3115,872 @@ mod tests {
             PlayerCommand::LoadWindow(window) => window.current.is_none(),
             _ => true,
         }));
+    }
+
+    // ---------- Apple Music Home and Library browse (slice 2) ----------
+
+    fn json_out(out: &[Outbound]) -> serde_json::Value {
+        serde_json::to_value(out).unwrap()
+    }
+
+    fn browse_state(
+        router: &mut Router,
+        generation: u64,
+        enabled: AppleBrowseEnabled,
+    ) -> Vec<Outbound> {
+        router.apple_event(AppleEvent::BrowseState {
+            generation,
+            enabled,
+        })
+    }
+
+    fn browse_request(view: AppleBrowseView) -> AppleBrowseRequest {
+        AppleBrowseRequest {
+            view,
+            detail: None,
+            cursor: None,
+            refresh: false,
+        }
+    }
+
+    fn browse_collection(revision: u64) -> CollectionScope {
+        CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c1".into(),
+            revision,
+        }
+    }
+
+    fn apple_ref(namespace: ResourceNamespace, kind: ResourceKind, id: &str) -> ResourceRef {
+        ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace,
+            kind,
+            id: id.into(),
+        }
+    }
+
+    fn browse_song_row(
+        key: &str,
+        track: TrackMeta,
+        availability: AppleRowAvailability,
+    ) -> AppleBrowseItem {
+        AppleBrowseItem::Song(AppleBrowseSongRow {
+            occurrence_key: key.into(),
+            position: 0,
+            track,
+            availability,
+        })
+    }
+
+    fn upload_only(library: &str) -> TrackMeta {
+        let id = LibraryId::new(library).unwrap();
+        TrackMeta {
+            identity: TrackIdentity::LibraryUpload(id.clone()),
+            library_id: Some(id),
+            title: PlainText::sanitize("My upload"),
+            artist: PlainText::sanitize("Me"),
+            album: None,
+            duration_ms: Some(120_000),
+        }
+    }
+
+    #[test]
+    fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist() {
+        let (mut router, _) = router();
+        let state = browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        assert_eq!(
+            json_out(&state),
+            serde_json::json!([{
+                "op": "appleBrowseState",
+                "payload": {
+                    "provider": "appleMusic",
+                    "generation": 1,
+                    "enabled": {
+                        "recommendations": true, "recent": true, "librarySongs": true, "favorites": false,
+                        "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true
+                    }
+                }
+            }])
+        );
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        let out = router.relay_with_id(41, Inbound::AppleBrowse(request.clone()));
+        assert!(out.is_empty());
+        assert_eq!(
+            router.take_apple_requests(),
+            [AppleRequest::Browse {
+                id: 41,
+                request: request.clone()
+            }]
+        );
+        let upload = upload_only("i.upload");
+        let items = vec![
+            browse_song_row(
+                "w1-9-0",
+                apple("501", "Trusted title"),
+                AppleRowAvailability::Playable,
+            ),
+            browse_song_row("w1-9-1", upload.clone(), AppleRowAvailability::UploadOnly),
+        ];
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 41,
+            generation: 1,
+            scope: 9,
+            collection: browse_collection(1),
+            request: request.clone(),
+            items: items.clone(),
+            next_cursor: Some("k3".into()),
+        });
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowsePage",
+                "payload": {
+                    "id": 41,
+                    "provider": "appleMusic",
+                    "generation": 1,
+                    "view": "librarySongs",
+                    "collection": {"provider": "appleMusic", "key": "c1", "revision": 1},
+                    "items": serde_json::to_value(&items).unwrap(),
+                    "next_cursor": "k3"
+                }
+            }])
+        );
+        // Page-supplied TrackMeta never wins: the queued row uses what the worker-verified page gave the allowlist.
+        let spoofed = TrackMeta {
+            title: PlainText::sanitize("Spoofed title"),
+            ..apple("501", "x")
+        };
+        play_now(&mut router, spoofed);
+        let window = apple_window(&mut router);
+        assert_eq!(
+            window.current.expect("current").track.title.as_str(),
+            "Trusted title"
+        );
+        // An upload-only row stays visible in the page but is refused cleanly for play.
+        let refused_out = play_now(&mut router, upload);
+        assert!(refused(&refused_out, IpcError::NotAllowed));
+
+        // Cards keep their typed kind, source and opaque reference only.
+        let (mut second, _) = self::router();
+        let router = &mut second;
+        browse_state(router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::Recent);
+        router.relay_with_id(42, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let cards = vec![
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d4"),
+                title: "Album card".into(),
+                subtitle: Some("Artist".into()),
+                track_count: Some(9),
+                art_key: None,
+            }),
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d5"),
+                title: "Playlist card".into(),
+                subtitle: None,
+                track_count: None,
+                art_key: None,
+            }),
+        ];
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 42,
+            generation: 1,
+            scope: 10,
+            collection: browse_collection(1),
+            request: request.clone(),
+            items: cards.clone(),
+            next_cursor: None,
+        });
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowsePage",
+                "payload": {
+                    "id": 42,
+                    "provider": "appleMusic",
+                    "generation": 1,
+                    "view": "recent",
+                    "collection": {"provider": "appleMusic", "key": "c1", "revision": 1},
+                    "items": serde_json::to_value(&cards).unwrap()
+                }
+            }])
+        );
+        // Cards never enter the play allowlist.
+        assert!(refused(
+            &play_now(router, apple("777", "Never returned")),
+            IpcError::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        router.relay_with_id(50, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let row = |scope: u64| {
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: format!("w1-{scope}-0"),
+                position: 0,
+                track: apple("601", "Browse one"),
+                availability: AppleRowAvailability::Playable,
+            })
+        };
+        // Page scope 11 allows the row.
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 50,
+            generation: 1,
+            scope: 11,
+            collection: browse_collection(1),
+            request: request.clone(),
+            items: vec![row(11)],
+            next_cursor: None,
+        });
+        // The worker evicting or replacing that page retires its allowlist entries.
+        assert!(
+            router
+                .apple_event(AppleEvent::BrowseScopeRetired {
+                    generation: 1,
+                    scope: 11
+                })
+                .is_empty()
+        );
+        assert!(refused(
+            &play_now(&mut router, apple("601", "Browse one")),
+            IpcError::NotAllowed
+        ));
+        // A new page record allows it again.
+        router.relay_with_id(51, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 51,
+            generation: 1,
+            scope: 12,
+            collection: browse_collection(1),
+            request: request.clone(),
+            items: vec![row(12)],
+            next_cursor: None,
+        });
+        // An account generation change drops every browse-origin entry, even without a scope event.
+        let state = browse_state(&mut router, 2, AppleBrowseEnabled::CONNECTED);
+        assert_eq!(
+            json_out(&state)[0]["payload"],
+            serde_json::json!({
+                "provider": "appleMusic",
+                "generation": 2,
+                "enabled": {
+                    "recommendations": true, "recent": true, "librarySongs": true, "favorites": false,
+                    "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true
+                }
+            })
+        );
+        assert!(refused(
+            &play_now(&mut router, apple("601", "Browse one")),
+            IpcError::NotAllowed
+        ));
+        // A page tagged with the retired generation is dropped without touching the allowlist.
+        let stale = router.apple_event(AppleEvent::BrowsePage {
+            id: 52,
+            generation: 1,
+            scope: 13,
+            collection: browse_collection(1),
+            request: request.clone(),
+            items: vec![row(13)],
+            next_cursor: None,
+        });
+        assert!(stale.is_empty());
+        assert!(refused(
+            &play_now(&mut router, apple("601", "Browse one")),
+            IpcError::NotAllowed
+        ));
+        // Rows from the new generation can play again.
+        router.relay_with_id(53, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 53,
+            generation: 2,
+            scope: 14,
+            collection: browse_collection(1),
+            request,
+            items: vec![row(14)],
+            next_cursor: None,
+        });
+        let out = play_now(&mut router, apple("601", "Browse one"));
+        assert!(!refused(&out, IpcError::NotAllowed));
+    }
+
+    #[test]
+    fn browse_refusals_are_closed_and_gated_off_and_existing_flows_are_unchanged() {
+        // Gated off: the browse op is refused like any Apple op and local commands are untouched.
+        let engine = Recorder::default();
+        let mut gated = Router::with_local(Box::new(engine.clone()), library());
+        let out = gated.relay_with_id(
+            60,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::LibrarySongs)),
+        );
+        assert!(refused(&out, IpcError::NotAllowed));
+        let out = play_now(&mut gated, local(1));
+        assert!(!refused(&out, IpcError::NotAllowed));
+
+        let (mut router, _) = router();
+        // Connected status but no browse state yet: the generation is 0 and nothing is enabled.
+        let out = router.relay_with_id(
+            61,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::Recent)),
+        );
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowseFailed",
+                "payload": {"id": 61, "provider": "appleMusic", "generation": 0, "view": "recent", "code": "notConnected"}
+            }])
+        );
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        router.take_apple_requests();
+        // Favorites has no verified read route: closed refusal, nothing queued.
+        let out = router.relay_with_id(
+            62,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::Favorites)),
+        );
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowseFailed",
+                "payload": {"id": 62, "provider": "appleMusic", "generation": 1, "view": "favorites", "code": "favoritesUnavailable"}
+            }])
+        );
+        assert!(router.take_apple_requests().is_empty());
+        // A detail view without a detail reference is a shape error even when relayed directly.
+        let out = router.relay_with_id(
+            63,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::PlaylistTracks)),
+        );
+        assert!(refused(&out, IpcError::Schema));
+        // Existing Apple search and queue snapshots still work beside browse.
+        let out = router.relay_with_id(
+            64,
+            Inbound::AppleSearch {
+                query: "song".into(),
+            },
+        );
+        assert!(out.is_empty());
+        let requests = router.take_apple_requests();
+        assert_eq!(
+            requests,
+            [AppleRequest::Search {
+                query_id: 64,
+                query: "song".into()
+            }]
+        );
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        command(&mut router, Command::TogglePlay);
+        assert_eq!(title(open(&router).0.as_ref().unwrap()), "One");
+        // Signing out clears browse enablement and the generation's rows.
+        router.relay(Inbound::AppleSignOut);
+        let out = router.relay_with_id(
+            65,
+            Inbound::AppleBrowse(browse_request(AppleBrowseView::Recent)),
+        );
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowseFailed",
+                "payload": {"id": 65, "provider": "appleMusic", "generation": 1, "view": "recent", "code": "notConnected"}
+            }])
+        );
+        // Failed pages are forwarded with the inbound id and closed code.
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        browse_state(&mut router, 2, AppleBrowseEnabled::CONNECTED);
+        let out = router.apple_event(AppleEvent::BrowseFailed {
+            id: 66,
+            generation: 2,
+            view: AppleBrowseView::LibraryPlaylists,
+            detail: None,
+            code: AppleBrowseFailure::Timeout,
+        });
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowseFailed",
+                "payload": {"id": 66, "provider": "appleMusic", "generation": 2, "view": "libraryPlaylists", "code": "timeout"}
+            }])
+        );
+    }
+
+    #[test]
+    fn browse_page_is_bounded_before_it_reaches_the_page() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        router.relay_with_id(70, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let mut items: Vec<AppleBrowseItem> = (0..30)
+            .map(|n| {
+                browse_song_row(
+                    &format!("w1-70-{n}"),
+                    TrackMeta {
+                        title: PlainText::sanitize(&"t".repeat(1024)),
+                        artist: PlainText::sanitize(&"a".repeat(1024)),
+                        album: Some(PlainText::sanitize(&"b".repeat(1024))),
+                        ..apple("701", "x")
+                    },
+                    AppleRowAvailability::Playable,
+                )
+            })
+            .collect();
+        items.push(AppleBrowseItem::Card(AppleBrowseCard {
+            reference: apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d1"),
+            title: "T".repeat(900),
+            subtitle: Some("S".repeat(900)),
+            track_count: None,
+            art_key: None,
+        }));
+        items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+            reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d2"),
+            title: "Shelf".into(),
+            items: (0..20)
+                .map(|n| {
+                    browse_song_row(
+                        &format!("nested-{n}"),
+                        apple("702", "Nested"),
+                        AppleRowAvailability::Playable,
+                    )
+                })
+                .collect(),
+        }));
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 70,
+            generation: 1,
+            scope: 20,
+            collection: browse_collection(1),
+            request,
+            items,
+            next_cursor: Some("k9".into()),
+        });
+        let [Outbound::AppleBrowsePage { items, .. }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(items.len(), 25);
+        for item in items {
+            if let AppleBrowseItem::Song(row) = item {
+                assert!(row.track.title.as_str().len() <= banana_ipc::MAX_APPLE_ROW_TEXT_BYTES);
+                assert!(row.track.artist.as_str().len() <= banana_ipc::MAX_APPLE_ROW_TEXT_BYTES);
+                assert!(
+                    row.track.album.as_ref().unwrap().as_str().len()
+                        <= banana_ipc::MAX_APPLE_ROW_TEXT_BYTES
+                );
+            }
+        }
+        banana_ipc::encode(&out[0]).expect("the bounded page fits one transport frame");
+    }
+
+    #[test]
+    fn browse_rows_queue_and_play_in_a_mixed_queue_with_local_and_soundcloud() {
+        let (mut router, engine) = router();
+        router.enable_soundcloud();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        router.relay_with_id(80, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 80,
+            generation: 1,
+            scope: 30,
+            collection: browse_collection(1),
+            request,
+            items: vec![
+                browse_song_row(
+                    "w1-30-0",
+                    apple("801", "Browse one"),
+                    AppleRowAvailability::Playable,
+                ),
+                browse_song_row(
+                    "w1-30-1",
+                    apple("802", "Browse two"),
+                    AppleRowAvailability::Playable,
+                ),
+            ],
+            next_cursor: None,
+        });
+        // A SoundCloud link item is playing; a local row and two browse rows queue behind it.
+        router.apply(Input::Command(Command::QueueSoundCloud {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    Permalink::parse("https://soundcloud.com/a/b").unwrap(),
+                ),
+                library_id: None,
+                title: PlainText::sanitize("Widget track"),
+                artist: PlainText::sanitize("Uploader"),
+                album: None,
+                duration_ms: None,
+            },
+            thumbnail_url: None,
+        }));
+        command(&mut router, Command::TogglePlay);
+        let page_meta = |id: &str| TrackMeta {
+            title: PlainText::sanitize("page title"),
+            ..apple(id, "page")
+        };
+        // Play Next inserts right after the current item, so queue the intended order in reverse.
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: page_meta("802"),
+            },
+        );
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: page_meta("801"),
+            },
+        );
+        command(&mut router, Command::PlayNext { track: local(1) });
+        let (current, _, picks) = open(&router);
+        let sc = current.expect("SoundCloud item plays");
+        assert!(matches!(
+            sc.entry.track.identity,
+            TrackIdentity::SoundCloud(_)
+        ));
+        assert_eq!(picks.len(), 3);
+        assert!(matches!(
+            picks[0].entry.track.identity,
+            TrackIdentity::Local(_)
+        ));
+        assert_eq!(picks[1].entry.track.title.as_str(), "Browse one");
+        assert_eq!(picks[2].entry.track.title.as_str(), "Browse two");
+        // The Apple engine is given the coming Apple rows, nothing current while SoundCloud owns the window.
+        let window = apple_window(&mut router);
+        assert!(window.current.is_none());
+        // The base window's two next slots hold the local row and the first Apple row; the Apple lookahead keeps the Apple one.
+        assert_eq!(
+            window
+                .next
+                .iter()
+                .flatten()
+                .map(|slot| slot.track.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Browse one"]
+        );
+        assert!(engine.take().iter().all(|c| match c {
+            PlayerCommand::LoadWindow(window) => window.current.is_none(),
+            _ => true,
+        }));
+        router.take_soundcloud_commands();
+
+        // SoundCloud ends: the local row is next and goes to the local engine, then the first Apple row, then the second.
+        router.report_soundcloud(PlayerReport::Ended { entry: sc.entry.id });
+        router.tick(1_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "Local 1");
+        assert_eq!(
+            engine.take().into_iter().rev().find_map(|c| match c {
+                PlayerCommand::LoadWindow(window) => Some(
+                    window
+                        .current
+                        .map(|slot| slot.track.title.as_str().to_owned())
+                ),
+                _ => None,
+            }),
+            Some(Some("Local 1".into()))
+        );
+        assert!(apple_players(&mut router).iter().all(|c| match c {
+            PlayerCommand::LoadWindow(window) => window.current.is_none(),
+            _ => true,
+        }));
+        let local_entry = current.unwrap().entry.id;
+        engine.push(PlayerReport::Ended { entry: local_entry });
+        router.tick(2_000);
+        router.tick(3_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "Browse one");
+        let first_apple = apple_window(&mut router)
+            .current
+            .expect("first Apple row plays")
+            .entry;
+        assert!(engine.take().iter().all(|c| match c {
+            PlayerCommand::LoadWindow(window) => window.current.is_none(),
+            _ => true,
+        }));
+        // The Apple engine owns transport and plays the browse row; the second browse row is still coming up.
+        router.apple_event(AppleEvent::Report(PlayerReport::Ended {
+            entry: first_apple,
+        }));
+        router.tick(1_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "Browse two");
+        let second = apple_window(&mut router)
+            .current
+            .expect("second Apple row plays")
+            .entry;
+        assert_ne!(first_apple, second);
+        // The rows never came from search or lookup: without the browse page they could not have entered the queue.
+        let (mut bare, _) = self::router();
+        browse_state(&mut bare, 1, AppleBrowseEnabled::CONNECTED);
+        assert!(refused(
+            &play_now(&mut bare, apple("801", "Browse one")),
+            IpcError::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn duplicate_browse_occurrences_keep_their_positions_and_both_queue_in_order() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(apple_ref(
+                ResourceNamespace::Library,
+                ResourceKind::Playlist,
+                "d7",
+            )),
+            cursor: None,
+            refresh: false,
+        };
+        router.relay_with_id(90, Inbound::AppleBrowse(request.clone()));
+        assert_eq!(
+            router.take_apple_requests(),
+            [AppleRequest::Browse {
+                id: 90,
+                request: request.clone()
+            }]
+        );
+        // One playlist with the same recording at positions 0 and 2: one playback identity, two occurrences.
+        let row = |occurrence: &str, position: u32| {
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: occurrence.into(),
+                position,
+                track: apple("201", "Same recording"),
+                availability: AppleRowAvailability::Playable,
+            })
+        };
+        let items = vec![
+            row("o-1", 0),
+            browse_song_row(
+                "o-upload",
+                upload_only("i.up"),
+                AppleRowAvailability::UploadOnly,
+            ),
+            row("o-2", 2),
+        ];
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 90,
+            generation: 1,
+            scope: 40,
+            collection: CollectionScope {
+                provider: ResourceProvider::AppleMusic,
+                key: "c7".into(),
+                revision: 1,
+            },
+            request,
+            items: items.clone(),
+            next_cursor: None,
+        });
+        let [
+            Outbound::AppleBrowsePage {
+                collection,
+                items: shown,
+                ..
+            },
+        ] = out.as_slice()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(collection.key, "c7");
+        assert_eq!(collection.revision, 1);
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            serde_json::to_value(&items).unwrap()
+        );
+        // The occurrences have distinct occurrence keys and positions while sharing one playback identity.
+        let AppleBrowseItem::Song(first) = &shown[0] else {
+            panic!()
+        };
+        let AppleBrowseItem::Song(second) = &shown[2] else {
+            panic!()
+        };
+        assert_ne!(first.occurrence_key, second.occurrence_key);
+        assert_eq!((first.position, second.position), (0, 2));
+        assert_eq!(first.track.identity, second.track.identity);
+        // Acting on the second occurrence queues the same recording as its own occurrence, after the first.
+        play_now(&mut router, first.track.clone());
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: second.track.clone(),
+            },
+        );
+        let (current, _, picks) = open(&router);
+        let current = current.expect("first occurrence plays");
+        assert_eq!(picks.len(), 1, "the second occurrence queued separately");
+        assert_eq!(picks[0].entry.track.identity, second.track.identity);
+        assert_ne!(
+            current.entry.id, picks[0].entry.id,
+            "distinct queue occurrences"
+        );
+        // Upload-only row was in the page but stays out of the allowlist.
+        assert!(refused(
+            &play_now(&mut router, upload_only("i.up")),
+            IpcError::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn cross_provider_and_cross_namespace_references_are_refused_by_the_apple_adapter() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        for detail in [
+            ResourceRef {
+                provider: ResourceProvider::Fixture,
+                namespace: ResourceNamespace::Catalog,
+                kind: ResourceKind::Playlist,
+                id: "d1".into(),
+            },
+            ResourceRef {
+                provider: ResourceProvider::OnThisPc,
+                namespace: ResourceNamespace::Library,
+                kind: ResourceKind::Playlist,
+                id: "d1".into(),
+            },
+        ] {
+            let out = router.relay_with_id(
+                91,
+                Inbound::AppleBrowse(AppleBrowseRequest {
+                    view: AppleBrowseView::PlaylistTracks,
+                    detail: Some(detail),
+                    cursor: None,
+                    refresh: false,
+                }),
+            );
+            assert_eq!(
+                json_out(&out)[0]["payload"]["code"],
+                serde_json::json!("invalidRequest"),
+                "{out:?}"
+            );
+        }
+        assert!(router.take_apple_requests().is_empty());
+        // A shape-valid Apple reference reaches the worker, which owns handle scope checks.
+        let apple_detail = apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d7");
+        let out = router.relay_with_id(
+            92,
+            Inbound::AppleBrowse(AppleBrowseRequest {
+                view: AppleBrowseView::PlaylistTracks,
+                detail: Some(apple_detail.clone()),
+                cursor: None,
+                refresh: false,
+            }),
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            router.take_apple_requests(),
+            [AppleRequest::Browse {
+                id: 92,
+                request: AppleBrowseRequest {
+                    view: AppleBrowseView::PlaylistTracks,
+                    detail: Some(apple_detail),
+                    cursor: None,
+                    refresh: false,
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn a_track_from_two_browse_pages_stays_playable_until_every_scope_retires() {
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        let page_for_track =
+            |scope: u64, request: &AppleBrowseRequest, track: TrackMeta| AppleEvent::BrowsePage {
+                id: 700 + scope as u32,
+                generation: 1,
+                scope,
+                collection: CollectionScope {
+                    provider: ResourceProvider::AppleMusic,
+                    key: "c1".into(),
+                    revision: 1,
+                },
+                request: request.clone(),
+                items: vec![browse_song_row(
+                    &format!("w1-{scope}-0"),
+                    track,
+                    AppleRowAvailability::Playable,
+                )],
+                next_cursor: None,
+            };
+
+        // The same track is admitted by two pages: retiring the latest page keeps it playable through the first.
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        router.relay_with_id(700, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(page_for_track(80, &request, apple("501", "Shared")));
+        router.apple_event(page_for_track(81, &request, apple("501", "Shared")));
+        assert!(
+            router
+                .apple_event(AppleEvent::BrowseScopeRetired {
+                    generation: 1,
+                    scope: 81,
+                })
+                .is_empty()
+        );
+        assert!(!refused(
+            &play_now(&mut router, apple("501", "page meta")),
+            IpcError::NotAllowed
+        ));
+        // Retiring the other scope removes it once no live origin remains.
+        assert!(
+            router
+                .apple_event(AppleEvent::BrowseScopeRetired {
+                    generation: 1,
+                    scope: 80,
+                })
+                .is_empty()
+        );
+        assert!(refused(
+            &play_now(&mut router, apple("501", "page meta")),
+            IpcError::NotAllowed
+        ));
+
+        // A search admission keeps the track playable after its browse scope retires and across a generation change.
+        let (mut router, _) = self::router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        router.relay_with_id(701, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(page_for_track(82, &request, apple("502", "Search trusted")));
+        found(&mut router, &[apple("502", "Search trusted")]);
+        router.apple_event(AppleEvent::BrowseScopeRetired {
+            generation: 1,
+            scope: 82,
+        });
+        assert!(!refused(
+            &play_now(&mut router, apple("502", "page meta")),
+            IpcError::NotAllowed
+        ));
+        browse_state(&mut router, 2, AppleBrowseEnabled::CONNECTED);
+        assert!(!refused(
+            &play_now(&mut router, apple("502", "page meta")),
+            IpcError::NotAllowed
+        ));
+
+        // A lookup admission keeps the track playable after its browse scope retires.
+        let (mut router, _) = self::router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        router.relay_with_id(702, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(page_for_track(83, &request, apple("503", "Lookup trusted")));
+        router.apple_event(AppleEvent::Tracks(vec![apple("503", "Lookup trusted")]));
+        router.apple_event(AppleEvent::BrowseScopeRetired {
+            generation: 1,
+            scope: 83,
+        });
+        assert!(!refused(
+            &play_now(&mut router, apple("503", "page meta")),
+            IpcError::NotAllowed
+        ));
     }
 }
