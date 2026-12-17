@@ -438,7 +438,11 @@ impl Router {
             | Inbound::Authorized { .. }
             | Inbound::AuthFailed { .. }
             | Inbound::RequestDiagnostics
-            | Inbound::TrayAction(_) => {
+            | Inbound::TrayAction(_)
+            | Inbound::AppleSignIn { .. }
+            | Inbound::AppleSignOut
+            | Inbound::AppleRetry
+            | Inbound::AppleSearch { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

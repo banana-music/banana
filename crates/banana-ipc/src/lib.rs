@@ -62,6 +62,10 @@ pub enum OpName {
     RemoveFolder,
     Rescan,
     ClearArtCache,
+    AppleSignIn,
+    AppleSignOut,
+    AppleRetry,
+    AppleSearch,
     // Player
     PlayerReport,
     Authorized,
@@ -116,6 +120,16 @@ pub enum Inbound {
     WindowClosed,
     Quit,
     TrayAction(TrayActionWire),
+    /// The Sign in button on the Apple Music card. `click` is the one-shot value from the `appleStatus` that rendered the
+    /// button; the host sends `authorize` to the helper only when it matches.
+    AppleSignIn {
+        click: u32,
+    },
+    AppleSignOut,
+    AppleRetry,
+    AppleSearch {
+        query: String,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -156,8 +170,57 @@ impl fmt::Debug for Inbound {
             Self::WindowClosed => f.write_str("WindowClosed"),
             Self::Quit => f.write_str("Quit"),
             Self::TrayAction(action) => f.debug_tuple("TrayAction").field(action).finish(),
+            Self::AppleSignIn { .. } => f.write_str("AppleSignIn"),
+            Self::AppleSignOut => f.write_str("AppleSignOut"),
+            Self::AppleRetry => f.write_str("AppleRetry"),
+            Self::AppleSearch { query } => f
+                .debug_struct("AppleSearch")
+                .field("query_len", &query.len())
+                .finish(),
         }
     }
+}
+
+/// Where Apple Music stands, for the Settings card. A closed set: the page owns every word it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleState {
+    /// No developer token is stored on this PC.
+    NotSetUp,
+    /// The helper is not installed next to Banana.
+    NotInstalled,
+    Starting,
+    Recovering,
+    /// Protected playback (Widevine) is not ready. Retry asks the helper to check again.
+    CdmUnavailable,
+    /// The helper failed and is not restarted until Retry.
+    Unavailable,
+    /// Ready, and nobody is signed in to Apple Music.
+    SignedOut,
+    /// Ready and signed in.
+    Connected,
+}
+
+/// Why Apple Music is in its state, when the page can say more than the state. A closed set, never free text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleReason {
+    // Unavailable
+    DataDirUnusable,
+    AnotherInstance,
+    ConfigureFailed,
+    TokenInvalid,
+    TokenExpired,
+    HelperFailing,
+    // Protected playback
+    NoComponents,
+    CdmTimeout,
+    CdmRejected,
+    // A sign-in that did not finish
+    SignInCancelled,
+    SignInDenied,
+    SignInUnsupported,
+    SignInFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +264,12 @@ pub enum IpcError {
     SoundCloudLookupFailed,
     #[error("a SoundCloud link is already being resolved")]
     SoundCloudLookupBusy,
+    /// Apple Music is not connected, or the helper could not take the request now.
+    #[error("Apple Music is unavailable")]
+    AppleUnavailable,
+    /// The Apple Music helper has too many requests waiting. Nothing is retried; the page may ask again.
+    #[error("Apple Music is busy")]
+    AppleBusy,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,7 +306,24 @@ pub enum Outbound {
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
+    /// it back with `appleSignIn`, once.
+    AppleStatus {
+        state: AppleState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<AppleReason>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        click: Option<u32>,
+    },
+    /// Apple Music search results, at most [`MAX_APPLE_RESULTS`] tracks. `query_id` is the id of the `appleSearch` message.
+    AppleSearchResults {
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+    },
 }
+
+/// The most tracks one `appleSearchResults` message carries.
+pub const MAX_APPLE_RESULTS: usize = 25;
 
 impl fmt::Debug for RawEnvelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -285,6 +371,10 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
+                | AppleSignIn
+                | AppleSignOut
+                | AppleRetry
+                | AppleSearch
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -395,6 +485,12 @@ struct RemoveFolderPayload {
     index: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppleSignInPayload {
+    click: u32,
+}
+
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
@@ -402,12 +498,31 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SoundCloudLinkPayload { permalink } = parse(payload)?;
             Inbound::AddSoundCloudLink(permalink)
         }
-        Search => {
+        Search | AppleSearch => {
             let SearchPayload { query } = parse(payload)?;
             if query.len() > MAX_QUERY_BYTES {
                 return Err(IpcError::Bounds);
             }
-            Inbound::Search { query }
+            if op == AppleSearch {
+                Inbound::AppleSearch { query }
+            } else {
+                Inbound::Search { query }
+            }
+        }
+        AppleSignIn => {
+            let AppleSignInPayload { click } = parse(payload)?;
+            Inbound::AppleSignIn { click }
+        }
+        AppleSignOut | AppleRetry => {
+            match payload {
+                Value::Object(fields) if fields.is_empty() => {}
+                _ => return Err(IpcError::Schema),
+            }
+            if op == AppleSignOut {
+                Inbound::AppleSignOut
+            } else {
+                Inbound::AppleRetry
+            }
         }
         Authorized => {
             let AuthorizedPayload { music_user_token } = parse(payload)?;
