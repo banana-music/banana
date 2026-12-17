@@ -66,6 +66,7 @@ pub enum OpName {
     AppleSignOut,
     AppleRetry,
     AppleSearch,
+    AppleArtist,
     // Player
     PlayerReport,
     Authorized,
@@ -131,6 +132,11 @@ pub enum Inbound {
     AppleSearch {
         query: String,
     },
+    /// The page opens an Apple Music artist. `artist` is the catalog id of an artist the host told the page about (in an
+    /// `appleTrackArtists` message or on an artist page); the host refuses any other.
+    AppleArtist {
+        artist: banana_core::ids::CatalogId,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -177,6 +183,10 @@ impl fmt::Debug for Inbound {
             Self::AppleSearch { query } => f
                 .debug_struct("AppleSearch")
                 .field("query_len", &query.len())
+                .finish(),
+            Self::AppleArtist { artist } => f
+                .debug_struct("AppleArtist")
+                .field("artist", artist)
                 .finish(),
         }
     }
@@ -331,6 +341,34 @@ pub enum Outbound {
         id: String,
         art_url: String,
     },
+    /// The page of one Apple Music artist, the answer to `appleArtist`. `request` is the id of the `appleArtist` message.
+    /// At most [`MAX_APPLE_ARTIST_SONGS`] songs (top songs, each a catalog track the page may queue) and
+    /// [`MAX_APPLE_ARTIST_ALBUMS`] albums. Pictures follow in `appleArtistArt` messages.
+    AppleArtistPage {
+        request: u32,
+        artist: banana_core::ids::CatalogId,
+        name: banana_core::track::PlainText,
+        songs: Vec<banana_core::track::TrackMeta>,
+        albums: Vec<AppleAlbum>,
+    },
+    /// A picture on an artist page, sent after it, one message each: the artist's, one album's or one song's. `id` is the
+    /// catalog id of that artist, album or song; `art_url` is a local art route path, never a remote URL.
+    AppleArtistArt {
+        request: u32,
+        kind: ArtistArtKind,
+        id: banana_core::ids::CatalogId,
+        art_url: String,
+    },
+    /// An `appleArtist` that gave no page: `request` is always the id of that message.
+    AppleArtistFailed {
+        request: u32,
+        code: AppleArtistFailure,
+    },
+    /// The artist of some songs the page already has, so it can link their names: at most
+    /// [`MAX_APPLE_RESULTS`] songs per message. Sent after search results.
+    AppleTrackArtists {
+        tracks: Vec<AppleTrackArtist>,
+    },
     /// An `appleSearch` that got no results: `query_id` is always the id of the `appleSearch` message it answers. Bounds
     /// and permission refusals stay on the normal `error` path.
     AppleSearchFailed {
@@ -351,6 +389,56 @@ pub enum AppleSearchFailure {
 
 /// The most tracks one `appleSearchResults` message carries.
 pub const MAX_APPLE_RESULTS: usize = 25;
+/// The most songs and albums one `appleArtistPage` message carries.
+pub const MAX_APPLE_ARTIST_SONGS: usize = 20;
+pub const MAX_APPLE_ARTIST_ALBUMS: usize = 24;
+/// The longest Apple catalog id the page may name, in bytes.
+pub const MAX_APPLE_ID_BYTES: usize = 64;
+
+/// Why an artist page could not be given. Wire names as in [`IpcError`], plus `notFound`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleArtistFailure {
+    /// Apple Music is not connected, or the helper could not take the request now.
+    AppleUnavailable,
+    /// The helper has too many requests waiting. The page may ask again.
+    AppleBusy,
+    /// Apple has no such artist in this storefront.
+    NotFound,
+    /// The host no longer holds this artist: it was forgotten after the cap or with a sign out. Searching for a song of the
+    /// artist names it again.
+    NotListed,
+}
+
+/// What a picture on an artist page is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArtistArtKind {
+    Artist,
+    Album,
+    Song,
+}
+
+/// One album on an artist page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleAlbum {
+    pub id: banana_core::ids::CatalogId,
+    pub name: banana_core::track::PlainText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_count: Option<u16>,
+}
+
+/// The artist of one song.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppleTrackArtist {
+    /// The catalog id of the song.
+    pub id: banana_core::ids::CatalogId,
+    /// The catalog id of its first artist.
+    pub artist: banana_core::ids::CatalogId,
+}
 
 impl fmt::Debug for RawEnvelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -402,6 +490,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleSignOut
                 | AppleRetry
                 | AppleSearch
+                | AppleArtist
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -518,6 +607,22 @@ struct AppleSignInPayload {
     click: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppleArtistPayload {
+    artist: String,
+}
+
+/// An Apple catalog id that is safe in a request path: letters, digits, `.`, `_` and `-`, with at least one letter or digit,
+/// no `..`, at most [`MAX_APPLE_ID_BYTES`].
+fn is_apple_path_id(s: &str) -> bool {
+    (1..=MAX_APPLE_ID_BYTES).contains(&s.len())
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && s.bytes().any(|b| b.is_ascii_alphanumeric())
+}
+
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
@@ -539,6 +644,14 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         AppleSignIn => {
             let AppleSignInPayload { click } = parse(payload)?;
             Inbound::AppleSignIn { click }
+        }
+        AppleArtist => {
+            let AppleArtistPayload { artist } = parse(payload)?;
+            if !is_apple_path_id(&artist) {
+                return Err(IpcError::Bounds);
+            }
+            let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
+            Inbound::AppleArtist { artist }
         }
         AppleSignOut | AppleRetry => {
             match payload {

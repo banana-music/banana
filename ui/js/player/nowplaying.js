@@ -7,6 +7,7 @@ import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
+import {artistLinkHtml} from '../ui/links.js';
 import {heartBtn} from '../views/shared.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
@@ -21,7 +22,7 @@ export function renderNP() {
   const al = album(s.albumId);
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
   // artist or album page and no like: it is not part of the library.
-  body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + (s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
+  body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
@@ -38,7 +39,7 @@ export let lastNPKey = '', lastApple = false;
 export function onPlayerChange() {
  const s = curSong();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
+ const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, s.appleArtistId] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);

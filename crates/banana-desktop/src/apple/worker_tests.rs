@@ -16,6 +16,7 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 use banana_core::track::{PlainText, TrackMeta};
+use banana_ipc::{AppleArtistFailure, ArtistArtKind};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,6 +61,28 @@ struct Answers {
     search_ids: Vec<String>,
     /// What artwork those songs carry.
     search_art: Art,
+    /// The results of a search already name their artist.
+    search_artists: bool,
+    /// The status a lookup that asks for artists answers with, when it is not a success.
+    refs_status: Option<u16>,
+    /// The artist page: its status when not a success, and the songs and albums it lists.
+    artist_status: Option<u16>,
+    artist_songs: Vec<String>,
+    artist_albums: Vec<String>,
+    artist_art: Art,
+    /// The artist page names this id instead of the one asked for.
+    artist_answers_as: Option<String>,
+    /// The answers to artist pages, and to lookups that ask for artists, wait here until a test lets them go.
+    hold_artist: bool,
+    hold_refs: bool,
+    hold_search: bool,
+    /// Playback lookups (plain `songs` reads) wait, and their answers name the artist of each song.
+    hold_lookup: bool,
+    lookup_artists: bool,
+    /// The storefront read and the library read of a sign-in wait.
+    hold_storefront: bool,
+    hold_library: bool,
+    held: Vec<Notice>,
 }
 
 /// Artwork of the songs a search returns.
@@ -99,6 +122,11 @@ struct Link(Arc<Mutex<Answers>>);
 fn song(id: &str) -> Value {
     json!({"id": id, "type": "songs", "attributes": {
         "name": format!("Song {id}"), "artistName": "Artist", "playParams": {"id": id, "kind": "song"}}})
+}
+
+/// The relationship that names the artist of song `id`: artist `a<id>`.
+fn artist_of(id: &str) -> Value {
+    json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists"}]}})
 }
 
 fn answer(id: u32, status: Option<u16>, data: Value) -> Notice {
@@ -156,6 +184,9 @@ impl HelperLink for Link {
                         item["attributes"]["artwork"] =
                             json!({"url": url, "width": 3000, "height": 3000});
                     }
+                    if a.search_artists {
+                        item["relationships"] = artist_of(id);
+                    }
                     item
                 })
                 .collect();
@@ -164,6 +195,56 @@ impl HelperLink for Link {
                 a.search_status,
                 json!({"results": {"songs": {"data": items}}}),
             )
+        } else if let Some(artist) = path.strip_prefix("/v1/catalog/us/artists/") {
+            let songs: Vec<Value> = a
+                .artist_songs
+                .iter()
+                .map(|id| {
+                    let mut item = song(id);
+                    if let Some(url) = template(&format!("song-{id}"), a.artist_art) {
+                        item["attributes"]["artwork"] = json!({"url": url});
+                    }
+                    item
+                })
+                .collect();
+            let albums: Vec<Value> = a
+                .artist_albums
+                .iter()
+                .map(|id| {
+                    let mut attributes = json!({"name": format!("Album {id}"), "releaseDate": "2021-02-03", "trackCount": 9});
+                    if let Some(url) = template(&format!("album-{id}"), a.artist_art) {
+                        attributes["artwork"] = json!({"url": url});
+                    }
+                    json!({"id": id, "type": "albums", "attributes": attributes})
+                })
+                .collect();
+            let mut attributes = json!({"name": "Test Artist"});
+            if let Some(url) = template(&format!("artist-{artist}"), a.artist_art) {
+                attributes["artwork"] = json!({"url": url});
+            }
+            let named = a
+                .artist_answers_as
+                .clone()
+                .unwrap_or_else(|| artist.to_owned());
+            answer(
+                id,
+                a.artist_status,
+                json!({"data": [{"id": named, "type": "artists", "attributes": attributes,
+                    "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums}}}]}),
+            )
+        } else if params.contains_key("include") {
+            let Some(ParamValue::Text(ids)) = params.get("ids") else {
+                panic!("a lookup names its ids");
+            };
+            let items: Vec<Value> = ids
+                .split(',')
+                .map(|id| {
+                    let mut item = song(id);
+                    item["relationships"] = artist_of(id);
+                    item
+                })
+                .collect();
+            answer(id, a.refs_status, json!({"data": items}))
         } else {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
@@ -171,11 +252,27 @@ impl HelperLink for Link {
             let found: Vec<Value> = ids
                 .split(',')
                 .filter(|id| a.playable.contains(id))
-                .map(song)
+                .map(|id| {
+                    let mut item = song(id);
+                    if a.lookup_artists {
+                        item["relationships"] = artist_of(id);
+                    }
+                    item
+                })
                 .collect();
             answer(id, None, json!({"data": found}))
         };
-        a.inbox.push_back(notice);
+        let held = (a.hold_artist && path.contains("/artists/"))
+            || (a.hold_refs && params.contains_key("include"))
+            || (a.hold_search && path.ends_with("/search"))
+            || (a.hold_lookup && path.ends_with("/songs") && !params.contains_key("include"))
+            || (a.hold_storefront && path == "/v1/me/storefront")
+            || (a.hold_library && path == "/v1/me/library/songs");
+        if held {
+            a.held.push(notice);
+        } else {
+            a.inbox.push_back(notice);
+        }
         Ok(id)
     }
 
@@ -400,12 +497,17 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
     assert_eq!(ids, ["101", "102"]);
     rig.send(search(8));
     rig.until(|seen| !events(seen).is_empty());
+    rig.until(|seen| !pairs(seen).is_empty());
+    rig.drain(Duration::from_millis(100));
+    // One storefront read, two searches, and after each search one lookup for the artists of its results.
     assert_eq!(
         rig.sent(),
         [
             "/v1/me/storefront",
             "/v1/catalog/us/search",
-            "/v1/catalog/us/search"
+            "/v1/catalog/us/songs",
+            "/v1/catalog/us/search",
+            "/v1/catalog/us/songs",
         ]
     );
 }
@@ -625,6 +727,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
         .map(|id| AppleSong {
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
+            artist: None,
         })
         .collect()
 }
@@ -1142,6 +1245,832 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
         "never more than {THUMB_THREADS} downloads at once"
     );
     assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+}
+
+// ---------- artists of results, and artist pages ----------
+
+/// The `(song, artist)` pairs in some output, in order.
+fn pairs(out: &[WorkerOut]) -> Vec<(String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::TrackArtists(pairs) => Some(pairs.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|(song, artist)| (song.as_str().to_owned(), artist.as_str().to_owned()))
+        .collect()
+}
+
+fn artist_request(request: u32, artist: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::Artist {
+        request,
+        artist: CatalogId::new(artist).unwrap(),
+    }])
+}
+
+/// The pictures of an artist page in some output: request, kind, id and path, in order.
+fn pictures(out: &[WorkerOut]) -> Vec<(u32, ArtistArtKind, String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::ArtistArt {
+                request,
+                kind,
+                id,
+                path,
+            } => Some((*request, *kind, id.as_str().to_owned(), path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn after_a_search_each_result_gets_its_artist_in_a_message_of_its_own() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&first)[..],
+            [AppleEvent::SearchResults { query_id: 7, .. }]
+        ),
+        "the results are first, with no artists yet: {first:?}"
+    );
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(
+        pairs(&out),
+        [
+            ("101".to_owned(), "a101".to_owned()),
+            ("102".to_owned(), "a102".to_owned())
+        ]
+    );
+    assert_eq!(
+        rig.sent(),
+        [
+            "/v1/me/storefront",
+            "/v1/catalog/us/search",
+            "/v1/catalog/us/songs"
+        ]
+    );
+}
+
+#[test]
+fn results_that_come_with_their_artist_need_no_lookup() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().search_artists = true;
+    rig.send(search(7));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(
+        pairs(&out),
+        [
+            ("101".to_owned(), "a101".to_owned()),
+            ("102".to_owned(), "a102".to_owned())
+        ]
+    );
+    rig.drain(Duration::from_millis(150));
+    assert_eq!(rig.sent(), ["/v1/me/storefront", "/v1/catalog/us/search"]);
+}
+
+#[test]
+fn twenty_five_results_ask_for_their_artists_in_two_lookups() {
+    let mut rig = new_rig(&[]);
+    let ids = numbered("7", 25);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::None);
+    rig.send(search(7));
+    let out = rig.until(|seen| pairs(seen).len() == 25);
+    assert_eq!(pairs(&out).len(), 25);
+    let lookups = rig.sent().iter().filter(|p| p.ends_with("/songs")).count();
+    assert_eq!(lookups, 2, "20 ids at most in one lookup");
+}
+
+#[test]
+fn a_lookup_for_artists_that_fails_changes_nothing_but_the_log() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    rig.send(search(7));
+    let out = rig.until(|seen| {
+        logs(seen)
+            .iter()
+            .any(|l| l.contains("artist references failed"))
+    });
+    assert!(pairs(&out).is_empty());
+    assert!(
+        matches!(events(&out)[..], [AppleEvent::SearchResults { .. }]),
+        "the results stand: {out:?}"
+    );
+}
+
+#[test]
+fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_picture() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into(), "302".into(), "303".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        request,
+        artist,
+        name,
+        songs,
+        albums,
+    } = events(&first)[0]
+    else {
+        panic!("the page is first: {first:?}");
+    };
+    assert_eq!(
+        (*request, artist.as_str(), name.as_str()),
+        (9, "5765", "Test Artist")
+    );
+    assert_eq!(songs.len(), 2);
+    let album_ids: Vec<_> = albums
+        .iter()
+        .map(|a| (a.id.as_str(), a.year, a.track_count))
+        .collect();
+    assert_eq!(
+        album_ids,
+        [
+            ("301", Some(2021), Some(9)),
+            ("302", Some(2021), Some(9)),
+            ("303", Some(2021), Some(9))
+        ]
+    );
+    assert_eq!(
+        pairs(&first),
+        [
+            ("201".to_owned(), "5765".to_owned()),
+            ("202".to_owned(), "5765".to_owned())
+        ]
+    );
+    // 1 artist, 3 albums and 2 songs: six images.
+    let out = rig.until(|seen| pictures(seen).len() == 6);
+    let mut got: Vec<_> = pictures(&out)
+        .into_iter()
+        .map(|(r, k, id, _)| (r, format!("{k:?}"), id))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (9, "Album".to_owned(), "301".to_owned()),
+            (9, "Album".to_owned(), "302".to_owned()),
+            (9, "Album".to_owned(), "303".to_owned()),
+            (9, "Artist".to_owned(), "5765".to_owned()),
+            (9, "Song".to_owned(), "201".to_owned()),
+            (9, "Song".to_owned(), "202".to_owned()),
+        ]
+    );
+    assert!(
+        pictures(&out)
+            .iter()
+            .all(|(.., path)| path.starts_with("/art/") && path.ends_with(".png"))
+    );
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 6);
+    assert_eq!(
+        rig.sent(),
+        ["/v1/me/storefront", "/v1/catalog/us/artists/5765"]
+    );
+}
+
+#[test]
+fn an_image_two_items_of_a_page_share_is_fetched_once_and_each_gets_its_picture() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_art = Art::Shared;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 4);
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "one image for all four"
+    );
+    let paths: HashSet<_> = pictures(&out).into_iter().map(|(.., path)| path).collect();
+    assert_eq!(paths.len(), 1);
+    // A second visit to the same page finds the image held and reports every picture at once, with no download.
+    rig.send(artist_request(10, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 4);
+    assert!(pictures(&out).iter().all(|(request, ..)| *request == 10));
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_full_artist_page_stays_inside_the_download_caps() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = numbered("2", 20);
+        a.artist_albums = numbered("4", 24);
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 1 + 24 + 20);
+    assert_eq!(pictures(&out).len(), 45);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 45);
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS);
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+}
+
+#[test]
+fn an_artist_page_that_cannot_be_read_is_a_calm_failure_that_says_why() {
+    for (status, want) in [
+        (404, AppleArtistFailure::NotFound),
+        (429, AppleArtistFailure::AppleBusy),
+        (500, AppleArtistFailure::AppleUnavailable),
+        (401, AppleArtistFailure::AppleUnavailable),
+    ] {
+        let mut rig = new_rig(&[]);
+        rig.link.0.lock().unwrap().artist_status = Some(status);
+        rig.send(artist_request(9, "5765"));
+        let out = rig.until(|seen| !events(seen).is_empty());
+        assert!(
+            matches!(events(&out)[..], [AppleEvent::ArtistFailed { request: 9, failure }] if *failure == want),
+            "{status}: {out:?}"
+        );
+        assert!(
+            logs(&out).iter().any(|l| l.contains("artist failed")),
+            "{status}"
+        );
+    }
+    // The storefront read fails: still a failure that names the request.
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().storefront_status = Some(500);
+    rig.send(artist_request(4, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out)[..],
+            [AppleEvent::ArtistFailed {
+                request: 4,
+                failure: AppleArtistFailure::AppleUnavailable
+            }]
+        ),
+        "{out:?}"
+    );
+    // After the storefront read failed, the artist itself was never asked for.
+    assert!(rig.sent().iter().all(|p| !p.contains("artists")));
+}
+
+/// Everything of artist pages and artist lookups in some output.
+fn artist_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AppleEvent::ArtistPage { .. }
+                    | AppleEvent::ArtistFailed { .. }
+                    | AppleEvent::ArtistArt { .. }
+                    | AppleEvent::TrackArtists(_)
+            )
+        })
+        .count()
+}
+
+/// Lets the held answers go, as if the helper answered now.
+fn release(rig: &Rig) {
+    let mut a = rig.link.0.lock().unwrap();
+    let held = std::mem::take(&mut a.held);
+    a.inbox.extend(held);
+}
+
+/// Polls until the catalog has been asked for a path that contains `part`.
+fn wait_for_request(rig: &mut Rig, part: &str) {
+    for _ in 0..200 {
+        rig.drain(Duration::from_millis(10));
+        if rig.sent().iter().any(|p| p.contains(part)) {
+            return;
+        }
+    }
+    panic!("never asked for {part}: {:?}", rig.sent());
+}
+
+#[test]
+fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_artist = true;
+            a.artist_songs = vec!["201".into()];
+            a.artist_albums = vec!["301".into()];
+            a.artist_art = Art::Own;
+        }
+        rig.send(artist_request(9, "5765"));
+        wait_for_request(&mut rig, "/artists/");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Artist(9, _))),
+            "the page is waiting"
+        );
+        if new_sign_in {
+            // Signed out and in again as someone else: the earlier account's page is not answered.
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        assert!(
+            !rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Artist(..))),
+            "new_sign_in {new_sign_in}"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(artist_traffic(&late), 0, "{late:?}");
+    }
+}
+
+/// Everything a search says in some output: results, covers, failures and artists.
+fn search_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AppleEvent::SearchResults { .. }
+                    | AppleEvent::SearchFailed { .. }
+                    | AppleEvent::SearchArt { .. }
+                    | AppleEvent::TrackArtists(_)
+            )
+        })
+        .count()
+}
+
+#[test]
+fn a_search_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported_and_a_fresh_one_works() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_search = true;
+            a.search_art = Art::Own;
+        }
+        rig.send(search(7));
+        wait_for_request(&mut rig, "/search");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Search(7, _))),
+            "the search is waiting"
+        );
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        assert!(
+            !rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Search(..))),
+            "new_sign_in {new_sign_in}"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(search_traffic(&late), 0, "{late:?}");
+        assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0, "no cover");
+        // After the reconnect a new search works as usual, with its artists and covers.
+        rig.link.0.lock().unwrap().hold_search = false;
+        rig.send(search(8));
+        let out = rig.until(|seen| !pairs(seen).is_empty() && !covers(seen).is_empty());
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::SearchResults { query_id: 8, .. })),
+            "{out:?}"
+        );
+        assert!(
+            events(&out)
+                .iter()
+                .all(|e| !matches!(e, AppleEvent::SearchResults { query_id: 7, .. }))
+        );
+    }
+}
+
+/// What a playback lookup tells the router: track metadata and artist links.
+fn lookup_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| matches!(e, AppleEvent::Tracks(_) | AppleEvent::TrackArtists(_)))
+        .count()
+}
+
+#[test]
+fn a_playback_lookup_in_flight_at_sign_out_or_a_new_sign_in_tells_the_router_nothing() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&["a2"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_lookup = true;
+            a.lookup_artists = true;
+        }
+        rig.send(load(
+            Some(slot(1, "a1")),
+            [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+        ));
+        wait_for_request(&mut rig, "/songs");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Lookup(..))),
+            "the lookup is waiting"
+        );
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            lookup_traffic(&late),
+            0,
+            "no track and no artist link of the old account: {late:?}"
+        );
+        assert!(
+            !events(&late)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. }))),
+            "the old answer confirms nothing"
+        );
+        // The same account asks again for a fresh playback window: its lookup works as usual.
+        rig.link.0.lock().unwrap().hold_lookup = false;
+        rig.send(load(
+            Some(slot(11, "a1")),
+            [Some(slot(12, "a2")), Some(slot(13, "a3"))],
+        ));
+        let out = rig.until(|seen| {
+            lookup_traffic(seen) == 2
+                && events(seen)
+                    .iter()
+                    .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+        });
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Tracks(tracks) if tracks.len() == 1)),
+            "{out:?}"
+        );
+        assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    }
+}
+
+#[test]
+fn an_old_playback_answer_is_dropped_and_the_engine_asks_again_for_what_it_still_waits_for() {
+    let mut rig = new_rig(&["a2"]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_lookup = true;
+        a.lookup_artists = true;
+    }
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/songs");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(200));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    // The same window is still the engine's: after its back-off it asks again, and the new answer is taken.
+    rig.link.0.lock().unwrap().hold_lookup = false;
+    let out = rig.until(|seen| lookup_traffic(seen) == 2);
+    assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    assert!(
+        events(&out)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+    );
+}
+
+#[test]
+fn a_playback_lookup_that_still_waits_for_its_storefront_at_sign_out_is_not_read() {
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().lookup_artists = true;
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Lookup(..))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    assert!(
+        rig.sent().iter().all(|p| !p.ends_with("/songs")),
+        "{:?}",
+        rig.sent()
+    );
+}
+
+/// The sign-in evidence in some output.
+fn evidence_events(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+        .count()
+}
+
+fn signed_in_rig(playable: &[&'static str]) -> Rig {
+    let mut rig = new_rig(playable);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    rig
+}
+
+#[test]
+fn a_sign_out_the_helper_reports_retires_the_playback_lookups_in_flight() {
+    // The second round starts after an expired authorization, when the worker already took the account for signed out.
+    for already_taken_for_signed_out in [false, true] {
+        let mut rig = signed_in_rig(&["a2"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_lookup = true;
+            a.lookup_artists = true;
+        }
+        rig.send(load(
+            Some(slot(1, "a1")),
+            [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+        ));
+        wait_for_request(&mut rig, "/songs");
+        let before = rig.worker.account_gen;
+        if already_taken_for_signed_out {
+            rig.worker.signed_in = false;
+        }
+        rig.send(auth(AuthState::SignedOut));
+        assert_ne!(rig.worker.account_gen, before, "the account ended");
+        assert!(
+            rig.worker.storefront.is_none(),
+            "the signed out account's storefront is forgotten"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            lookup_traffic(&late),
+            0,
+            "no track and no artist link of the signed out account: {late:?}"
+        );
+        assert!(
+            !events(&late)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Report(_))),
+            "and no confirmation: {late:?}"
+        );
+        // The same account signs in again: a new lookup works as usual.
+        rig.link.0.lock().unwrap().hold_lookup = false;
+        rig.send(auth(AuthState::SignedIn));
+        rig.send(load(
+            Some(slot(11, "a1")),
+            [Some(slot(12, "a2")), Some(slot(13, "a3"))],
+        ));
+        let out = rig.until(|seen| {
+            lookup_traffic(seen) == 2
+                && events(seen)
+                    .iter()
+                    .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+        });
+        assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    }
+}
+
+#[test]
+fn the_page_s_sign_out_forgets_the_storefront_of_the_account() {
+    let mut rig = signed_in_rig(&[]);
+    assert!(rig.worker.storefront.is_some(), "read for the evidence");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(rig.worker.storefront.is_none());
+}
+
+#[test]
+fn a_storefront_read_that_an_account_change_outdated_is_not_kept_and_the_engine_asks_again() {
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/v1/me/storefront");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(300));
+    assert!(
+        rig.worker.storefront.is_none(),
+        "the old read must not fill the cache"
+    );
+    assert!(rig.sent().iter().all(|p| !p.ends_with("/songs")));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    // The engine still waits for its items: after its back-off it asks again, reads the storefront for itself, and is answered.
+    rig.link.0.lock().unwrap().hold_storefront = false;
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+    });
+    assert!(lookup_traffic(&out) >= 1, "{out:?}");
+    assert!(rig.worker.storefront.is_some());
+    // The same for a sign-out that the helper reports.
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/v1/me/storefront");
+    rig.send(auth(AuthState::SignedOut));
+    release(&rig);
+    rig.drain(Duration::from_millis(300));
+    assert!(rig.worker.storefront.is_none());
+}
+
+#[test]
+fn the_evidence_of_a_sign_in_that_a_sign_out_outdated_is_never_reported() {
+    // The storefront read is still waiting, then the library read.
+    for hold_library in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_storefront = !hold_library;
+            a.hold_library = hold_library;
+        }
+        rig.send(auth(AuthState::SignedIn));
+        wait_for_request(
+            &mut rig,
+            if hold_library {
+                "/v1/me/library/songs"
+            } else {
+                "/v1/me/storefront"
+            },
+        );
+        rig.send(auth(AuthState::SignedOut));
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            evidence_events(&late),
+            0,
+            "hold_library {hold_library}: {late:?}"
+        );
+        assert!(rig.worker.storefront.is_none() || hold_library);
+        // The next sign-in reads its own evidence.
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_storefront = false;
+            a.hold_library = false;
+        }
+        rig.send(auth(AuthState::SignedIn));
+        let out = rig.until(|seen| evidence_events(seen) == 1);
+        assert_eq!(evidence_events(&out), 1);
+    }
+}
+
+#[test]
+fn a_search_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Search(7, _))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(search_traffic(&late), 0, "{late:?}");
+    assert!(rig.sent().iter().all(|p| !p.ends_with("/search")));
+}
+
+#[test]
+fn an_artist_read_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
+    let mut rig = new_rig(&[]);
+    rig.send(artist_request(9, "5765"));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Artist(9, _))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(artist_traffic(&late), 0, "{late:?}");
+    assert!(rig.sent().iter().all(|p| !p.contains("/artists/")));
+}
+
+#[test]
+fn the_artists_of_results_in_flight_at_sign_out_are_never_reported() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().hold_refs = true;
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { .. }))
+    });
+    wait_for_request(&mut rig, "/songs");
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Artists(_)))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(
+        !rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Artists(_)))
+    );
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(artist_traffic(&late), 0, "{late:?}");
+}
+
+#[test]
+fn a_page_for_another_artist_than_the_one_asked_for_is_a_failure_and_names_nothing() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_answers_as = Some("9999".into());
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out)[..],
+            [AppleEvent::ArtistFailed {
+                request: 9,
+                failure: AppleArtistFailure::AppleUnavailable
+            }]
+        ),
+        "{out:?}"
+    );
+    let more = rig.drain(Duration::from_millis(300));
+    assert_eq!(
+        artist_traffic(&more),
+        0,
+        "no songs, artists or pictures: {more:?}"
+    );
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn artist_lookups_after_a_search_leave_two_catalog_slots_free() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().hold_refs = true;
+    let ids = numbered("7", 25);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::None);
+    let lookups = |rig: &Rig| rig.sent().iter().filter(|p| p.ends_with("/songs")).count();
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { .. }))
+    });
+    wait_for_request(&mut rig, "/songs");
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(lookups(&rig), 2, "two lookups for 25 results");
+    assert_eq!(rig.worker.catalog.in_flight(), 2);
+    // Another search while both wait: its results arrive, and no lookup takes a third slot.
+    rig.send(search(8));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::SearchResults { query_id: 8, .. }))
+    });
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(
+        lookups(&rig),
+        2,
+        "no more lookups while two slots are in use"
+    );
+    assert!(rig.worker.catalog.in_flight() <= 2);
 }
 
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.

@@ -15,15 +15,16 @@
 //! * **One dedicated thread drains the link's notices** and routes each `apiResult` to its waiting request. Every other
 //!   notice goes unchanged to the `forward` callback, so the owner of the link still sees status, player and error events.
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
-//!   `/v1/catalog/<storefront>/search`, `/songs` and `/songs/<id>`. The browse builders send a typed [`BrowseRequest`] and
+//!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
 //!
 //! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
 //! [`CatalogError::Stopped`] and drops the link.
 
 use banana_api::apple_json::{
-    self, AppleJsonError, BrowsePage, GenresPage, LibraryPlaylistsPage, LibrarySongsPage,
-    RecommendationsPage, SongList, TrackPage, is_catalog_song_id, is_storefront_code,
+    self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryPlaylistsPage,
+    LibrarySongsPage, RecommendationsPage, SongList, TrackPage, is_catalog_song_id,
+    is_storefront_code,
 };
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
@@ -362,6 +363,25 @@ impl Catalog {
         storefront: &StorefrontId,
         ids: &[CatalogId],
     ) -> Result<Pending<SongList>, CatalogError> {
+        self.songs_by_id(storefront, ids, false)
+    }
+
+    /// Like [`Catalog::songs`], asking Apple to include each song's artists, so the answer names them (`artist` of every
+    /// song). Used to learn the artist of search results.
+    pub fn songs_with_artists(
+        &self,
+        storefront: &StorefrontId,
+        ids: &[CatalogId],
+    ) -> Result<Pending<SongList>, CatalogError> {
+        self.songs_by_id(storefront, ids, true)
+    }
+
+    fn songs_by_id(
+        &self,
+        storefront: &StorefrontId,
+        ids: &[CatalogId],
+        with_artists: bool,
+    ) -> Result<Pending<SongList>, CatalogError> {
         if ids.is_empty()
             || ids.len() > MAX_LOOKUP_IDS
             || !ids.iter().all(|id| is_catalog_song_id(id.as_str()))
@@ -374,8 +394,37 @@ impl Catalog {
             .collect::<Vec<_>>()
             .join(",");
         let path = catalog_path(storefront, "songs")?;
-        let params = BTreeMap::from([("ids".to_owned(), ParamValue::Text(joined))]);
+        let mut params = BTreeMap::from([("ids".to_owned(), ParamValue::Text(joined))]);
+        if with_artists {
+            params.insert("include".to_owned(), ParamValue::Text("artists".to_owned()));
+        }
         self.submit(path, params, apple_json::parse_songs)
+    }
+
+    /// An artist with the content of its page (`GET /v1/catalog/<storefront>/artists/<id>?views=top-songs,full-albums`).
+    pub fn artist(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<AppleArtist>, CatalogError> {
+        if !is_catalog_song_id(id.as_str()) {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, &format!("artists/{}", id.as_str()))?;
+        let params = BTreeMap::from([(
+            "views".to_owned(),
+            ParamValue::Text("top-songs,full-albums".to_owned()),
+        )]);
+        // The answer must be the artist that was asked for: another artist's page is refused as a whole.
+        let wanted = id.clone();
+        self.submit(path, params, move |data| {
+            let page = apple_json::parse_artist_page(data)?;
+            if page.id == wanted {
+                Ok(page)
+            } else {
+                Err(AppleJsonError::WrongShape)
+            }
+        })
     }
 
     /// One song by catalog id (`GET /v1/catalog/<storefront>/songs/<id>`).
@@ -763,7 +812,7 @@ impl Catalog {
         &self,
         path: String,
         params: BTreeMap<String, ParamValue>,
-        parse: fn(&Value) -> Result<T, AppleJsonError>,
+        parse: impl FnOnce(&Value) -> Result<T, AppleJsonError> + Send + 'static,
     ) -> Result<Pending<T>, CatalogError> {
         self.submit_command(Command::ApiRequest { path, params }, parse)
     }

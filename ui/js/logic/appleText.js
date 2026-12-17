@@ -49,6 +49,25 @@ export const SEARCH_LINES = {
  busy: 'Apple Music is busy. Try again in a moment.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.'
 };
+/* Artist page lines. */
+export const ARTIST_LINES = {
+ title: 'Artist',
+ loading: 'Loading from Apple Music…',
+ notConnected: 'Apple Music isn\'t connected.',
+ openSettings: 'Open Settings',
+ retry: 'Try again',
+ unavailable: 'Apple Music isn\'t available right now.',
+ busy: 'Apple Music is busy. Try again in a moment.',
+ timeout: 'Apple Music didn\'t answer. Try again in a moment.',
+ notFound: 'Apple Music has no page for this artist.',
+ notListed: 'This artist link is out of date. Search for one of their songs again to open it.',
+ empty: 'Apple Music has no songs or albums for this artist.',
+ songs: 'Top songs',
+ albums: 'Albums',
+ noSongs: 'No top songs.',
+ albumsNote: 'Album pages aren\'t available for Apple Music yet.'
+};
+
 /* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
    page leaves them on its normal error path. */
 export const ERROR_TOASTS = {

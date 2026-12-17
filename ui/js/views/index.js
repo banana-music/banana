@@ -1,9 +1,11 @@
 import {ensureAppleSearch} from '../apple.js';
+import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {sampleImage} from '../ui/art.js';
 import {$, $$} from '../ui/dom.js';
 import {viewAlbum} from './album.js';
+import {viewAppleArtist} from './appleArtist.js';
 import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
@@ -22,6 +24,7 @@ export function renderView(opts = {}) {
   case 'album': html = viewAlbum(route.id); break;
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;
+  case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
   case 'search': ensureAppleSearch(route.q, !opts.keepFocus); html = viewSearch(route.q || ''); break;
   default: html = viewHome();
  }
