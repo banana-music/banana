@@ -340,6 +340,44 @@ fn only_read_paths_the_helper_allows_are_ever_built() {
 }
 
 #[test]
+fn the_next_page_of_the_longest_term_is_asked_for_with_the_original_term_and_the_offset() {
+    let (catalog, link, _) = plain();
+    // 255 bytes, so every byte of the term is percent-encoded in the link Apple echoes: well over 512 bytes.
+    let term = format!("{}a", "\u{e9}".repeat(127));
+    assert_eq!(term.len(), 255);
+    let encoded: String = term.bytes().map(|b| format!("%{b:02X}")).collect();
+    let next = format!("/v1/catalog/us/search?limit=25&offset=25&term={encoded}&types=songs");
+    assert!(next.len() > 512);
+    let first = catalog.search_songs(&us(), &term, 25, 0).expect("sent");
+    sent_at_least(&link, 1);
+    let mut page = search_data(&["one"]);
+    page["results"]["songs"]["next"] = json!(next);
+    link.push(answer_ok(link.id_of(0), page));
+    let list = settle(first).expect("answered");
+    assert_eq!(list.next_offset, Some(25));
+    let second = catalog
+        .search_songs(&us(), &term, 25, list.next_offset.expect("a next page"))
+        .expect("sent");
+    sent_at_least(&link, 2);
+    let (_, path, params) = link.script().sent[1].clone();
+    assert_eq!(path, "/v1/catalog/us/search");
+    assert_eq!(
+        params.get("term"),
+        Some(&ParamValue::Text(term.clone())),
+        "the term is the original one, not Apple's encoding"
+    );
+    assert_eq!(params.get("offset"), Some(&ParamValue::Number(25.0)));
+    assert!(
+        params
+            .values()
+            .all(|v| !matches!(v, ParamValue::Text(t) if t.contains('%') || t.contains("/v1/"))),
+        "no part of Apple's link is passed on"
+    );
+    link.push(answer_ok(link.id_of(1), search_data(&["two"])));
+    assert_eq!(settle(second).expect("answered").songs.len(), 1);
+}
+
+#[test]
 fn a_request_the_helper_would_refuse_is_never_sent() {
     let (catalog, link, _) = plain();
     let invalid =

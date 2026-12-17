@@ -683,8 +683,36 @@ fn only_the_validated_offset_of_a_next_link_is_kept() {
 }
 
 #[test]
+fn the_offset_survives_a_next_link_that_echoes_the_longest_search_term() {
+    // A search term of 255 bytes, every byte percent-encoded as Apple echoes it, makes a link well over 512 bytes.
+    let term = format!("{}a", "\u{e9}".repeat(127));
+    assert_eq!(term.len(), 255);
+    let encoded: String = term.bytes().map(|b| format!("%{b:02X}")).collect();
+    let link =
+        format!("/v1/catalog/us/search?l=en-US&limit=25&offset=25&term={encoded}&types=songs");
+    assert!(
+        link.len() > 512 && link.len() <= MAX_NEXT_LINK_BYTES,
+        "{}",
+        link.len()
+    );
+    assert_eq!(next_offset_of(json!(link)), (Some(25), 1));
+    // The same link up to the exact limit is read, one byte more is not, and the page itself still parses.
+    let pad = |n: usize| format!("/v1/catalog/us/search?offset=25&x={}", "a".repeat(n));
+    let base = pad(0).len();
+    assert_eq!(pad(MAX_NEXT_LINK_BYTES - base).len(), MAX_NEXT_LINK_BYTES);
+    assert_eq!(
+        next_offset_of(json!(pad(MAX_NEXT_LINK_BYTES - base))),
+        (Some(25), 1)
+    );
+    assert_eq!(
+        next_offset_of(json!(pad(MAX_NEXT_LINK_BYTES - base + 1))),
+        (None, 1)
+    );
+}
+
+#[test]
 fn a_next_link_that_could_name_another_path_is_dropped_and_the_page_survives() {
-    let long = format!("/v1/catalog/us/search?offset=5&x={}", "a".repeat(600));
+    let long = format!("/v1/catalog/us/search?offset=5&x={}", "a".repeat(1100));
     let hostile = [
         // The reviewed case: the link climbs out of the catalog into the account's library.
         json!("/v1/catalog/us/../../me/library?offset=25"),

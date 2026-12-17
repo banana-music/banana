@@ -33,6 +33,9 @@ pub const MAX_DURATION_MS: u64 = 86_400_000;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// Longest artwork URL or template accepted, in bytes.
 pub const MAX_ARTWORK_URL_BYTES: usize = 512;
+/// Longest `next` link read, in bytes, to find its offset. Apple echoes the request's query in it with every byte of the search
+/// term percent-encoded, so a 256 byte term makes a link of about 820 bytes. The link itself is never kept, only its offset.
+pub const MAX_NEXT_LINK_BYTES: usize = 1024;
 /// Largest edge, in pixels, [`ArtworkTemplate::resolve`] fills in.
 pub const MAX_ARTWORK_EDGE: u16 = 4096;
 
@@ -137,8 +140,9 @@ pub struct SongList {
     /// Items that were not usable songs (wrong type, missing or oversized fields). Kept out of `songs`.
     pub malformed: usize,
     /// The offset of the next page, when Apple sent a `next` link that is a read path the helper accepts (plain segments, no
-    /// `..`, a storefront or `me` root) with exactly one numeric `offset`. Any other link is dropped, not an error. The link
-    /// itself is not kept: it could name a path the helper must never be asked for, and the helper takes no query string.
+    /// `..`, a storefront or `me` root) with exactly one numeric `offset`, in a link of at most [`MAX_NEXT_LINK_BYTES`]. Any
+    /// other link is dropped, not an error. The link itself is not kept: it could name a path the helper must never be asked
+    /// for, and the helper takes no query string. The next request is the caller's own (same endpoint, same term, this offset).
     pub next_offset: Option<u32>,
 }
 
@@ -249,7 +253,7 @@ fn is_read_path(p: &str) -> bool {
 /// The `offset` of an Apple `next` link, or `None` when the link is not a read path the helper accepts followed by a query with
 /// exactly one `offset` that is 1 to 9 digits.
 fn next_offset(next: &str) -> Option<u32> {
-    if next.len() > 512 {
+    if next.len() > MAX_NEXT_LINK_BYTES {
         return None;
     }
     let (path, query) = next.split_once('?')?;
