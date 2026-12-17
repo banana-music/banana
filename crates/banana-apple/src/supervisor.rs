@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 const NOTICE_QUEUE: usize = 1024;
 /// Serial transport commands the host lets wait on one helper run. The helper's own limit is 32 (`busy`); staying far below
-/// it means the helper never has to refuse in normal use.
+/// it means the helper never has to refuse in normal use. `pause` is never refused by this limit.
 const MAX_IN_FLIGHT: usize = 8;
 /// A serial command that has had no visible effect for this long no longer counts as in flight: the helper gives up on a
 /// command after 15 seconds, and so does the host.
@@ -333,7 +333,12 @@ impl<T: TokenSource> Core<T> {
                 self.expire_in_flight();
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)
-                } else if serial && self.in_flight.len() >= MAX_IN_FLIGHT {
+                } else if serial
+                    && transport != Some(UserTransport::Pause)
+                    && self.in_flight.len() >= MAX_IN_FLIGHT
+                {
+                    // Pause is exempt: stopping the audio never waits on this guess. It still counts as in flight, and the
+                    // helper's own limit still applies to it.
                     Some(DropReason::Busy)
                 } else {
                     if let Some(kind) = transport {

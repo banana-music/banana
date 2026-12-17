@@ -2515,6 +2515,39 @@ fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
 }
 
 #[test]
+fn pause_is_never_held_back_by_the_in_flight_limit() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    // Eight commands with no visible effect fill the host's limit.
+    for _ in 0..8 {
+        handle.send(&Command::Play).expect("sent");
+    }
+    let plays = || handle_log(&sb).iter().filter(|l| *l == "play").count();
+    eventually(|| plays() >= 8);
+    // Stopping the audio must not wait for them: both pauses are written, the play after them is still held back.
+    let first = handle.send(&Command::Pause).expect("sent");
+    let second = handle.send(&Command::Pause).expect("sent");
+    let play = handle.send(&Command::Play).expect("accepted by the handle");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id, reason: DropReason::Busy }) if *id == play),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == first || *id == second)),
+        "{seen:?}"
+    );
+    let pauses = || handle_log(&sb).iter().filter(|l| *l == "pause").count();
+    eventually(|| pauses() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(plays(), 8, "the play after the pauses was not sent");
+    handle.shutdown();
+}
+
+#[test]
 fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
     let sb = Sandbox::new("busy-on-pause");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
