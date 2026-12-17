@@ -32,7 +32,7 @@ export const WAVE = '<rect x="16" y="62" width="8" height="18" rx="4"/><rect x="
 export const BARS = '<svg class="bars" viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
 export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
 /* Official monochrome service marks from Simple Icons (CC0 paths, trademarks of their owners).
-   Personal-preview treatment per Nate's brief: neutral greys at 12px rows and 14px menu/pill contexts.
+   Personal-preview treatment per the owner's brief: neutral greys at 12px rows and 14px menu/pill contexts.
    Before a public release, review Spotify's 21px mark minimum, SoundCloud's 30px Cloudmark and
    Apple's approved icon variants with each provider's current guidelines. */
 export const SERVICE_PATHS = {
