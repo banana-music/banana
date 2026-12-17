@@ -400,10 +400,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<RecommendationsPage>, CatalogError> {
-        let page = page_request(limit, apple_json::RECOMMENDATIONS_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::RECOMMENDATIONS_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::Recommendations(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_recommendations(value, offset)
+            apple_json::parse_recommendations(value, limit, offset, language.as_deref())
         })
     }
 
@@ -415,11 +421,12 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<BrowsePage>, CatalogError> {
+        let language = language.map(str::to_owned);
         let page = page_request(
             limit,
             apple_json::RECOMMENDATION_CONTENTS_LIMIT,
             offset,
-            language,
+            language.as_deref(),
         )?;
         resource_id(id.as_str())?;
         let request = BrowseRequest::RecommendationContents {
@@ -428,7 +435,13 @@ impl Catalog {
         };
         let id = id.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_recommendation_contents(value, &id, offset)
+            apple_json::parse_recommendation_contents(
+                value,
+                &id,
+                limit,
+                offset,
+                language.as_deref(),
+            )
         })
     }
 
@@ -439,10 +452,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<BrowsePage>, CatalogError> {
-        let page = page_request(limit, apple_json::RECENT_PLAYED_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::RECENT_PLAYED_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::RecentPlayed(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_recent_played(value, offset)
+            apple_json::parse_recent_played(value, limit, offset, language.as_deref())
         })
     }
 
@@ -453,10 +472,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::RECENT_TRACKS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::RECENT_TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::RecentTracks(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_recent_tracks(value, offset)
+            apple_json::parse_recent_tracks(value, limit, offset, language.as_deref())
         })
     }
 
@@ -467,10 +492,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<BrowsePage>, CatalogError> {
-        let page = page_request(limit, apple_json::HEAVY_ROTATION_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::HEAVY_ROTATION_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::HeavyRotation(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_heavy_rotation(value, offset)
+            apple_json::parse_heavy_rotation(value, limit, offset, language.as_deref())
         })
     }
 
@@ -481,10 +512,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<BrowsePage>, CatalogError> {
-        let page = page_request(limit, apple_json::RECENTLY_ADDED_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::RECENTLY_ADDED_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::RecentlyAdded(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_recently_added(value, offset)
+            apple_json::parse_recently_added(value, limit, offset, language.as_deref())
         })
     }
 
@@ -495,10 +532,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<LibrarySongsPage>, CatalogError> {
-        let page = page_request(limit, apple_json::LIBRARY_SONGS_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::LIBRARY_SONGS_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::LibrarySongs(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_library_songs(value, offset)
+            apple_json::parse_library_songs(value, limit, offset, language.as_deref())
         })
     }
 
@@ -509,10 +552,16 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<LibraryPlaylistsPage>, CatalogError> {
-        let page = page_request(limit, apple_json::LIBRARY_PLAYLISTS_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::LIBRARY_PLAYLISTS_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         let request = BrowseRequest::LibraryPlaylists(page);
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_library_playlists(value, offset)
+            apple_json::parse_library_playlists(value, limit, offset, language.as_deref())
         })
     }
 
@@ -524,7 +573,13 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         resource_id(playlist_id.as_str())?;
         let request = BrowseRequest::LibraryPlaylistTracks {
             id: playlist_id.as_str().to_owned(),
@@ -532,7 +587,13 @@ impl Catalog {
         };
         let id = playlist_id.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_library_playlist_tracks(value, &id, offset)
+            apple_json::parse_library_playlist_tracks(
+                value,
+                &id,
+                limit,
+                offset,
+                language.as_deref(),
+            )
         })
     }
 
@@ -544,7 +605,13 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         resource_id(album_id.as_str())?;
         let request = BrowseRequest::LibraryAlbumTracks {
             id: album_id.as_str().to_owned(),
@@ -552,7 +619,7 @@ impl Catalog {
         };
         let id = album_id.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_library_album_tracks(value, &id, offset)
+            apple_json::parse_library_album_tracks(value, &id, limit, offset, language.as_deref())
         })
     }
 
@@ -565,7 +632,13 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         storefront_code(storefront)?;
         resource_id(album_id.as_str())?;
         let request = BrowseRequest::CatalogAlbumTracks {
@@ -575,7 +648,14 @@ impl Catalog {
         };
         let (storefront, id) = (storefront.as_str().to_owned(), album_id.as_str().to_owned());
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_catalog_album_tracks(value, &storefront, &id, offset)
+            apple_json::parse_catalog_album_tracks(
+                value,
+                &storefront,
+                &id,
+                limit,
+                offset,
+                language.as_deref(),
+            )
         })
     }
 
@@ -588,7 +668,13 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::TRACKS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         storefront_code(storefront)?;
         resource_id(playlist_id.as_str())?;
         let request = BrowseRequest::CatalogPlaylistTracks {
@@ -601,7 +687,14 @@ impl Catalog {
             playlist_id.as_str().to_owned(),
         );
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_catalog_playlist_tracks(value, &storefront, &id, offset)
+            apple_json::parse_catalog_playlist_tracks(
+                value,
+                &storefront,
+                &id,
+                limit,
+                offset,
+                language.as_deref(),
+            )
         })
     }
 
@@ -613,7 +706,8 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<GenresPage>, CatalogError> {
-        let page = page_request(limit, apple_json::GENRES_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(limit, apple_json::GENRES_LIMIT, offset, language.as_deref())?;
         storefront_code(storefront)?;
         let request = BrowseRequest::Genres {
             storefront: storefront.as_str().to_owned(),
@@ -621,7 +715,7 @@ impl Catalog {
         };
         let storefront = storefront.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_genres(value, &storefront, offset)
+            apple_json::parse_genres(value, &storefront, limit, offset, language.as_deref())
         })
     }
 
@@ -635,19 +729,33 @@ impl Catalog {
         offset: u32,
         language: Option<&str>,
     ) -> Result<Pending<TrackPage>, CatalogError> {
-        let page = page_request(limit, apple_json::CHARTS_MAX_LIMIT, offset, language)?;
+        let language = language.map(str::to_owned);
+        let page = page_request(
+            limit,
+            apple_json::CHARTS_MAX_LIMIT,
+            offset,
+            language.as_deref(),
+        )?;
         storefront_code(storefront)?;
         if let Some(genre) = genre {
             resource_id(genre.as_str())?;
         }
+        let genre = genre.map(|g| g.as_str().to_owned());
         let request = BrowseRequest::Charts {
             storefront: storefront.as_str().to_owned(),
-            genre: genre.map(|g| g.as_str().to_owned()),
+            genre: genre.clone(),
             page,
         };
         let storefront = storefront.as_str().to_owned();
         self.submit_command(Command::BrowseRequest { request }, move |value| {
-            apple_json::parse_charts(value, &storefront, offset)
+            apple_json::parse_charts(
+                value,
+                &storefront,
+                genre.as_deref(),
+                limit,
+                offset,
+                language.as_deref(),
+            )
         })
     }
 

@@ -997,7 +997,7 @@ fn recommendations_parse_mixed_groups_and_nested_contents() {
             {"id": "bad group", "type": "personal-recommendation", "attributes": {}}
         ]
     });
-    let page = parse_recommendations(&fixture, 0).expect("parses");
+    let page = parse_recommendations(&fixture, 2, 0, None).expect("parses");
     assert_eq!(page.groups.len(), 2);
     assert_eq!(
         (page.unplayable, page.unsupported, page.malformed),
@@ -1045,7 +1045,7 @@ fn recommendations_parse_mixed_groups_and_nested_contents() {
     assert_eq!(second.is_group_recommendation, None);
     assert_eq!(second.contents_next_offset, None);
     // A repeated cursor is dropped, the page stays.
-    let again = parse_recommendations(&fixture, 2).expect("parses");
+    let again = parse_recommendations(&fixture, 2, 2, None).expect("parses");
     assert_eq!(again.next_offset, None);
     assert_eq!(again.groups.len(), 2);
 }
@@ -1061,9 +1061,14 @@ fn recommendation_contents_parse_mixed_items_and_validate_the_next_route() {
         json!({"id": "v", "type": "music-videos"}),
     ];
     let next = "/v1/me/recommendations/rec.group1/contents?offset=10&limit=10";
-    let page =
-        parse_recommendation_contents(&browse_page(items.clone(), Some(next)), "rec.group1", 0)
-            .expect("parses");
+    let page = parse_recommendation_contents(
+        &browse_page(items.clone(), Some(next)),
+        "rec.group1",
+        10,
+        0,
+        None,
+    )
+    .expect("parses");
     assert_eq!(page.items.len(), 4);
     assert_eq!(
         (page.unplayable, page.unsupported, page.malformed),
@@ -1072,15 +1077,27 @@ fn recommendation_contents_parse_mixed_items_and_validate_the_next_route() {
     assert_eq!(page.next_offset, Some(10));
     // Another group's route and a repeated offset are both dropped.
     assert_eq!(
-        parse_recommendation_contents(&browse_page(items.clone(), Some(next)), "rec.other", 0)
-            .expect("parses")
-            .next_offset,
+        parse_recommendation_contents(
+            &browse_page(items.clone(), Some(next)),
+            "rec.other",
+            10,
+            0,
+            None
+        )
+        .expect("parses")
+        .next_offset,
         None
     );
     assert_eq!(
-        parse_recommendation_contents(&browse_page(items.clone(), Some(next)), "rec.group1", 10)
-            .expect("parses")
-            .next_offset,
+        parse_recommendation_contents(
+            &browse_page(items.clone(), Some(next)),
+            "rec.group1",
+            10,
+            10,
+            None
+        )
+        .expect("parses")
+        .next_offset,
         None
     );
     assert_eq!(
@@ -1090,7 +1107,9 @@ fn recommendation_contents_parse_mixed_items_and_validate_the_next_route() {
                 None
             ),
             "rec.group1",
-            0
+            10,
+            0,
+            None
         )
         .expect("parses")
         .items
@@ -1098,12 +1117,12 @@ fn recommendation_contents_parse_mixed_items_and_validate_the_next_route() {
         1
     );
     assert_eq!(
-        parse_recommendation_contents(&json!({"data": "x"}), "rec.group1", 0),
+        parse_recommendation_contents(&json!({"data": "x"}), "rec.group1", 10, 0, None),
         Err(AppleJsonError::WrongShape)
     );
     let too_many: Vec<Value> = (0..=MAX_ITEMS).map(|_| song("1", "A")).collect();
     assert_eq!(
-        parse_recommendation_contents(&browse_page(too_many, None), "rec.group1", 0),
+        parse_recommendation_contents(&browse_page(too_many, None), "rec.group1", 10, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
 }
@@ -1121,7 +1140,8 @@ fn recent_played_containers_parse_mixed_resources_and_reject_other_routes() {
         json!("junk"),
     ];
     let next = "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&limit=10";
-    let page = parse_recent_played(&browse_page(items.clone(), Some(next)), 0).expect("parses");
+    let page =
+        parse_recent_played(&browse_page(items.clone(), Some(next)), 10, 0, None).expect("parses");
     assert_eq!(page.items.len(), 5, "mixed order is preserved");
     assert_eq!((page.unsupported, page.malformed), (1, 2));
     assert_eq!(page.next_offset, Some(10));
@@ -1164,7 +1184,7 @@ fn recent_played_containers_parse_mixed_resources_and_reject_other_routes() {
         "/v1/recent/played?offset=10",
     ] {
         assert_eq!(
-            parse_recent_played(&browse_page(items.clone(), Some(bad_next)), 0)
+            parse_recent_played(&browse_page(items.clone(), Some(bad_next)), 10, 0, None)
                 .expect("page survives")
                 .next_offset,
             None,
@@ -1173,16 +1193,16 @@ fn recent_played_containers_parse_mixed_resources_and_reject_other_routes() {
     }
     // A repeated cursor for the same request is dropped.
     assert_eq!(
-        parse_recent_played(&browse_page(items.clone(), Some(next)), 10)
+        parse_recent_played(&browse_page(items.clone(), Some(next)), 10, 10, None)
             .expect("parses")
             .next_offset,
         None
     );
     // Empty array is success.
-    let empty = parse_recent_played(&json!({"data": []}), 0).expect("parses");
+    let empty = parse_recent_played(&json!({"data": []}), 10, 0, None).expect("parses");
     assert!(empty.items.is_empty() && empty.next_offset.is_none());
     assert_eq!(
-        parse_recent_played(&json!({"data": {}}), 0),
+        parse_recent_played(&json!({"data": {}}), 10, 0, None),
         Err(AppleJsonError::WrongShape)
     );
 }
@@ -1198,7 +1218,7 @@ fn recent_tracks_parse_catalog_and_library_rows() {
         json!({"id": "bad", "type": "library-songs", "attributes": {"name": "Broken"}}),
     ];
     let next = "/v1/me/recent/played/tracks?types=songs,library-songs&offset=10&limit=10";
-    let page = parse_recent_tracks(&browse_page(items, Some(next)), 0).expect("parses");
+    let page = parse_recent_tracks(&browse_page(items, Some(next)), 10, 0, None).expect("parses");
     assert_eq!(page.tracks.len(), 3);
     assert_eq!(
         (page.unplayable, page.unsupported, page.malformed),
@@ -1237,13 +1257,15 @@ fn recent_tracks_parse_catalog_and_library_rows() {
     assert_eq!(
         parse_recent_tracks(
             &browse_page(vec![song("1", "A")], Some("/v1/me/recent/played?offset=10")),
-            0
+            10,
+            0,
+            None
         )
         .expect("parses")
         .next_offset,
         None
     );
-    let empty = parse_recent_tracks(&json!({"data": []}), 0).expect("parses");
+    let empty = parse_recent_tracks(&json!({"data": []}), 10, 0, None).expect("parses");
     assert!(empty.tracks.is_empty());
 }
 
@@ -1282,7 +1304,7 @@ fn library_songs_preserve_catalog_mappings_and_upload_only_rows() {
         ],
         Some("/v1/me/library/songs?offset=25&limit=25"),
     );
-    let page = parse_library_songs(&fixture, 0).expect("parses");
+    let page = parse_library_songs(&fixture, 25, 0, None).expect("parses");
     assert_eq!(page.songs.len(), 5);
     assert_eq!((page.unsupported, page.malformed), (1, 5));
     assert_eq!(page.next_offset, Some(25));
@@ -1340,8 +1362,13 @@ fn library_songs_preserve_catalog_mappings_and_upload_only_rows() {
         ),
         (0, "/v1/catalog/us/library/songs?offset=25"),
     ] {
-        let page = parse_library_songs(&browse_page(vec![mapped.clone()], Some(next)), offset)
-            .expect("page survives");
+        let page = parse_library_songs(
+            &browse_page(vec![mapped.clone()], Some(next)),
+            25,
+            offset,
+            None,
+        )
+        .expect("page survives");
         assert_eq!(page.next_offset, None, "{next} at {offset}");
         assert_eq!(page.songs.len(), 1);
     }
@@ -1351,6 +1378,8 @@ fn library_songs_preserve_catalog_mappings_and_upload_only_rows() {
             Some("/v1/me/library/songs?l=en-US&limit=25&offset=30"),
         ),
         25,
+        25,
+        None,
     )
     .expect("parses");
     assert_eq!(later.next_offset, Some(30));
@@ -1376,7 +1405,7 @@ fn library_playlists_parse_optional_flags_and_missing_fields() {
         ],
         Some("/v1/me/library/playlists?offset=25"),
     );
-    let page = parse_library_playlists(&fixture, 0).expect("parses");
+    let page = parse_library_playlists(&fixture, 25, 0, None).expect("parses");
     assert_eq!(page.playlists.len(), 2);
     assert_eq!((page.unsupported, page.malformed), (1, 4));
     assert_eq!(page.next_offset, Some(25));
@@ -1403,10 +1432,10 @@ fn library_playlists_parse_optional_flags_and_missing_fields() {
         (m.date_added.is_none(), m.artwork.is_none(), m.track_count),
         (true, true, None)
     );
-    let empty = parse_library_playlists(&browse_page(vec![], None), 0).expect("parses");
+    let empty = parse_library_playlists(&browse_page(vec![], None), 25, 0, None).expect("parses");
     assert!(empty.playlists.is_empty() && empty.next_offset.is_none());
     assert_eq!(
-        parse_library_playlists(&browse_page(vec![], None), 0)
+        parse_library_playlists(&browse_page(vec![], None), 25, 0, None)
             .expect("parses")
             .malformed,
         0
@@ -1415,7 +1444,7 @@ fn library_playlists_parse_optional_flags_and_missing_fields() {
         .map(|i| library_playlist_item(&format!("p.{i}"), "P", false))
         .collect();
     assert_eq!(
-        parse_library_playlists(&browse_page(too_many, None), 0),
+        parse_library_playlists(&browse_page(too_many, None), 25, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
 }
@@ -1430,11 +1459,12 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
         json!({"id": "v", "type": "music-videos", "attributes": {"name": "Video"}}),
         json!("junk"),
     ];
-    type Parser = fn(&Value, &str, &str, u32) -> Result<TrackPage, AppleJsonError>;
+    type Parser =
+        fn(&Value, &str, &str, u8, u32, Option<&str>) -> Result<TrackPage, AppleJsonError>;
     let parsers: Vec<(&str, Parser, &str, &str, &str, &str)> = vec![
         (
             "library playlist",
-            |v, _sf, id, off| parse_library_playlist_tracks(v, id, off),
+            |v, _sf, id, limit, off, lang| parse_library_playlist_tracks(v, id, limit, off, lang),
             "/v1/me/library/playlists/p.1/tracks",
             "/v1/me/library/playlists/p.2/tracks",
             "",
@@ -1442,7 +1472,7 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
         ),
         (
             "library album",
-            |v, _sf, id, off| parse_library_album_tracks(v, id, off),
+            |v, _sf, id, limit, off, lang| parse_library_album_tracks(v, id, limit, off, lang),
             "/v1/me/library/albums/l.1/tracks",
             "/v1/me/library/albums/l.2/tracks",
             "",
@@ -1450,7 +1480,9 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
         ),
         (
             "catalog playlist",
-            |v, sf, id, off| parse_catalog_playlist_tracks(v, sf, id, off),
+            |v, sf, id, limit, off, lang| {
+                parse_catalog_playlist_tracks(v, sf, id, limit, off, lang)
+            },
             "/v1/catalog/us/playlists/pl.1/tracks",
             "/v1/catalog/gb/playlists/pl.1/tracks",
             "us",
@@ -1458,7 +1490,7 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
         ),
         (
             "catalog album",
-            |v, sf, id, off| parse_catalog_album_tracks(v, sf, id, off),
+            |v, sf, id, limit, off, lang| parse_catalog_album_tracks(v, sf, id, limit, off, lang),
             "/v1/catalog/us/albums/alb.1/tracks",
             "/v1/catalog/gb/albums/alb.1/tracks",
             "us",
@@ -1467,8 +1499,15 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
     ];
     for (name, parse, route, other_route, storefront, id) in parsers {
         let next = format!("{route}?offset=25&limit=25");
-        let page =
-            parse(&browse_page(items.clone(), Some(&next)), storefront, id, 0).expect("parses");
+        let page = parse(
+            &browse_page(items.clone(), Some(&next)),
+            storefront,
+            id,
+            25,
+            0,
+            None,
+        )
+        .expect("parses");
         assert_eq!(page.tracks.len(), 3, "{name}");
         assert_eq!(
             (page.unplayable, page.unsupported, page.malformed),
@@ -1489,26 +1528,40 @@ fn track_pages_preserve_order_duplicates_and_validate_each_route() {
             "{name}"
         );
         let wrong = format!("{other_route}?offset=25");
-        let wrong_page =
-            parse(&browse_page(items.clone(), Some(&wrong)), storefront, id, 0).expect("parses");
+        let wrong_page = parse(
+            &browse_page(items.clone(), Some(&wrong)),
+            storefront,
+            id,
+            25,
+            0,
+            None,
+        )
+        .expect("parses");
         assert_eq!(wrong_page.next_offset, None, "{name}: wrong route");
         assert_eq!(wrong_page.tracks.len(), 3, "{name}");
-        let repeated =
-            parse(&browse_page(items.clone(), Some(&next)), storefront, id, 25).expect("parses");
+        let repeated = parse(
+            &browse_page(items.clone(), Some(&next)),
+            storefront,
+            id,
+            25,
+            25,
+            None,
+        )
+        .expect("parses");
         assert_eq!(repeated.next_offset, None, "{name}: repeated offset");
-        let empty = parse(&browse_page(vec![], None), storefront, id, 0).expect("parses");
+        let empty = parse(&browse_page(vec![], None), storefront, id, 25, 0, None).expect("parses");
         assert!(
             empty.tracks.is_empty() && empty.next_offset.is_none(),
             "{name}: empty"
         );
         let too_many: Vec<Value> = (0..=MAX_ITEMS).map(|_| song("1", "A")).collect();
         assert_eq!(
-            parse(&browse_page(too_many, None), storefront, id, 0),
+            parse(&browse_page(too_many, None), storefront, id, 25, 0, None),
             Err(AppleJsonError::TooManyItems),
             "{name}: bound"
         );
         assert_eq!(
-            parse(&json!({"data": "x"}), storefront, id, 0),
+            parse(&json!({"data": "x"}), storefront, id, 25, 0, None),
             Err(AppleJsonError::WrongShape),
             "{name}: malformed root"
         );
@@ -1528,7 +1581,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
         ],
         Some("/v1/catalog/us/genres?offset=20&limit=20"),
     );
-    let page = parse_genres(&genres, "us", 0).expect("parses");
+    let page = parse_genres(&genres, "us", 20, 0, None).expect("parses");
     assert_eq!(page.genres.len(), 2);
     assert_eq!((page.unsupported, page.malformed), (1, 3));
     assert_eq!(page.genres[0].id.as_str(), "14");
@@ -1541,19 +1594,21 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
                 Some("/v1/catalog/gb/genres?offset=20")
             ),
             "us",
-            0
+            20,
+            0,
+            None
         )
         .expect("parses")
         .next_offset,
         None
     );
-    let empty_genres = parse_genres(&json!({"data": []}), "us", 0).expect("parses");
+    let empty_genres = parse_genres(&json!({"data": []}), "us", 20, 0, None).expect("parses");
     assert!(empty_genres.genres.is_empty());
     let too_many_genres: Vec<Value> = (0..=MAX_ITEMS)
         .map(|i| json!({"id": i.to_string(), "type": "genres", "attributes": {"name": "G"}}))
         .collect();
     assert_eq!(
-        parse_genres(&browse_page(too_many_genres, None), "us", 0),
+        parse_genres(&browse_page(too_many_genres, None), "us", 20, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
 
@@ -1567,7 +1622,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
             }]
         }
     });
-    let page = parse_charts(&charts, "us", 0).expect("parses");
+    let page = parse_charts(&charts, "us", Some("14"), 200, 0, None).expect("parses");
     assert_eq!(page.tracks.len(), 2);
     assert_eq!(
         (page.unplayable, page.unsupported, page.malformed),
@@ -1584,7 +1639,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
             ]
         }
     });
-    let page = parse_charts(&mixed, "us", 0).expect("parses");
+    let page = parse_charts(&mixed, "us", Some("14"), 200, 0, None).expect("parses");
     assert_eq!(page.tracks.len(), 2);
     assert_eq!(page.next_offset, None, "ambiguous next dropped");
     for bad_next in [
@@ -1596,7 +1651,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
     ] {
         let one = json!({"results": {"songs": [{"chart": "most-played", "data": [song("1", "One")], "next": bad_next}]}});
         assert_eq!(
-            parse_charts(&one, "us", 0)
+            parse_charts(&one, "us", Some("14"), 200, 0, None)
                 .expect("page survives")
                 .next_offset,
             None,
@@ -1605,12 +1660,13 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
     }
     let repeated = json!({"results": {"songs": [{"chart": "most-played", "data": [song("1", "One")], "next": "/v1/catalog/us/charts?offset=200"}]}});
     assert_eq!(
-        parse_charts(&repeated, "us", 200)
+        parse_charts(&repeated, "us", Some("14"), 200, 200, None)
             .expect("parses")
             .next_offset,
         None
     );
-    let empty = parse_charts(&json!({"results": {"songs": []}}), "us", 0).expect("parses");
+    let empty =
+        parse_charts(&json!({"results": {"songs": []}}), "us", None, 10, 0, None).expect("parses");
     assert!(empty.tracks.is_empty() && empty.next_offset.is_none());
     // The chart page allows 200 songs, unlike the 100 item mixed pages.
     let songs_100: Vec<Value> = (0..100)
@@ -1618,7 +1674,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
         .collect();
     let page_100 = json!({"results": {"songs": [{"chart": "most-played", "data": songs_100}]}});
     assert_eq!(
-        parse_charts(&page_100, "us", 0)
+        parse_charts(&page_100, "us", None, 200, 0, None)
             .expect("parses")
             .tracks
             .len(),
@@ -1629,7 +1685,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
         .collect();
     let page_200 = json!({"results": {"songs": [{"chart": "most-played", "data": songs_200}]}});
     assert_eq!(
-        parse_charts(&page_200, "us", 0)
+        parse_charts(&page_200, "us", None, 200, 0, None)
             .expect("parses")
             .tracks
             .len(),
@@ -1640,11 +1696,11 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
         .collect();
     let page_201 = json!({"results": {"songs": [{"chart": "most-played", "data": songs_201}]}});
     assert_eq!(
-        parse_charts(&page_201, "us", 0),
+        parse_charts(&page_201, "us", None, 200, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
     assert_eq!(
-        parse_charts(&json!([]), "us", 0),
+        parse_charts(&json!([]), "us", None, 10, 0, None),
         Err(AppleJsonError::NotAnObject)
     );
     for bad in [
@@ -1654,7 +1710,7 @@ fn genres_and_charts_parse_with_their_own_limits_and_routes() {
         json!({"data": []}),
     ] {
         assert_eq!(
-            parse_charts(&bad, "us", 0),
+            parse_charts(&bad, "us", None, 10, 0, None),
             Err(AppleJsonError::WrongShape),
             "{bad}"
         );
@@ -1674,22 +1730,24 @@ fn heavy_rotation_and_recently_added_parse_mixed_pages() {
     for (name, parse, route) in [
         (
             "heavy rotation",
-            parse_heavy_rotation as fn(&Value, u32) -> Result<BrowsePage, AppleJsonError>,
+            parse_heavy_rotation
+                as fn(&Value, u8, u32, Option<&str>) -> Result<BrowsePage, AppleJsonError>,
             "/v1/me/history/heavy-rotation",
         ),
         (
             "recently added",
-            parse_recently_added as fn(&Value, u32) -> Result<BrowsePage, AppleJsonError>,
+            parse_recently_added
+                as fn(&Value, u8, u32, Option<&str>) -> Result<BrowsePage, AppleJsonError>,
             "/v1/me/library/recently-added",
         ),
     ] {
         let next = format!("{route}?offset=25");
-        let page = parse(&browse_page(items.clone(), Some(&next)), 0).expect("parses");
+        let page = parse(&browse_page(items.clone(), Some(&next)), 25, 0, None).expect("parses");
         assert_eq!(page.items.len(), 6, "{name}");
         assert_eq!(page.next_offset, Some(25), "{name}");
         assert!(matches!(&page.items[2], BrowseItem::LibrarySong(s) if !s.is_playable()));
         assert_eq!(
-            parse(&browse_page(items.clone(), Some(&next)), 25)
+            parse(&browse_page(items.clone(), Some(&next)), 25, 25, None)
                 .expect("parses")
                 .next_offset,
             None,
@@ -1698,14 +1756,16 @@ fn heavy_rotation_and_recently_added_parse_mixed_pages() {
         assert_eq!(
             parse(
                 &browse_page(items.clone(), Some("/v1/me/library/songs?offset=25")),
-                0
+                25,
+                0,
+                None
             )
             .expect("parses")
             .next_offset,
             None,
             "{name}: other route"
         );
-        let empty = parse(&json!({"data": []}), 0).expect("parses");
+        let empty = parse(&json!({"data": []}), 25, 0, None).expect("parses");
         assert!(
             empty.items.is_empty() && empty.next_offset.is_none(),
             "{name}: empty"
@@ -1717,7 +1777,9 @@ fn heavy_rotation_and_recently_added_parse_mixed_pages() {
             vec![json!({"id": "x", "type": "stations", "attributes": {"name": "Radio"}})],
             None,
         ),
+        8,
         0,
+        None,
     )
     .expect("parses");
     assert!(unknown.items.is_empty());
@@ -1733,14 +1795,14 @@ fn browse_pages_are_bounded_clean_text_and_drop_bad_optionals_per_item() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        parse_recent_played(&browse_page(many(100), None), 0)
+        parse_recent_played(&browse_page(many(100), None), 10, 0, None)
             .expect("parses")
             .items
             .len(),
         100
     );
     assert_eq!(
-        parse_recent_played(&browse_page(many(101), None), 0),
+        parse_recent_played(&browse_page(many(101), None), 10, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
     // Hostile text in a title is cleaned; oversized text rejects only that item.
@@ -1771,7 +1833,7 @@ fn browse_pages_are_bounded_clean_text_and_drop_bad_optionals_per_item() {
         ],
         None,
     );
-    let page = parse_recent_played(&fixture, 0).expect("parses");
+    let page = parse_recent_played(&fixture, 10, 0, None).expect("parses");
     assert_eq!(page.items.len(), 4);
     assert_eq!(page.malformed, 6);
     assert_eq!(page.unsupported, 0);
@@ -1797,21 +1859,300 @@ fn browse_pages_are_bounded_clean_text_and_drop_bad_optionals_per_item() {
     // Wrong roots are refused, not guessed.
     for value in [json!([]), json!("x"), json!(null), json!(3)] {
         assert_eq!(
-            parse_recent_played(&value, 0),
+            parse_recent_played(&value, 10, 0, None),
             Err(AppleJsonError::NotAnObject),
             "{value}"
         );
     }
     assert_eq!(
-        parse_library_songs(&json!({}), 0),
+        parse_library_songs(&json!({}), 25, 0, None),
         Err(AppleJsonError::WrongShape)
     );
     assert_eq!(
-        parse_library_playlists(&json!({"data": null}), 0),
+        parse_library_playlists(&json!({"data": null}), 25, 0, None),
         Err(AppleJsonError::WrongShape)
     );
     assert_eq!(
-        parse_recommendations(&json!({"data": {}}), 0),
+        parse_recommendations(&json!({"data": {}}), 2, 0, None),
         Err(AppleJsonError::WrongShape)
     );
+}
+
+#[test]
+fn browse_next_cursors_validate_echoed_filters_and_the_offset_boundary() {
+    // Recently Played: the fixed types filter must match when echoed; omitted or re-encoded matching values are fine.
+    let albums = || browse_page(vec![catalog_album_item("alb.1", "Album")], None);
+    for (next, expected) in [
+        (
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&limit=10",
+            Some(10),
+        ),
+        (
+            "/v1/me/recent/played?types=albums%2Clibrary-albums%2Cplaylists%2Clibrary-playlists&offset=10",
+            Some(10),
+        ),
+        (
+            "/v1/me/recent/played?types=playlists,albums,library-playlists,library-albums&offset=10",
+            Some(10),
+        ),
+        ("/v1/me/recent/played?offset=10", Some(10)),
+        ("/v1/me/recent/played?offset=10&limit=10", Some(10)),
+        ("/v1/me/recent/played?offset=10&l=en-US", Some(10)),
+        ("/v1/me/recent/played?types=stations&offset=10", None),
+        (
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists,stations&offset=10",
+            None,
+        ),
+        (
+            "/v1/me/recent/played?types=albums,library-albums&offset=10",
+            None,
+        ),
+        (
+            "/v1/me/recent/played?types=songs,library-songs&offset=10",
+            None,
+        ),
+        (
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&limit=25",
+            None,
+        ),
+        (
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&l=not_a_tag",
+            None,
+        ),
+    ] {
+        let page = parse_recent_played(
+            &browse_page(
+                albums()["data"].as_array().expect("data").clone(),
+                Some(next),
+            ),
+            10,
+            0,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(page.next_offset, expected, "{next}");
+        assert_eq!(page.items.len(), 1, "{next}");
+    }
+
+    // Recent tracks: its own fixed types filter and the requested limit.
+    for (next, expected) in [
+        (
+            "/v1/me/recent/played/tracks?types=songs,library-songs&offset=10&limit=25",
+            Some(10),
+        ),
+        (
+            "/v1/me/recent/played/tracks?types=library-songs%2Csongs&offset=10",
+            Some(10),
+        ),
+        ("/v1/me/recent/played/tracks?offset=10", Some(10)),
+        ("/v1/me/recent/played/tracks?types=albums&offset=10", None),
+        ("/v1/me/recent/played/tracks?types=songs&offset=10", None),
+        (
+            "/v1/me/recent/played/tracks?types=songs,library-songs&offset=10&limit=10",
+            None,
+        ),
+    ] {
+        let page = parse_recent_tracks(&browse_page(vec![song("1", "A")], Some(next)), 25, 0, None)
+            .expect("page survives");
+        assert_eq!(page.next_offset, expected, "{next}");
+    }
+
+    // Charts: fixed types and chart name plus the optional requested genre, and the limit.
+    let chart_with = |next: &str| {
+        json!({"results": {"songs": [{
+            "chart": "most-played",
+            "data": [song("1", "One")],
+            "next": next
+        }]}})
+    };
+    for (next, expected) in [
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=200",
+            Some(200),
+        ),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=%31%34&limit=200&offset=200",
+            Some(200),
+        ),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&limit=200&offset=200",
+            Some(200),
+        ),
+        ("/v1/catalog/us/charts?offset=200", Some(200)),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=34&limit=200&offset=200",
+            None,
+        ),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=top-releases&genre=14&limit=200&offset=200",
+            None,
+        ),
+        (
+            "/v1/catalog/us/charts?types=albums&chart=most-played&genre=14&limit=200&offset=200",
+            None,
+        ),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=25&offset=200",
+            None,
+        ),
+        (
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&offset=200",
+            Some(200),
+        ),
+    ] {
+        let page =
+            parse_charts(&chart_with(next), "us", Some("14"), 200, 0, None).expect("page survives");
+        assert_eq!(page.next_offset, expected, "{next}");
+        assert_eq!(page.tracks.len(), 1, "{next}");
+    }
+    // No genre requested: a next link that adds one is a different collection; omitting it is fine.
+    assert_eq!(
+        parse_charts(
+            &chart_with("/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&offset=200"),
+            "us",
+            None,
+            200,
+            0,
+            None
+        )
+        .expect("page survives")
+        .next_offset,
+        None
+    );
+    assert_eq!(
+        parse_charts(
+            &chart_with("/v1/catalog/us/charts?types=songs&chart=most-played&offset=200"),
+            "us",
+            None,
+            200,
+            0,
+            None
+        )
+        .expect("page survives")
+        .next_offset,
+        Some(200)
+    );
+
+    // Requested language: an echoed language must match when present, and may be omitted; different case is fine.
+    let mapped_song = || lib_song_item("i.abc", "Mapped", Some("2002"));
+    for (language, next, expected) in [
+        (
+            Some("pt-BR"),
+            "/v1/me/library/songs?l=pt-BR&limit=25&offset=25",
+            Some(25),
+        ),
+        (
+            Some("pt-BR"),
+            "/v1/me/library/songs?l=pt-br&limit=25&offset=25",
+            Some(25),
+        ),
+        (
+            Some("pt-BR"),
+            "/v1/me/library/songs?limit=25&offset=25",
+            Some(25),
+        ),
+        (
+            Some("pt-BR"),
+            "/v1/me/library/songs?l=en-US&limit=25&offset=25",
+            None,
+        ),
+        (
+            None,
+            "/v1/me/library/songs?l=en-US&limit=25&offset=25",
+            Some(25),
+        ),
+        (
+            None,
+            "/v1/me/library/songs?l=not_a_tag&limit=25&offset=25",
+            None,
+        ),
+        (None, "/v1/me/library/songs?limit=25&offset=25", Some(25)),
+        (None, "/v1/me/library/songs?limit=50&offset=25", None),
+        (
+            None,
+            "/v1/me/library/songs?limit=25&offset=25&limit=25",
+            None,
+        ),
+    ] {
+        let page = parse_library_songs(
+            &browse_page(vec![mapped_song()], Some(next)),
+            25,
+            0,
+            language,
+        )
+        .expect("page survives");
+        assert_eq!(page.next_offset, expected, "{language:?} {next}");
+        assert_eq!(page.songs.len(), 1, "{next}");
+    }
+
+    // The nested recommendation contents cursor gets the same language and sanity checks, with no host limit.
+    let rec_group = |contents_next: &str| {
+        json!({"data": [{
+            "id": "rec.1",
+            "type": "personal-recommendation",
+            "attributes": {"title": {"stringForDisplay": "Made for You"}},
+            "relationships": {"contents": {"next": contents_next, "data": [catalog_playlist_item("pl.1", "Mix")]}}
+        }]})
+    };
+    for (language, contents_next, expected) in [
+        (
+            Some("pt-BR"),
+            "/v1/me/recommendations/rec.1/contents?offset=10&limit=5&l=pt-br",
+            Some(10),
+        ),
+        (
+            Some("pt-BR"),
+            "/v1/me/recommendations/rec.1/contents?offset=10&limit=5&l=en-US",
+            None,
+        ),
+        (
+            Some("pt-BR"),
+            "/v1/me/recommendations/rec.1/contents?offset=10&limit=0",
+            None,
+        ),
+    ] {
+        let page = parse_recommendations(&rec_group(contents_next), 2, 0, language)
+            .expect("page survives");
+        assert_eq!(page.groups.len(), 1);
+        assert_eq!(
+            page.groups[0].contents_next_offset, expected,
+            "{contents_next}"
+        );
+    }
+
+    // Offset upper boundary: 1,000,000,000 is inclusive in both request and cursor; one more is dropped.
+    for (next, current, expected) in [
+        (
+            "/v1/me/library/songs?offset=1000000000",
+            0,
+            Some(1_000_000_000),
+        ),
+        (
+            "/v1/me/library/songs?offset=1000000000&limit=25",
+            25,
+            Some(1_000_000_000),
+        ),
+        (
+            "/v1/me/library/songs?offset=999999999",
+            0,
+            Some(999_999_999),
+        ),
+        ("/v1/me/library/songs?offset=1000000001", 0, None),
+        (
+            "/v1/me/library/songs?offset=1000000000",
+            1_000_000_000,
+            None,
+        ),
+        ("/v1/me/library/songs?offset=99999999999999999999", 0, None),
+    ] {
+        let page = parse_library_songs(
+            &browse_page(vec![mapped_song()], Some(next)),
+            25,
+            current,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(page.next_offset, expected, "{next} at {current}");
+        assert_eq!(page.songs.len(), 1, "{next}");
+    }
 }

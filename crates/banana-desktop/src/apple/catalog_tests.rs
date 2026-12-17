@@ -1265,6 +1265,83 @@ fn typed_browse_methods_send_their_exact_wire_payloads_and_parse_one_page() {
 }
 
 #[test]
+fn browse_cursors_use_the_originating_request_filters_and_accept_the_top_offset_boundary() {
+    let (catalog, link, _) = plain();
+    let recent_answer = |next: &str| json!({"data": [], "next": next});
+    let recent_request = BrowseRequest::RecentPlayed(page_request(10, 0, None));
+    let page = round_trip(
+        &link,
+        catalog.recent_played(10, 0, None),
+        &recent_request,
+        recent_answer("/v1/me/recent/played?types=stations&offset=10&limit=10"),
+    );
+    assert_eq!(page.next_offset, None, "conflicting types drops the cursor");
+    let page = round_trip(
+        &link,
+        catalog.recent_played(10, 0, None),
+        &recent_request,
+        recent_answer(
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&limit=10",
+        ),
+    );
+    assert_eq!(page.next_offset, Some(10));
+
+    let charts_request = BrowseRequest::Charts {
+        storefront: "us".into(),
+        genre: Some("14".into()),
+        page: page_request(200, 0, Some("pt-BR")),
+    };
+    let chart_answer = |next: &str| json!({"results": {"songs": [{"chart": "most-played", "data": [], "next": next}]}});
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=200&l=pt-br",
+        ),
+    );
+    assert_eq!(page.next_offset, Some(200));
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=34&limit=200&offset=200&l=pt-BR",
+        ),
+    );
+    assert_eq!(page.next_offset, None, "conflicting genre drops the cursor");
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=200&l=en-US",
+        ),
+    );
+    assert_eq!(
+        page.next_offset, None,
+        "conflicting language drops the cursor"
+    );
+
+    let songs_request = BrowseRequest::LibrarySongs(page_request(25, 0, None));
+    let songs_answer = |next: &str| json!({"data": [], "next": next});
+    let page = round_trip(
+        &link,
+        catalog.library_songs(25, 0, None),
+        &songs_request,
+        songs_answer("/v1/me/library/songs?offset=1000000000&limit=25"),
+    );
+    assert_eq!(page.next_offset, Some(1_000_000_000));
+    let page = round_trip(
+        &link,
+        catalog.library_songs(25, 0, None),
+        &songs_request,
+        songs_answer("/v1/me/library/songs?offset=1000000001&limit=25"),
+    );
+    assert_eq!(page.next_offset, None);
+}
+
+#[test]
 fn invalid_browse_requests_never_reach_the_helper() {
     let (catalog, link, _) = plain();
     macro_rules! invalid {

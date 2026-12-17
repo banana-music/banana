@@ -63,6 +63,12 @@ pub const GENRES_LIMIT: u8 = 20;
 pub const CHARTS_DEFAULT_LIMIT: u8 = 10;
 pub const CHARTS_MAX_LIMIT: u8 = 200;
 
+/// Fixed query filters the typed reads send; echoed values in a `next` link must agree with them.
+pub const RECENT_PLAYED_TYPES: &str = "albums,library-albums,playlists,library-playlists";
+pub const RECENT_TRACKS_TYPES: &str = "songs,library-songs";
+pub const CHART_TYPES: &str = "songs";
+pub const CHART_NAME: &str = "most-played";
+
 /// Why a response was refused as a whole. The text carries no payload value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AppleJsonError {
@@ -966,14 +972,120 @@ fn typed_other(item: &Value) -> Option<&str> {
     item.as_object()?.get("type")?.as_str()
 }
 
+/// What the originating browse request asked for, so echoed filters in Apple's `next` link can be checked before the
+/// offset is reused. A filter the link omits is accepted; the host rebuilds the request with its own filters.
+#[derive(Clone, Copy, Debug, Default)]
+struct NextFilters<'a> {
+    /// The requested page size, or `None` for a nested recommendation contents relationship with no host request.
+    limit: Option<u8>,
+    language: Option<&'a str>,
+    /// Fixed `types` value for this shape, if it sends one.
+    types: Option<&'a str>,
+    /// Fixed `chart` value for charts.
+    chart: Option<&'a str>,
+    /// Requested chart genre, when this shape has an optional genre filter (`genre_filter` true for charts).
+    genre: Option<&'a str>,
+    genre_filter: bool,
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decodes one menu query value. Invalid escape sequences or invalid UTF-8 reject the cursor.
+fn decode_query_value(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hi = hex_digit(*bytes.get(i + 1)?)?;
+                let lo = hex_digit(*bytes.get(i + 2)?)?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Compares comma-separated `types` values as an order-independent set; empty tokens, duplicates and different sets
+/// are refused.
+fn same_comma_set(actual: &str, expected: &str) -> bool {
+    let mut actual: Vec<&str> = actual.split(',').collect();
+    let mut expected: Vec<&str> = expected.split(',').collect();
+    if actual.is_empty()
+        || actual.len() != expected.len()
+        || actual.iter().any(|token| token.is_empty())
+    {
+        return false;
+    }
+    actual.sort_unstable();
+    expected.sort_unstable();
+    actual == expected
+}
+
+/// True when an echoed query pair is one the originating request would send too. The key has already been allowed for
+/// this shape and the decoded value must match the request's fixed or optional filter, limit or language.
+fn next_filter_matches(key: &str, raw_value: &str, filters: &NextFilters<'_>) -> bool {
+    let Some(decoded) = decode_query_value(raw_value) else {
+        return false;
+    };
+    match key {
+        "types" => filters
+            .types
+            .is_some_and(|expected| same_comma_set(&decoded, expected)),
+        "chart" => filters.chart == Some(decoded.as_str()),
+        "genre" => filters.genre_filter && filters.genre == Some(decoded.as_str()),
+        "limit" => {
+            if decoded.is_empty()
+                || decoded.len() > 10
+                || !decoded.bytes().all(|b| b.is_ascii_digit())
+            {
+                return false;
+            }
+            let Ok(value) = decoded.parse::<u32>() else {
+                return false;
+            };
+            match filters.limit {
+                Some(expected) => value == u32::from(expected),
+                // A nested recommendation contents link has no host-requested limit; accept a sane page size.
+                None => (1..=1000).contains(&value),
+            }
+        }
+        "l" => match filters.language {
+            Some(expected) => decoded.eq_ignore_ascii_case(expected),
+            // Without a requested language Apple may echo its default tag; it still has to be a valid one.
+            None => is_language_tag(&decoded),
+        },
+        _ => false,
+    }
+}
+
 /// The `offset` of a same-route Apple `next` link. The path must be exactly `expected_path`, every query key must be
-/// `offset` or one of `allowed_extra`, no key may repeat, the offset must be 1 to 9 digits and greater than
-/// `current_offset` (and at most [`MAX_BROWSE_OFFSET`]). Anything else drops the cursor, never the page.
+/// `offset` or one of `allowed_extra`, no key may repeat, echoed filter values must agree with the originating request
+/// (when present), and the offset must be 1 to 10 digits, greater than `current_offset` and at most
+/// [`MAX_BROWSE_OFFSET`]. Anything else drops the cursor, never the page.
 fn browse_next_offset(
     next: &str,
     expected_path: &str,
     allowed_extra: &[&str],
     current_offset: u32,
+    filters: &NextFilters<'_>,
 ) -> Option<u32> {
     if next.len() > MAX_NEXT_LINK_BYTES || next.chars().any(|c| !c.is_ascii_graphic()) {
         return None;
@@ -994,10 +1106,12 @@ fn browse_next_offset(
         }
         seen.push(key);
         if key == "offset" {
-            if !(1..=9).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
+            if !(1..=10).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             offset = Some(value.parse().ok()?);
+        } else if !next_filter_matches(key, value, filters) {
+            return None;
         }
     }
     let offset = offset?;
@@ -1009,10 +1123,11 @@ fn page_next(
     expected_path: &str,
     allowed_extra: &[&str],
     current_offset: u32,
+    filters: &NextFilters<'_>,
 ) -> Option<u32> {
-    root.get("next")
-        .and_then(Value::as_str)
-        .and_then(|next| browse_next_offset(next, expected_path, allowed_extra, current_offset))
+    root.get("next").and_then(Value::as_str).and_then(|next| {
+        browse_next_offset(next, expected_path, allowed_extra, current_offset, filters)
+    })
 }
 
 fn parse_browse_page(
@@ -1020,6 +1135,7 @@ fn parse_browse_page(
     expected_path: &str,
     allowed_extra: &[&str],
     current_offset: u32,
+    filters: &NextFilters<'_>,
 ) -> Result<BrowsePage, AppleJsonError> {
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
@@ -1044,7 +1160,7 @@ fn parse_browse_page(
             ParsedItem::Malformed => page.malformed += 1,
         }
     }
-    page.next_offset = page_next(root, expected_path, allowed_extra, current_offset);
+    page.next_offset = page_next(root, expected_path, allowed_extra, current_offset, filters);
     Ok(page)
 }
 
@@ -1053,6 +1169,7 @@ fn parse_track_page(
     expected_path: &str,
     allowed_extra: &[&str],
     current_offset: u32,
+    filters: &NextFilters<'_>,
 ) -> Result<TrackPage, AppleJsonError> {
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
@@ -1083,14 +1200,16 @@ fn parse_track_page(
             ParsedItem::Malformed => page.malformed += 1,
         }
     }
-    page.next_offset = page_next(root, expected_path, allowed_extra, current_offset);
+    page.next_offset = page_next(root, expected_path, allowed_extra, current_offset, filters);
     Ok(page)
 }
 
 /// `GET /v1/me/recommendations`: personal recommendation groups with their nested contents.
 pub fn parse_recommendations(
     value: &Value,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<RecommendationsPage, AppleJsonError> {
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
@@ -1107,6 +1226,11 @@ pub fn parse_recommendations(
         malformed: 0,
         next_offset: None,
     };
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     for item in data {
         let Some(obj) = item.as_object() else {
             page.malformed += 1;
@@ -1120,19 +1244,26 @@ pub fn parse_recommendations(
             page.unsupported += 1;
             continue;
         }
-        if let Some(group) = recommendation_group(obj, &mut page)? {
+        if let Some(group) = recommendation_group(obj, &mut page, &filters)? {
             page.groups.push(group);
         } else {
             page.malformed += 1;
         }
     }
-    page.next_offset = page_next(root, "/v1/me/recommendations", &["limit", "l"], offset);
+    page.next_offset = page_next(
+        root,
+        "/v1/me/recommendations",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
     Ok(page)
 }
 
 fn recommendation_group(
     obj: &Map<String, Value>,
     page: &mut RecommendationsPage,
+    filters: &NextFilters<'_>,
 ) -> Result<Option<RecommendationGroup>, AppleJsonError> {
     let Some(id) = obj
         .get("id")
@@ -1187,10 +1318,15 @@ fn recommendation_group(
                     Some(_) => return Ok(None),
                 }
                 let path = format!("/v1/me/recommendations/{id}/contents");
+                let nested = NextFilters {
+                    limit: None,
+                    language: filters.language,
+                    ..NextFilters::default()
+                };
                 contents_next_offset = relationship
                     .get("next")
                     .and_then(Value::as_str)
-                    .and_then(|next| browse_next_offset(next, &path, &["limit", "l"], 0));
+                    .and_then(|next| browse_next_offset(next, &path, &["limit", "l"], 0, &nested));
             }
             Some(_) => return Ok(None),
         },
@@ -1213,54 +1349,117 @@ fn recommendation_group(
 pub fn parse_recommendation_contents(
     value: &Value,
     id: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<BrowsePage, AppleJsonError> {
     let path = format!("/v1/me/recommendations/{id}/contents");
-    parse_browse_page(value, &path, &["limit", "l"], offset)
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_browse_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
 /// `GET /v1/me/recent/played`: mixed album and playlist containers.
-pub fn parse_recent_played(value: &Value, offset: u32) -> Result<BrowsePage, AppleJsonError> {
+pub fn parse_recent_played(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<BrowsePage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        types: Some(RECENT_PLAYED_TYPES),
+        ..NextFilters::default()
+    };
     parse_browse_page(
         value,
         "/v1/me/recent/played",
         &["limit", "l", "types"],
         offset,
+        &filters,
     )
 }
 
 /// `GET /v1/me/recent/played/tracks`: catalog songs and library songs.
-pub fn parse_recent_tracks(value: &Value, offset: u32) -> Result<TrackPage, AppleJsonError> {
+pub fn parse_recent_tracks(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<TrackPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        types: Some(RECENT_TRACKS_TYPES),
+        ..NextFilters::default()
+    };
     parse_track_page(
         value,
         "/v1/me/recent/played/tracks",
         &["limit", "l", "types"],
         offset,
+        &filters,
     )
 }
 
 /// `GET /v1/me/history/heavy-rotation`.
-pub fn parse_heavy_rotation(value: &Value, offset: u32) -> Result<BrowsePage, AppleJsonError> {
+pub fn parse_heavy_rotation(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<BrowsePage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     parse_browse_page(
         value,
         "/v1/me/history/heavy-rotation",
         &["limit", "l"],
         offset,
+        &filters,
     )
 }
 
 /// `GET /v1/me/library/recently-added`.
-pub fn parse_recently_added(value: &Value, offset: u32) -> Result<BrowsePage, AppleJsonError> {
+pub fn parse_recently_added(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<BrowsePage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     parse_browse_page(
         value,
         "/v1/me/library/recently-added",
         &["limit", "l"],
         offset,
+        &filters,
     )
 }
 
 /// `GET /v1/me/library/songs`: every row is a library song, including upload-only rows.
-pub fn parse_library_songs(value: &Value, offset: u32) -> Result<LibrarySongsPage, AppleJsonError> {
+pub fn parse_library_songs(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibrarySongsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
         .get("data")
@@ -1285,15 +1484,28 @@ pub fn parse_library_songs(value: &Value, offset: u32) -> Result<LibrarySongsPag
             None => page.malformed += 1,
         }
     }
-    page.next_offset = page_next(root, "/v1/me/library/songs", &["limit", "l"], offset);
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/songs",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
     Ok(page)
 }
 
 /// `GET /v1/me/library/playlists`.
 pub fn parse_library_playlists(
     value: &Value,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<LibraryPlaylistsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
         .get("data")
@@ -1318,7 +1530,13 @@ pub fn parse_library_playlists(
             None => page.malformed += 1,
         }
     }
-    page.next_offset = page_next(root, "/v1/me/library/playlists", &["limit", "l"], offset);
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/playlists",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
     Ok(page)
 }
 
@@ -1326,20 +1544,34 @@ pub fn parse_library_playlists(
 pub fn parse_library_playlist_tracks(
     value: &Value,
     playlist_id: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<TrackPage, AppleJsonError> {
     let path = format!("/v1/me/library/playlists/{playlist_id}/tracks");
-    parse_track_page(value, &path, &["limit", "l"], offset)
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
 /// `GET /v1/me/library/albums/{id}/tracks`.
 pub fn parse_library_album_tracks(
     value: &Value,
     album_id: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<TrackPage, AppleJsonError> {
     let path = format!("/v1/me/library/albums/{album_id}/tracks");
-    parse_track_page(value, &path, &["limit", "l"], offset)
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
 /// `GET /v1/catalog/{storefront}/playlists/{id}/tracks`.
@@ -1347,10 +1579,17 @@ pub fn parse_catalog_playlist_tracks(
     value: &Value,
     storefront: &str,
     playlist_id: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<TrackPage, AppleJsonError> {
     let path = format!("/v1/catalog/{storefront}/playlists/{playlist_id}/tracks");
-    parse_track_page(value, &path, &["limit", "l"], offset)
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
 /// `GET /v1/catalog/{storefront}/albums/{id}/tracks`.
@@ -1358,18 +1597,32 @@ pub fn parse_catalog_album_tracks(
     value: &Value,
     storefront: &str,
     album_id: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<TrackPage, AppleJsonError> {
     let path = format!("/v1/catalog/{storefront}/albums/{album_id}/tracks");
-    parse_track_page(value, &path, &["limit", "l"], offset)
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
 /// `GET /v1/catalog/{storefront}/genres`.
 pub fn parse_genres(
     value: &Value,
     storefront: &str,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<GenresPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let data = root
         .get("data")
@@ -1412,7 +1665,7 @@ pub fn parse_genres(
         }
     }
     let path = format!("/v1/catalog/{storefront}/genres");
-    page.next_offset = page_next(root, &path, &["limit", "l"], offset);
+    page.next_offset = page_next(root, &path, &["limit", "l"], offset, &filters);
     Ok(page)
 }
 
@@ -1420,8 +1673,19 @@ pub fn parse_genres(
 pub fn parse_charts(
     value: &Value,
     storefront: &str,
+    genre: Option<&str>,
+    limit: u8,
     offset: u32,
+    language: Option<&str>,
 ) -> Result<TrackPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        types: Some(CHART_TYPES),
+        chart: Some(CHART_NAME),
+        genre,
+        genre_filter: true,
+    };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let results = root
         .get("results")
@@ -1481,7 +1745,7 @@ pub fn parse_charts(
         if let Some(found) = obj
             .get("next")
             .and_then(Value::as_str)
-            .and_then(|next| browse_next_offset(next, &path, &extra, offset))
+            .and_then(|next| browse_next_offset(next, &path, &extra, offset, &filters))
         {
             if next.is_some() {
                 ambiguous_next = true;
