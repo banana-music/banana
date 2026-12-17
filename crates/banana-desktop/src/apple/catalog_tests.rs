@@ -12,13 +12,14 @@ use super::catalog::{
     Catalog, CatalogConfig, CatalogError, HelperLink, LinkRecv, MAX_IN_FLIGHT, MAX_LOOKUP_IDS,
     MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Pending, REQUEST_TIMEOUT,
 };
-use banana_api::apple_json::SongList;
+use banana_api::apple_json::{BrowseItem, BrowseTrack, SongList};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
-    ApiResult, Command, ErrorCode, Event, HelperError, ParamValue, Playback, PlayerState, Received,
+    ApiResult, BrowseRequest, Command, ErrorCode, Event, HelperError, PageRequest, ParamValue,
+    Playback, PlayerState, Received,
 };
 use banana_apple::supervisor::{CommandError, DropReason, Notice};
-use banana_core::ids::{CatalogId, StorefrontId};
+use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId, TrackIdentity};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -66,6 +67,7 @@ type Echo = Box<dyn FnMut(u32, &str) -> Vec<Notice> + Send>;
 struct Script {
     next_id: u32,
     sent: Vec<(u32, String, BTreeMap<String, ParamValue>)>,
+    browse_sent: Vec<(u32, BrowseRequest)>,
     inbox: VecDeque<Notice>,
     closed: bool,
     send_error: Option<fn() -> CommandError>,
@@ -110,12 +112,22 @@ impl HelperLink for ScriptedLink {
         let id = s.next_id;
         // The real encoder is the helper's own gate: a path or parameter it refuses never gets here.
         command.encode(id)?;
-        let Command::ApiRequest { path, params } = command else {
-            panic!("the catalog sent a command that is not an apiRequest");
+        let echo_path = match command {
+            Command::ApiRequest { path, .. } => path.as_str(),
+            Command::BrowseRequest { .. } => "",
+            other => panic!("the catalog sent an unexpected command: {}", other.op()),
         };
-        s.sent.push((id, path.clone(), params.clone()));
+        match command {
+            Command::ApiRequest { path, params } => {
+                s.sent.push((id, path.clone(), params.clone()));
+            }
+            Command::BrowseRequest { request } => {
+                s.browse_sent.push((id, request.clone()));
+            }
+            _ => unreachable!(),
+        }
         if let Some(echo) = s.echo.as_mut() {
-            let notices = echo(id, path);
+            let notices = echo(id, echo_path);
             s.inbox.extend(notices);
         }
         Ok(id)
@@ -203,6 +215,22 @@ fn quick(timeout_ms: u64) -> CatalogConfig {
         max_in_flight: MAX_IN_FLIGHT,
         timeout: Duration::from_millis(timeout_ms),
     }
+}
+
+fn page_request(limit: u8, offset: u32, language: Option<&str>) -> PageRequest {
+    PageRequest {
+        limit,
+        offset,
+        language: language.map(str::to_owned),
+    }
+}
+
+fn source_id(s: &str) -> SourceId {
+    SourceId::new(s).expect("source id")
+}
+
+fn library_id(s: &str) -> LibraryId {
+    LibraryId::new(s).expect("library id")
 }
 
 /// Waits until `count` commands have been sent on the link.
@@ -978,6 +1006,535 @@ fn error_text_carries_no_request_or_response_content() {
         let text = e.to_string();
         assert!(!text.is_empty() && !text.contains("Internal"), "{text}");
     }
+}
+
+// ---------- typed Home and Library browse reads ----------
+
+fn round_trip<T>(
+    link: &ScriptedLink,
+    pending: Result<Pending<T>, CatalogError>,
+    expected: &BrowseRequest,
+    answer: Value,
+) -> T {
+    let pending = pending.expect("browse sent");
+    let id = {
+        let s = link.script();
+        let (id, request) = s.browse_sent.last().expect("browse request recorded");
+        assert_eq!(request, expected);
+        *id
+    };
+    link.push(answer_ok(id, answer));
+    settle(pending).expect("answered")
+}
+
+fn browse_library_song(id: &str, name: &str, mapped: Option<&str>) -> Value {
+    let mut params = json!({"kind": "song", "id": id, "isLibrary": true});
+    if let Some(catalog) = mapped {
+        params["catalogId"] = json!(catalog);
+    }
+    json!({
+        "id": id,
+        "type": "library-songs",
+        "attributes": {
+            "name": name,
+            "artistName": "Library Artist",
+            "playParams": params
+        }
+    })
+}
+
+#[test]
+fn typed_browse_methods_send_their_exact_wire_payloads_and_parse_one_page() {
+    let (catalog, link, _) = plain();
+
+    let page = round_trip(
+        &link,
+        catalog.recommendations(2, 0, None),
+        &BrowseRequest::Recommendations(page_request(2, 0, None)),
+        json!({
+            "data": [{
+                "id": "rec.1",
+                "type": "personal-recommendation",
+                "attributes": {"title": {"stringForDisplay": "Made for You"}, "resourceTypes": ["playlists"]},
+                "relationships": {"contents": {"data": [
+                    {"id": "pl.1", "type": "playlists", "attributes": {"name": "Mix"}}
+                ]}}
+            }]
+        }),
+    );
+    assert_eq!(page.groups.len(), 1);
+    assert_eq!(page.groups[0].title.as_str(), "Made for You");
+    assert!(
+        matches!(&page.groups[0].items[0], BrowseItem::Playlist(p) if p.title.as_str() == "Mix")
+    );
+
+    let contents = round_trip(
+        &link,
+        catalog.recommendation_contents(&source_id("rec.1"), 10, 0, Some("pt-BR")),
+        &BrowseRequest::RecommendationContents {
+            id: "rec.1".into(),
+            page: page_request(10, 0, Some("pt-BR")),
+        },
+        json!({"data": [{"id": "alb.1", "type": "albums", "attributes": {"name": "Album"}}]}),
+    );
+    assert!(matches!(&contents.items[0], BrowseItem::Album(a) if a.title.as_str() == "Album"));
+
+    let recent = round_trip(
+        &link,
+        catalog.recent_played(10, 0, None),
+        &BrowseRequest::RecentPlayed(page_request(10, 0, None)),
+        json!({"data": [
+            {"id": "alb.1", "type": "albums", "attributes": {"name": "Album"}},
+            {"id": "p.1", "type": "library-playlists", "attributes": {"name": "Lib", "canEdit": true}}
+        ]}),
+    );
+    assert_eq!(recent.items.len(), 2);
+    assert!(matches!(&recent.items[1], BrowseItem::LibraryPlaylist(p) if p.can_edit == Some(true)));
+
+    let tracks = round_trip(
+        &link,
+        catalog.recent_tracks(30, 25, None),
+        &BrowseRequest::RecentTracks(page_request(30, 25, None)),
+        json!({"data": [
+            song("1001", "Recent"),
+            browse_library_song("i.abc", "Mapped", Some("2002"))
+        ]}),
+    );
+    assert_eq!(tracks.tracks.len(), 2);
+    assert!(
+        matches!(&tracks.tracks[0], BrowseTrack::Catalog(s) if s.track.title.as_str() == "Recent")
+    );
+    match &tracks.tracks[1] {
+        BrowseTrack::Library(s) => {
+            assert!(s.is_playable());
+            assert_eq!(
+                s.track.identity,
+                TrackIdentity::Catalog(CatalogId::new("2002").expect("id"))
+            );
+            assert_eq!(
+                s.track.library_id.as_ref().map(|l| l.as_str()),
+                Some("i.abc")
+            );
+        }
+        other => panic!("not a library track: {other:?}"),
+    }
+
+    let heavy = round_trip(
+        &link,
+        catalog.heavy_rotation(8, 0, None),
+        &BrowseRequest::HeavyRotation(page_request(8, 0, None)),
+        json!({"data": [
+            {"id": "alb.1", "type": "albums", "attributes": {"name": "Heavy Album"}},
+            {"id": "pl.1", "type": "playlists", "attributes": {"name": "Heavy Playlist"}}
+        ]}),
+    );
+    assert_eq!(heavy.items.len(), 2);
+
+    let added = round_trip(
+        &link,
+        catalog.recently_added(25, 0, None),
+        &BrowseRequest::RecentlyAdded(page_request(25, 0, None)),
+        json!({"data": [browse_library_song("i.up", "Upload", None)]}),
+    );
+    match &added.items[0] {
+        BrowseItem::LibrarySong(s) => assert!(!s.is_playable()),
+        other => panic!("not a library song: {other:?}"),
+    }
+
+    let songs = round_trip(
+        &link,
+        catalog.library_songs(25, 0, None),
+        &BrowseRequest::LibrarySongs(page_request(25, 0, None)),
+        json!({
+            "next": "/v1/me/library/songs?offset=25&limit=25",
+            "data": [
+                browse_library_song("i.abc", "Mapped", Some("2002")),
+                browse_library_song("i.up", "Upload", None)
+            ]
+        }),
+    );
+    assert_eq!(songs.songs.len(), 2);
+    assert!(songs.songs[0].is_playable());
+    assert!(!songs.songs[1].is_playable());
+    assert_eq!(songs.next_offset, Some(25));
+
+    let playlists = round_trip(
+        &link,
+        catalog.library_playlists(25, 0, None),
+        &BrowseRequest::LibraryPlaylists(page_request(25, 0, None)),
+        json!({"data": [{
+            "id": "p.1", "type": "library-playlists",
+            "attributes": {"name": "Road trip", "canEdit": true, "hasCatalog": false, "isPublic": false}
+        }]}),
+    );
+    assert_eq!(playlists.playlists.len(), 1);
+    assert_eq!(playlists.playlists[0].library_id.as_str(), "p.1");
+    assert_eq!(playlists.playlists[0].can_edit, Some(true));
+    assert_eq!(playlists.playlists[0].has_catalog, Some(false));
+    assert_eq!(playlists.playlists[0].is_public, Some(false));
+
+    let playlist_tracks = round_trip(
+        &link,
+        catalog.library_playlist_tracks(&library_id("p.1"), 100, 25, None),
+        &BrowseRequest::LibraryPlaylistTracks {
+            id: "p.1".into(),
+            page: page_request(100, 25, None),
+        },
+        json!({
+            "next": "/v1/me/library/playlists/p.1/tracks?offset=125&limit=100",
+            "data": [song("1", "First"), song("2", "Second")]
+        }),
+    );
+    assert_eq!(playlist_tracks.tracks.len(), 2);
+    assert_eq!(playlist_tracks.next_offset, Some(125));
+
+    let album_tracks = round_trip(
+        &link,
+        catalog.library_album_tracks(&library_id("l.1"), 25, 0, None),
+        &BrowseRequest::LibraryAlbumTracks {
+            id: "l.1".into(),
+            page: page_request(25, 0, None),
+        },
+        json!({"data": [browse_library_song("i.abc", "Mapped", Some("2002"))]}),
+    );
+    assert!(matches!(&album_tracks.tracks[0], BrowseTrack::Library(s) if s.is_playable()));
+
+    let catalog_album = round_trip(
+        &link,
+        catalog.catalog_album_tracks(&us(), &source_id("1440857781"), 25, 0, None),
+        &BrowseRequest::CatalogAlbumTracks {
+            storefront: "us".into(),
+            id: "1440857781".into(),
+            page: page_request(25, 0, None),
+        },
+        json!({"data": [song("1", "Track")]}),
+    );
+    assert!(
+        matches!(&catalog_album.tracks[0], BrowseTrack::Catalog(s) if s.track.title.as_str() == "Track")
+    );
+
+    let catalog_playlist = round_trip(
+        &link,
+        catalog.catalog_playlist_tracks(&us(), &source_id("pl.u-123"), 25, 0, Some("pt-BR")),
+        &BrowseRequest::CatalogPlaylistTracks {
+            storefront: "us".into(),
+            id: "pl.u-123".into(),
+            page: page_request(25, 0, Some("pt-BR")),
+        },
+        json!({"data": [song("2", "Second")]}),
+    );
+    assert_eq!(catalog_playlist.tracks.len(), 1);
+
+    let genres = round_trip(
+        &link,
+        catalog.genres(&us(), 20, 0, None),
+        &BrowseRequest::Genres {
+            storefront: "us".into(),
+            page: page_request(20, 0, None),
+        },
+        json!({"data": [
+            {"id": "14", "type": "genres", "attributes": {"name": "Pop"}},
+            {"id": "34", "type": "genres", "attributes": {"name": "Music"}}
+        ]}),
+    );
+    assert_eq!(genres.genres.len(), 2);
+    assert_eq!(genres.genres[0].name.as_str(), "Pop");
+
+    let charts = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 50, Some("en-US")),
+        &BrowseRequest::Charts {
+            storefront: "us".into(),
+            genre: Some("14".into()),
+            page: page_request(200, 50, Some("en-US")),
+        },
+        json!({"results": {"songs": [{
+            "chart": "most-played",
+            "data": [song("1", "Chart Song")],
+            "next": "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=250"
+        }]}}),
+    );
+    assert_eq!(charts.tracks.len(), 1);
+    assert_eq!(charts.next_offset, Some(250));
+
+    let s = link.script();
+    assert_eq!(s.browse_sent.len(), 14);
+    assert!(s.sent.is_empty(), "no legacy apiRequest was used");
+    drop(s);
+    assert_eq!(catalog.in_flight(), 0);
+}
+
+#[test]
+fn browse_cursors_use_the_originating_request_filters_and_accept_the_top_offset_boundary() {
+    let (catalog, link, _) = plain();
+    let recent_answer = |next: &str| json!({"data": [], "next": next});
+    let recent_request = BrowseRequest::RecentPlayed(page_request(10, 0, None));
+    let page = round_trip(
+        &link,
+        catalog.recent_played(10, 0, None),
+        &recent_request,
+        recent_answer("/v1/me/recent/played?types=stations&offset=10&limit=10"),
+    );
+    assert_eq!(page.next_offset, None, "conflicting types drops the cursor");
+    let page = round_trip(
+        &link,
+        catalog.recent_played(10, 0, None),
+        &recent_request,
+        recent_answer(
+            "/v1/me/recent/played?types=albums,library-albums,playlists,library-playlists&offset=10&limit=10",
+        ),
+    );
+    assert_eq!(page.next_offset, Some(10));
+
+    let charts_request = BrowseRequest::Charts {
+        storefront: "us".into(),
+        genre: Some("14".into()),
+        page: page_request(200, 0, Some("pt-BR")),
+    };
+    let chart_answer = |next: &str| json!({"results": {"songs": [{"chart": "most-played", "data": [], "next": next}]}});
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=200&l=pt-br",
+        ),
+    );
+    assert_eq!(page.next_offset, Some(200));
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=34&limit=200&offset=200&l=pt-BR",
+        ),
+    );
+    assert_eq!(page.next_offset, None, "conflicting genre drops the cursor");
+    let page = round_trip(
+        &link,
+        catalog.charts(&us(), Some(&source_id("14")), 200, 0, Some("pt-BR")),
+        &charts_request,
+        chart_answer(
+            "/v1/catalog/us/charts?types=songs&chart=most-played&genre=14&limit=200&offset=200&l=en-US",
+        ),
+    );
+    assert_eq!(
+        page.next_offset, None,
+        "conflicting language drops the cursor"
+    );
+
+    let songs_request = BrowseRequest::LibrarySongs(page_request(25, 0, None));
+    let songs_answer = |next: &str| json!({"data": [], "next": next});
+    let page = round_trip(
+        &link,
+        catalog.library_songs(25, 0, None),
+        &songs_request,
+        songs_answer("/v1/me/library/songs?offset=1000000000&limit=25"),
+    );
+    assert_eq!(page.next_offset, Some(1_000_000_000));
+    let page = round_trip(
+        &link,
+        catalog.library_songs(25, 0, None),
+        &songs_request,
+        songs_answer("/v1/me/library/songs?offset=1000000001&limit=25"),
+    );
+    assert_eq!(page.next_offset, None);
+}
+
+#[test]
+fn invalid_browse_requests_never_reach_the_helper() {
+    let (catalog, link, _) = plain();
+    macro_rules! invalid {
+        ($expr:expr) => {{
+            let result = $expr;
+            assert!(
+                matches!(result, Err(CatalogError::InvalidRequest)),
+                "accepted {}",
+                stringify!($expr)
+            );
+        }};
+    }
+    // Limit boundaries per shape.
+    invalid!(catalog.recommendations(0, 0, None));
+    invalid!(catalog.recommendations(3, 0, None));
+    invalid!(catalog.recommendation_contents(&source_id("rec.1"), 0, 0, None));
+    invalid!(catalog.recommendation_contents(&source_id("rec.1"), 11, 0, None));
+    invalid!(catalog.recent_played(0, 0, None));
+    invalid!(catalog.recent_played(11, 0, None));
+    invalid!(catalog.recent_tracks(0, 0, None));
+    invalid!(catalog.recent_tracks(31, 0, None));
+    invalid!(catalog.heavy_rotation(0, 0, None));
+    invalid!(catalog.heavy_rotation(9, 0, None));
+    invalid!(catalog.recently_added(0, 0, None));
+    invalid!(catalog.recently_added(26, 0, None));
+    invalid!(catalog.library_songs(0, 0, None));
+    invalid!(catalog.library_songs(26, 0, None));
+    invalid!(catalog.library_playlists(0, 0, None));
+    invalid!(catalog.library_playlists(26, 0, None));
+    invalid!(catalog.library_playlist_tracks(&library_id("p.1"), 0, 0, None));
+    invalid!(catalog.library_playlist_tracks(&library_id("p.1"), 101, 0, None));
+    invalid!(catalog.library_album_tracks(&library_id("l.1"), 101, 0, None));
+    invalid!(catalog.catalog_album_tracks(&us(), &source_id("alb.1"), 101, 0, None));
+    invalid!(catalog.catalog_playlist_tracks(&us(), &source_id("pl.1"), 101, 0, None));
+    invalid!(catalog.genres(&us(), 0, 0, None));
+    invalid!(catalog.genres(&us(), 21, 0, None));
+    invalid!(catalog.charts(&us(), None, 0, 0, None));
+    invalid!(catalog.charts(&us(), None, 201, 0, None));
+    // Offsets above the shared cap.
+    invalid!(catalog.library_songs(25, 1_000_000_001, None));
+    invalid!(catalog.charts(&us(), None, 10, u32::MAX, None));
+    // Language tags.
+    let long_language = "a".repeat(36);
+    for bad in [
+        "EN",
+        "e",
+        "en_US",
+        "en-",
+        "pt-BR-",
+        "en-US!",
+        long_language.as_str(),
+    ] {
+        invalid!(catalog.library_songs(25, 0, Some(bad)));
+    }
+    // Resource ids that could add a path segment or fold one.
+    for bad in ["a/b", "..", "a..b", "a?b", ".", "---"] {
+        invalid!(catalog.recommendation_contents(&source_id(bad), 10, 0, None));
+        invalid!(catalog.library_playlist_tracks(&library_id(bad), 25, 0, None));
+        invalid!(catalog.library_album_tracks(&library_id(bad), 25, 0, None));
+        invalid!(catalog.catalog_album_tracks(&us(), &source_id(bad), 25, 0, None));
+        invalid!(catalog.catalog_playlist_tracks(&us(), &source_id(bad), 25, 0, None));
+        invalid!(catalog.charts(&us(), Some(&source_id(bad)), 10, 0, None));
+    }
+    // Storefronts that are not a plain two lowercase letter code.
+    for bad in ["US", "usa", "u", "u1", "us/..", "us?x=1"] {
+        let sf = StorefrontId::new(bad).expect("accepted by the id type");
+        invalid!(catalog.catalog_album_tracks(&sf, &source_id("alb.1"), 25, 0, None));
+        invalid!(catalog.catalog_playlist_tracks(&sf, &source_id("pl.1"), 25, 0, None));
+        invalid!(catalog.genres(&sf, 20, 0, None));
+        invalid!(catalog.charts(&sf, None, 10, 0, None));
+    }
+    {
+        let s = link.script();
+        assert!(
+            s.browse_sent.is_empty(),
+            "no invalid browse request was sent"
+        );
+        assert!(s.sent.is_empty());
+    }
+    assert_eq!(catalog.in_flight(), 0);
+    // The boundaries themselves are valid and go out.
+    let boundary = round_trip(
+        &link,
+        catalog.charts(
+            &us(),
+            Some(&source_id("14")),
+            200,
+            1_000_000_000,
+            Some("pt-BR"),
+        ),
+        &BrowseRequest::Charts {
+            storefront: "us".into(),
+            genre: Some("14".into()),
+            page: page_request(200, 1_000_000_000, Some("pt-BR")),
+        },
+        json!({"results": {"songs": []}}),
+    );
+    assert!(boundary.tracks.is_empty());
+    let long_id = "a".repeat(128);
+    let boundary = round_trip(
+        &link,
+        catalog.library_playlist_tracks(&library_id(&long_id), 100, 0, Some("zh-Hans-CN")),
+        &BrowseRequest::LibraryPlaylistTracks {
+            id: long_id.clone(),
+            page: page_request(100, 0, Some("zh-Hans-CN")),
+        },
+        json!({"data": []}),
+    );
+    assert!(boundary.tracks.is_empty());
+}
+
+#[test]
+fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_replies() {
+    let (catalog, link, forwarded) = scripted(quick(300));
+    // Malformed answer.
+    let bad = catalog.library_songs(25, 0, None).expect("sent");
+    let id = link.script().browse_sent[0].0;
+    link.push(answer_ok(id, json!({"data": "not an array"})));
+    assert_eq!(settle(bad).map(drop), Err(CatalogError::Decode));
+
+    // Helper refuses an oversized answer for this request.
+    let big = catalog
+        .recommendation_contents(&source_id("rec.1"), 10, 0, None)
+        .expect("sent");
+    let id = link.script().browse_sent.last().expect("sent").0;
+    link.push(helper_error(Some(id), ErrorCode::ResponseTooLarge));
+    assert_eq!(settle(big).map(drop), Err(CatalogError::ResponseTooLarge));
+
+    // HTTP statuses map to the same typed errors as the other catalog reads.
+    for (status, expected) in [
+        (401, CatalogError::Unauthorized),
+        (403, CatalogError::Forbidden),
+        (404, CatalogError::NotFound),
+        (429, CatalogError::RateLimited),
+        (503, CatalogError::Server),
+    ] {
+        let pending = catalog.heavy_rotation(8, 0, None).expect("sent");
+        let id = link.script().browse_sent.last().expect("sent").0;
+        link.push(answer_status(id, status));
+        assert_eq!(settle(pending).map(drop), Err(expected), "{status}");
+    }
+
+    // Four requests fill the cap; the fifth is refused at once and not sent.
+    let first_four: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|i| {
+            catalog
+                .recent_played(10, i as u32, None)
+                .expect("within the cap")
+        })
+        .collect();
+    let ids: Vec<u32> = {
+        let s = link.script();
+        s.browse_sent[s.browse_sent.len() - MAX_IN_FLIGHT..]
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    assert_eq!(catalog.in_flight(), MAX_IN_FLIGHT);
+    assert!(matches!(
+        catalog.library_playlists(25, 0, None),
+        Err(CatalogError::TooManyInFlight)
+    ));
+    // A reply with an id nobody waits for is dropped and frees nothing.
+    link.push(answer_ok(ids[0] + 1000, json!({"data": []})));
+    std::thread::sleep(Duration::from_millis(25));
+    assert_eq!(catalog.in_flight(), MAX_IN_FLIGHT);
+    // A malformed answer for the first request frees exactly its slot.
+    link.push(answer_ok(ids[0], json!({"data": {}})));
+    let mut remaining = first_four.into_iter();
+    assert_eq!(
+        settle(remaining.next().expect("first")).map(drop),
+        Err(CatalogError::Decode)
+    );
+    assert_eq!(catalog.in_flight(), MAX_IN_FLIGHT - 1);
+    // A clipped page is a success and frees its slot too.
+    let clipped = catalog.library_playlists(25, 0, None).expect("slot freed");
+    for (index, pending) in remaining.enumerate() {
+        link.push(answer_ok(ids[index + 1], json!({"data": []})));
+        assert!(settle(pending).is_ok());
+    }
+    let clipped_id = link.script().browse_sent.last().expect("sent").0;
+    link.push(answer_ok(
+        clipped_id,
+        json!({"data": [{"id": "p.1", "type": "library-playlists", "attributes": {"name": "Only"}}]}),
+    ));
+    assert_eq!(settle(clipped).expect("answered").playlists.len(), 1);
+    assert_eq!(catalog.in_flight(), 0);
+    assert!(forwarded.lock().expect("sink").is_empty());
+
+    // A browse request that never gets an answer times out and frees its slot.
+    let timed_out = catalog.genres(&us(), 20, 0, None).expect("sent");
+    assert_eq!(settle(timed_out).map(drop), Err(CatalogError::Timeout));
+    assert_eq!(catalog.in_flight(), 0);
 }
 
 // ---------- against the fake helper process ----------
