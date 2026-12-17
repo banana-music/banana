@@ -267,6 +267,7 @@ pub enum TrayActionWire {
     PlayPause,
     Next,
     Previous,
+    ToggleShuffle,
     Quit,
 }
 

@@ -3,9 +3,8 @@
 //! 1. Writes the compile-time table of every UI file the window serves
 //!    (`UI_ASSETS`, included by `src/config.rs`). Each body is an
 //!    `include_bytes!`, so nothing is read from disk at runtime.
-//! 2. On Windows, embeds the icons into the executable. `banana.rc` holds two
-//!    icon resources, found at runtime by ordinal: 1 is the yellow app icon
-//!    (Explorer, window, taskbar, Alt+Tab) and 2 is the dark tile used by the tray.
+//! 2. On Windows, embeds the icons into the executable. `banana.rc` assigns
+//!    ordinals 1 and 2 to the app icons and 101 through 106 to the thumbnail controls.
 // A build script talks to Cargo through stdout, so the print lint does not apply.
 #![allow(clippy::print_stdout)]
 
@@ -172,9 +171,15 @@ fn ui_assets() {
 }
 
 #[cfg(windows)]
-const ICONS: [&str; 2] = [
+const ICONS: [&str; 8] = [
     "../../assets/brand/app-icons/windows/icon-yellow.ico",
     "../../assets/brand/app-icons/windows/icon-dark.ico",
+    "../../assets/brand/app-icons/windows/taskbar-previous.ico",
+    "../../assets/brand/app-icons/windows/taskbar-play.ico",
+    "../../assets/brand/app-icons/windows/taskbar-pause.ico",
+    "../../assets/brand/app-icons/windows/taskbar-next.ico",
+    "../../assets/brand/app-icons/windows/taskbar-shuffle.ico",
+    "../../assets/brand/app-icons/windows/taskbar-shuffle-on.ico",
 ];
 
 #[cfg(windows)]

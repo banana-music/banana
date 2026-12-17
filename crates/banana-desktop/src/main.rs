@@ -42,6 +42,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        taskbar::{self, TaskbarControls},
         tray::Tray,
     };
     use banana_host::HostMode;
@@ -50,9 +51,11 @@ mod desktop {
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
+    use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use std::{
         borrow::Cow,
         cell::{Cell, OnceCell},
+        collections::HashSet,
         ffi::c_void,
         io::{self, Write},
         path::{Path, PathBuf},
@@ -92,6 +95,7 @@ mod desktop {
         ProbeCallback(u64),
         Activate,
         Tray(TrayAction),
+        TaskbarCreated,
         MediaKey(MediaKey),
         Settings {
             keep_in_tray: bool,
@@ -150,10 +154,13 @@ mod desktop {
             .pick_folder()
     }
 
-    // Field order is drop order: media and tray go before the webview and window.
+    // Field order is drop order: native controls go before the webview and window.
     struct DesktopView {
         media: Option<MediaPipeline<SystemMediaControls>>,
         tray: Option<Tray>,
+        taskbar: Option<ThumbnailToolbar>,
+        taskbar_controls: TaskbarControls,
+        shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
         context: WebContext,
         window: Window,
@@ -285,25 +292,41 @@ mod desktop {
             }
         }
 
-        /// Pushes every snapshot in `messages` to the system media panel, even
-        /// when the page is not ready. Each error kind is logged once, by name.
+        /// Updates native controls even while the webview is loading.
         fn update_media(&mut self, messages: &[Outbound], now_ms: u64) {
-            let Some(media) = self.media.as_mut() else {
-                return;
-            };
             for message in messages {
                 match message {
                     // The host sends its settings on every mode switch.
                     Outbound::Settings(settings) => {
-                        media.set_demo_mode(settings.mode == LibMode::Demo);
+                        if let Some(media) = self.media.as_mut() {
+                            media.set_demo_mode(settings.mode == LibMode::Demo);
+                        }
                     }
                     Outbound::Snapshot(snapshot) => {
-                        if let Some(error) = media.on_snapshot(snapshot, now_ms) {
+                        if let Some(tray) = self.tray.as_mut()
+                            && tray.on_snapshot(snapshot).is_err()
+                        {
+                            self.log_shell_error("TrayIcon::set_icon");
+                        }
+                        if let Some(toolbar) = &self.taskbar
+                            && let Err(error) = self.taskbar_controls.on_snapshot(toolbar, snapshot)
+                        {
+                            self.log_shell_error(error);
+                        }
+                        if let Some(media) = self.media.as_mut()
+                            && let Some(error) = media.on_snapshot(snapshot, now_ms)
+                        {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
                     _ => {}
                 }
+            }
+        }
+
+        fn log_shell_error(&mut self, name: &'static str) {
+            if self.shell_errors.insert(name) {
+                log(&format!("shell control error {name}"));
             }
         }
 
@@ -455,6 +478,33 @@ mod desktop {
             .build(&event_loop)
             .map_err(|_| StartupError::Setup("window"))?;
 
+        // Subclass the still-hidden window before Explorer creates its first taskbar button.
+        let taskbar_proxy = proxy.clone();
+        let taskbar = match ThumbnailToolbar::new(&window, &taskbar::ICONS, move |event| {
+            let event = match event {
+                ThumbnailEvent::Created => UserEvent::TaskbarCreated,
+                ThumbnailEvent::Click(id) => {
+                    let Some(action) = taskbar::action(id) else {
+                        return false;
+                    };
+                    UserEvent::Tray(action)
+                }
+            };
+            let _ = taskbar_proxy.send_event(event);
+            true
+        }) {
+            Ok(toolbar) => {
+                if toolbar.message_filter_failed() {
+                    log("taskbar message filter error ChangeWindowMessageFilterEx");
+                }
+                Some(toolbar)
+            }
+            Err(error) => {
+                log(&format!("taskbar unavailable {error}"));
+                None
+            }
+        };
+
         // SoundCloud artwork lives in memory only and shares the one art route
         // with the library's cached files.
         let soundcloud_art = Arc::new(MemoryArt::default());
@@ -532,6 +582,9 @@ mod desktop {
         let mut view = DesktopView {
             media,
             tray,
+            taskbar,
+            taskbar_controls: TaskbarControls::default(),
+            shell_errors: HashSet::new(),
             webview: None,
             context: WebContext::new(Some(data_dir)),
             window,
@@ -586,6 +639,14 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    }
+                }
+                Event::UserEvent(UserEvent::TaskbarCreated) => {
+                    if !hidden
+                        && let Some(toolbar) = &view.taskbar
+                        && let Err(error) = view.taskbar_controls.created(toolbar)
+                    {
+                        view.log_shell_error(error);
                     }
                 }
                 Event::UserEvent(UserEvent::SoundCloud(commands)) => {
@@ -690,6 +751,7 @@ mod desktop {
                     match close_action(view.tray.is_some(), keep_in_tray) {
                         CloseOutcome::HideToTray => {
                             hidden = true;
+                            view.taskbar_controls.hidden();
                             view.window.set_visible(false);
                         }
                         CloseOutcome::EndSession => {
@@ -704,10 +766,11 @@ mod desktop {
 
         let _ = view.core.shutdown();
         let _ = worker.join();
-        // Release in order: media detaches while the window exists, then the tray
-        // icon goes, then the webview and window, and the instance mutex last.
+        // Release native controls while the window exists, then the webview and
+        // window, and the instance mutex last.
         drop(view.media.take());
         drop(view.tray.take());
+        drop(view.taskbar.take());
         drop(view.webview.take());
         drop(view);
         drop(guard);

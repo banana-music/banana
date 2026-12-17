@@ -1,2 +1,8 @@
 1 ICON "../../assets/brand/app-icons/windows/icon-yellow.ico"
 2 ICON "../../assets/brand/app-icons/windows/icon-dark.ico"
+101 ICON "../../assets/brand/app-icons/windows/taskbar-previous.ico"
+102 ICON "../../assets/brand/app-icons/windows/taskbar-play.ico"
+103 ICON "../../assets/brand/app-icons/windows/taskbar-pause.ico"
+104 ICON "../../assets/brand/app-icons/windows/taskbar-next.ico"
+105 ICON "../../assets/brand/app-icons/windows/taskbar-shuffle.ico"
+106 ICON "../../assets/brand/app-icons/windows/taskbar-shuffle-on.ico"

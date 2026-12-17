@@ -1235,6 +1235,28 @@ fn demo_tray_quit_sets_quit_requested_and_shell_quit_does_too() {
 }
 
 #[test]
+fn shell_shuffle_toggles_current_core_state_on_each_click() {
+    let mut router = Router::new(HostMode::Demo);
+    for (id, expected) in [(20, true), (21, false), (22, true)] {
+        let result = tray(&mut router, id, "toggleShuffle");
+        assert!(result.iter().any(|message| matches!(
+            message, Outbound::Snapshot(QueueSnapshot::Open { shuffle, .. }) if *shuffle == expected
+        )));
+    }
+}
+
+#[test]
+fn shell_shuffle_does_nothing_when_the_session_is_locked() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "signOut", "{}"));
+    let QueueSnapshot::Locked { rev } = router.snapshot() else {
+        panic!("sign out must lock the session");
+    };
+    assert!(tray(&mut router, 2, "toggleShuffle").is_empty());
+    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { rev: after } if rev == after));
+}
+
+#[test]
 fn demo_catalog_errors_map_to_not_allowed_and_are_logged_by_name() {
     let mut catalog = banana_api::MockAppleCatalog::demo();
     catalog.fail_next(banana_api::ApiError::Offline);
