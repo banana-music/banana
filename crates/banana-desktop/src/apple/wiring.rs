@@ -15,13 +15,14 @@ use banana_apple::art::HttpFetcher;
 use banana_apple::machine::Policy;
 use banana_apple::process::SpawnSpec;
 use banana_apple::protocol::Command;
-use banana_apple::supervisor::{CommandError, Handle, SupervisorConfig};
+use banana_apple::supervisor::{
+    CommandError, Handle, IssuedToken, SupervisorConfig, TokenError, TokenSource,
+};
 use banana_host::{AppleEvent, AppleRequest};
 use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 /// What Apple Music does this run.
 #[derive(Debug)]
@@ -140,9 +141,7 @@ fn starter_with(
     if !(route_ready && host_enabled) {
         return None;
     }
-    let token = token();
-    let expires_at = token.as_ref().ok().map(|info| info.expires_at);
-    let decided = plan(route_ready, host_enabled, token.map(|_| ()), helper())?;
+    let decided = plan(route_ready, host_enabled, token().map(|_| ()), helper())?;
     Some(Box::new(
         move |core: Sender<CoreMsg>| -> Box<dyn AppleSide> {
             match decided {
@@ -150,7 +149,7 @@ fn starter_with(
                     status(&core, state, reason);
                     Box::new(StatusOnly)
                 }
-                Plan::Start(spec) => match start(spec, art, core.clone(), expires_at) {
+                Plan::Start(spec) => match start(spec, art, core.clone()) {
                     Some(live) => Box::new(live),
                     None => {
                         status(
@@ -166,31 +165,47 @@ fn starter_with(
     ))
 }
 
-/// Starts the supervisor, the catalog and the worker thread. `expires_at` (Unix seconds) is when the developer token
-/// checked at startup runs out, for the card's early warning.
-fn start(
-    spec: SpawnSpec,
-    art: Arc<MemoryArt>,
-    core: Sender<CoreMsg>,
-    expires_at: Option<u64>,
-) -> Option<Live> {
+/// A token source that tells the worker the lifetime of every token it mints, so the card's expiry warning follows the
+/// token each helper is configured with, a rotated one too.
+struct ReportingTokens<T: TokenSource> {
+    inner: T,
+    worker: Sender<WorkerMsg>,
+}
+
+impl<T: TokenSource> TokenSource for ReportingTokens<T> {
+    fn mint(&mut self) -> Result<IssuedToken, TokenError> {
+        let issued = self.inner.mint()?;
+        let _ = self
+            .worker
+            .send(WorkerMsg::TokenLifetime(issued.expires_in));
+        Ok(issued)
+    }
+}
+
+/// Starts the supervisor, the catalog and the worker thread.
+fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<Live> {
     let config = SupervisorConfig {
         spec,
         policy: Policy::default(),
         app_name: "Banana".into(),
         app_build: env!("CARGO_PKG_VERSION").into(),
     };
-    let handle = banana_apple::supervisor::start(config, StoredTokenSource::new()).ok()?;
+    // The worker's channel first, so the lifetime of the first token waits there until the worker runs.
+    let (tx, rx) = mpsc::channel();
+    let tokens = ReportingTokens {
+        inner: StoredTokenSource::new(),
+        worker: tx.clone(),
+    };
+    let handle = banana_apple::supervisor::start(config, tokens).ok()?;
     let commander = handle.sender();
     let handle = Arc::new(Mutex::new(handle));
-    let (tx, rx) = mpsc::channel();
     let notices = tx.clone();
     let catalog = Catalog::new(SharedHandle(Arc::clone(&handle)), move |notice| {
         let _ = notices.send(WorkerMsg::Notice(notice));
     })
     .ok()?;
     let diagnostics = Box::new(move || lock(&handle).diagnostics());
-    let mut worker = Worker::new(
+    let worker = Worker::new(
         commander,
         catalog,
         diagnostics,
@@ -200,9 +215,6 @@ fn start(
         },
         tx.clone(),
     );
-    if let Some(expires_at) = expires_at {
-        worker.token_lifetime(Duration::from_secs(expires_at.saturating_sub(unix_now())));
-    }
     std::thread::Builder::new()
         .name("apple-worker".into())
         .spawn(move || {
@@ -221,6 +233,39 @@ fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// Sol (98ec8ea) finding 4: every token the supervisor mints, a rotated one too, reports its lifetime to the worker.
+    #[test]
+    fn every_minted_token_reports_its_lifetime_to_the_worker() {
+        struct Rotating(Vec<Duration>);
+        impl TokenSource for Rotating {
+            fn mint(&mut self) -> Result<IssuedToken, TokenError> {
+                let expires_in = self.0.pop().ok_or(TokenError)?;
+                Ok(IssuedToken {
+                    token: banana_core::secret::Secret::new("t".to_owned()),
+                    expires_in,
+                })
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let day = Duration::from_secs(86_400);
+        let mut tokens = ReportingTokens {
+            inner: Rotating(vec![day * 60, day]),
+            worker: tx,
+        };
+        assert!(tokens.mint().is_ok());
+        assert!(tokens.mint().is_ok());
+        assert!(tokens.mint().is_err(), "a failed mint reports nothing");
+        let lifetimes: Vec<Duration> = rx
+            .try_iter()
+            .map(|message| match message {
+                WorkerMsg::TokenLifetime(left) => left,
+                _ => panic!("only lifetimes"),
+            })
+            .collect();
+        assert_eq!(lifetimes, [day, day * 60]);
+    }
 
     fn spec() -> SpawnSpec {
         SpawnSpec {

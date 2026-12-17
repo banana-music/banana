@@ -321,12 +321,16 @@ impl AppleEngine {
         })
     }
 
-    /// The developer token has `remaining` left at `now`. Days before it runs out the card says so.
+    /// The developer token the helper was configured with has `remaining` left at `now`, each time the supervisor mints
+    /// one (a rotated token too). Days before it runs out the card says so; a change either way sends a fresh status.
     pub(crate) fn token_lifetime(&mut self, now: Duration, remaining: Duration) -> Vec<EngineOut> {
         self.token_warn_at = Some(now + remaining.saturating_sub(EXPIRY_WARNING));
-        self.token_expiring = false;
+        let was = std::mem::replace(&mut self.token_expiring, false);
         let mut out = Vec::new();
         self.check_token(now, &mut out);
+        if was && !self.token_expiring {
+            self.push_card_status(&mut out);
+        }
         out
     }
 
@@ -336,6 +340,11 @@ impl AppleEngine {
             return;
         }
         self.token_expiring = true;
+        self.push_card_status(out);
+    }
+
+    /// The card status, when the card shows the token warning (ready, and the helper said who is signed in).
+    fn push_card_status(&self, out: &mut Vec<EngineOut>) {
         if matches!(self.status, Some(Status::Ready)) && self.signed_in.is_some() {
             out.push(EngineOut::Event(self.status_event()));
         }
@@ -1914,6 +1923,35 @@ mod tests {
             }),
             reply_to: Some(reply_to),
         })
+    }
+
+    /// Sol (98ec8ea) finding 4: the warning follows the token the helper was configured with; a new longer lived token
+    /// clears it at once, and a new short lived one brings it back.
+    #[test]
+    fn a_new_token_updates_the_expiry_warning() {
+        use crate::apple::token::EXPIRY_WARNING;
+        let hour = Duration::from_secs(3600);
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        assert_eq!(
+            status_events(&engine.token_lifetime(ms(0), hour)),
+            [(AppleState::Connected, Some(AppleReason::TokenExpiring))]
+        );
+        assert_eq!(
+            status_events(&engine.token_lifetime(ms(10), EXPIRY_WARNING * 4)),
+            [(AppleState::Connected, None)],
+            "a rotated token clears the warning"
+        );
+        assert!(
+            status_events(&engine.token_lifetime(ms(20), EXPIRY_WARNING * 4)).is_empty(),
+            "no change, no status"
+        );
+        assert_eq!(
+            status_events(&engine.token_lifetime(ms(30), hour)),
+            [(AppleState::Connected, Some(AppleReason::TokenExpiring))]
+        );
     }
 
     /// Sol (98ec8ea) finding 3: an expired playback authorization suspends the queue and shows the card signed out, so the
