@@ -239,6 +239,7 @@ pub enum TrayAction {
     PlayPause,
     Next,
     Previous,
+    ToggleShuffle,
     Quit,
 }
 

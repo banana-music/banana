@@ -20,6 +20,8 @@ pub mod roots;
 pub mod shell;
 pub mod soundcloud;
 #[cfg(windows)]
+pub mod taskbar;
+#[cfg(windows)]
 pub mod tray;
 
 #[cfg(test)]

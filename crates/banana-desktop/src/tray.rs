@@ -27,13 +27,14 @@
 //! call in a process takes effect, so a second `Tray::new` keeps the first
 //! tray handler and its dispatch closure.
 
+use banana_core::session::QueueSnapshot;
 use banana_ipc::TrayActionWire;
 use banana_os::{TRAY_MENU_ITEMS, TrayAction, tray_menu_id_to_action};
 use std::sync::Arc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::shell::TRAY_ICON_ORDINAL;
+use crate::shell::{APP_ICON_ORDINAL, TRAY_ICON_ORDINAL};
 
 const ICON_SIZE: u32 = 32;
 /// The tray cut of the brand icon is drawn for 16 px.
@@ -42,7 +43,8 @@ const TOOLTIP: &str = "Banana";
 
 /// The tray icon. Keeps the native icon alive until it is dropped.
 pub struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
+    playback: TrayPlayback,
 }
 
 impl std::fmt::Debug for Tray {
@@ -77,7 +79,7 @@ impl Tray {
             menu.append(&MenuItem::with_id(id, label, true, None))
                 .map_err(|_| "Banana could not build its tray menu.".to_owned())?;
         }
-        let icon = tray_icon_image()?;
+        let icon = tray_icon_image(false)?;
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(TOOLTIP)
@@ -85,16 +87,58 @@ impl Tray {
             .with_menu_on_left_click(false)
             .build()
             .map_err(|_| "Banana could not create its tray icon.".to_owned())?;
-        Ok(Self { _icon: tray })
+        Ok(Self {
+            icon: tray,
+            playback: TrayPlayback::default(),
+        })
+    }
+
+    pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), String> {
+        let Some(playing) = self.playback.transition(snapshot) else {
+            return Ok(());
+        };
+        self.icon
+            .set_icon(Some(tray_icon_image(playing)?))
+            .map_err(|_| "Banana could not update its tray icon.".to_owned())
     }
 }
 
-/// The tray image: the dark tile embedded by `banana.rc` at 16x16, or the
-/// built-in RGBA disc when the resource is missing, so a resource failure
-/// never costs the user the tray.
-fn tray_icon_image() -> Result<Icon, String> {
-    Icon::from_resource(TRAY_ICON_ORDINAL, Some((TRAY_ICON_PX, TRAY_ICON_PX))).or_else(|_| {
-        Icon::from_rgba(icon_rgba(), ICON_SIZE, ICON_SIZE)
+#[derive(Default)]
+struct TrayPlayback(bool);
+
+impl TrayPlayback {
+    fn transition(&mut self, snapshot: &QueueSnapshot) -> Option<bool> {
+        let playing = matches!(
+            snapshot,
+            QueueSnapshot::Open {
+                current: Some(_),
+                playing: true,
+                play_pending: false,
+                ..
+            }
+        );
+        (std::mem::replace(&mut self.0, playing) != playing).then_some(playing)
+    }
+}
+
+fn icon_ordinal(playing: bool) -> u16 {
+    if playing {
+        APP_ICON_ORDINAL
+    } else {
+        TRAY_ICON_ORDINAL
+    }
+}
+
+fn tray_icon_image(playing: bool) -> Result<Icon, String> {
+    Icon::from_resource(icon_ordinal(playing), Some((TRAY_ICON_PX, TRAY_ICON_PX))).or_else(|_| {
+        let mut pixels = icon_rgba();
+        if !playing {
+            for pixel in pixels.chunks_exact_mut(4).filter(|pixel| pixel[3] != 0) {
+                let shade = if pixel[0] == 250 { 45 } else { 16 };
+                pixel[..3].fill(shade);
+            }
+        }
+        Icon::from_rgba(pixels, ICON_SIZE, ICON_SIZE)
             .map_err(|_| "Banana could not build its tray icon.".to_owned())
     })
 }
@@ -111,6 +155,7 @@ pub fn tray_to_wire(action: TrayAction) -> TrayActionWire {
         TrayAction::PlayPause => TrayActionWire::PlayPause,
         TrayAction::Next => TrayActionWire::Next,
         TrayAction::Previous => TrayActionWire::Previous,
+        TrayAction::ToggleShuffle => TrayActionWire::ToggleShuffle,
         TrayAction::Quit => TrayActionWire::Quit,
     }
 }
@@ -158,6 +203,37 @@ mod tests {
     use tray_icon::TrayIconId;
     use tray_icon::dpi::PhysicalPosition;
 
+    #[test]
+    fn tray_keeps_the_dark_icon_until_playback_is_confirmed_and_dedupes_updates() {
+        use crate::shell::tests::open;
+
+        assert_eq!((icon_ordinal(false), icon_ordinal(true)), (2, 1));
+        let mut playback = TrayPlayback::default();
+        let mut pending = open(false, 0);
+        let QueueSnapshot::Open { play_pending, .. } = &mut pending else {
+            unreachable!();
+        };
+        *play_pending = true;
+        assert_eq!(playback.transition(&pending), None);
+        assert_eq!(playback.transition(&open(true, 0)), Some(true));
+        assert_eq!(playback.transition(&open(true, 120)), None);
+        assert_eq!(playback.transition(&open(false, 120)), Some(false));
+        assert_eq!(playback.transition(&QueueSnapshot::Locked { rev: 2 }), None);
+        assert_eq!(playback.transition(&open(true, 0)), Some(true));
+        let mut empty = open(false, 0);
+        let QueueSnapshot::Open { current, .. } = &mut empty else {
+            unreachable!();
+        };
+        *current = None;
+        assert_eq!(playback.transition(&empty), Some(false));
+        assert_eq!(playback.transition(&empty), None);
+        assert_eq!(playback.transition(&open(true, 0)), Some(true));
+        assert_eq!(
+            playback.transition(&QueueSnapshot::Locked { rev: 3 }),
+            Some(false)
+        );
+    }
+
     fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
         TrayIconEvent::Click {
             id: TrayIconId::new("banana"),
@@ -175,6 +251,7 @@ mod tests {
             (TrayAction::PlayPause, TrayActionWire::PlayPause),
             (TrayAction::Next, TrayActionWire::Next),
             (TrayAction::Previous, TrayActionWire::Previous),
+            (TrayAction::ToggleShuffle, TrayActionWire::ToggleShuffle),
             (TrayAction::Quit, TrayActionWire::Quit),
         ];
         for (action, wire) in cases {

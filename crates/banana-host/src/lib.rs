@@ -432,6 +432,12 @@ impl Router {
                 TrayActionWire::PlayPause => (Input::Command(Command::TogglePlay), true),
                 TrayActionWire::Next => (Input::Command(Command::Next), true),
                 TrayActionWire::Previous => (Input::Command(Command::Previous), true),
+                TrayActionWire::ToggleShuffle => {
+                    let QueueSnapshot::Open { shuffle, .. } = self.session.snapshot() else {
+                        return Vec::new();
+                    };
+                    (Input::Command(Command::SetShuffle { on: !shuffle }), true)
+                }
                 TrayActionWire::ShowWindow => {
                     return vec![self.snapshot_message(self.session.snapshot())];
                 }

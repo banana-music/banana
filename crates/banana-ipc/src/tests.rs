@@ -332,6 +332,16 @@ fn typed_player_report_and_tray_action_decode() {
         decode(&input(&msg), Sender::Shell),
         Ok((7, Inbound::TrayAction(TrayActionWire::PlayPause)))
     ));
+    let msg = envelope("shell", "trayAction", json!({"action":"toggleShuffle"}));
+    assert!(matches!(
+        decode(&input(&msg), Sender::Shell),
+        Ok((7, Inbound::TrayAction(TrayActionWire::ToggleShuffle)))
+    ));
+    let msg = envelope("ui", "trayAction", json!({"action":"toggleShuffle"}));
+    assert_eq!(
+        decode(&input(&msg), Sender::Ui).unwrap_err(),
+        IpcError::NotAllowed
+    );
 }
 
 #[test]
@@ -500,6 +510,7 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
         (TrayActionWire::PlayPause, "playPause"),
         (TrayActionWire::Next, "next"),
         (TrayActionWire::Previous, "previous"),
+        (TrayActionWire::ToggleShuffle, "toggleShuffle"),
         (TrayActionWire::Quit, "quit"),
     ];
     let frames = [

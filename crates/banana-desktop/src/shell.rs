@@ -193,7 +193,7 @@ mod windows_only {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
     use banana_core::player::Availability;
@@ -235,7 +235,7 @@ mod tests {
         fn detach(&mut self) {}
     }
 
-    fn open(playing: bool, position_ms: u32) -> QueueSnapshot {
+    pub(crate) fn open(playing: bool, position_ms: u32) -> QueueSnapshot {
         QueueSnapshot::Open {
             rev: 1,
             current: Some(EntryView {
@@ -388,6 +388,10 @@ mod tests {
         assert_eq!(
             route_tray(TrayAction::Previous),
             TrayRoute::Core(TrayActionWire::Previous)
+        );
+        assert_eq!(
+            route_tray(TrayAction::ToggleShuffle),
+            TrayRoute::Core(TrayActionWire::ToggleShuffle)
         );
     }
 

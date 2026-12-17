@@ -31,6 +31,8 @@ mod spawn;
 #[cfg(not(windows))]
 #[path = "spawn_stub.rs"]
 mod spawn;
+#[cfg(windows)]
+pub mod taskbar;
 
 #[cfg(all(test, windows))]
 mod job_tests;
