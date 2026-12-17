@@ -68,17 +68,22 @@ struct JwtClaims {
     origin: Option<serde_json::Value>,
 }
 
-/// Bring-your-own developer token check. Decodes header and claims without
-/// verifying the signature. Requires alg ES256 and a non-empty kid, an expiry
-/// more than 60 seconds ahead, an issue time no more than `CLOCK_SKEW_S`
-/// ahead, a lifetime within `MAX_DEV_TOKEN_LIFETIME_S`, and an `origin` claim
-/// that contains `expected_origin` exactly.
-pub fn validate_byo_developer_token(
-    token: &DeveloperToken,
-    expected_origin: &str,
-    now_s: u64,
-) -> Result<DeveloperTokenClaims, AuthError> {
-    let raw = token.secret().expose_secret();
+/// Longest developer token the helper check accepts. Apple's tokens are a few
+/// hundred bytes; the Windows credential blob limit is 2560 bytes.
+pub const MAX_HELPER_TOKEN_BYTES: usize = 2048;
+
+/// The fields every developer token check needs, before any origin rule.
+struct Decoded {
+    team_id: String,
+    key_id: String,
+    issued_at: u64,
+    expires_at: u64,
+    origin: Option<serde_json::Value>,
+}
+
+/// Splits and decodes the JWT, then requires alg ES256, a non-empty kid, a
+/// non-empty iss, and the iat and exp claims. The signature is not verified.
+fn decode(raw: &str) -> Result<Decoded, AuthError> {
     let mut parts = raw.split('.');
     let (Some(header_part), Some(claims_part), Some(signature_part), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -114,23 +119,84 @@ pub fn validate_byo_developer_token(
         .ok_or(AuthError::Malformed)?;
     let issued_at = claims.iat.ok_or(AuthError::Malformed)?;
     let expires_at = claims.exp.ok_or(AuthError::Malformed)?;
+    Ok(Decoded {
+        team_id,
+        key_id,
+        issued_at,
+        expires_at,
+        origin: claims.origin,
+    })
+}
 
-    let origin_value = claims.origin.ok_or(AuthError::MissingOrigin)?;
+/// The time rules shared by both checks: an expiry more than 60 seconds ahead,
+/// an issue time no more than `CLOCK_SKEW_S` ahead, and a lifetime within
+/// `MAX_DEV_TOKEN_LIFETIME_S`.
+fn check_times(decoded: &Decoded, now_s: u64) -> Result<(), AuthError> {
+    if decoded.expires_at <= now_s.saturating_add(60) {
+        return Err(AuthError::Expired);
+    }
+    if decoded.issued_at > now_s.saturating_add(CLOCK_SKEW_S) {
+        return Err(AuthError::NotYetValid);
+    }
+    if decoded.expires_at.saturating_sub(decoded.issued_at) > MAX_DEV_TOKEN_LIFETIME_S {
+        return Err(AuthError::LifetimeTooLong);
+    }
+    Ok(())
+}
+
+/// Developer token check for the Apple Music helper. The helper page runs on a
+/// private custom scheme, which is not a web origin, so the token carries no
+/// `origin` claim and this check has no origin rule. Everything else matches
+/// [`validate_byo_developer_token`]: alg ES256, a non-empty kid and iss, iat and
+/// exp, an expiry more than 60 seconds ahead, an issue time no more than
+/// `CLOCK_SKEW_S` ahead and a lifetime within `MAX_DEV_TOKEN_LIFETIME_S`. On
+/// top of that the token is at most [`MAX_HELPER_TOKEN_BYTES`] long and has no
+/// whitespace. An `origin` claim, if present, must still be a list of strings;
+/// it is returned in the claims and not matched. The signature is not verified.
+pub fn validate_helper_developer_token(
+    token: &DeveloperToken,
+    now_s: u64,
+) -> Result<DeveloperTokenClaims, AuthError> {
+    let raw = token.secret().expose_secret();
+    if raw.len() > MAX_HELPER_TOKEN_BYTES || raw.chars().any(char::is_whitespace) {
+        return Err(AuthError::Malformed);
+    }
+    let decoded = decode(raw)?;
+    let origins: Vec<String> = match &decoded.origin {
+        None => Vec::new(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| AuthError::Malformed)?,
+    };
+    check_times(&decoded, now_s)?;
+    Ok(DeveloperTokenClaims {
+        team_id: decoded.team_id,
+        key_id: decoded.key_id,
+        issued_at: decoded.issued_at,
+        expires_at: decoded.expires_at,
+        origins,
+    })
+}
+
+/// Bring-your-own developer token check. Decodes header and claims without
+/// verifying the signature. Requires alg ES256 and a non-empty kid, an expiry
+/// more than 60 seconds ahead, an issue time no more than `CLOCK_SKEW_S`
+/// ahead, a lifetime within `MAX_DEV_TOKEN_LIFETIME_S`, and an `origin` claim
+/// that contains `expected_origin` exactly.
+pub fn validate_byo_developer_token(
+    token: &DeveloperToken,
+    expected_origin: &str,
+    now_s: u64,
+) -> Result<DeveloperTokenClaims, AuthError> {
+    let raw = token.secret().expose_secret();
+    let decoded = decode(raw)?;
+
+    let origin_value = decoded.origin.clone().ok_or(AuthError::MissingOrigin)?;
     let origins: Vec<String> =
         serde_json::from_value(origin_value).map_err(|_| AuthError::Malformed)?;
     if origins.is_empty() {
         return Err(AuthError::MissingOrigin);
     }
 
-    if expires_at <= now_s.saturating_add(60) {
-        return Err(AuthError::Expired);
-    }
-    if issued_at > now_s.saturating_add(CLOCK_SKEW_S) {
-        return Err(AuthError::NotYetValid);
-    }
-    if expires_at.saturating_sub(issued_at) > MAX_DEV_TOKEN_LIFETIME_S {
-        return Err(AuthError::LifetimeTooLong);
-    }
+    check_times(&decoded, now_s)?;
     if expected_origin.is_empty()
         || expected_origin == "*"
         || !origins.iter().any(|origin| origin == expected_origin)
@@ -139,10 +205,10 @@ pub fn validate_byo_developer_token(
     }
 
     Ok(DeveloperTokenClaims {
-        team_id,
-        key_id,
-        issued_at,
-        expires_at,
+        team_id: decoded.team_id,
+        key_id: decoded.key_id,
+        issued_at: decoded.issued_at,
+        expires_at: decoded.expires_at,
         origins,
     })
 }
