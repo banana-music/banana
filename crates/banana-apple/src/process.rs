@@ -308,8 +308,95 @@ pub fn looks_secret(text: &str) -> bool {
     false
 }
 
-/// Turns raw stderr bytes into log lines: the last few lines only, a line that looks like a credential replaced by
-/// `[filtered]`, control and bidi characters replaced by `?`, each line capped and prefixed with [`STDERR_PREFIX`].
+/// Runs of this many base64 or base64url characters are replaced by `[redacted]` in every kept line.
+const REDACT_RUN: usize = 32;
+
+/// Replaces every run of [`REDACT_RUN`] or more base64 or base64url characters with `[redacted]`. The rest of the line stays.
+fn redact_runs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run_start: Option<usize> = None;
+    let flush = |out: &mut String, from: usize, to: usize| {
+        if to - from >= REDACT_RUN {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(&line[from..to]);
+        }
+    };
+    for (at, c) in line.char_indices() {
+        let blob = u8::try_from(c).is_ok_and(is_blob_char);
+        match (blob, run_start) {
+            (true, None) => run_start = Some(at),
+            (false, Some(from)) => {
+                flush(&mut out, from, at);
+                run_start = None;
+                out.push(c);
+            }
+            (false, None) => out.push(c),
+            (true, Some(_)) => {}
+        }
+    }
+    if let Some(from) = run_start {
+        flush(&mut out, from, line.len());
+    }
+    out
+}
+
+/// Byte ranges of the credential-shaped parts of `text`: a JWT (from `eyJ` through the end of its signature) or a run of 200 or
+/// more base64 characters. `looks_secret(text)` is true exactly when this is not empty.
+fn secret_spans(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let run =
+        |from: usize, ok: fn(u8) -> bool| bytes[from..].iter().take_while(|b| ok(**b)).count();
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("eyJ") {
+        let begin = from + at;
+        let start = begin + 3;
+        let first = run(start, is_b64url);
+        let mut next = start + 1;
+        if first >= 8 && bytes.get(start + first) == Some(&b'.') {
+            let second_start = start + first + 1;
+            let second = run(second_start, is_b64url);
+            if second >= 8 && bytes.get(second_start + second) == Some(&b'.') {
+                let signature = second_start + second + 1;
+                let end = signature + run(signature, is_b64url);
+                spans.push((begin, end));
+                next = end;
+            }
+        }
+        from = next;
+    }
+    let mut run_start = None;
+    for (at, b) in bytes.iter().copied().chain(std::iter::once(0)).enumerate() {
+        match (is_blob_char(b), run_start) {
+            (true, None) => run_start = Some(at),
+            (false, Some(begin)) => {
+                if at - begin >= 200 {
+                    spans.push((begin, at));
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+/// True when a credential-shaped part of `first` followed directly by `second` spans the join, so each line holds part of it.
+fn secret_crosses_join(first: &str, second: &str) -> bool {
+    let joined = format!("{first}{second}");
+    let join = first.len();
+    secret_spans(&joined)
+        .iter()
+        .any(|(start, end)| *start < join && *end > join)
+}
+
+/// Turns raw stderr bytes into log lines: the last few lines only, control and bidi characters replaced by `?`, every run of
+/// 32 or more base64 characters replaced by `[redacted]`, each line capped and prefixed with [`STDERR_PREFIX`].
+///
+/// A line that looks like a credential ([`looks_secret`]) is replaced by `[filtered]`. A token can be wrapped across two
+/// lines, so every adjacent pair of lines is checked joined as well, and both lines of a pair are filtered when a credential
+/// reaches across the join. A neighbour that only sits next to a credential line is kept.
 /// `cut` says older bytes were dropped, so the first line is a fragment and is skipped.
 pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
@@ -317,18 +404,41 @@ pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
     if cut {
         lines.next();
     }
-    let kept: Vec<String> = lines
+    let raw: Vec<&str> = lines
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty())
-        .map(|raw| {
-            let clean: String = raw
-                .chars()
+        .collect();
+    let clean: Vec<String> = raw
+        .iter()
+        .map(|l| {
+            l.chars()
                 .map(|c| if is_log_unsafe(c) { '?' } else { c })
-                .collect();
-            let body = if looks_secret(raw) || looks_secret(&clean) {
+                .collect()
+        })
+        .collect();
+    let mut filtered: Vec<bool> = raw
+        .iter()
+        .zip(&clean)
+        .map(|(r, c)| looks_secret(r) || looks_secret(c))
+        .collect();
+    for i in 1..raw.len() {
+        if secret_crosses_join(raw[i - 1], raw[i]) || secret_crosses_join(&clean[i - 1], &clean[i])
+        {
+            filtered[i - 1] = true;
+            filtered[i] = true;
+        }
+    }
+    let kept: Vec<String> = clean
+        .iter()
+        .zip(&filtered)
+        .map(|(line, filtered)| {
+            let body = if *filtered {
                 "[filtered]".to_owned()
             } else {
-                clean.chars().take(DIAGNOSTIC_LINE_CHARS).collect()
+                redact_runs(line)
+                    .chars()
+                    .take(DIAGNOSTIC_LINE_CHARS)
+                    .collect()
             };
             format!("{STDERR_PREFIX}{body}")
         })
@@ -531,6 +641,28 @@ mod tests {
     }
 
     #[test]
+    fn spans_agree_with_looks_secret() {
+        let samples = [
+            jwt_text(),
+            format!("a {} b", jwt_text()),
+            "x".repeat(200),
+            "x".repeat(199),
+            "eyJshort.also.short".to_owned(),
+            "plain text".to_owned(),
+            format!("{} and {}", jwt_text(), "y".repeat(210)),
+        ];
+        for sample in samples {
+            assert_eq!(
+                looks_secret(&sample),
+                !secret_spans(&sample).is_empty(),
+                "{sample}"
+            );
+        }
+        let token = jwt_text();
+        assert_eq!(secret_spans(&token), [(0, token.len())]);
+    }
+
+    #[test]
     fn the_secret_scrub_matches_the_helpers() {
         assert!(looks_secret(&jwt_text()));
         assert!(looks_secret(&format!("token {} end", jwt_text())));
@@ -565,6 +697,92 @@ mod tests {
             assert!(line.starts_with(STDERR_PREFIX));
             assert!(!line.chars().any(is_log_unsafe));
         }
+    }
+
+    fn token_parts() -> (String, String, String) {
+        (
+            format!("eyJ{}", "a".repeat(20)),
+            "b".repeat(40),
+            "c".repeat(30),
+        )
+    }
+
+    /// Splits `token` into two lines at `at`, with surrounding ordinary lines, and runs the redaction over the stderr text.
+    fn split_across_lines(token: &str, at: usize) -> Vec<String> {
+        let raw = format!("before\n{}\n{}\nafter\n", &token[..at], &token[at..]);
+        diagnostic_lines(raw.as_bytes(), false)
+    }
+
+    #[test]
+    fn a_token_split_across_two_lines_is_filtered_on_both_lines() {
+        let (head, payload, sig) = token_parts();
+        let token = format!("{head}.{payload}.{sig}");
+        let first_dot = head.len();
+        let second_dot = head.len() + 1 + payload.len();
+        // In the middle of a part, at the first dot (before and after it), at the second dot (before and after it).
+        for at in [
+            5,
+            first_dot,
+            first_dot + 1,
+            first_dot + 20,
+            second_dot,
+            second_dot + 1,
+            second_dot + 10,
+        ] {
+            let lines = split_across_lines(&token, at);
+            assert_eq!(
+                lines,
+                [
+                    "apple-helper: before",
+                    "apple-helper: [filtered]",
+                    "apple-helper: [filtered]",
+                    "apple-helper: after",
+                ],
+                "split at {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_base64_blob_split_across_two_lines_is_filtered_on_both_lines() {
+        let blob = "Qw3+/x=".repeat(30);
+        let lines = split_across_lines(&blob, 100);
+        assert_eq!(lines[1], "apple-helper: [filtered]");
+        assert_eq!(lines[2], "apple-helper: [filtered]");
+    }
+
+    #[test]
+    fn a_32_character_run_in_normal_text_is_redacted_and_the_line_kept() {
+        let run32 = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+        assert_eq!(run32.len(), 32);
+        let raw = format!(
+            "request failed for key {run32} on host\nshort {} stays\nurl-safe {} and {}\n",
+            &run32[..31],
+            "a-b_c".repeat(7),
+            "x".repeat(40)
+        );
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: request failed for key [redacted] on host",
+                &format!("apple-helper: short {} stays", &run32[..31]),
+                "apple-helper: url-safe [redacted] and [redacted]",
+            ]
+        );
+    }
+
+    #[test]
+    fn redaction_keeps_ordinary_lines_untouched() {
+        let raw = "GPU process exited unexpectedly: exit_code=-1073741819\n[1216/101500.123:ERROR:crash.cc(77)] gone\n";
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: GPU process exited unexpectedly: exit_code=-1073741819",
+                "apple-helper: [1216/101500.123:ERROR:crash.cc(77)] gone",
+            ]
+        );
     }
 
     #[test]
