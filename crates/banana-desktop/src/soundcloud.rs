@@ -63,7 +63,7 @@ pub enum WidgetError {
     IncompletePlayback,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -72,18 +72,58 @@ pub enum WidgetError {
 )]
 pub enum WidgetEvent {
     BridgeReady {},
-    Ready { load_id: u32 },
-    Play { load_id: u32 },
-    Pause { load_id: u32 },
-    Finish { load_id: u32 },
-    Progress { load_id: u32, position_ms: u32 },
-    Duration { load_id: u32, duration_ms: u32 },
-    Error { load_id: u32, reason: WidgetError },
+    Ready {
+        load_id: u32,
+    },
+    Play {
+        load_id: u32,
+    },
+    Pause {
+        load_id: u32,
+    },
+    Finish {
+        load_id: u32,
+    },
+    Progress {
+        load_id: u32,
+        position_ms: u32,
+    },
+    Duration {
+        load_id: u32,
+        duration_ms: u32,
+    },
+    Error {
+        load_id: u32,
+        reason: WidgetError,
+    },
+    /// The sound playing now inside a playlist, for its credit. Text is
+    /// literal and sanitized again into `PlainText` before it leaves the shell.
+    Sound {
+        load_id: u32,
+        title: String,
+        uploader: String,
+        /// A link that is not a canonical public permalink (a private sound,
+        /// for example) becomes `None`: the credit then links to the playlist.
+        #[serde(deserialize_with = "public_permalink")]
+        permalink: Option<Permalink>,
+    },
 }
 
+fn public_permalink<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Permalink>, D::Error> {
+    let link = Option::<String>::deserialize(deserializer)?;
+    Ok(link.and_then(|link| Permalink::parse(&link).ok()))
+}
+
+/// Control events are small. Only a sound credit carries text.
+const MAX_EVENT_BYTES: usize = 256;
+const MAX_SOUND_EVENT_BYTES: usize = 2048;
+const MAX_CREDIT_BYTES: usize = 512;
+
 impl WidgetEvent {
-    pub fn load_id(self) -> Option<u32> {
-        match self {
+    pub fn load_id(&self) -> Option<u32> {
+        match *self {
             Self::BridgeReady {} => None,
             Self::Ready { load_id }
             | Self::Play { load_id }
@@ -91,21 +131,33 @@ impl WidgetEvent {
             | Self::Finish { load_id }
             | Self::Progress { load_id, .. }
             | Self::Duration { load_id, .. }
-            | Self::Error { load_id, .. } => Some(load_id),
+            | Self::Error { load_id, .. }
+            | Self::Sound { load_id, .. } => Some(load_id),
         }
     }
 
     pub fn decode(source: &str, body: &str) -> Option<Self> {
-        if source != PLAYER_URL || body.len() > 256 {
+        if source != PLAYER_URL || body.len() > MAX_SOUND_EVENT_BYTES {
             return None;
         }
         let event = serde_json::from_str::<Self>(body).ok()?;
-        match event {
-            Self::Duration { duration_ms, .. } if duration_ms > MAX_TIME_MS => None,
-            Self::Progress { position_ms, .. } if position_ms > MAX_TIME_MS => None,
-            _ if event.load_id() == Some(0) => None,
-            _ => Some(event),
+        let credit = |text: &str| {
+            text.len() <= MAX_CREDIT_BYTES
+                && !banana_core::track::PlainText::sanitize(text)
+                    .as_str()
+                    .is_empty()
+        };
+        match &event {
+            Self::Sound {
+                title, uploader, ..
+            } if !credit(title) || !credit(uploader) => return None,
+            Self::Sound { .. } => {}
+            _ if body.len() > MAX_EVENT_BYTES => return None,
+            Self::Duration { duration_ms, .. } if *duration_ms > MAX_TIME_MS => return None,
+            Self::Progress { position_ms, .. } if *position_ms > MAX_TIME_MS => return None,
+            _ => {}
         }
+        (event.load_id() != Some(0)).then_some(event)
     }
 }
 
@@ -226,7 +278,7 @@ pub mod windows {
                             return;
                         }
                         rate.set((start, count + 1));
-                        if receive_state.borrow_mut().admits_event(event) {
+                        if receive_state.borrow_mut().admits_event(&event) {
                             deliver(event);
                         }
                     }
@@ -325,6 +377,58 @@ mod tests {
             WidgetEvent::decode(PLAYER_URL, &format!("{ready}{}", " ".repeat(257))),
             None
         );
+    }
+
+    #[test]
+    fn sound_credit_is_bounded_literal_text_with_a_canonical_link() {
+        let sound = r#"{"type":"sound","loadId":3,"title":"<b>Song</b>","uploader":"Guest","permalink":"https://soundcloud.com/guest/song"}"#;
+        assert_eq!(
+            WidgetEvent::decode(PLAYER_URL, sound),
+            Some(WidgetEvent::Sound {
+                load_id: 3,
+                title: "<b>Song</b>".into(),
+                uploader: "Guest".into(),
+                permalink: Some(Permalink::parse("https://soundcloud.com/guest/song").unwrap()),
+            })
+        );
+        for link in [
+            "null",
+            "\"https://example.test/a/b\"",
+            "\"https://soundcloud.com/a/b?secret_token=s\"",
+            "\"https://soundcloud.com/discover/sets\"",
+            "42",
+        ] {
+            let body = format!(
+                r#"{{"type":"sound","loadId":3,"title":"Song","uploader":"Guest","permalink":{link}}}"#
+            );
+            let decoded = WidgetEvent::decode(PLAYER_URL, &body);
+            if link == "42" {
+                assert_eq!(decoded, None);
+            } else {
+                assert!(
+                    matches!(
+                        decoded,
+                        Some(WidgetEvent::Sound {
+                            permalink: None,
+                            ..
+                        })
+                    ),
+                    "{link}"
+                );
+            }
+        }
+        let long = "x".repeat(513);
+        for body in [
+            r#"{"type":"sound","loadId":3,"title":"Song","uploader":" ","permalink":null}"#.to_owned(),
+            r#"{"type":"sound","loadId":3,"title":"","uploader":"Guest","permalink":null}"#.to_owned(),
+            r#"{"type":"sound","loadId":3,"title":"Song","uploader":"Guest"}"#.to_owned(),
+            r#"{"type":"sound","loadId":3,"title":"Song","uploader":"Guest","permalink":null,"html":"x"}"#.to_owned(),
+            r#"{"type":"sound","loadId":0,"title":"Song","uploader":"Guest","permalink":null}"#.to_owned(),
+            format!(r#"{{"type":"sound","loadId":3,"title":"{long}","uploader":"Guest","permalink":null}}"#),
+            format!(r#"{{"type":"ready","loadId":1,"pad":"{}"}}"#, " ".repeat(300)),
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, &body), None, "{body}");
+        }
     }
 
     #[test]

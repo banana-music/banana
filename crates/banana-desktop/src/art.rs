@@ -123,6 +123,144 @@ pub trait ArtSource: Send + Sync {
     /// The file for `key` stored as `kind`. A key listed under the other type is
     /// not a hit, so the URL extension must match the type recorded at scan time.
     fn lookup(&self, key: &ArtKey, kind: ArtKind) -> Option<ArtFile>;
+
+    /// Image bytes held in memory for `key` stored as `kind`, checked before
+    /// [`ArtSource::lookup`]. Only [`ArtSources`] has any.
+    fn bytes(&self, _key: &ArtKey, _kind: ArtKind) -> Option<Arc<[u8]>> {
+        None
+    }
+}
+
+/// How many remote artwork images stay in memory. The oldest goes first.
+pub const MEMORY_ART_CAP: usize = 64;
+
+/// Artwork the host downloaded for a SoundCloud link, kept in memory only:
+/// never written to disk, bounded by [`MEMORY_ART_CAP`] images of at most
+/// `banana_api::soundcloud::MAX_ARTWORK_BYTES` each.
+pub struct MemoryArt {
+    seed: std::collections::hash_map::RandomState,
+    state: RwLock<MemoryArtState>,
+}
+
+#[derive(Default)]
+struct MemoryArtState {
+    next: u64,
+    entries: std::collections::VecDeque<MemoryArtEntry>,
+}
+
+struct MemoryArtEntry {
+    key: ArtKey,
+    kind: ArtKind,
+    source: String,
+    bytes: Arc<[u8]>,
+}
+
+impl Default for MemoryArt {
+    fn default() -> Self {
+        Self {
+            seed: std::collections::hash_map::RandomState::new(),
+            state: RwLock::default(),
+        }
+    }
+}
+
+impl fmt::Debug for MemoryArt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryArt")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl MemoryArt {
+    /// Stores an image and returns the art route path it is served under
+    /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
+    pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
+        use std::hash::BuildHasher;
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = state
+            .entries
+            .iter()
+            .find(|entry| entry.source == source && entry.kind == kind)
+        {
+            return route_path(&found.key, kind);
+        }
+        state.next = state.next.wrapping_add(1);
+        let low = self.seed.hash_one(("banana-art", state.next));
+        let high = self.seed.hash_one((state.next, "banana-art"));
+        let mut raw = [0u8; 16];
+        raw[..8].copy_from_slice(&low.to_le_bytes());
+        raw[8..].copy_from_slice(&high.to_le_bytes());
+        let key = ArtKey::from_bytes(raw);
+        if state.entries.len() >= MEMORY_ART_CAP {
+            state.entries.pop_front();
+        }
+        state.entries.push_back(MemoryArtEntry {
+            key,
+            kind,
+            source: source.to_owned(),
+            bytes: bytes.into(),
+        });
+        route_path(&key, kind)
+    }
+
+    pub fn len(&self) -> usize {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn get(&self, key: &ArtKey, kind: ArtKind) -> Option<Arc<[u8]>> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .find(|entry| entry.key == *key && entry.kind == kind)
+            .map(|entry| Arc::clone(&entry.bytes))
+    }
+}
+
+/// The page's path for a key: the route without its origin.
+fn route_path(key: &ArtKey, kind: ArtKind) -> String {
+    format!("/art/{}.{}", key.to_hex(), kind.extension())
+}
+
+/// The library's artwork files plus the in-memory SoundCloud artwork, behind
+/// the one art route.
+pub struct ArtSources {
+    files: Arc<dyn ArtSource>,
+    memory: Arc<MemoryArt>,
+}
+
+impl fmt::Debug for ArtSources {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtSources")
+            .field("memory", &self.memory)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ArtSources {
+    pub fn new(files: Arc<dyn ArtSource>, memory: Arc<MemoryArt>) -> Self {
+        Self { files, memory }
+    }
+}
+
+impl ArtSource for ArtSources {
+    fn lookup(&self, key: &ArtKey, kind: ArtKind) -> Option<ArtFile> {
+        self.files.lookup(key, kind)
+    }
+
+    fn bytes(&self, key: &ArtKey, kind: ArtKind) -> Option<Arc<[u8]>> {
+        self.memory.get(key, kind)
+    }
 }
 
 /// A shared key-to-file table. The worker swaps it as a whole after each scan.
@@ -208,6 +346,12 @@ pub fn read_capped(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
 /// one recorded at scan time, or a file that is missing, empty or over the cap.
 pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtBody> {
     let (key, requested) = match_art_request(method, uri)?;
+    if let Some(bytes) = source.bytes(&key, requested) {
+        return Some(ArtBody {
+            headers: requested.headers(),
+            bytes: bytes.to_vec(),
+        });
+    }
     let listed = source.lookup(&key, requested)?;
     // The source already matches the type; this keeps the rule even for a loose source.
     if listed.kind != requested {

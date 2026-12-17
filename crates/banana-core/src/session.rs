@@ -458,7 +458,14 @@ impl Session {
                 track,
                 thumbnail_url,
             } => {
-                self.queue_pick(track, Origin::SoundCloud { thumbnail_url }, changes);
+                self.queue_pick(
+                    track,
+                    Origin::SoundCloud {
+                        thumbnail_url,
+                        sound_url: None,
+                    },
+                    changes,
+                );
             }
             Command::PlayNow { track, origin } => {
                 let first = self
@@ -1165,6 +1172,27 @@ impl Session {
                 }
                 self.position_ms = self.clamp_position(self.position_ms);
                 changes.state = true;
+            }
+            // A playlist entry shows the sound playing now and credits its
+            // uploader. The playlist title moves to the album line once.
+            PlayerReport::Sound {
+                entry,
+                title,
+                uploader,
+                permalink,
+            } if self.current_is(entry) => {
+                if let Some(current) = &mut self.queue.current
+                    && matches!(&current.track.identity, TrackIdentity::SoundCloud(link) if link.is_playlist())
+                    && let Origin::SoundCloud { sound_url, .. } = &mut current.origin
+                {
+                    if current.track.album.is_none() {
+                        current.track.album = Some(current.track.title.clone());
+                    }
+                    current.track.title = title;
+                    current.track.artist = uploader;
+                    *sound_url = permalink;
+                    changes.state = true;
+                }
             }
             PlayerReport::Started { entry } if !self.replaying_current => {
                 self.started(entry, changes)

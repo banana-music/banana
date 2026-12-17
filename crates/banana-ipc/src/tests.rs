@@ -886,6 +886,27 @@ fn settings_serialize_to_the_agreed_json() {
 }
 
 #[test]
+fn page_player_reports_cannot_claim_widget_duration_or_credit() {
+    for payload in [
+        // Well-formed reports (fields keep their Rust names), refused by kind.
+        json!({"type": "duration", "entry": 1, "duration_ms": 1000}),
+        json!({
+            "type": "sound", "entry": 1, "title": "Spoofed", "uploader": "Someone else",
+            "permalink": "https://soundcloud.com/someone/else"
+        }),
+    ] {
+        assert_eq!(
+            decode(
+                &input(&envelope("player", "playerReport", payload)),
+                Sender::Player
+            )
+            .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
 fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
     let request = |sender, payload| input(&envelope(sender, "addSoundCloudLink", payload));
     let good = json!({"permalink": "https://www.soundcloud.com/artist/sets/playlist/"});

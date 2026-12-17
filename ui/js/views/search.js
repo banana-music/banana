@@ -6,11 +6,13 @@ import {artHtml} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {renderView} from './index.js';
 import {albumCard, artistCircle, circleCols, setTint, shelfCols, trackTable, yearOf} from './shared.js';
+import {canAdd, linkPanel, looksLikeSoundCloud, resetLink} from '../soundcloud.js';
 
 export function viewSearch(q) {
  setTint(null);
  const t = q.trim().toLowerCase();
- if (!t) return '<div class="empty"><h2>Search your music</h2><p>Find songs, artists and albums.</p></div>';
+ if (!t) return '<div class="empty"><h2>Search your music</h2><p>Find songs, artists and albums.</p>' + (canAdd() ? '<p>Paste a SoundCloud track link to add it to your queue.</p>' : '') + '</div>';
+ if (looksLikeSoundCloud(q)) return linkPanel(q);
  const has = s => s.toLowerCase().includes(t);
  const local = [...Lib.songs.values()].filter(s => !s.transient && (has(s.title) || has(artistName(s)) || has(albumTitle(s)))).map(s => s.id);
  const ids = [...new Set((L.results || []).concat(local))].slice(0, 50);
@@ -29,9 +31,11 @@ export let searchTimer = 0, searchFrom = null;
 export function onSearchInput(v) {
  const q = v; $('#qk').hidden = !!q;
  clearTimeout(searchTimer);
+ resetLink();
  if (!q.trim()) { L.results = null; if (route.name === 'search') { if (searchFrom) go(searchFrom, {replace: true, focus: false}); else go({name: 'home'}, {replace: true, focus: false}); searchFrom = null; } return; }
  searchTimer = setTimeout(() => {
-  if (live) { let b = q.trim(); while (new TextEncoder().encode(b).length > 256) b = b.slice(0, -1); L.results = null; L.query = send('search', {query: b}); }
+  // A pasted SoundCloud link is not a search: the page offers to add it instead.
+  if (live && !looksLikeSoundCloud(q)) { let b = q.trim(); while (new TextEncoder().encode(b).length > 256) b = b.slice(0, -1); L.results = null; L.query = send('search', {query: b}); }
   if (route.name === 'search') { setRoute({name: 'search', q}); renderView({keepFocus: true}); }
   else { searchFrom = route; go({name: 'search', q}, {focus: false}); }
  }, 140);

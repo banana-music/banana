@@ -35,8 +35,8 @@ impl BridgeState {
         }
     }
 
-    pub(super) fn admits_event(&mut self, event: WidgetEvent) -> bool {
-        if event == (WidgetEvent::BridgeReady {}) {
+    pub(super) fn admits_event(&mut self, event: &WidgetEvent) -> bool {
+        if *event == (WidgetEvent::BridgeReady {}) {
             return !std::mem::replace(&mut self.ready, true);
         }
         event.load_id().is_some_and(|id| self.current == Some(id))
@@ -58,20 +58,20 @@ mod tests {
         };
         assert!(!state.admits_command(&load(1)));
         let ready = WidgetEvent::Ready { load_id: 1 };
-        assert!(!state.admits_event(ready));
-        assert!(state.admits_event(WidgetEvent::BridgeReady {}));
-        assert!(!state.admits_event(WidgetEvent::BridgeReady {}));
+        assert!(!state.admits_event(&ready));
+        assert!(state.admits_event(&WidgetEvent::BridgeReady {}));
+        assert!(!state.admits_event(&WidgetEvent::BridgeReady {}));
         assert!(state.admits_command(&load(1)));
         state.sent(&load(1));
-        assert!(state.admits_event(ready));
+        assert!(state.admits_event(&ready));
         assert!(state.admits_command(&WidgetCommand::Play));
         assert!(!state.admits_command(&WidgetCommand::Volume { percent: 101 }));
         assert!(state.admits_command(&load(2)));
         state.sent(&load(2));
-        assert!(!state.admits_event(ready));
+        assert!(!state.admits_event(&ready));
         assert!(!state.admits_command(&load(1)));
         state.sent(&WidgetCommand::Clear);
         assert!(!state.admits_command(&WidgetCommand::Pause));
-        assert!(!state.admits_event(WidgetEvent::Finish { load_id: 2 }));
+        assert!(!state.admits_event(&WidgetEvent::Finish { load_id: 2 }));
     }
 }

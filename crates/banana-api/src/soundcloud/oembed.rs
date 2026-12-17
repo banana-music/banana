@@ -93,6 +93,78 @@ impl OEmbedFetcher for HttpOEmbed {
     }
 }
 
+/// The largest artwork image the host downloads for the art route.
+pub const MAX_ARTWORK_BYTES: u64 = 512 * 1024;
+
+/// The two image types the art route can serve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtworkKind {
+    Jpeg,
+    Png,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artwork {
+    pub kind: ArtworkKind,
+    pub bytes: Vec<u8>,
+}
+
+/// Fetches one artwork image. Test fetchers receive only a validated artwork URL.
+pub trait ArtworkFetcher {
+    fn fetch_artwork(&self, url: &Url) -> Result<Vec<u8>, ApiError>;
+}
+
+impl ArtworkFetcher for HttpOEmbed {
+    fn fetch_artwork(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
+        if thumbnail_url(url.as_str()).is_none() {
+            return Err(ApiError::Decode);
+        }
+        let response = self
+            .0
+            .get(url.as_str())
+            .call()
+            .map_err(|_| ApiError::Offline)?;
+        if response.status().as_u16() != 200 {
+            return Err(ApiError::NotFound);
+        }
+        if response
+            .body()
+            .content_length()
+            .is_some_and(|len| len > MAX_ARTWORK_BYTES)
+        {
+            return Err(ApiError::Decode);
+        }
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(MAX_ARTWORK_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ApiError::Offline)?;
+        Ok(bytes)
+    }
+}
+
+/// Downloads the artwork for a validated thumbnail URL from [`metadata`]. The
+/// type comes from the image signature, never from a header or the URL.
+pub fn artwork(fetcher: &impl ArtworkFetcher, thumbnail: &str) -> Result<Artwork, ApiError> {
+    let url = thumbnail_url(thumbnail)
+        .and_then(|valid| Url::parse(&valid).ok())
+        .ok_or(ApiError::Decode)?;
+    let bytes = fetcher.fetch_artwork(&url)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        return Err(ApiError::Decode);
+    }
+    let kind = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        ArtworkKind::Jpeg
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ArtworkKind::Png
+    } else {
+        return Err(ApiError::Decode);
+    };
+    Ok(Artwork { kind, bytes })
+}
+
 pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<Metadata, ApiError> {
     let mut url = Url::parse("https://soundcloud.com/oembed").expect("static oEmbed URL");
     url.query_pairs_mut()
@@ -120,8 +192,9 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     })
 }
 
-// Only a public SoundCloud artwork URL reaches the snapshot. The host never
-// fetches it or forwards arbitrary embed markup.
+// Only a public SoundCloud artwork URL is kept. The host fetches it with
+// [`artwork`] for the local art route; the page never sees a remote URL, and no
+// embed markup is forwarded.
 fn thumbnail_url(value: &str) -> Option<String> {
     if value.len() > 512 {
         return None;
@@ -171,6 +244,48 @@ mod tests {
                 .as_deref(),
             Some("https://i1.sndcdn.com/artworks-mix.jpg")
         );
+    }
+
+    struct Image(Vec<u8>);
+    impl ArtworkFetcher for Image {
+        fn fetch_artwork(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
+            assert_eq!(url.as_str(), "https://i1.sndcdn.com/artworks-mix.jpg");
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn artwork_takes_its_type_from_the_signature_and_only_from_sndcdn() {
+        let jpeg = [&[0xff, 0xd8, 0xff, 0xe0][..], b"rest"].concat();
+        let png = [&b"\x89PNG\r\n\x1a\n"[..], b"rest"].concat();
+        let url = "https://i1.sndcdn.com/artworks-mix.jpg";
+        assert_eq!(
+            artwork(&Image(jpeg.clone()), url).unwrap(),
+            Artwork {
+                kind: ArtworkKind::Jpeg,
+                bytes: jpeg
+            }
+        );
+        assert_eq!(artwork(&Image(png), url).unwrap().kind, ArtworkKind::Png);
+        for bad in [
+            Vec::new(),
+            b"<svg onload=alert(1)>".to_vec(),
+            b"GIF89a".to_vec(),
+            [&[0xff, 0xd8, 0xff][..], &vec![0; 512 * 1024]].concat(),
+        ] {
+            assert_eq!(artwork(&Image(bad), url), Err(ApiError::Decode));
+        }
+        for remote in [
+            "https://example.test/artworks-mix.jpg",
+            "http://i1.sndcdn.com/artworks-mix.jpg",
+            "https://i1.sndcdn.com/artworks-mix.jpg?x=1",
+            "file:///secret",
+        ] {
+            assert_eq!(
+                artwork(&Image(b"never fetched".to_vec()), remote),
+                Err(ApiError::Decode)
+            );
+        }
     }
 
     #[test]
