@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache",
+            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -629,6 +629,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
     let actual: Vec<_> = operations.split('"').skip(1).step_by(2).collect();
     let variants = [
         OpName::Search,
+        OpName::AddSoundCloudLink,
         OpName::PlayNext,
         OpName::PlayNow,
         OpName::StartCollection,
@@ -670,7 +671,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 29);
+    assert_eq!(actual.len(), 30);
     assert_eq!(
         actual
             .into_iter()
@@ -882,4 +883,28 @@ fn settings_serialize_to_the_agreed_json() {
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
         json!({"op": "settingsSaveFailed"})
     );
+}
+
+#[test]
+fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
+    let request = |sender, payload| input(&envelope(sender, "addSoundCloudLink", payload));
+    let good = json!({"permalink": "https://www.soundcloud.com/artist/sets/playlist/"});
+    assert!(matches!(
+        decode(&request("ui", good.clone()), Sender::Ui),
+        Ok((_, Inbound::AddSoundCloudLink(link)))
+            if link.as_str() == "https://soundcloud.com/artist/sets/playlist"
+    ));
+    assert_eq!(
+        decode(&request("shell", good), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    for invalid in [
+        json!({"permalink": "https://example.com/artist/track"}),
+        json!({"permalink": "https://soundcloud.com/artist/track", "title": "spoofed"}),
+    ] {
+        assert_eq!(
+            decode(&request("ui", invalid), Sender::Ui).unwrap_err(),
+            IpcError::Schema
+        );
+    }
 }

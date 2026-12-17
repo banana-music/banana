@@ -34,6 +34,7 @@ pub enum OpName {
     // Ui
     Search,
     PlayNext,
+    AddSoundCloudLink,
     PlayNow,
     StartCollection,
     ResolveKeepQueue,
@@ -89,6 +90,7 @@ pub enum Inbound {
     Search {
         query: String,
     },
+    AddSoundCloudLink(banana_core::soundcloud::Permalink),
     PlayerReport(banana_core::player::PlayerReport),
     Authorized {
         music_user_token: banana_core::secret::Secret,
@@ -124,6 +126,7 @@ impl fmt::Debug for Inbound {
                 .debug_struct("Search")
                 .field("query_len", &query.len())
                 .finish(),
+            Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -194,6 +197,10 @@ pub enum IpcError {
     Schema,
     #[error("a field exceeds its bound")]
     Bounds,
+    #[error("SoundCloud metadata is unavailable")]
+    SoundCloudLookupFailed,
+    #[error("a SoundCloud link is already being resolved")]
+    SoundCloudLookupBusy,
 }
 
 #[derive(Debug, Serialize)]
@@ -250,6 +257,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
             op,
             Search
                 | PlayNext
+                | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
                 | ResolveKeepQueue
@@ -323,6 +331,12 @@ struct SearchPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SoundCloudLinkPayload {
+    permalink: banana_core::soundcloud::Permalink,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AuthorizedPayload {
     music_user_token: Secret,
 }
@@ -384,6 +398,10 @@ struct RemoveFolderPayload {
 fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
     use OpName::*;
     Ok(match op {
+        AddSoundCloudLink => {
+            let SoundCloudLinkPayload { permalink } = parse(payload)?;
+            Inbound::AddSoundCloudLink(permalink)
+        }
         Search => {
             let SearchPayload { query } = parse(payload)?;
             if query.len() > MAX_QUERY_BYTES {
@@ -481,7 +499,11 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
     {
         return Err(IpcError::Schema);
     }
-    parse(payload)
+    let report = parse(payload)?;
+    if matches!(report, banana_core::player::PlayerReport::Duration { .. }) {
+        return Err(IpcError::NotAllowed);
+    }
+    Ok(report)
 }
 
 fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {

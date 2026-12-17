@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 mod state;
 
+#[cfg(windows)]
+mod transport;
+#[cfg(windows)]
+pub use transport::WidgetTransport;
+
 pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com; frame-src https://w.soundcloud.com; img-src https: data:; style-src 'self'; media-src https://w.soundcloud.com";
 #[cfg(any(windows, test))]
 const PLAYER_SCRIPT: &str = include_str!("../assets/soundcloud/player.js");
@@ -55,6 +60,7 @@ pub enum WidgetError {
     WidgetUnavailable,
     WidgetTimeout,
     WidgetError,
+    IncompletePlayback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

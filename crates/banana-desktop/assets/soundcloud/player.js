@@ -20,6 +20,7 @@
     const previous = current;
     current = undefined;
     clearTimeout(previous.timeout);
+    clearTimeout(previous.playTimeout);
     for (const event of previous.events) previous.widget.unbind(event);
     previous.frame.remove();
   }
@@ -48,11 +49,15 @@
 
     const widget = window.SC.Widget(frame);
     const events = window.SC.Widget.Events;
+    const playlist = new URL(command.permalink).pathname.split("/")[2] === "sets";
     const player = { widget, frame, events: [], ready: false, queue: [], volume: command.volume };
     current = player;
     const publish = (type, fields) => emit(type, { loadId: command.loadId, ...fields });
     const duration = () => widget.getDuration(value => {
-      if (current === player) withTime(value, durationMs => publish("duration", { durationMs }));
+      if (current === player) withTime(value, durationMs => {
+        player.durationMs = durationMs;
+        publish("duration", { durationMs });
+      });
     });
     const bind = (event, handle) => {
       player.events.push(event);
@@ -65,6 +70,7 @@
       unload();
       publish("error", { reason });
     };
+    player.fail = fail;
     player.timeout = setTimeout(() => fail("widgetTimeout"), 12000);
     let lastProgress = -Infinity;
     bind(events.PLAY_PROGRESS, data => {
@@ -73,6 +79,7 @@
       if (now - lastProgress < 200) return;
       withTime(data?.currentPosition, positionMs => {
         lastProgress = now;
+        player.positionMs = positionMs;
         publish("progress", { positionMs });
       });
     });
@@ -82,31 +89,65 @@
       clearTimeout(player.timeout);
       widget.setVolume(player.volume);
       publish("ready");
+      if (playlist) {
+        widget.getSounds(sounds => {
+          if (current === player && Array.isArray(sounds)) player.soundCount = sounds.length;
+        });
+      }
       duration();
       for (const queued of player.queue.splice(0)) apply(player, queued);
     });
     bind(events.PLAY, () => {
       if (!player.ready) return;
+      clearTimeout(player.playTimeout);
       lastProgress = -Infinity;
+      if (playlist) {
+        player.soundIndex = undefined;
+        widget.getCurrentSoundIndex(index => {
+          if (current === player && Number.isSafeInteger(index) && index >= 0) player.soundIndex = index;
+        });
+      }
       publish("play");
       duration();
     });
     bind(events.PAUSE, () => {
       if (player.ready) publish("pause");
     });
-    bind(events.FINISH, () => {
-      if (player.ready) publish("finish");
+    bind(events.FINISH, data => {
+      if (!player.ready) return;
+      const finish = positionMs => {
+        if (player.durationMs > 0 && positionMs + 1500 < player.durationMs) {
+          fail("incompletePlayback");
+        } else if (!playlist || player.soundIndex === player.soundCount - 1) {
+          publish("finish");
+        } else if (player.soundIndex === undefined || !player.soundCount) {
+          fail("widgetUnavailable");
+        }
+      };
+      withTime(data?.currentPosition ?? player.positionMs ?? player.durationMs ?? 0, finish);
     });
-    bind(events.SEEK, () => {
+    bind(events.SEEK, data => {
+      if (!player.ready) return;
       lastProgress = -Infinity;
+      withTime(data?.currentPosition, positionMs => {
+        player.positionMs = positionMs;
+        publish("progress", { positionMs });
+      });
     });
     bind(events.ERROR, () => fail("widgetError"));
   }
 
   function apply(player, command) {
     switch (command.type) {
-      case "play": player.widget.play(); break;
-      case "pause": player.widget.pause(); break;
+      case "play":
+        clearTimeout(player.playTimeout);
+        player.playTimeout = setTimeout(() => player.fail("widgetTimeout"), 12000);
+        player.widget.play();
+        break;
+      case "pause":
+        clearTimeout(player.playTimeout);
+        player.widget.pause();
+        break;
       case "seek": player.widget.seekTo(command.positionMs); break;
       case "volume": player.widget.setVolume(command.percent); break;
     }

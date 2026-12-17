@@ -30,6 +30,11 @@ pub enum Command {
     PlayNext {
         track: TrackMeta,
     },
+    /// A link resolved by the native host. No UI payload can construct this command.
+    QueueSoundCloud {
+        track: TrackMeta,
+        thumbnail_url: Option<String>,
+    },
     PlayNow {
         track: TrackMeta,
         origin: Origin,
@@ -263,6 +268,7 @@ pub struct Session {
     seek_preview: Option<SeekPreview>,
     ended: bool,
     awaiting_handoff: bool,
+    soundcloud_started: bool,
     replaying_current: bool,
     ever_advanced: bool,
     rev: u64,
@@ -385,7 +391,7 @@ impl Session {
         QueueSnapshot::Open {
             rev: self.rev,
             current: self.queue.current.as_ref().map(view),
-            playing: self.playing,
+            playing: self.playing && (!self.current_is_soundcloud() || self.soundcloud_started),
             position_ms: self
                 .seek_preview
                 .as_ref()
@@ -434,7 +440,7 @@ impl Session {
                     lane_seq: self.lane_seq,
                 }
             }
-            Origin::Pick => Origin::Pick,
+            origin @ (Origin::Pick | Origin::SoundCloud { .. }) => origin,
         };
         Entry {
             id: EntryId::from_raw(self.last_id),
@@ -447,25 +453,12 @@ impl Session {
 impl Session {
     fn command(&mut self, command: Command, changes: &mut Changes) {
         match command {
-            Command::PlayNext { track } => {
-                let then = self
-                    .queue
-                    .upcoming()
-                    .next()
-                    .map(|entry| entry.track.title.clone());
-                let entry = self.new_entry(track, Origin::Pick);
-                let title = entry.track.title.clone();
-                let undo = self.record(
-                    UndoLabel::PlayNext {
-                        title: title.clone(),
-                    },
-                    UndoAction::RemoveInserted {
-                        entries: vec![entry.id],
-                    },
-                );
-                self.queue.picks.insert(0, entry);
-                changes.load();
-                changes.say(NoticeKind::Added { title, then }, undo);
+            Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
+            Command::QueueSoundCloud {
+                track,
+                thumbnail_url,
+            } => {
+                self.queue_pick(track, Origin::SoundCloud { thumbnail_url }, changes);
             }
             Command::PlayNow { track, origin } => {
                 let first = self
@@ -833,6 +826,41 @@ impl Session {
 }
 
 impl Session {
+    fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let entry = self.new_entry(track, origin);
+        let title = entry.track.title.clone();
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: vec![entry.id],
+            },
+        );
+        self.queue.picks.insert(0, entry);
+        changes.load();
+        changes.say(NoticeKind::Added { title, then }, undo);
+    }
+
+    pub fn current_unavailable(&self) -> bool {
+        self.queue
+            .current
+            .as_ref()
+            .is_some_and(|entry| self.unavailable.contains_key(&entry.track.identity))
+    }
+
+    fn current_is_soundcloud(&self) -> bool {
+        self.queue
+            .current
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+    }
+
     fn start(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
         self.log_for_repeat(&entry);
@@ -849,6 +877,7 @@ impl Session {
         self.awaiting_handoff = false;
         self.replaying_current = false;
         self.playing = playing;
+        self.soundcloud_started = false;
         self.ever_advanced = true;
         self.refill();
         changes.load();
@@ -946,6 +975,7 @@ impl Session {
             self.seek(0, changes);
         }
         self.playing = !self.playing;
+        self.soundcloud_started = false;
         changes.state = true;
         changes.players.push(if self.playing {
             PlayerCommand::Play
@@ -1030,6 +1060,11 @@ impl Session {
     fn availability(&self, entry: &Entry) -> Availability {
         if let Some(&reason) = self.unavailable.get(&entry.track.identity) {
             return Availability::Unavailable { reason };
+        }
+        if matches!(entry.track.identity, TrackIdentity::SoundCloud(_))
+            && !self.current_is(entry.id)
+        {
+            return Availability::Queued;
         }
         match self.slot_status.get(&entry.id) {
             Some(status) if status.confirmed => Availability::Confirmed,
@@ -1116,6 +1151,21 @@ impl Session {
             PlayerReport::Failed { entry, reason } if self.current_is(entry) => {
                 self.reject(entry, reason, changes)
             }
+            PlayerReport::Started { entry }
+                if self.current_is(entry) && self.current_is_soundcloud() =>
+            {
+                self.soundcloud_started = self.playing;
+                changes.state = true;
+            }
+            PlayerReport::Duration { entry, duration_ms }
+                if self.current_is(entry) && self.current_is_soundcloud() =>
+            {
+                if let Some(current) = &mut self.queue.current {
+                    current.track.duration_ms = Some(duration_ms);
+                }
+                self.position_ms = self.clamp_position(self.position_ms);
+                changes.state = true;
+            }
             PlayerReport::Started { entry } if !self.replaying_current => {
                 self.started(entry, changes)
             }
@@ -1127,6 +1177,7 @@ impl Session {
             PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
                 self.position_ms = self.clamp_position(position_ms);
                 self.playing = false;
+                self.soundcloud_started = false;
                 changes.state = true;
             }
             PlayerReport::Ended { entry } if self.current_is(entry) => self.ended(changes),
@@ -1173,6 +1224,17 @@ impl Session {
             return;
         }
         let planned = self.queue.upcoming().next().map(|entry| entry.id);
+        // The engine may have buffered an earlier order. Hand control back
+        // to the queue if it would skip over the widget handoff.
+        if planned != Some(id)
+            && self
+                .queue
+                .upcoming()
+                .take(2)
+                .any(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
+        {
+            return;
+        }
         let entry = self.queue.remove(id).or_else(|| {
             self.windows
                 .iter()
@@ -1191,6 +1253,7 @@ impl Session {
     }
 
     fn ended(&mut self, changes: &mut Changes) {
+        self.soundcloud_started = false;
         self.ended = true;
         self.seek_preview = None;
         if let Some(duration) = self

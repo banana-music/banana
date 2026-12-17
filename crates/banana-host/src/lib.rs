@@ -19,7 +19,9 @@ use std::collections::HashSet;
 
 mod demo_library;
 mod local;
+mod soundcloud;
 pub use local::ShellRequest;
+pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 
 /// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
@@ -67,6 +69,7 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    soundcloud: soundcloud::SoundCloud,
 }
 
 impl std::fmt::Debug for Router {
@@ -161,6 +164,7 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            soundcloud: soundcloud::SoundCloud::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -195,6 +199,7 @@ impl Router {
         if self.mode != from {
             return Vec::new();
         }
+        self.soundcloud.invalidate_links();
         // Use the session's existing reset path so entry IDs and revisions
         // remain monotonic. A mode switch is internal, not a sign-out.
         for effect in self.session.handle(Input::Account(AccountEvent::SignedOut)) {
@@ -361,10 +366,18 @@ impl Router {
                 Ok(command) => (Input::Command(command), true),
                 Err(code) => return vec![Outbound::Error { code }],
             },
-            Inbound::PlayerReport(report) if self.mode != HostMode::Local => {
+            Inbound::PlayerReport(report)
+                if self.mode != HostMode::Local && self.soundcloud.active.is_none() =>
+            {
                 (Input::Player(report), false)
             }
-            Inbound::SignOut => (Input::Account(AccountEvent::SignedOut), true),
+            Inbound::SignOut => {
+                self.soundcloud.invalidate_links();
+                (Input::Account(AccountEvent::SignedOut), true)
+            }
+            Inbound::AddSoundCloudLink(permalink) if embedded && self.soundcloud.enabled => {
+                return self.soundcloud.request_link(permalink);
+            }
             Inbound::Activate => return vec![self.snapshot_message(self.session.snapshot())],
             Inbound::Quit => {
                 self.quit = true;
@@ -416,6 +429,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
+            | Inbound::AddSoundCloudLink(_)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
             | Inbound::Rescan
@@ -477,6 +491,7 @@ impl Router {
     /// collections from its library or catalog because the decoder leaves them empty.
     fn prepare(&mut self, command: Command) -> Result<Command, IpcError> {
         Ok(match command {
+            Command::QueueSoundCloud { .. } => return Err(IpcError::NotAllowed),
             Command::PlayNow { track, .. } => Command::PlayNow {
                 track: self.prepare_track(track)?,
                 origin: Origin::Pick,
@@ -523,9 +538,9 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            (TrackIdentity::Local(_), HostMode::Demo) | (_, HostMode::Local) => {
-                Err(IpcError::NotAllowed)
-            }
+            (TrackIdentity::SoundCloud(_), _)
+            | (TrackIdentity::Local(_), HostMode::Demo)
+            | (_, HostMode::Local) => Err(IpcError::NotAllowed),
             _ => Ok(track),
         }
     }
@@ -619,7 +634,7 @@ impl Router {
     }
 
     fn snapshot_message(&self, snapshot: QueueSnapshot) -> Outbound {
-        if self.mode == HostMode::Local {
+        if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {
             Outbound::Snapshot(snapshot)
@@ -694,6 +709,18 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
+        if !self.soundcloud.enabled {
+            return self.apply_base_command(command);
+        }
+        let command = self
+            .soundcloud
+            .route(command, self.session.current_unavailable());
+        command
+            .as_ref()
+            .is_none_or(|command| self.apply_base_command(command))
+    }
+
+    fn apply_base_command(&mut self, command: &PlayerCommand) -> bool {
         let result = self
             .active_engine()
             .expect("embedded engine")
@@ -720,12 +747,15 @@ impl Router {
                         return None;
                     }
                 }
-                Some(
-                    router
-                        .active_engine()
-                        .expect("embedded engine")
-                        .drain_reports(),
-                )
+                let reports = router
+                    .active_engine()
+                    .expect("embedded engine")
+                    .drain_reports();
+                Some(if router.soundcloud.active.is_some() {
+                    Vec::new()
+                } else {
+                    reports
+                })
             },
             |router, reports, commands| {
                 for report in reports {

@@ -13,6 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Metadata {
     pub title: PlainText,
     pub author: PlainText,
+    pub thumbnail_url: Option<String>,
 }
 
 /// Even test fetchers receive only a constructed, canonical endpoint URL.
@@ -101,11 +102,12 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(ApiError::Decode);
     }
-    // Keep literal credit text. Ignore the provider's HTML and asset URLs.
+    // Keep literal credit text and validate the optional artwork URL.
     #[derive(Deserialize)]
     struct Response {
         title: PlainText,
         author_name: PlainText,
+        thumbnail_url: Option<String>,
     }
     let response: Response = serde_json::from_slice(&bytes).map_err(|_| ApiError::Decode)?;
     if response.title.as_str().is_empty() || response.author_name.as_str().is_empty() {
@@ -114,7 +116,28 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     Ok(Metadata {
         title: response.title,
         author: response.author_name,
+        thumbnail_url: response.thumbnail_url.as_deref().and_then(thumbnail_url),
     })
+}
+
+// Only a public SoundCloud artwork URL reaches the snapshot. The host never
+// fetches it or forwards arbitrary embed markup.
+fn thumbnail_url(value: &str) -> Option<String> {
+    if value.len() > 512 {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    let domain = url.host_str()?.strip_suffix(".sndcdn.com")?;
+    let edge = domain.strip_prefix('i')?;
+    (url.scheme() == "https"
+        && !edge.is_empty()
+        && edge.bytes().all(|b| b.is_ascii_digit())
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.to_string())
 }
 
 #[cfg(test)]
@@ -139,6 +162,15 @@ mod tests {
         let result = metadata(&response, &permalink).unwrap();
         assert_eq!(result.title.as_str(), "<mix>");
         assert_eq!(result.author.as_str(), "AB");
+        assert_eq!(result.thumbnail_url, None);
+        let with_art = Response(br#"{"title":"Mix","author_name":"Artist","thumbnail_url":"https://i1.sndcdn.com/artworks-mix.jpg"}"#.to_vec());
+        assert_eq!(
+            metadata(&with_art, &permalink)
+                .unwrap()
+                .thumbnail_url
+                .as_deref(),
+            Some("https://i1.sndcdn.com/artworks-mix.jpg")
+        );
     }
 
     #[test]

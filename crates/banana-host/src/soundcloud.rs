@@ -1,0 +1,416 @@
+use super::Router;
+use banana_api::{
+    ApiError,
+    soundcloud::{self, OEmbedFetcher, Permalink},
+};
+use banana_core::{
+    ids::{EntryId, TrackIdentity},
+    player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
+    session::{Command, Input},
+    track::TrackMeta,
+};
+use banana_ipc::{IpcError, Outbound};
+
+#[derive(Debug)]
+pub struct LinkRequest {
+    epoch: u64,
+    pub permalink: Permalink,
+}
+
+#[derive(Debug)]
+pub struct ResolvedLink {
+    epoch: u64,
+    result: Result<Command, ApiError>,
+}
+
+/// Runs on the shell's bounded metadata worker, never on the router thread.
+pub fn resolve_link(request: LinkRequest, fetcher: &impl OEmbedFetcher) -> ResolvedLink {
+    let metadata = soundcloud::metadata(fetcher, &request.permalink);
+    request.resolve(metadata)
+}
+
+impl LinkRequest {
+    fn resolve(self, metadata: Result<soundcloud::Metadata, ApiError>) -> ResolvedLink {
+        let result = metadata.map(|metadata| Command::QueueSoundCloud {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(self.permalink),
+                library_id: None,
+                title: metadata.title,
+                artist: metadata.author,
+                album: None,
+                duration_ms: None,
+            },
+            thumbnail_url: metadata.thumbnail_url,
+        });
+        ResolvedLink {
+            epoch: self.epoch,
+            result,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SoundCloud {
+    pub(super) enabled: bool,
+    pub(super) active: Option<EntryId>,
+    commands: Vec<PlayerCommand>,
+    request: Option<Permalink>,
+    in_flight: bool,
+    epoch: u64,
+}
+
+impl Router {
+    pub fn enable_soundcloud(&mut self) {
+        self.soundcloud.enabled = true;
+    }
+
+    pub fn take_soundcloud_link(&mut self) -> Option<LinkRequest> {
+        let permalink = self.soundcloud.request.take()?;
+        self.soundcloud.in_flight = true;
+        Some(LinkRequest {
+            epoch: self.soundcloud.epoch,
+            permalink,
+        })
+    }
+
+    pub fn finish_soundcloud_link(&mut self, result: ResolvedLink) -> Vec<Outbound> {
+        self.soundcloud.in_flight = false;
+        if result.epoch != self.soundcloud.epoch {
+            return Vec::new();
+        }
+        match result.result {
+            Ok(command) => self.session.validate(&command).map_or_else(
+                |_| {
+                    vec![Outbound::Error {
+                        code: IpcError::NotAllowed,
+                    }]
+                },
+                |()| self.apply(Input::Command(command)).0,
+            ),
+            Err(_) => vec![Outbound::Error {
+                code: IpcError::SoundCloudLookupFailed,
+            }],
+        }
+    }
+
+    pub fn soundcloud_lookup_start_failed(&mut self) -> Vec<Outbound> {
+        self.soundcloud.in_flight = false;
+        vec![Outbound::Error {
+            code: IpcError::SoundCloudLookupFailed,
+        }]
+    }
+
+    pub fn take_soundcloud_commands(&mut self) -> Vec<PlayerCommand> {
+        std::mem::take(&mut self.soundcloud.commands)
+    }
+
+    pub fn report_soundcloud(&mut self, report: PlayerReport) -> Vec<Outbound> {
+        let entry = match report {
+            PlayerReport::Accepted { entry, .. }
+            | PlayerReport::Started { entry }
+            | PlayerReport::Paused { entry, .. }
+            | PlayerReport::Duration { entry, .. }
+            | PlayerReport::Position { entry, .. }
+            | PlayerReport::Ended { entry }
+            | PlayerReport::Failed { entry, .. } => entry,
+            _ => return Vec::new(),
+        };
+        if self.soundcloud.active != Some(entry) {
+            return Vec::new();
+        }
+        if matches!(report, PlayerReport::Failed { .. }) {
+            self.soundcloud.commands.push(PlayerCommand::ResetSession);
+        }
+        self.apply(Input::Player(report)).0
+    }
+}
+
+impl SoundCloud {
+    pub(super) fn invalidate_links(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.request = None;
+    }
+
+    pub(super) fn request_link(&mut self, permalink: Permalink) -> Vec<Outbound> {
+        if self.in_flight || self.request.is_some() {
+            return vec![Outbound::Error {
+                code: IpcError::SoundCloudLookupBusy,
+            }];
+        }
+        self.request = Some(permalink);
+        Vec::new()
+    }
+
+    /// The regular engine sees only the contiguous prefix before a SoundCloud
+    /// item. It cannot buffer past the item or report a fake start for it.
+    pub(super) fn route(
+        &mut self,
+        command: &PlayerCommand,
+        unavailable: bool,
+    ) -> Option<PlayerCommand> {
+        match command {
+            PlayerCommand::LoadWindow(window) => {
+                let current = window.current.as_ref().filter(|slot| is_soundcloud(slot));
+                let previous = std::mem::replace(&mut self.active, current.map(|slot| slot.entry));
+                if let Some(slot) = current {
+                    if unavailable {
+                        self.commands.push(PlayerCommand::ResetSession);
+                    } else {
+                        self.commands.push(PlayerCommand::LoadWindow(PlayerWindow {
+                            current: Some(slot.clone()),
+                            next: [None, None],
+                            ..window.clone()
+                        }));
+                    }
+                    return previous.is_none().then_some({
+                        PlayerCommand::LoadWindow(PlayerWindow {
+                            current: None,
+                            next: [None, None],
+                            playing: false,
+                            position_ms: 0,
+                            rev: window.rev,
+                        })
+                    });
+                }
+                if previous.is_some() {
+                    self.commands.push(PlayerCommand::ResetSession);
+                }
+                let mut window = window.clone();
+                if let Some(index) = window
+                    .next
+                    .iter()
+                    .position(|slot| slot.as_ref().is_some_and(is_soundcloud))
+                {
+                    window.next[index..].fill(None);
+                }
+                Some(PlayerCommand::LoadWindow(window))
+            }
+            PlayerCommand::ResetSession => {
+                if self.active.take().is_some() {
+                    self.commands.push(PlayerCommand::ResetSession);
+                }
+                Some(PlayerCommand::ResetSession)
+            }
+            PlayerCommand::SetVolume { .. } => {
+                if self.enabled {
+                    self.commands.push(command.clone());
+                }
+                Some(command.clone())
+            }
+            _ if self.active.is_some() => {
+                if !unavailable {
+                    self.commands.push(command.clone());
+                }
+                None
+            }
+            _ => Some(command.clone()),
+        }
+    }
+}
+
+fn is_soundcloud(slot: &WindowSlot) -> bool {
+    matches!(slot.track.identity, TrackIdentity::SoundCloud(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostMode;
+    use banana_core::{player::Availability, session::QueueSnapshot};
+    use banana_ipc::Inbound;
+
+    fn request(router: &mut Router) -> LinkRequest {
+        let link = Permalink::parse("https://soundcloud.com/uploader/sets/mix").unwrap();
+        assert!(router.relay(Inbound::AddSoundCloudLink(link)).is_empty());
+        router.take_soundcloud_link().unwrap()
+    }
+
+    fn resolve(request: LinkRequest) -> ResolvedLink {
+        request.resolve(Ok(soundcloud::Metadata {
+            title: "Mix <live>".to_owned().into(),
+            author: "Uploader & friends".to_owned().into(),
+            thumbnail_url: Some("https://i1.sndcdn.com/artworks-mix.jpg".into()),
+        }))
+    }
+
+    #[test]
+    fn link_is_disabled_by_default_and_results_cannot_cross_signout() {
+        let mut router = Router::new(HostMode::Demo);
+        let link = Permalink::parse("https://soundcloud.com/artist/song").unwrap();
+        assert!(matches!(
+            router
+                .relay(Inbound::AddSoundCloudLink(link.clone()))
+                .as_slice(),
+            [Outbound::Error {
+                code: IpcError::NotAllowed
+            }]
+        ));
+        assert!(router.take_soundcloud_link().is_none());
+        router.enable_soundcloud();
+        let pending = request(&mut router);
+        assert!(matches!(
+            router.relay(Inbound::AddSoundCloudLink(link)).as_slice(),
+            [Outbound::Error {
+                code: IpcError::SoundCloudLookupBusy
+            }]
+        ));
+        router.relay(Inbound::SignOut);
+        assert!(router.finish_soundcloud_link(resolve(pending)).is_empty());
+        assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    }
+
+    #[test]
+    fn resolved_link_requires_widget_confirmation_and_routes_transport() {
+        for mode in [HostMode::Demo, HostMode::Local] {
+            let mut router = Router::new(mode);
+            router.enable_soundcloud();
+            let pending = request(&mut router);
+            router.finish_soundcloud_link(resolve(pending));
+            let QueueSnapshot::Open { picks, .. } = router.snapshot() else {
+                panic!("open queue")
+            };
+            let entry = &picks[0].entry;
+            assert_eq!(entry.track.title.as_str(), "Mix <live>");
+            assert_eq!(entry.track.artist.as_str(), "Uploader & friends");
+            assert!(
+                matches!(&entry.track.identity, TrackIdentity::SoundCloud(link) if link.is_playlist())
+            );
+            assert!(matches!(
+                &entry.origin,
+                banana_core::queue::Origin::SoundCloud {
+                    thumbnail_url: Some(_)
+                }
+            ));
+            assert!(router.take_soundcloud_commands().is_empty());
+
+            router.relay(Inbound::Command(Command::TogglePlay));
+            let commands = router.take_soundcloud_commands();
+            let [PlayerCommand::LoadWindow(window)] = commands.as_slice() else {
+                panic!("expected one SoundCloud load");
+            };
+            let entry = window.current.as_ref().unwrap().entry;
+            assert!(window.playing);
+            router.tick(5_000);
+            assert!(
+                matches!(router.snapshot(), QueueSnapshot::Open { current: Some(current), playing: false, .. }
+                if current.availability == Availability::Checking)
+            );
+
+            router.report_soundcloud(PlayerReport::Accepted {
+                entry,
+                rev: window.rev,
+            });
+            router.report_soundcloud(PlayerReport::Started { entry });
+            router.report_soundcloud(PlayerReport::Duration {
+                entry,
+                duration_ms: 120_000,
+            });
+            router.report_soundcloud(PlayerReport::Position {
+                entry,
+                position_ms: 31_000,
+            });
+            assert!(
+                matches!(router.snapshot(), QueueSnapshot::Open { current: Some(current), position_ms: 31_000, playing: true, .. }
+                if current.availability == Availability::Confirmed && current.entry.track.duration_ms == Some(120_000))
+            );
+
+            router.relay(Inbound::Command(Command::TogglePlay));
+            assert_eq!(router.take_soundcloud_commands(), [PlayerCommand::Pause]);
+            router.report_soundcloud(PlayerReport::Failed {
+                entry,
+                reason: banana_core::player::UnavailableReason::SoundCloudUnavailable,
+            });
+            assert_eq!(
+                router.take_soundcloud_commands(),
+                [PlayerCommand::ResetSession]
+            );
+            assert!(
+                matches!(router.snapshot(), QueueSnapshot::Open { current: Some(current), playing: false, .. }
+                if matches!(current.availability, Availability::Unavailable { .. }))
+            );
+            router.relay(Inbound::Command(Command::RetryEntry { entry }));
+            assert!(matches!(
+                router.take_soundcloud_commands().as_slice(),
+                [PlayerCommand::LoadWindow(_)]
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::HostMode;
+    use banana_core::{ids::CatalogId, queue::Origin, session::QueueSnapshot};
+    use banana_ipc::Inbound;
+
+    fn track(name: &str) -> TrackMeta {
+        TrackMeta {
+            identity: TrackIdentity::Catalog(CatalogId::new(name).unwrap()),
+            library_id: None,
+            title: name.to_owned().into(),
+            artist: "Artist".to_owned().into(),
+            album: None,
+            duration_ms: Some(10_000),
+        }
+    }
+
+    #[test]
+    fn buffered_demo_track_cannot_skip_a_soundcloud_pick() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.relay(Inbound::Command(Command::PlayNow {
+            track: track("first"),
+            origin: Origin::Pick,
+        }));
+        router.relay(Inbound::Command(Command::PlayNext {
+            track: track("buffered"),
+        }));
+        router.tick(5_000);
+        assert!(
+            router
+                .demo
+                .as_ref()
+                .unwrap()
+                .engine
+                .state()
+                .buffered_next
+                .is_some()
+        );
+
+        let permalink = Permalink::parse("https://soundcloud.com/artist/track").unwrap();
+        router.relay(Inbound::AddSoundCloudLink(permalink));
+        let request = router.take_soundcloud_link().unwrap();
+        router.finish_soundcloud_link(request.resolve(Ok(soundcloud::Metadata {
+            title: "Widget track".to_owned().into(),
+            author: "Artist".to_owned().into(),
+            thumbnail_url: None,
+        })));
+        router.tick(10_000);
+        let commands = router.take_soundcloud_commands();
+        let [PlayerCommand::LoadWindow(window)] = commands.as_slice() else {
+            panic!("expected a widget load");
+        };
+        let widget_id = window.current.as_ref().unwrap().entry;
+        assert!(
+            router
+                .demo
+                .as_ref()
+                .unwrap()
+                .engine
+                .state()
+                .current
+                .is_none()
+        );
+        router.report_soundcloud(PlayerReport::Ended { entry: widget_id });
+        router.tick(10_250);
+        assert_eq!(
+            router.take_soundcloud_commands(),
+            [PlayerCommand::ResetSession]
+        );
+        assert!(
+            matches!(router.snapshot(), QueueSnapshot::Open { current: Some(current), .. }
+            if current.entry.track.title.as_str() == "buffered")
+        );
+    }
+}

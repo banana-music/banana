@@ -27,6 +27,8 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
       bind: (name, handler) => handlers.set(name, handler),
       unbind: name => handlers.delete(name),
       getDuration: callback => callback(207_561.4),
+      getSounds: callback => callback([{}, {}]),
+      getCurrentSoundIndex: callback => callback(widget.index ?? 0),
       play: () => calls.push(["play"]),
       pause: () => calls.push(["pause"]),
       seekTo: position => calls.push(["seek", position]),
@@ -119,7 +121,9 @@ test("SoundCloud events carry load ID, validated times and no remote error text"
   host.advance(200);
   widget.emit("PLAY_PROGRESS", { currentPosition: 210.9 });
   widget.emit("PAUSE");
-  widget.emit("FINISH");
+  widget.index = 1;
+  widget.emit("PLAY");
+  widget.emit("FINISH", { currentPosition: 207561 });
   widget.emit("ERROR", { message: "<img src='file:///private'>" });
   assert.deepEqual(host.messages.slice(3), [
     { type: "play", loadId: 8 },
@@ -127,6 +131,8 @@ test("SoundCloud events carry load ID, validated times and no remote error text"
     { type: "progress", loadId: 8, positionMs: 10 },
     { type: "progress", loadId: 8, positionMs: 211 },
     { type: "pause", loadId: 8 },
+    { type: "play", loadId: 8 },
+    { type: "duration", loadId: 8, durationMs: 207561 },
     { type: "finish", loadId: 8 },
     { type: "error", loadId: 8, reason: "widgetError" },
   ]);
@@ -162,4 +168,33 @@ test("SoundCloud removes a widget that never becomes ready", () => {
   host.advance(12_000);
   assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 11, reason: "widgetTimeout" });
   assert.equal(host.widgets[0].frame.removed, true);
+});
+
+test("SoundCloud leaves intermediate playlist finishes to the widget", () => {
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink, volume: 0 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  widget.emit("PLAY");
+  widget.emit("FINISH", { currentPosition: 207561 });
+  assert.equal(host.messages.some(message => message.type === "finish"), false);
+  widget.index = 1;
+  widget.emit("PLAY");
+  widget.emit("FINISH", { currentPosition: 207561 });
+  assert.deepEqual(host.messages.at(-1), { type: "finish", loadId: 1 });
+});
+
+test("SoundCloud reports an early finish and a silent play failure as unavailable", () => {
+  const host = page();
+  host.send({ type: "load", loadId: 1, permalink, volume: 0 });
+  const [first] = host.widgets;
+  first.emit("READY");
+  first.emit("PLAY");
+  first.emit("FINISH", { currentPosition: 30000 });
+  assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 1, reason: "incompletePlayback" });
+  host.send({ type: "load", loadId: 2, permalink, volume: 0 });
+  host.widgets[1].emit("READY");
+  host.send({ type: "play" });
+  host.advance(12000);
+  assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 2, reason: "widgetTimeout" });
 });

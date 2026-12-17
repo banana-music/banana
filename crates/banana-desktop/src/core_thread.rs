@@ -1,4 +1,6 @@
-use banana_host::{HostMode, Router};
+use banana_api::soundcloud::HttpOEmbed;
+use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_host::{HostMode, ResolvedLink, Router, resolve_link};
 use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
@@ -20,12 +22,18 @@ use crate::{
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
 
+// Enable when the main UI displays the uploader, linked SoundCloud branding,
+// and the original permalink for the current item.
+const SOUNDCLOUD_ATTRIBUTION_READY: bool = false;
+
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
 pub enum CoreMsg {
     Frame(Sender, Vec<u8>),
     ReplyError(IpcError),
+    SoundCloudLink(ResolvedLink),
+    SoundCloudReport(PlayerReport),
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
@@ -42,6 +50,7 @@ pub enum CoreMsg {
 #[derive(Debug)]
 pub enum CoreEvent {
     Deliver(Vec<Outbound>),
+    SoundCloud(Vec<PlayerCommand>),
     /// The shell settings changed. Sent before the file is written, so the
     /// change applies for this run even when the write fails.
     Settings {
@@ -104,6 +113,11 @@ impl CoreHandle {
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let scan_tx = library.is_some().then(|| tx.clone());
+        let soundcloud_tx = if SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) {
+            scan_tx.clone()
+        } else {
+            None
+        };
         let worker = thread::Builder::new()
             .name("banana-core".into())
             .spawn(move || {
@@ -113,6 +127,7 @@ impl CoreHandle {
                     store,
                     library,
                     scan_tx,
+                    soundcloud_tx,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -252,6 +267,7 @@ struct Startup {
     library: Option<LibrarySetup>,
     /// The worker's way back into this thread's queue; present with `library`.
     scan_tx: Option<mpsc::Sender<CoreMsg>>,
+    soundcloud_tx: Option<mpsc::Sender<CoreMsg>>,
 }
 
 /// Delivers messages to the page. False when the sink is gone.
@@ -361,6 +377,7 @@ fn run(
         mut store,
         library,
         scan_tx,
+        soundcloud_tx,
     } = start;
     // live slice: take_wiped
     let mut library = match (library, scan_tx) {
@@ -386,6 +403,9 @@ fn run(
         None => Router::new(mode),
     };
     router.set_preferences(prefs);
+    if soundcloud_tx.is_some() {
+        router.enable_soundcloud();
+    }
     let mut gate = RequestGate::default();
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
@@ -394,6 +414,18 @@ fn run(
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
+                if let (Some(tx), Some(request)) = (&soundcloud_tx, router.take_soundcloud_link()) {
+                    let tx = tx.clone();
+                    let started = thread::Builder::new()
+                        .name("banana-soundcloud-link".into())
+                        .spawn(move || {
+                            let resolved = resolve_link(request, &HttpOEmbed::new());
+                            let _ = tx.send(CoreMsg::SoundCloudLink(resolved));
+                        });
+                    if started.is_err() {
+                        messages.extend(router.soundcloud_lookup_start_failed());
+                    }
+                }
                 drop_shell_errors(sender, &mut messages);
                 drain_log(&mut router);
                 if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
@@ -407,6 +439,16 @@ fn run(
                 }
                 if router.quit_requested() {
                     let _ = sink(CoreEvent::Quit);
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudLink(result)) => {
+                if !deliver(&mut sink, router.finish_soundcloud_link(result)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudReport(report)) => {
+                if !deliver(&mut sink, router.report_soundcloud(report)) {
                     break;
                 }
             }
@@ -460,6 +502,10 @@ fn run(
                 let _ = sink(CoreEvent::Quit);
                 break;
             }
+        }
+        let commands = router.take_soundcloud_commands();
+        if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
+            break;
         }
     }
 }

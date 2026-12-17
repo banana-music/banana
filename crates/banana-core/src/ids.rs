@@ -189,13 +189,14 @@ impl fmt::Display for LocalId {
 /// Rule: `Catalog` whenever Apple supplies a catalog ID (including library
 /// items that map to the catalog); `LibraryUpload` only when it does not.
 /// Never constructed from titles, artists, durations or row numbers.
-/// JSON uses the keys `catalog`, `libraryUpload`, and `local`.
+/// JSON uses the keys `catalog`, `libraryUpload`, `local`, and `soundCloud`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackIdentity {
     Catalog(CatalogId),
     LibraryUpload(LibraryId),
     Local(LocalId),
+    SoundCloud(crate::soundcloud::Permalink),
 }
 
 impl TrackIdentity {
