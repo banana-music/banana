@@ -37,13 +37,11 @@ export function sideCoverHtml(s) {
  return coverOpen(s) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
 }
 
-/* Paints the sidebar slot from the current song and state. When nothing is playing an open cover
-   closes for good, so the next song starts with the big cover back in the Now playing view. */
+/* Hide the sidebar cover while there is no current song. Keep the saved choice for the next song. */
 export function renderSideCover() {
  const el = $('#sideCover'); if (!el) return;
  const s = curSong();
- if (!s && store.coverInSidebar) rememberCover(false);
- const on = !!(s && store.coverInSidebar);
+ const on = store.coverInSidebar === true && !!s;
  const html = on ? sideCoverHtml(s) : '';
  if (el._coverHtml !== html) { el.innerHTML = html; el._coverHtml = html; }
  el.hidden = !on;

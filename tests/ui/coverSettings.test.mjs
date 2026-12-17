@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { installEnv } from './env.mjs';
+import { installEnv, localId } from './env.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const UI = join(ROOT, 'ui');
@@ -42,6 +42,9 @@ const selectorBody = (selector, media = null) => all.filter(([m, sels, body]) =>
 
 // ---------- the page stand-in: real handlers, real class lists on the elements that change ----------
 const env = installEnv();
+localStorage.setItem('banana.ui.v1', JSON.stringify({ coverInSidebar: true, settings: { resume: false } }));
+let receiveHostMessage;
+window.banana.onMessage = fn => { receiveHostMessage = fn; };
 const handlers = {};
 document.addEventListener = (type, fn) => { (handlers[type] ||= []).push(fn); };
 window.addEventListener = () => {};
@@ -111,6 +114,30 @@ function resetCover() {
  if (env.el('#settings').open) closeSettings();
  loadLibrary(DEMO);
 }
+
+test('live launch keeps the saved sidebar cover preference until the first song arrives', () => {
+ assert.equal(S.cur, null);
+ assert.equal(env.el('#sideCover').hidden, true);
+ assert.doesNotMatch(env.el('#barNow').outerHTML, /barcover|showCover/);
+ assert.equal(store.coverInSidebar, true);
+ assert.equal(stored().coverInSidebar, true);
+
+ receiveHostMessage({ op: 'snapshot', payload: {
+  state: 'open', playing: true,
+  current: {
+   entry: { id: 1, track: { identity: { local: localId(1) }, title: 'First song', durationMs: 180000 } },
+   availability: { state: 'confirmed' }
+  }
+ } });
+ assert.match(env.el('#barNow').outerHTML, /First song/);
+ assert.equal(env.el('#sideCover').hidden, false);
+ assert.match(html('#sideCover'), /data-act="hideCover"/);
+ assert.doesNotMatch(env.el('#barNow').outerHTML, /barcover|showCover/);
+ assert.equal(stored().coverInSidebar, true);
+ fireClick('hideCover');
+ assert.equal(stored().coverInSidebar, false);
+ assert.match(env.el('#barNow').outerHTML, /barcover/);
+});
 
 // ---------- Settings: gear in the top bar ----------
 
@@ -320,7 +347,7 @@ test('keyboard activation moves focus to the arrow that reverses the move; a mou
  assert.equal(env.el('#sideCover').hidden, true);
 });
 
-test('clicking the big cover opens the song album, and nothing playing closes the cover for good', () => {
+test('clicking the big cover opens the song album, and nothing playing hides the cover', () => {
  // A queue-only song (no album page) still gets the big cover and its down arrow, with no album link.
  const loose = cover.sideCoverHtml({ id: 'x', title: 'Loose track', artistName: 'Someone', durationMs: 1000 });
  assert.match(loose, /^<span class="art ">.*<\/span><button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover"/);
@@ -335,11 +362,11 @@ test('clicking the big cover opens the song album, and nothing playing closes th
  assert.match(html('#view'), /<h1>Shoreline<\/h1>/);
  assert.equal(env.el('#sideCover').hidden, false, 'opening the album keeps the big cover in the sidebar');
 
- // The host closes playback: the sidebar cover closes, the stored choice resets, and the up arrow is gone.
+ // Closing playback hides the cover and up arrow while preserving the saved position.
  onBridge({ op: 'snapshot', payload: { state: 'closed' } });
  assert.equal(S.cur, null);
- assert.equal(store.coverInSidebar, false, 'closing with nothing playing ends the sidebar cover');
- assert.equal(stored().coverInSidebar, false, 'the reset is saved too');
+ assert.equal(store.coverInSidebar, true);
+ assert.equal(stored().coverInSidebar, true);
  assert.equal(env.el('#sideCover').hidden, true);
  assert.equal(html('#sideCover'), '');
  assert.equal(env.el('#app').classList.contains('cover-side'), false);
@@ -347,12 +374,12 @@ test('clicking the big cover opens the song album, and nothing playing closes th
  assert.doesNotMatch(html('#np'), /cover-side/);
  assert.doesNotMatch(env.el('#barNow').outerHTML, /barcover|showCover/, 'no up arrow with nothing playing');
  assert.equal(toggleCoverInSidebar(true), false, 'nothing to move: there is no cover');
- assert.equal(store.coverInSidebar, false);
- // Starting a song again keeps the big cover in the panel.
+ assert.equal(store.coverInSidebar, true);
+ // The cover returns to the sidebar when another song starts.
  Sim.start(LONG_QUEUE.slice(), 0, { kind: 'playlist', id: 'pl.golden-hour', title: 'Golden Hour' });
- assert.equal(env.el('#sideCover').hidden, true);
- assert.match(html('#np'), /class="art bigart"/);
- assert.equal(upRows(), 4);
+ assert.equal(env.el('#sideCover').hidden, false);
+ assert.doesNotMatch(html('#np'), /class="art bigart"/);
+ assert.equal(upRows(), 8);
 });
 
 test('the big cover follows the song wherever it lives', () => {
