@@ -12,6 +12,7 @@ import {
   unsafePlace,
   importToken,
   defaultImporter,
+  resolveImporter,
   main,
   MintError,
   MAX_TTL_SECONDS,
@@ -186,7 +187,7 @@ test('CLI refusals: no key, a key inside the repo, unknown options, never printi
   fs.writeFileSync(p8, pem);
   r = run(['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', path.join(dir, 'missing.exe')]);
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /could not start the token importer/);
+  assert.match(r.stderr, /--importer is refused: it is a path that cannot be resolved to a real file/);
   assert.equal(r.stdout, '');
   assert.ok(!/eyJ/.test(r.stdout + r.stderr), 'nothing token-shaped is printed');
 });
@@ -356,4 +357,211 @@ test('stray arguments are refused without echoing them', () => {
   const r = spawnSync(process.execPath, [cli, pasted], { encoding: 'utf8', env: { PATH: process.env.PATH } });
   assert.equal(r.status, 2);
   assert.ok(!r.stderr.includes(pasted) && !r.stdout.includes(pasted));
+});
+
+// Cargo writes a binary to target/<profile>/deps/ and hard-links it to target/<profile>/<name>. On Windows (MSVC) the deps
+// copy has no hash in its name; elsewhere it is <crate>-<16 hex>.
+const TWIN = process.platform === 'win32' ? 'banana_musickit_token.exe' : 'banana_musickit_token';
+const HASHED_TWIN = process.platform === 'win32' ? 'banana_musickit_token-0123456789abcdef.exe' : 'banana_musickit_token-0123456789abcdef';
+
+/** A build whose importer is hard-linked into deps/ under `twin`, as cargo does. Returns the importer path. */
+function cargoBuild(root, twin = TWIN) {
+  const exe = fakeBuild(root);
+  const deps = path.join(root, 'target', 'debug', 'deps');
+  fs.mkdirSync(deps, { recursive: true });
+  fs.linkSync(exe, path.join(deps, twin));
+  return exe;
+}
+
+test('a cargo-style importer, hard-linked once into its own deps folder, is accepted', (t) => {
+  const dir = privateDir(t);
+  for (const twin of [TWIN, HASHED_TWIN]) {
+    const root = path.join(dir, twin);
+    const exe = cargoBuild(root, twin);
+    assert.equal(fs.statSync(exe).nlink, 2);
+    assert.deepEqual(defaultImporter(root), { command: fs.realpathSync.native(exe) }, twin);
+    assert.deepEqual(resolveImporter(exe), { command: fs.realpathSync.native(exe) }, twin);
+  }
+});
+
+test('an importer with two names but no matching deps twin is refused', (t) => {
+  const dir = privateDir(t);
+  // The second name sits next to it, not in deps/.
+  const a = path.join(dir, 'a');
+  const exeA = fakeBuild(a);
+  fs.mkdirSync(path.join(a, 'target', 'debug', 'deps'));
+  fs.linkSync(exeA, path.join(a, 'target', 'debug', 'copy.exe'));
+  assert.match(String(defaultImporter(a).refused), /hard links/);
+  // The second name is in deps/ but not under the binary's own name.
+  const b = path.join(dir, 'b');
+  const exeB = fakeBuild(b);
+  fs.mkdirSync(path.join(b, 'target', 'debug', 'deps'));
+  fs.linkSync(exeB, path.join(b, 'target', 'debug', 'deps', 'other.exe'));
+  assert.match(String(defaultImporter(b).refused), /hard links/);
+  // The second name is in some other build's deps/ folder.
+  const c = path.join(dir, 'c');
+  const exeC = fakeBuild(c);
+  const otherDeps = path.join(dir, 'elsewhere', 'target', 'debug', 'deps');
+  fs.mkdirSync(otherDeps, { recursive: true });
+  fs.linkSync(exeC, path.join(otherDeps, TWIN));
+  assert.match(String(defaultImporter(c).refused), /hard links/);
+});
+
+test('an importer with three names is refused even with a deps twin', (t) => {
+  const dir = privateDir(t);
+  const exe = cargoBuild(dir);
+  fs.linkSync(exe, path.join(dir, 'third-name.exe'));
+  assert.equal(fs.statSync(exe).nlink, 3);
+  assert.match(String(defaultImporter(dir).refused), /hard links/);
+});
+
+test('a deps file with the right name but a different file id does not vouch for a second name', (t) => {
+  const dir = privateDir(t);
+  const exe = fakeBuild(dir);
+  const deps = path.join(dir, 'target', 'debug', 'deps');
+  fs.mkdirSync(deps);
+  fs.copyFileSync(exe, path.join(deps, TWIN));
+  fs.linkSync(exe, path.join(dir, 'hidden-second-name.exe'));
+  const a = fs.statSync(exe, { bigint: true });
+  const b = fs.statSync(path.join(deps, TWIN), { bigint: true });
+  assert.notEqual(a.ino, b.ino);
+  assert.match(String(defaultImporter(dir).refused), /hard links/);
+});
+
+test('a deps folder that is a junction to somewhere else does not vouch for a second name', (t) => {
+  const dir = privateDir(t);
+  const exe = fakeBuild(dir);
+  const away = path.join(dir, 'away');
+  fs.mkdirSync(away);
+  fs.linkSync(exe, path.join(away, TWIN));
+  fs.symlinkSync(away, path.join(dir, 'target', 'debug', 'deps'), 'junction');
+  assert.match(String(defaultImporter(dir).refused), /hard links/);
+});
+
+test('a key file keeps the strict rule: a cargo-style deps twin does not make it acceptable', (t) => {
+  const dir = privateDir(t);
+  const keyDir = path.join(dir, 'keys');
+  fs.mkdirSync(path.join(keyDir, 'deps'), { recursive: true });
+  const key = path.join(keyDir, 'AuthKey.p8');
+  fs.writeFileSync(key, pem);
+  fs.linkSync(key, path.join(keyDir, 'deps', TWIN));
+  assert.match(String(unsafePlace(key)), /hard links/);
+});
+
+test('an explicit --importer gets the same place checks as the default', (t) => {
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const args = (imp) => ['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', imp];
+
+  // In a shared folder, as written or behind a junction.
+  const shared = path.join(dir, 'x', 'OpenBot', 'Shared', 'bin');
+  fs.mkdirSync(shared, { recursive: true });
+  const sharedExe = path.join(shared, EXE);
+  fs.writeFileSync(sharedExe, '');
+  assert.deepEqual(resolveImporter(sharedExe), { refused: 'a folder shared with other agents' });
+  assert.throws(() => main(args(sharedExe), { env: {} }), /--importer is refused: it sits in a folder shared/);
+  const link = path.join(dir, 'plain-bin');
+  fs.symlinkSync(shared, link, 'junction');
+  assert.throws(() => main(args(path.join(link, EXE)), { env: {} }), /--importer is refused: it sits in a folder shared/);
+
+  // A stray second name.
+  const lone = path.join(dir, 'lone', EXE);
+  fs.mkdirSync(path.dirname(lone));
+  fs.writeFileSync(lone, '');
+  fs.linkSync(lone, path.join(dir, 'second.exe'));
+  assert.throws(() => main(args(lone), { env: {} }), /--importer is refused: it is a file that has other names/);
+
+  // A file link is judged and launched by its target.
+  const realExe = path.join(dir, 'real-bin', EXE);
+  fs.mkdirSync(path.dirname(realExe));
+  fs.writeFileSync(realExe, '');
+  const alias = path.join(dir, 'alias.exe');
+  fs.writeFileSync(alias, '');
+  withFileLink(alias, realExe, () => assert.deepEqual(resolveImporter(alias), { command: realExe }));
+  withFileLink(alias, sharedExe, () => assert.deepEqual(resolveImporter(alias), { refused: 'a folder shared with other agents' }));
+  withFileLink(alias, new Error('cannot resolve'), () => assert.match(String(resolveImporter(alias).refused), /cannot be resolved/));
+});
+
+test('an --importer that is not an existing regular file is refused, so no extension is guessed', (t) => {
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const args = (imp) => ['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', imp];
+  const unresolved = /--importer is refused: it is a path that cannot be resolved to a real file/;
+
+  // Windows would complete an extensionless path to .com or .exe at launch; here the .exe is hard-linked elsewhere, so
+  // naming it directly is refused, and naming it without the extension must be refused too.
+  const priv = path.join(dir, 'private');
+  fs.mkdirSync(priv);
+  fs.writeFileSync(path.join(priv, 'imp.exe'), '');
+  fs.linkSync(path.join(priv, 'imp.exe'), path.join(dir, 'elsewhere.exe'));
+  assert.match(String(resolveImporter(path.join(priv, 'imp.exe')).refused), /hard links/);
+  assert.match(String(resolveImporter(path.join(priv, 'imp')).refused), /cannot be resolved/);
+  assert.throws(() => main(args(path.join(priv, 'imp')), { env: {} }), unresolved);
+
+  // A path that does not exist, in a private folder or in a folder that does not exist.
+  for (const missing of [path.join(dir, 'missing.exe'), path.join(dir, 'no-such-folder', EXE)]) {
+    assert.match(String(resolveImporter(missing).refused), /cannot be resolved/, missing);
+    assert.throws(() => main(args(missing), { env: {} }), unresolved);
+  }
+
+  // A folder, also one named like the importer.
+  const folder = path.join(dir, EXE);
+  fs.mkdirSync(folder);
+  for (const d of [priv, folder]) {
+    assert.match(String(resolveImporter(d).refused), /cannot be resolved/, d);
+    assert.throws(() => main(args(d), { env: {} }), unresolved);
+  }
+});
+
+test('on Windows the importer must resolve to a .exe, so the launcher never swaps in a .com or .exe beside it', (t) => {
+  if (process.platform !== 'win32') return t.skip('extension completion is a Windows launch rule');
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const args = (imp) => ['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', imp];
+  const notExe = /--importer is refused: it is a file without the \.exe extension/;
+
+  // An existing extensionless file beside a hard-linked imp.exe: launching "imp" would run imp.exe.
+  const priv = path.join(dir, 'private');
+  fs.mkdirSync(priv);
+  fs.writeFileSync(path.join(priv, 'imp'), '');
+  fs.writeFileSync(path.join(priv, 'imp.exe'), '');
+  fs.linkSync(path.join(priv, 'imp.exe'), path.join(dir, 'elsewhere.exe'));
+  assert.match(String(resolveImporter(path.join(priv, 'imp')).refused), /without the \.exe extension/);
+  assert.throws(() => main(args(path.join(priv, 'imp')), { env: {} }), notExe);
+  // Other extensions are refused too.
+  for (const name of ['imp.com', 'imp.cmd', 'imp.exe.txt']) {
+    fs.writeFileSync(path.join(priv, name), '');
+    assert.match(String(resolveImporter(path.join(priv, name)).refused), /without the \.exe extension/, name);
+  }
+  // A file link is judged by its target's extension.
+  const alias = path.join(dir, 'alias.exe');
+  fs.writeFileSync(alias, '');
+  withFileLink(alias, path.join(priv, 'imp'), () => assert.match(String(resolveImporter(alias).refused), /without the \.exe extension/));
+  // The default build is held to the same rule.
+  const root = path.join(dir, 'build');
+  const exe = fakeBuild(root);
+  withFileLink(exe, path.join(priv, 'imp'), () => assert.match(String(defaultImporter(root).refused), /without the \.exe extension/));
+
+  // An uppercase extension is still a .exe.
+  const upper = path.join(dir, 'upper', 'IMPORTER.EXE');
+  fs.mkdirSync(path.dirname(upper));
+  fs.writeFileSync(upper, '');
+  assert.deepEqual(resolveImporter(upper), { command: fs.realpathSync.native(upper) });
+});
+
+test('a refused --importer is not echoed back', (t) => {
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const pasted = path.join(dir, 'x', 'OpenBot', 'Shared', 'eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJYIn0.c2ln');
+  try {
+    main(['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', pasted], { env: {} });
+    assert.fail('should throw');
+  } catch (e) {
+    assert.ok(e instanceof MintError);
+    assert.ok(!e.message.includes('eyJ'), e.message);
+  }
 });
