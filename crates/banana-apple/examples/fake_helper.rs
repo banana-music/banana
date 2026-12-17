@@ -185,6 +185,7 @@ fn main() {
                     &dir,
                     &format!("setQueue {} start={}", ids.join(","), payload["startIndex"]),
                 );
+                let start = payload["startIndex"].as_u64().map_or(0, |i| i as usize);
                 let items: Vec<Value> = ids.iter().map(|i| item(i)).collect();
                 emit(
                     &mut out,
@@ -195,7 +196,7 @@ fn main() {
                 emit(
                     &mut out,
                     "nowPlaying",
-                    json!({"id": ids.first().copied().unwrap_or("a"), "title": "T", "artist": "A", "album": "B", "durationMs": 180_000, "artworkUrl": null}),
+                    json!({"id": ids.get(start).copied().unwrap_or("a"), "title": "T", "artist": "A", "album": "B", "durationMs": 180_000, "artworkUrl": null}),
                     None,
                 );
             }

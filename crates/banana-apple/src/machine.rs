@@ -15,8 +15,11 @@
 //! * exit code 4 (bad data dir) and 5 (another instance) and a failed configure or token mint are final until retry;
 //! * the token is renewed by a planned restart while playback is idle, before it expires. Past the soft margin while music is
 //!   playing, the restart waits for the next track boundary; only the hard margin interrupts a track (that gap is accepted);
-//! * a restart or crash while music was playing restores the queue and position, then sends `play`. A restart while paused or
-//!   idle never starts playback.
+//! * a restart or crash while music was playing restores the queue and position, then sends `play`, but only for the track it
+//!   restored and only if the loss is younger than [`RESUME_MAX_AGE`]. A restart while paused or idle never starts playback, and
+//!   a manual retry never resumes old music. A track that has just ended resumes at the next track, never at the finished one;
+//! * the plain idle restart waits until idle has held for [`IDLE_SETTLE`] and never fires on `ended`, which is only the gap
+//!   before the next track.
 
 use crate::protocol::{
     Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback,
@@ -26,6 +29,31 @@ use std::time::Duration;
 
 /// How long after a recovery the helper has to report the restored track; later reports are not ours to resume.
 const RESTORE_WINDOW: Duration = Duration::from_secs(30);
+/// A resume intent older than this (measured from the loss) is dropped: music must not start long after it stopped.
+pub const RESUME_MAX_AGE: Duration = Duration::from_secs(120);
+/// Idle must have held this long before the token-renewal restart treats it as idle.
+pub const IDLE_SETTLE: Duration = Duration::from_secs(3);
+
+/// States in which the user is listening (or about to): loading, playing, seeking, waiting and stalled. `Ended` is handled by
+/// the callers because it only means the gap before the next track.
+fn wants_playback(p: Playback) -> bool {
+    !matches!(
+        p,
+        Playback::Idle
+            | Playback::Paused
+            | Playback::Stopped
+            | Playback::Completed
+            | Playback::Ended
+    )
+}
+
+/// Idle in the sense of "safe to restart": nothing is playing and nothing is about to.
+fn settled_idle(p: Playback) -> bool {
+    matches!(
+        p,
+        Playback::Idle | Playback::Paused | Playback::Stopped | Playback::Completed
+    )
+}
 
 #[derive(Clone, Debug)]
 pub struct Policy {
@@ -142,6 +170,12 @@ pub struct Machine {
     malformed: VecDeque<Duration>,
     /// Music was playing when the helper was lost or replaced: resume it once the queue is restored.
     resume_playing: bool,
+    /// When the music stopped, for the age limit of the resume intent.
+    resume_since: Option<Duration>,
+    /// The position to seek to after the next restore, kept when a recovery is interrupted before it finishes.
+    carry_seek: Option<f64>,
+    /// Since when playback has been idle (see `settled_idle`), if it is.
+    idle_since: Option<Duration>,
     restore: Option<Restore>,
     /// Id of the track the player last reported, to see a track boundary.
     current_track: Option<String>,
@@ -158,8 +192,12 @@ pub struct Machine {
 /// What to do when the restored queue reports its first track.
 #[derive(Debug)]
 struct Restore {
+    /// The track the restored queue starts at; anything else reporting first is not ours to seek or resume.
+    target: String,
     seek: Option<f64>,
     play: bool,
+    /// When the music this recovery is about stopped.
+    since: Option<Duration>,
     until: Duration,
 }
 
@@ -173,6 +211,9 @@ impl Machine {
             page_recreations: 0,
             malformed: VecDeque::new(),
             resume_playing: false,
+            resume_since: None,
+            carry_seek: None,
+            idle_since: None,
             restore: None,
             current_track: None,
             configured_once: false,
@@ -292,10 +333,11 @@ impl Machine {
                     self.restarts = 0;
                     self.page_recreations = 0;
                     // A manual retry starts clean: it never resumes music from before the failure.
-                    self.resume_playing = false;
+                    self.forget_resume();
                     self.begin_spawn();
                 }
                 Phase::CdmUnavailable(_) => {
+                    self.forget_resume();
                     self.out.push(Action::Send(Command::RetryCdm));
                     self.phase = Phase::AwaitingReady {
                         deadline: now + self.policy.ready_deadline,
@@ -341,11 +383,54 @@ impl Machine {
         self.out.push(Action::Spawn);
     }
 
+    /// Drops every trace of music to resume: a manual retry starts clean.
+    fn forget_resume(&mut self) {
+        self.resume_playing = false;
+        self.resume_since = None;
+        self.carry_seek = None;
+        self.restore = None;
+    }
+
+    fn mark_resume(&mut self, now: Duration) {
+        if !self.resume_playing {
+            self.resume_playing = true;
+            self.resume_since = Some(now);
+        }
+    }
+
+    /// A recovery that was interrupted before the restored track reported: its intent goes back into the pending one, and its
+    /// position is kept, so a second loss does not drop the `play` or read the fresh page's zero position.
+    fn fold_restore(&mut self) {
+        if let Some(restore) = self.restore.take() {
+            if restore.play {
+                self.resume_playing = true;
+                self.resume_since = self.resume_since.or(restore.since);
+            }
+            self.carry_seek = restore.seek.or(self.carry_seek);
+        }
+    }
+
     /// Remembers that music was playing when the helper is about to be lost. Called before the state is reset or overwritten;
     /// the flag only ever turns on here and is consumed by `finish_recovery`.
-    fn note_playing(&mut self) {
-        if self.configured_once && !self.playback.is_idle() {
-            self.resume_playing = true;
+    fn note_playing(&mut self, now: Duration) {
+        self.fold_restore();
+        if !self.configured_once {
+            return;
+        }
+        if self.playback == Playback::Ended {
+            // The track just finished and the next one has not started. Replaying the finished one would be wrong: carry on at
+            // the next track, from its start, or at the end of the queue do not play anything.
+            let next = usize::try_from(self.queue_index.saturating_add(1)).ok();
+            if next.is_some_and(|n| n < self.queue_ids.len()) {
+                self.queue_index = self.queue_index.saturating_add(1);
+                self.mark_resume(now);
+            }
+            self.seconds = 0.0;
+            self.carry_seek = None;
+            // The loss is noted once, even if the helper is then replaced as well.
+            self.playback = Playback::Idle;
+        } else if wants_playback(self.playback) {
+            self.mark_resume(now);
         }
     }
 
@@ -364,7 +449,7 @@ impl Machine {
 
     /// The helper must be replaced: restart after backoff, or give up for this session.
     fn process_failure(&mut self, now: Duration) {
-        self.note_playing();
+        self.note_playing(now);
         self.out.push(Action::Kill);
         self.restarts += 1;
         if self.restarts > self.policy.max_restarts {
@@ -422,8 +507,11 @@ impl Machine {
                 if let Some(expires) = self.token_expires {
                     let idle_at = expires.saturating_sub(self.policy.token_refresh_margin);
                     let hard_at = expires.saturating_sub(self.policy.token_hard_margin);
-                    if (now >= idle_at && self.playback.is_idle()) || now >= hard_at {
-                        self.note_playing();
+                    let idle = self
+                        .idle_since
+                        .is_some_and(|since| now.saturating_sub(since) >= IDLE_SETTLE);
+                    if (now >= idle_at && idle) || now >= hard_at {
+                        self.note_playing(now);
                         self.start_planned_restart(now);
                     }
                 }
@@ -434,7 +522,17 @@ impl Machine {
 
     fn on_event(&mut self, now: Duration, event: Event) {
         match &event {
-            Event::State(s) => self.playback = s.playback,
+            Event::State(s) => {
+                let was_idle = settled_idle(self.playback);
+                self.playback = s.playback;
+                self.idle_since = if !settled_idle(s.playback) {
+                    None
+                } else if was_idle {
+                    self.idle_since.or(Some(now))
+                } else {
+                    Some(now)
+                };
+            }
             Event::Time(t) => self.seconds = t.seconds,
             Event::Queue(q) if !q.items.is_empty() => {
                 self.queue_ids = q.items.iter().map(|i| i.id.clone()).collect();
@@ -487,8 +585,14 @@ impl Machine {
     fn on_track(&mut self, now: Duration, id: &str) {
         let changed = self.current_track.as_deref() != Some(id);
         self.current_track = Some(id.to_owned());
+        if changed && self.playback == Playback::Ended {
+            // A new track after `ended` is the next track starting.
+            self.playback = Playback::Loading;
+            self.idle_since = None;
+        }
         if let Some(restore) = self.restore.take() {
-            if now <= restore.until {
+            // Only the restored track gets the seek and the play; any other track means the user moved on.
+            if now <= restore.until && restore.target == id {
                 if let Some(seconds) = restore.seek {
                     self.out.push(Action::Send(Command::Seek { seconds }));
                 }
@@ -507,11 +611,8 @@ impl Machine {
             if let Some(i) = self.queue_ids.iter().position(|q| q == id) {
                 self.queue_index = i32::try_from(i).unwrap_or(-1);
             }
-            if !matches!(
-                self.playback,
-                Playback::Idle | Playback::Paused | Playback::Stopped
-            ) {
-                self.resume_playing = true;
+            if wants_playback(self.playback) {
+                self.mark_resume(now);
             }
             self.start_planned_restart(now);
         }
@@ -519,7 +620,7 @@ impl Machine {
 
     /// The helper recreates its page after a crash and announces `ready` again; we wait for it, configure and restore.
     fn page_lost(&mut self, now: Duration) {
-        self.note_playing();
+        self.note_playing(now);
         self.page_recreations += 1;
 
         if self.page_recreations > self.policy.max_page_recreations {
@@ -534,19 +635,26 @@ impl Machine {
     fn finish_recovery(&mut self, now: Duration) {
         let restore = self.configured_once;
         self.configured_once = true;
-        let play = std::mem::take(&mut self.resume_playing);
-        self.restore = None;
+        self.fold_restore();
+        self.idle_since = settled_idle(self.playback).then_some(now);
+        let since = self.resume_since.take();
+        let play = std::mem::take(&mut self.resume_playing)
+            && since.is_some_and(|s| now.saturating_sub(s) <= RESUME_MAX_AGE);
+        let carried = self.carry_seek.take();
         if restore && !self.queue_ids.is_empty() {
             let start_index = u32::try_from(self.queue_index)
                 .ok()
                 .filter(|i| (*i as usize) < self.queue_ids.len());
+            let target = self.queue_ids[start_index.unwrap_or(0) as usize].clone();
             self.out.push(Action::Send(Command::SetQueue {
                 ids: self.queue_ids.clone(),
                 start_index,
             }));
             self.restore = Some(Restore {
-                seek: (self.seconds >= 1.0).then_some(self.seconds),
+                target,
+                seek: carried.or_else(|| (self.seconds >= 1.0).then_some(self.seconds)),
                 play,
+                since,
                 until: now + RESTORE_WINDOW,
             });
         }

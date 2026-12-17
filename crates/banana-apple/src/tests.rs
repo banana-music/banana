@@ -865,14 +865,14 @@ fn page_crash_waits_for_ready_reconfigures_and_restores_the_queue() {
         !has(&a, |x| matches!(x, Action::Send(Command::Play))),
         "restoring never starts playback"
     );
-    let a = m.step(secs(16), Input::Event(now_playing()));
+    let a = m.step(secs(16), Input::Event(track("b")));
     assert!(has(
         &a,
         |x| matches!(x, Action::Send(Command::Seek { seconds }) if (*seconds - 30.5).abs() < 1e-9)
     ));
     // The seek is applied once.
     assert!(!has(
-        &m.step(secs(17), Input::Event(now_playing())),
+        &m.step(secs(17), Input::Event(track("b"))),
         |x| matches!(x, Action::Send(_))
     ));
 }
@@ -1271,6 +1271,193 @@ fn a_restore_that_never_reports_a_track_does_not_resume_much_later() {
     // Minutes later the user starts something else.
     let a = m.step(secs(400), Input::Event(track("b")));
     assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+/// Plays queue [a, b] on track `a`, then runs past the soft margin of a 4 hour token. Returns the machine and the soft margin.
+fn playing_past_soft_margin() -> (Machine, Duration) {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    m.step(soft - secs(1), Input::Event(time_at(170.0)));
+    (m, soft)
+}
+
+#[test]
+fn ended_between_tracks_is_not_idle_so_the_boundary_restart_resumes() {
+    let (mut m, soft) = playing_past_soft_margin();
+    // The track ends; `ended` arrives before the next `nowPlaying`. No tick may restart the helper on it.
+    m.step(soft + secs(10), Input::Event(playback(Playback::Ended)));
+    for at in [11, 12, 20, 40] {
+        assert!(
+            !closes(&m.step(soft + secs(at), Input::Tick)),
+            "no restart on ended, tick at +{at}"
+        );
+    }
+    let a = m.step(soft + secs(41), Input::Event(track("b")));
+    assert!(closes(&a), "the track change is the boundary");
+    m.step(soft + secs(42), Input::Exited(Some(0)));
+    m.step(soft + secs(42), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(44));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(soft + secs(46), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["play"]);
+}
+
+#[test]
+fn idle_must_hold_for_a_few_seconds_before_the_renewal_restart() {
+    let (mut m, soft) = playing_past_soft_margin();
+    m.step(soft + secs(10), Input::Event(playback(Playback::Stopped)));
+    assert!(!closes(&m.step(soft + secs(11), Input::Tick)));
+    assert!(!closes(&m.step(soft + secs(12), Input::Tick)));
+    // The player starts something again: the clock starts over.
+    m.step(soft + secs(12), Input::Event(playback(Playback::Loading)));
+    m.step(soft + secs(13), Input::Event(playback(Playback::Idle)));
+    assert!(!closes(&m.step(soft + secs(15), Input::Tick)));
+    assert!(closes(&m.step(soft + secs(16), Input::Tick)));
+}
+
+#[test]
+fn a_crash_while_ended_continues_at_the_next_track_not_the_finished_one() {
+    let (mut m, soft) = playing_past_soft_margin();
+    m.step(soft + secs(10), Input::Event(playback(Playback::Ended)));
+    m.step(soft + secs(11), Input::Event(crashed()));
+    let a = reconfigure(&mut m, soft + secs(14));
+    assert_eq!(
+        sent(&a),
+        ["setQueue a,b Some(1)"],
+        "queue restored at the next track"
+    );
+    let a = m.step(soft + secs(16), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["play"],
+        "from its start, no seek into the finished track"
+    );
+}
+
+#[test]
+fn a_crash_after_the_last_track_ended_plays_nothing() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(179.0)));
+    m.step(secs(13), Input::Event(playback(Playback::Ended)));
+    m.step(secs(14), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(16));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(18), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn a_second_page_crash_inside_the_restore_window_keeps_the_play_intent() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    // The restored track has not reported yet when the page dies again. The fresh page is idle at position 0.
+    m.step(secs(18), Input::Event(crashed()));
+    m.step(secs(19), Input::Event(playback(Playback::Idle)));
+    m.step(secs(19), Input::Event(time_at(0.0)));
+    let a = reconfigure(&mut m, secs(21));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(23), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn a_process_exit_inside_the_restore_window_keeps_the_play_intent() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(18), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(19), Input::Tick)));
+    m.step(secs(19), Input::Spawned);
+    m.step(secs(20), Input::Event(time_at(0.0)));
+    let a = reconfigure(&mut m, secs(21));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(23), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn a_different_track_cancels_the_restore() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    // The restored track (b) never reports; the user starts track x inside the window.
+    let a = m.step(secs(20), Input::Event(track("x")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+    let a = m.step(secs(21), Input::Event(track("b")));
+    assert!(
+        sent(&a).is_empty(),
+        "the restore is gone, not postponed: {a:?}"
+    );
+}
+
+#[test]
+fn a_manual_retry_after_cdm_unavailable_never_plays() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = m.step(
+        secs(14),
+        Input::Event(ready_event(Cdm::Unavailable, MusicKitState::Loaded)),
+    );
+    assert!(has(&a, |x| matches!(
+        x,
+        Action::Status(Status::CdmUnavailable(_))
+    )));
+    // Ten minutes later the user retries.
+    let a = m.step(secs(614), Input::Retry);
+    assert!(has(&a, |x| matches!(x, Action::Send(Command::RetryCdm))));
+    let a = reconfigure(&mut m, secs(616));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(618), Input::Event(track("b")));
+    assert!(!sent(&a).contains(&"play".to_owned()), "{a:?}");
+}
+
+#[test]
+fn a_resume_intent_expires_with_age() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(5.0)));
+    // The helper keeps failing to come up; it finally recovers about two minutes after the music stopped.
+    m.step(secs(13), Input::Exited(Some(1)));
+    let mut now = secs(14);
+    for _ in 0..2 {
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        now += secs(45);
+        assert!(kills(&m.step(now, Input::Tick)));
+        now += Policy::backoff(m.restarts());
+    }
+    assert!(spawns(&m.step(now, Input::Tick)));
+    m.step(now, Input::Spawned);
+    let a = reconfigure(&mut m, now + secs(40));
+    assert!(now + secs(41) - secs(13) > crate::machine::RESUME_MAX_AGE);
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(now + secs(43), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["seek 5"],
+        "the position is still restored, the music is not started"
+    );
 }
 
 // ---------- supervisor with the fake helper ----------
