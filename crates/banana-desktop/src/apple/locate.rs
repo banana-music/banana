@@ -63,10 +63,39 @@ fn resolve_helper(
 }
 
 fn resolve(path: &Path) -> Result<PathBuf, LocateError> {
-    fs::canonicalize(path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => LocateError::HelperMissing,
-        kind => LocateError::Io(kind),
-    })
+    fs::canonicalize(path)
+        .map(without_verbatim_prefix)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => LocateError::HelperMissing,
+            kind => LocateError::Io(kind),
+        })
+}
+
+/// `fs::canonicalize` answers in the verbatim form (`\\?\C:\...`). Widevine's VMP check does not verify an electron.exe started
+/// by such a path (castLabs VMP Lab reports PLATFORM_TAMPERED for the same signed build that is PLATFORM_SOFTWARE_VERIFIED by
+/// its plain path), and Apple then refuses every licence. Plain drive and UNC paths go back to their usual form; any other
+/// verbatim path, and one that needs the verbatim form for its length, stays as it is.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    use std::path::Prefix;
+    const MAX_PLAIN_PATH: usize = 259;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path;
+    };
+    let head = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive)),
+        Prefix::VerbatimUNC(server, share) => match (server.to_str(), share.to_str()) {
+            (Some(server), Some(share)) => format!(r"\\{server}\{share}"),
+            _ => return path,
+        },
+        _ => return path,
+    };
+    let mut plain = PathBuf::from(head);
+    plain.push(components.as_path());
+    if plain.as_os_str().len() > MAX_PLAIN_PATH {
+        return path;
+    }
+    plain
 }
 
 fn has_node_modules(path: &Path) -> bool {
@@ -161,6 +190,52 @@ mod tests {
             );
         }
         assert!(resolve_helper(&electron, &modules, data, None).is_ok());
+    }
+
+    #[test]
+    fn resolved_helper_paths_are_not_verbatim() {
+        // Widevine's VMP check fails for an electron.exe started by a \\?\ path (castLabs VMP Lab: PLATFORM_TAMPERED for the
+        // same signed build that is PLATFORM_SOFTWARE_VERIFIED by its plain path), and Apple then refuses every licence.
+        let resolved = resolve(&std::env::temp_dir()).unwrap();
+        assert!(
+            !resolved.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            resolved.display()
+        );
+        assert!(resolved.is_absolute() && resolved.is_dir());
+    }
+
+    #[test]
+    fn verbatim_prefix_is_dropped_only_for_plain_drive_and_unc_paths() {
+        for (given, expected) in [
+            (
+                r"\\?\C:\Banana\apple-player\electron.exe",
+                r"C:\Banana\apple-player\electron.exe",
+            ),
+            (r"\\?\d:\x", r"d:\x"),
+            (
+                r"\\?\UNC\server\share\Banana\electron.exe",
+                r"\\server\share\Banana\electron.exe",
+            ),
+            (r"C:\Banana\electron.exe", r"C:\Banana\electron.exe"),
+            (
+                r"\\?\Volume{0b1f}\Banana\electron.exe",
+                r"\\?\Volume{0b1f}\Banana\electron.exe",
+            ),
+            (r"\\.\C:\x", r"\\.\C:\x"),
+        ] {
+            assert_eq!(
+                without_verbatim_prefix(PathBuf::from(given)),
+                PathBuf::from(expected),
+                "{given}"
+            );
+        }
+        // A path that only fits the length limit in verbatim form stays verbatim.
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(&long)),
+            PathBuf::from(&long)
+        );
     }
 
     #[test]
