@@ -21,6 +21,7 @@ const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { setRoute, go, back, fwd, backStack, fwdStack } = await import('../../ui/js/router.js');
 const { renderView } = await import('../../ui/js/views/index.js');
 const { esc } = await import('../../ui/js/ui/dom.js');
+const clean = await import('../../ui/js/logic/clean.js');
 
 const BAD = '"><img src=x onerror=alert(1)>';
 const ESCAPED = '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;';
@@ -526,6 +527,28 @@ test('results are bounded and cleaned: 25 at most, catalog identities only, text
   // The cleaner on its own: what the page keeps is plain data.
   assert.deepEqual(wire.cleanTracks([track('9', 'T', { artist: undefined, album: 'Al' })]), [{ identity: { catalog: '9' }, title: 'T', artist: '', album: 'Al', durationMs: 180000, libraryId: null }]);
   assert.deepEqual(wire.cleanTracks('nope'), []);
+});
+
+test('a catalog id is what the host takes: 1 to 64 of letters, digits, dot, underscore and dash, with a letter or a digit', () => {
+  const good = ['1', 'a', 'A9', 'i.abc123', '1440107033', 'a.b-c_d', 'x'.repeat(64), '-1', '.a', '_9'];
+  const bad = ['1<img>', 'a/b', 'a b', '..', '.', '...', '-', '_', '-_.', '', 'x'.repeat(65), 'a"b', 'a\'b', 'a&b', 'a?b', 'a\\b', 'a\u00e9', 'a\n', ' a', '1<script>', BAD];
+  for (const id of good) assert.deepEqual(clean.cleanIdentity({ catalog: id }), { catalog: id }, id);
+  for (const id of bad) assert.equal(clean.cleanIdentity({ catalog: id }), null, JSON.stringify(id));
+  for (const id of bad) assert.equal(clean.cleanIdentity({ libraryUpload: id }), null, 'upload ' + JSON.stringify(id));
+  assert.deepEqual(clean.cleanIdentity({ libraryUpload: 'i.abc' }), { libraryUpload: 'i.abc' });
+  // In search results, such an entry is dropped; the good ones stay.
+  status('connected');
+  apple.appleSearch('ids');
+  results(nextQuery, [...good.slice(0, 3).map(id => track(id, 'Good ' + id)), ...bad.slice(0, 8).map(id => track(id, 'Bad ' + id))]);
+  const html = section(viewSearch('ids'));
+  assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 3);
+  assert.doesNotMatch(html, /Bad |<img/);
+  // In the queue, a track with such an id is not an Apple song and never reaches markup as an id.
+  LOCAL();
+  snapshot(entry(97, '1<img>', { title: 'Bad id in the queue' }));
+  assert.equal(song(S.cur.song).apple, undefined);
+  renderNP();
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-id="1<img>|data-song="1<img>/);
 });
 
 test('the search never waits for ever: a lost answer or a missing bridge each end in one calm line', () => {
