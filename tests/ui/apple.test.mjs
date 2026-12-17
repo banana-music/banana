@@ -559,6 +559,43 @@ test('a snapshot that changes a cover draws the open search page again: the real
   setRoute({ name: 'home' });
 });
 
+test('a song that plays and is queued again keeps its cover, and an unchanged snapshot does not redraw the search page', () => {
+  status('connected');
+  LOCAL();
+  const COVER_R = '/art/4444444444444444444444444444444d.jpg';
+  const COVER_S = '/art/5555555555555555555555555555555e.jpg';
+  apple.appleSearch('twice');
+  const id = nextQuery;
+  results(id, [track('t1', 'Twice one')]);
+  coverTimers(() => cover(id, 't1', COVER_R));
+  setRoute({ name: 'search', q: 'twice' });
+  renderView();
+  const page = () => env.el('#view').innerHTML;
+  const playing = () => entry(111, 't1', {}, { artUrl: COVER_S });
+  const queued = () => entry(112, 't1');
+  // The song plays, and the same song is also next in the queue. The entry that has the art decides.
+  snapshot(playing(), [queued()]);
+  assert.equal(songOf('t1').art, COVER_S, 'the playing entry keeps its cover');
+  assert.equal(songOf('t1').queueArt, COVER_S);
+  assert.ok(page().includes(COVER_S), 'the first snapshot drew the page with it');
+  for (const order of [() => snapshot(playing(), [queued()]), () => snapshot(playing(), [queued()]), () => snapshot(playing(), [queued(), queued()])]) {
+    env.el('#view').innerHTML = 'untouched';
+    order();
+    assert.equal(page(), 'untouched', 'an identical snapshot does not replace the search page');
+    assert.equal(songOf('t1').art, COVER_S);
+  }
+  // The order of the entries does not matter: the queued entry first, the playing one after it.
+  env.el('#view').innerHTML = 'untouched';
+  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 3, current: entry(113, 't2'), picks: [queued(), playing()], lane: [], playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: true, hasHistory: false } });
+  assert.equal(songOf('t1').art, COVER_S);
+  assert.equal(page(), 'untouched');
+  // When the playing entry goes and only the queued one stays, the song goes back to its thumbnail, and the page is drawn again.
+  snapshot(entry(114, 't2'), [queued()]);
+  assert.equal(songOf('t1').art, COVER_R);
+  assert.ok(page().includes(COVER_R) && !page().includes(COVER_S));
+  setRoute({ name: 'home' });
+});
+
 test('only a well formed cover with a local art path is taken', () => {
   status('connected');
   apple.appleSearch('shape');
