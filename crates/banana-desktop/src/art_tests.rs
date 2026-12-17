@@ -336,3 +336,44 @@ fn the_reader_thread_answers_off_the_calling_thread() {
         first_thread != caller && first_thread == second_thread && first_thread == third_thread
     );
 }
+
+/// SoundCloud artwork: held in memory only, served on the same route with its
+/// recorded type, bounded, and checked before the library's files.
+#[test]
+fn memory_art_serves_only_listed_keys_with_their_type_and_stays_bounded() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let source = "https://i1.sndcdn.com/artworks-a.jpg";
+    let path = memory.insert(source, ArtKind::Jpeg, b"jpeg bytes".to_vec());
+    assert_eq!(
+        memory.insert(source, ArtKind::Jpeg, b"again".to_vec()),
+        path,
+        "the same artwork keeps its key"
+    );
+    let hex = path
+        .strip_prefix("/art/")
+        .and_then(|rest| rest.strip_suffix(".jpg"))
+        .expect("an art route path");
+    assert!(match_art_request("GET", &url(hex, "jpg")).is_some());
+    let served = serve_art(&sources, "GET", &url(hex, "jpg")).expect("served");
+    assert_eq!(served.bytes, b"jpeg bytes");
+    assert_eq!(served.headers[0], ("Content-Type", "image/jpeg"));
+    assert!(
+        serve_art(&sources, "GET", &url(hex, "png")).is_none(),
+        "type must match"
+    );
+    assert!(serve_art(&sources, "POST", &url(hex, "jpg")).is_none());
+    assert!(serve_art(&sources, "GET", &url(OTHER_HEX, "jpg")).is_none());
+    for n in 0..MEMORY_ART_CAP {
+        memory.insert(
+            &format!("https://i1.sndcdn.com/{n}.png"),
+            ArtKind::Png,
+            vec![1],
+        );
+    }
+    assert_eq!(memory.len(), MEMORY_ART_CAP);
+    assert!(
+        serve_art(&sources, "GET", &url(hex, "jpg")).is_none(),
+        "the oldest image leaves first"
+    );
+}

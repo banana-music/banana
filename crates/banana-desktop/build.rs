@@ -28,6 +28,7 @@ const MIME_TYPES: &[(&str, &str)] = &[
     ("css", "text/css; charset=utf-8"),
     ("woff2", "font/woff2"),
     ("svg", "image/svg+xml"),
+    ("png", "image/png"),
 ];
 
 /// Files that live in `ui/` but are deliberately not served: the font license

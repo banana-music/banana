@@ -11,6 +11,7 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
+import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
 /* ---------- Player model: preview engine or the Rust host ---------- */
@@ -50,7 +51,8 @@ export const Sim = {
 };
 export function persistResume() { if (!store.settings.resume || !S.cur) return; store.resume = {song: S.cur.song, posMs: Math.round(position()), up: S.up.slice(0, 100).map(e => e.song)}; save(); }
 export function played(id) {
- const s = song(id); if (!s) return;
+ // A SoundCloud item lives only in this queue: it is not added to recents or play counts.
+ const s = song(id); if (!s || s.sc) return;
  store.recent = [id].concat(store.recent.filter(x => x !== id)).slice(0, 50);
  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
  store.songPlays[id] = songPlays(id) + 1;
@@ -120,7 +122,7 @@ export function entryOf(v) {
  const e = v && v.entry; if (!e) return null;
  const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
  const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: songFromMeta(e.track), unavailable, checking: state === 'checking'};
+ return {key: e.id, song: scSong(e) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
 }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
@@ -128,6 +130,7 @@ export function applySnapshot(p) {
  S.locked = !open;
  S.cur = open && p.current ? entryOf(p.current) : null;
  S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
+ if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  if (!seekDrag) { S.posMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0; S.at = performance.now(); }
  S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
@@ -267,7 +270,7 @@ export function onBridge(m) {
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.
-   case 'error': if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
+   case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }
  // Any host message means delivery works now: ask again for what has not come yet.

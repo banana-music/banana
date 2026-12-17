@@ -1,6 +1,6 @@
-use banana_api::soundcloud::HttpOEmbed;
+use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_host::{HostMode, ResolvedLink, Router, resolve_link};
+use banana_host::{HostMode, LinkRequest, ResolvedLink, Router, resolve_link};
 use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
@@ -17,14 +17,23 @@ use std::{
 };
 
 use crate::{
+    art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
 
-// Enable when the main UI displays the uploader, linked SoundCloud branding,
-// and the original permalink for the current item.
-const SOUNDCLOUD_ATTRIBUTION_READY: bool = false;
+// The main UI displays the uploader, the linked SoundCloud logo, and the
+// original permalink for every SoundCloud item before it can play (queue rows,
+// Now playing and the player bar). Tests pair this flag with that UI, so turning
+// either off alone fails them.
+pub(crate) const SOUNDCLOUD_ATTRIBUTION_READY: bool = true;
+
+/// SoundCloud links resolve only behind the attribution gate, on Windows (the
+/// widget transport), and with the desktop art store for their artwork.
+pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
+    SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
+}
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -111,13 +120,26 @@ impl CoreHandle {
         sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
         on_tick: impl FnMut(u64) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_desktop(mode, prefs, store, library, None, sink, on_tick)
+    }
+
+    /// Like [`CoreHandle::spawn_with_library`], with the in-memory store that
+    /// serves SoundCloud artwork on the art route. SoundCloud links resolve
+    /// only when [`soundcloud_route`] allows it.
+    pub fn spawn_desktop(
+        mode: HostMode,
+        prefs: Preferences,
+        store: Box<dyn PrefsBackend + Send>,
+        library: Option<LibrarySetup>,
+        soundcloud_art: Option<Arc<MemoryArt>>,
+        sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
+        on_tick: impl FnMut(u64) + Send + 'static,
+    ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let scan_tx = library.is_some().then(|| tx.clone());
-        let soundcloud_tx = if SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) {
-            scan_tx.clone()
-        } else {
-            None
-        };
+        let soundcloud = soundcloud_art
+            .filter(|_| soundcloud_route(library.is_some(), true))
+            .zip(scan_tx.clone());
         let worker = thread::Builder::new()
             .name("banana-core".into())
             .spawn(move || {
@@ -127,7 +149,7 @@ impl CoreHandle {
                     store,
                     library,
                     scan_tx,
-                    soundcloud_tx,
+                    soundcloud,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -267,7 +289,23 @@ struct Startup {
     library: Option<LibrarySetup>,
     /// The worker's way back into this thread's queue; present with `library`.
     scan_tx: Option<mpsc::Sender<CoreMsg>>,
-    soundcloud_tx: Option<mpsc::Sender<CoreMsg>>,
+    /// Present only when [`soundcloud_route`] allows links: the art store and
+    /// the way back into this thread's queue.
+    soundcloud: Option<(Arc<MemoryArt>, mpsc::Sender<CoreMsg>)>,
+}
+
+/// Resolves one link on its own worker: oEmbed metadata, then the artwork into
+/// the in-memory store. A failed artwork download only leaves the cover blank.
+fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
+    let http = HttpOEmbed::new();
+    resolve_link(request, &http, |remote| {
+        let artwork = soundcloud::artwork(&http, remote).ok()?;
+        let kind = match artwork.kind {
+            ArtworkKind::Jpeg => ArtKind::Jpeg,
+            ArtworkKind::Png => ArtKind::Png,
+        };
+        Some(art.insert(remote, kind, artwork.bytes))
+    })
 }
 
 /// Delivers messages to the page. False when the sink is gone.
@@ -377,7 +415,7 @@ fn run(
         mut store,
         library,
         scan_tx,
-        soundcloud_tx,
+        soundcloud,
     } = start;
     // live slice: take_wiped
     let mut library = match (library, scan_tx) {
@@ -403,7 +441,7 @@ fn run(
         None => Router::new(mode),
     };
     router.set_preferences(prefs);
-    if soundcloud_tx.is_some() {
+    if soundcloud.is_some() {
         router.enable_soundcloud();
     }
     let mut gate = RequestGate::default();
@@ -414,12 +452,14 @@ fn run(
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
-                if let (Some(tx), Some(request)) = (&soundcloud_tx, router.take_soundcloud_link()) {
-                    let tx = tx.clone();
+                if let (Some((art, tx)), Some(request)) =
+                    (&soundcloud, router.take_soundcloud_link())
+                {
+                    let (art, tx) = (Arc::clone(art), tx.clone());
                     let started = thread::Builder::new()
                         .name("banana-soundcloud-link".into())
                         .spawn(move || {
-                            let resolved = resolve_link(request, &HttpOEmbed::new());
+                            let resolved = resolve_soundcloud(request, &art);
                             let _ = tx.send(CoreMsg::SoundCloudLink(resolved));
                         });
                     if started.is_err() {

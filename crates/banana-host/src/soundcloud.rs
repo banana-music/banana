@@ -24,13 +24,37 @@ pub struct ResolvedLink {
 }
 
 /// Runs on the shell's bounded metadata worker, never on the router thread.
-pub fn resolve_link(request: LinkRequest, fetcher: &impl OEmbedFetcher) -> ResolvedLink {
+///
+/// `store_art` receives the validated remote artwork URL and returns the local
+/// art route path it is served under (`/art/<32 hex>.jpg|png`), or `None`. The
+/// main page only allows same-origin images, so a remote URL never reaches it.
+pub fn resolve_link(
+    request: LinkRequest,
+    fetcher: &impl OEmbedFetcher,
+    store_art: impl FnOnce(&str) -> Option<String>,
+) -> ResolvedLink {
     let metadata = soundcloud::metadata(fetcher, &request.permalink);
-    request.resolve(metadata)
+    request.resolve(metadata, store_art)
+}
+
+/// The exact form of a local artwork path the page may load.
+fn is_local_art(path: &str) -> bool {
+    let Some(rest) = path.as_bytes().strip_prefix(b"/art/") else {
+        return false;
+    };
+    rest.len() == 36
+        && rest[..32]
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && matches!(&rest[32..], b".jpg" | b".png")
 }
 
 impl LinkRequest {
-    fn resolve(self, metadata: Result<soundcloud::Metadata, ApiError>) -> ResolvedLink {
+    fn resolve(
+        self,
+        metadata: Result<soundcloud::Metadata, ApiError>,
+        store_art: impl FnOnce(&str) -> Option<String>,
+    ) -> ResolvedLink {
         let result = metadata.map(|metadata| Command::QueueSoundCloud {
             track: TrackMeta {
                 identity: TrackIdentity::SoundCloud(self.permalink),
@@ -40,7 +64,11 @@ impl LinkRequest {
                 album: None,
                 duration_ms: None,
             },
-            thumbnail_url: metadata.thumbnail_url,
+            thumbnail_url: metadata
+                .thumbnail_url
+                .as_deref()
+                .and_then(store_art)
+                .filter(|path| is_local_art(path)),
         });
         ResolvedLink {
             epoch: self.epoch,
@@ -110,6 +138,7 @@ impl Router {
             | PlayerReport::Started { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Duration { entry, .. }
+            | PlayerReport::Sound { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }
             | PlayerReport::Failed { entry, .. } => entry,
@@ -225,12 +254,162 @@ mod tests {
         router.take_soundcloud_link().unwrap()
     }
 
-    fn resolve(request: LinkRequest) -> ResolvedLink {
-        request.resolve(Ok(soundcloud::Metadata {
+    const LOCAL_ART: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+
+    fn metadata() -> Result<soundcloud::Metadata, ApiError> {
+        Ok(soundcloud::Metadata {
             title: "Mix <live>".to_owned().into(),
             author: "Uploader & friends".to_owned().into(),
             thumbnail_url: Some("https://i1.sndcdn.com/artworks-mix.jpg".into()),
-        }))
+        })
+    }
+
+    fn resolve(request: LinkRequest) -> ResolvedLink {
+        request.resolve(metadata(), |remote| {
+            assert_eq!(remote, "https://i1.sndcdn.com/artworks-mix.jpg");
+            Some(LOCAL_ART.to_owned())
+        })
+    }
+
+    fn thumbnail(resolved: ResolvedLink) -> Option<String> {
+        match resolved.result {
+            Ok(Command::QueueSoundCloud { thumbnail_url, .. }) => thumbnail_url,
+            other => panic!("expected a queued link, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_local_art_path_reaches_the_queue() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        assert_eq!(
+            thumbnail(resolve(request(&mut router))).as_deref(),
+            Some(LOCAL_ART)
+        );
+        for stored in [
+            None,
+            Some("https://i1.sndcdn.com/artworks-mix.jpg"),
+            Some("/art/0123456789abcdef0123456789abcdef.gif"),
+            Some("/art/0123456789ABCDEF0123456789abcdef.jpg"),
+            Some("/art/0123456789abcdef0123456789abcde\u{e9}.jpg"),
+            Some("/art/../0123456789abcdef0123456789ab.jpg"),
+        ] {
+            router.soundcloud.in_flight = false;
+            let pending = request(&mut router);
+            let resolved = pending.resolve(metadata(), |_| stored.map(str::to_owned));
+            assert_eq!(thumbnail(resolved), None, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn page_commands_cannot_play_a_soundcloud_identity() {
+        let link = Permalink::parse("https://soundcloud.com/artist/song").unwrap();
+        let track = TrackMeta {
+            identity: TrackIdentity::SoundCloud(link),
+            library_id: None,
+            title: "Song".to_owned().into(),
+            artist: "Artist".to_owned().into(),
+            album: None,
+            duration_ms: None,
+        };
+        // Demo and HeadlessTest accept other page identities, so only the
+        // SoundCloud arm in prepare_track rejects these.
+        for mode in [HostMode::Demo, HostMode::HeadlessTest] {
+            let mut router = Router::new(mode);
+            router.enable_soundcloud();
+            for command in [
+                Command::PlayNow {
+                    track: track.clone(),
+                    origin: banana_core::queue::Origin::Pick,
+                },
+                Command::PlayNext {
+                    track: track.clone(),
+                },
+            ] {
+                assert!(
+                    matches!(
+                        router.relay(Inbound::Command(command)).as_slice(),
+                        [Outbound::Error {
+                            code: IpcError::NotAllowed
+                        }]
+                    ),
+                    "{mode:?}"
+                );
+            }
+            assert!(router.take_soundcloud_commands().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_playlist_credits_the_sound_playing_now() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        let pending = request(&mut router);
+        router.finish_soundcloud_link(resolve(pending));
+        router.relay(Inbound::Command(Command::TogglePlay));
+        let commands = router.take_soundcloud_commands();
+        let [PlayerCommand::LoadWindow(window)] = commands.as_slice() else {
+            panic!("expected one SoundCloud load");
+        };
+        let entry = window.current.as_ref().unwrap().entry;
+        let sound = Permalink::parse("https://soundcloud.com/guest/first-song").unwrap();
+        router.report_soundcloud(PlayerReport::Sound {
+            entry,
+            title: "First <song>".to_owned().into(),
+            uploader: "Guest".to_owned().into(),
+            permalink: Some(sound.clone()),
+        });
+        let QueueSnapshot::Open {
+            current: Some(current),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("open queue with a current entry");
+        };
+        let track = &current.entry.track;
+        assert_eq!(track.title.as_str(), "First <song>");
+        assert_eq!(track.artist.as_str(), "Guest");
+        assert_eq!(
+            track.album.as_ref().map(|album| album.as_str()),
+            Some("Mix <live>")
+        );
+        assert!(matches!(&track.identity, TrackIdentity::SoundCloud(link) if link.is_playlist()));
+        assert!(matches!(
+            &current.entry.origin,
+            banana_core::queue::Origin::SoundCloud { sound_url: Some(url), .. } if *url == sound
+        ));
+        // A later sound without a valid page drops the old link rather than
+        // crediting the wrong work; the playlist title stays on the album line.
+        router.report_soundcloud(PlayerReport::Sound {
+            entry,
+            title: "Second".to_owned().into(),
+            uploader: "Other".to_owned().into(),
+            permalink: None,
+        });
+        let QueueSnapshot::Open {
+            current: Some(current),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("open queue with a current entry");
+        };
+        assert_eq!(current.entry.track.artist.as_str(), "Other");
+        assert_eq!(
+            current
+                .entry
+                .track
+                .album
+                .as_ref()
+                .map(|album| album.as_str()),
+            Some("Mix <live>")
+        );
+        assert!(matches!(
+            &current.entry.origin,
+            banana_core::queue::Origin::SoundCloud {
+                sound_url: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -278,8 +457,9 @@ mod tests {
             assert!(matches!(
                 &entry.origin,
                 banana_core::queue::Origin::SoundCloud {
-                    thumbnail_url: Some(_)
-                }
+                    thumbnail_url: Some(path),
+                    sound_url: None,
+                } if path == LOCAL_ART
             ));
             assert!(router.take_soundcloud_commands().is_empty());
 
@@ -381,11 +561,14 @@ mod handoff_tests {
         let permalink = Permalink::parse("https://soundcloud.com/artist/track").unwrap();
         router.relay(Inbound::AddSoundCloudLink(permalink));
         let request = router.take_soundcloud_link().unwrap();
-        router.finish_soundcloud_link(request.resolve(Ok(soundcloud::Metadata {
-            title: "Widget track".to_owned().into(),
-            author: "Artist".to_owned().into(),
-            thumbnail_url: None,
-        })));
+        router.finish_soundcloud_link(request.resolve(
+            Ok(soundcloud::Metadata {
+                title: "Widget track".to_owned().into(),
+                author: "Artist".to_owned().into(),
+                thumbnail_url: None,
+            }),
+            |_| None,
+        ));
         router.tick(10_000);
         let commands = router.take_soundcloud_commands();
         let [PlayerCommand::LoadWindow(window)] = commands.as_slice() else {

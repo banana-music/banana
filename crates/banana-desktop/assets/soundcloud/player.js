@@ -9,6 +9,18 @@
     window.ipc.postMessage(JSON.stringify({ type, ...fields }));
   }
 
+  // Credit text is literal and bounded: whole code points, at most 120.
+  function creditText(value) {
+    return typeof value === "string" ? Array.from(value.trim()).slice(0, 120).join("") : "";
+  }
+
+  // Only a canonical public page is linked; anything else credits the playlist page.
+  function creditLink(value) {
+    return typeof value === "string" && /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(value)
+      ? value
+      : null;
+  }
+
   function withTime(value, send) {
     if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= maxTime) {
       send(Math.round(value));
@@ -105,6 +117,13 @@
         player.soundIndex = undefined;
         widget.getCurrentSoundIndex(index => {
           if (current === player && Number.isSafeInteger(index) && index >= 0) player.soundIndex = index;
+        });
+        // The app shows the uploader of the sound playing now, since the widget is hidden.
+        widget.getCurrentSound(sound => {
+          if (current !== player || !sound || typeof sound !== "object") return;
+          const title = creditText(sound.title);
+          const uploader = creditText(sound.user && sound.user.username);
+          if (title && uploader) publish("sound", { title, uploader, permalink: creditLink(sound.permalink_url) });
         });
       }
       publish("play");

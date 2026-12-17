@@ -22,6 +22,10 @@ pub enum Origin {
             default
         )]
         thumbnail_url: Option<String>,
+        /// For a playlist: the public page of the sound playing now, so the
+        /// credit links to the work itself. Set only by the widget transport.
+        #[serde(rename = "soundUrl", skip_serializing_if = "Option::is_none", default)]
+        sound_url: Option<crate::soundcloud::Permalink>,
     },
     /// Came from a collection. `position` is the index in that collection.
     /// `lane_seq` is a monotonic counter assigned when it entered the lane.

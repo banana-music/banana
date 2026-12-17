@@ -94,7 +94,13 @@ test('stylesheets only load the bundled fonts, by absolute path', () => {
 });
 
 test('only the expected kinds of files ship under ui/', () => {
-  const odd = files.map(rel).filter(n => !/^(index\.html|js\/.+\.js|styles\/[a-z-]+\.css|fonts\/[a-z-]+\.woff2|fonts\/OFL-[A-Za-z]+\.txt)$/.test(n));
+  const odd = files.map(rel).filter(n => !/^(index\.html|js\/.+\.js|styles\/[a-z-]+\.css|fonts\/[a-z-]+\.woff2|fonts\/OFL-[A-Za-z]+\.txt|img\/soundcloud-logo-(?:white|black)\.png)$/.test(n));
   assert.deepEqual(odd, []);
+  // The only images are SoundCloud's own attribution logos, unaltered PNGs, used where its items show.
+  for (const name of ['white', 'black']) {
+    const png = readFileSync(join(UI, 'img/soundcloud-logo-' + name + '.png'));
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', name + ' logo is a PNG');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [200, 24], name + ' logo is the large official asset');
+  }
   assert.ok(!existsSync(join(UI, 'banana.html')), 'the single-file page is gone');
 });

@@ -82,6 +82,15 @@ pub enum PlayerReport {
         entry: EntryId,
         duration_ms: u32,
     },
+    /// The SoundCloud widget moved to another sound inside a playlist. Credit
+    /// goes to that sound's uploader; `permalink` is its public page when the
+    /// widget gave a valid one. Only the native widget transport produces it.
+    Sound {
+        entry: EntryId,
+        title: crate::track::PlainText,
+        uploader: crate::track::PlainText,
+        permalink: Option<crate::soundcloud::Permalink>,
+    },
     Position {
         entry: EntryId,
         position_ms: u32,

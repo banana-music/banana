@@ -2,6 +2,9 @@
 
 mod oembed;
 
-pub use oembed::{HttpOEmbed, Metadata, OEmbedFetcher, metadata};
+pub use oembed::{
+    Artwork, ArtworkFetcher, ArtworkKind, HttpOEmbed, MAX_ARTWORK_BYTES, Metadata, OEmbedFetcher,
+    artwork, metadata,
+};
 
 pub use banana_core::soundcloud::{InvalidPermalink, Permalink};

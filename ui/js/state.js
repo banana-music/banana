@@ -5,7 +5,9 @@ import {field, hashHue} from './logic/util.js';
 /* ---------- Library model ---------- */
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
 export function loadLibrary(data) {
- Lib.data = data; Lib.songs.clear(); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
+ // SoundCloud queue items are not part of any library: they stay while the queue holds them.
+ const sc = [...Lib.songs.values()].filter(s => s.sc);
+ Lib.data = data; Lib.songs.clear(); for (const s of sc) Lib.songs.set(s.id, s); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
  for (const a of data.albums || []) Lib.albums.set(a.id, a);
  for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
@@ -29,7 +31,8 @@ export function songFromMeta(tr) {
  return id;
 }
 export function metaOf(id) {
- const s = song(id); if (!s) return null;
+ // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
+ const s = song(id); if (!s || s.sc) return null;
  const m = {identity: s.identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
  if (s.libraryId != null) m.libraryId = s.libraryId;
  return m;

@@ -31,7 +31,7 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        art::{self, ArtReader},
+        art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg},
@@ -99,6 +99,35 @@ mod desktop {
         },
         /// Open the folder picker; carries the saved folders to check the pick against.
         PickFolder(Vec<String>),
+        /// A credit link the page asked to open; already passed `config::external_link`.
+        OpenLink(String),
+    }
+
+    /// Opens a checked SoundCloud link in the user's default browser, never in a
+    /// Banana window. At most one a second, so a page cannot flood the browser.
+    fn open_link(link: &str, last: &mut Option<Instant>) {
+        let Some(link) = config::external_link(link) else {
+            return;
+        };
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+            return;
+        }
+        *last = Some(now);
+        // explorer.exe hands an https URL to the default browser. The path is
+        // absolute so PATH cannot pick another program, and the link is one
+        // argument made of URL-safe ASCII only.
+        let Some(windows) = std::env::var_os("SystemRoot") else {
+            log("link open unavailable");
+            return;
+        };
+        if std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+            .arg(link)
+            .spawn()
+            .is_err()
+        {
+            log("link open failed");
+        }
     }
 
     /// The folder the user picks. In `cdp-test` builds `BANANA_TEST_PICK_FOLDER`
@@ -151,6 +180,7 @@ mod desktop {
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
+            let link_proxy = self.proxy.clone();
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(BACKGROUND)
                 .with_incognito(true)
@@ -183,12 +213,15 @@ mod desktop {
                     },
                 )
                 .with_navigation_handler(|uri| config::is_navigation_allowed(&uri))
-                .with_new_window_req_handler(|uri, _| {
+                .with_new_window_req_handler(move |uri, _| {
                     if config::is_new_window_allowed(&uri) {
-                        NewWindowResponse::Allow
-                    } else {
-                        NewWindowResponse::Deny
+                        return NewWindowResponse::Allow;
                     }
+                    // A SoundCloud credit link opens in the user's browser.
+                    if let Some(link) = config::external_link(&uri) {
+                        let _ = link_proxy.send_event(UserEvent::OpenLink(link.to_owned()));
+                    }
+                    NewWindowResponse::Deny
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
@@ -417,12 +450,16 @@ mod desktop {
             .build(&event_loop)
             .map_err(|_| StartupError::Setup("window"))?;
 
+        // SoundCloud artwork lives in memory only and shares the one art route
+        // with the library's cached files.
+        let soundcloud_art = Arc::new(MemoryArt::default());
         let core_proxy = proxy.clone();
-        let (core, worker) = CoreHandle::spawn_with_library(
+        let (core, worker) = CoreHandle::spawn_desktop(
             MODE,
             prefs,
             Box::new(prefs_store),
             Some(library),
+            Some(Arc::clone(&soundcloud_art)),
             move |event| {
                 core_proxy
                     .send_event(match event {
@@ -484,7 +521,8 @@ mod desktop {
 
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art = ArtReader::spawn(indexes).map_err(|_| StartupError::Setup("art reader"))?;
+        let art = ArtReader::spawn(Arc::new(ArtSources::new(indexes, soundcloud_art)))
+            .map_err(|_| StartupError::Setup("art reader"))?;
 
         let mut view = DesktopView {
             media,
@@ -508,6 +546,8 @@ mod desktop {
         let mut ready = false;
         // True while the user has the window hidden in the tray.
         let mut hidden = false;
+        // When a credit link last opened in the browser.
+        let mut last_link: Option<Instant> = None;
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
@@ -609,6 +649,7 @@ mod desktop {
                     // Whatever the outcome, the core may accept the next request.
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
+                Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media

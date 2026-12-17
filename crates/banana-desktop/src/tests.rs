@@ -46,6 +46,85 @@ fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
 }
 
 #[test]
+fn t_external_links_are_only_soundcloud_home_and_canonical_permalinks() {
+    for uri in [
+        "https://soundcloud.com/",
+        "https://soundcloud.com/artist/track",
+        "https://soundcloud.com/artist/sets/mix",
+    ] {
+        assert_eq!(external_link(uri), Some(uri));
+    }
+    for uri in INVALID_NAV_URLS.iter().copied().chain([
+        HTTPS_ROOT,
+        "https://soundcloud.com",
+        "https://www.soundcloud.com/artist/track",
+        "https://soundcloud.com/artist/track/",
+        "https://soundcloud.com/artist",
+        "https://soundcloud.com/artist/track?si=1",
+        "https://soundcloud.com/artist/track#t=1",
+        "https://soundcloud.com/artist/track/s-secret",
+        "http://soundcloud.com/artist/track",
+        "https://soundcloud.com.evil.test/artist/track",
+        "https://soundcloud.com/search/sounds",
+        "https://w.soundcloud.com/player/",
+        "https://soundcloud.com/artist/track\" & calc",
+    ]) {
+        assert_eq!(external_link(uri), None, "{uri}");
+    }
+}
+
+/// The gate and the attribution UI ship together: the flag is on, links route
+/// only on Windows with the library and the art store, and the page carries
+/// the uploader credit, the linked logo and the permalink link. Turning the
+/// flag off, or removing the credit from the page, fails this test.
+#[test]
+fn t_soundcloud_gate_ships_with_the_attribution_ui() {
+    use crate::core_thread::{SOUNDCLOUD_ATTRIBUTION_READY, soundcloud_route};
+    // The route follows the gate: on Windows with the library and the art store only.
+    assert_eq!(
+        soundcloud_route(true, true),
+        SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows)
+    );
+    assert!(!soundcloud_route(false, true));
+    assert!(!soundcloud_route(true, false));
+    let asset = |path: &str| {
+        UI_ASSETS
+            .iter()
+            .find(|(url, _, _)| *url == format!("banana://localhost/{path}"))
+            .map(|(_, mime, body)| (*mime, std::str::from_utf8(body).unwrap_or_default()))
+    };
+    for logo in [
+        "img/soundcloud-logo-white.png",
+        "img/soundcloud-logo-black.png",
+    ] {
+        assert_eq!(asset(logo).map(|(mime, _)| mime), Some(MIME_PNG), "{logo}");
+    }
+    let (_, credit) = asset("js/soundcloud.js").expect("the credit module ships");
+    for needle in [
+        "soundcloud-logo-white.png",
+        "soundcloud-logo-black.png",
+        "target=\"_blank\"",
+        "Open on SoundCloud",
+        "uploaded by ",
+    ] {
+        assert!(credit.contains(needle), "{needle}");
+    }
+    for user in ["js/player/nowplaying.js", "js/player/bar.js"] {
+        let (_, text) = asset(user).expect(user);
+        assert!(
+            text.contains("scCredit") || text.contains("scLogo"),
+            "{user}"
+        );
+    }
+    // Every check above passed, so the attribution UI ships; the gate must be on with it.
+    let attribution_ships = true;
+    assert_eq!(
+        SOUNDCLOUD_ATTRIBUTION_READY, attribution_ships,
+        "SoundCloud links must route exactly when the attribution UI ships"
+    );
+}
+
+#[test]
 fn t_env_fails_closed_on_webview2_variables_with_name_only_log() {
     let secret = "secret-value-test";
     for name in [

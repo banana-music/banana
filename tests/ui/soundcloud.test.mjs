@@ -29,6 +29,7 @@ function page({ widgetAvailable = true, location = "https://banana-soundcloud.lo
       getDuration: callback => callback(207_561.4),
       getSounds: callback => callback([{}, {}]),
       getCurrentSoundIndex: callback => callback(widget.index ?? 0),
+      getCurrentSound: callback => callback(widget.sound),
       play: () => calls.push(["play"]),
       pause: () => calls.push(["pause"]),
       seekTo: position => calls.push(["seek", position]),
@@ -168,6 +169,41 @@ test("SoundCloud removes a widget that never becomes ready", () => {
   host.advance(12_000);
   assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 11, reason: "widgetTimeout" });
   assert.equal(host.widgets[0].frame.removed, true);
+});
+
+test("SoundCloud credits the playlist sound playing now with literal, bounded text", () => {
+  const host = page();
+  host.send({ type: "load", loadId: 4, permalink, volume: 0 });
+  const [widget] = host.widgets;
+  widget.emit("READY");
+  widget.sound = { title: "  <b>First</b>  ", user: { username: "Guest" }, permalink_url: "https://soundcloud.com/guest/first", artwork_url: "https://evil.test/x" };
+  widget.emit("PLAY");
+  assert.deepEqual(host.messages.find(m => m.type === "sound"), { type: "sound", loadId: 4, title: "<b>First</b>", uploader: "Guest", permalink: "https://soundcloud.com/guest/first" });
+  const long = "\u{1F3B5}".repeat(200);
+  for (const [sound, link] of [
+   [{ title: long, user: { username: "Guest" }, permalink_url: "https://soundcloud.com/guest/first?secret_token=s" }, null],
+   [{ title: "Second", user: { username: "Other" }, permalink_url: "https://evil.test/a/b" }, null],
+  ]) {
+   host.messages.length = 0;
+   widget.sound = sound;
+   widget.emit("PLAY");
+   const sent = host.messages.find(m => m.type === "sound");
+   assert.equal(sent.permalink, link);
+   assert.ok(Array.from(sent.title).length <= 120);
+   assert.ok(new TextEncoder().encode(sent.title).length <= 512);
+  }
+  for (const sound of [undefined, { title: "No uploader" }, { title: " ", user: { username: "Guest" } }, { title: "T", user: { username: 7 } }]) {
+   host.messages.length = 0;
+   widget.sound = sound;
+   widget.emit("PLAY");
+   assert.equal(host.messages.some(m => m.type === "sound"), false);
+  }
+  const single = page();
+  single.send({ type: "load", loadId: 5, permalink: "https://soundcloud.com/artist/track", volume: 0 });
+  single.widgets[0].emit("READY");
+  single.widgets[0].sound = { title: "T", user: { username: "U" } };
+  single.widgets[0].emit("PLAY");
+  assert.equal(single.messages.some(m => m.type === "sound"), false);
 });
 
 test("SoundCloud leaves intermediate playlist finishes to the widget", () => {

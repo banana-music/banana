@@ -5,6 +5,7 @@ import {S, albumTitle, artistName, curSong, position, seekDrag, store} from '../
 import {artHtml, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
+import {logoLabel, scLogo, workLink} from '../soundcloud.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
@@ -19,7 +20,7 @@ export function buildBar() {
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
@@ -40,10 +41,12 @@ export function nowHtml(s) {
  const un = S.cur && S.cur.unavailable;
  const art = s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id));
  const text = '<div class="ellipsis"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + (un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s))) + '</div></div>';
- if (!un) return '<div class="now" id="barNow">' + art + text + '</div>';
+ // A SoundCloud item keeps its credit in the bar too: the uploader above, the linked logo beside it.
+ const credit = s.sc ? scLogo(workLink(s), logoLabel(s), 'bar') : '';
+ if (!un) return '<div class="now" id="barNow">' + art + text + credit + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
  // buttons would squeeze the title out. player.css sizes it by the width .now really gets.
- return '<div class="now un" id="barNow"><div class="nowin">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
+ return '<div class="now un" id="barNow"><div class="nowin">' + art + text + credit + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
 }
 export function renderVolume() {
  const v = $('#vol'); if (!v) return;

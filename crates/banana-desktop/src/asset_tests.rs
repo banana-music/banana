@@ -26,6 +26,7 @@ const EXT_MIME: &[(&str, &str)] = &[
     ("css", "text/css; charset=utf-8"),
     ("woff2", "font/woff2"),
     ("svg", "image/svg+xml"),
+    ("png", "image/png"),
 ];
 
 fn ui_dir() -> PathBuf {
@@ -319,7 +320,8 @@ fn each_extension_has_its_exact_type() {
     assert_eq!(MIME_HTML, "text/html; charset=utf-8");
     assert_eq!(MIME_WOFF2, "font/woff2");
     assert_eq!(MIME_SVG, "image/svg+xml");
-    for ext in ["html", "js", "css", "woff2"] {
+    assert_eq!(MIME_PNG, "image/png");
+    for ext in ["html", "js", "css", "woff2", "png"] {
         assert!(seen.contains(ext), "no .{ext} file is served");
     }
 }
@@ -794,6 +796,11 @@ fn the_shipped_files_follow_the_csp_rules() {
     let mut problems = Vec::new();
     for (url, mime, body) in UI_ASSETS {
         if *mime == MIME_WOFF2 {
+            continue;
+        }
+        // A PNG is pixels, never parsed as markup or script; check its signature instead.
+        if *mime == MIME_PNG {
+            assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{url} is not a PNG");
             continue;
         }
         let text = std::str::from_utf8(body).unwrap_or_else(|_| panic!("{url} is not UTF-8"));

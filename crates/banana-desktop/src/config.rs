@@ -32,6 +32,7 @@ pub const MIME_JS: &str = "text/javascript; charset=utf-8";
 pub const MIME_CSS: &str = "text/css; charset=utf-8";
 pub const MIME_WOFF2: &str = "font/woff2";
 pub const MIME_SVG: &str = "image/svg+xml";
+pub const MIME_PNG: &str = "image/png";
 
 /// The headers every UI response carries, then its own `Content-Type`.
 macro_rules! ui_headers {
@@ -51,6 +52,7 @@ const JS_HEADERS: UiHeaders = ui_headers!(MIME_JS);
 const CSS_HEADERS: UiHeaders = ui_headers!(MIME_CSS);
 const WOFF2_HEADERS: UiHeaders = ui_headers!(MIME_WOFF2);
 const SVG_HEADERS: UiHeaders = ui_headers!(MIME_SVG);
+const PNG_HEADERS: UiHeaders = ui_headers!(MIME_PNG);
 const NOT_FOUND_HEADERS: UiHeaders = &[
     ("Content-Security-Policy", CSP_HEADER),
     ("X-Content-Type-Options", "nosniff"),
@@ -67,6 +69,7 @@ fn headers_for(mime: &str) -> Option<UiHeaders> {
         MIME_CSS => Some(CSS_HEADERS),
         MIME_WOFF2 => Some(WOFF2_HEADERS),
         MIME_SVG => Some(SVG_HEADERS),
+        MIME_PNG => Some(PNG_HEADERS),
         _ => None,
     }
 }
@@ -91,6 +94,20 @@ pub fn is_navigation_allowed(uri: &str) -> bool {
 
 pub fn is_new_window_allowed(_uri: &str) -> bool {
     false
+}
+
+/// The SoundCloud home page, the target of the bare logo link.
+pub const SOUNDCLOUD_HOME: &str = "https://soundcloud.com/";
+
+/// A link the page may open in the user's browser (never in a Banana window):
+/// the SoundCloud home page, or a public track or playlist page in the exact
+/// canonical form the host uses. Everything else returns `None`.
+pub fn external_link(uri: &str) -> Option<&str> {
+    if uri == SOUNDCLOUD_HOME {
+        return Some(uri);
+    }
+    let link = banana_api::soundcloud::Permalink::parse(uri).ok()?;
+    (link.as_str() == uri).then_some(uri)
 }
 
 pub fn browser_arguments() -> String {

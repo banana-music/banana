@@ -3,6 +3,7 @@ use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, UnavailableReason, WindowRev},
     soundcloud::Permalink,
+    track::PlainText,
 };
 use std::{
     path::Path,
@@ -156,6 +157,17 @@ impl WidgetTransport {
                 position_ms: load.position_ms,
             },
             WidgetEvent::Finish { .. } => PlayerReport::Ended { entry },
+            WidgetEvent::Sound {
+                title,
+                uploader,
+                permalink,
+                ..
+            } => PlayerReport::Sound {
+                entry,
+                title: PlainText::sanitize(&title),
+                uploader: PlainText::sanitize(&uploader),
+                permalink,
+            },
             WidgetEvent::Error { .. } => {
                 self.current = None;
                 self.failed_entry = Some(entry);
