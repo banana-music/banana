@@ -22,6 +22,7 @@ export const REASON_LINES = {
  configureFailed: 'Apple Music couldn\'t finish starting up',
  tokenInvalid: 'The Apple Music developer token isn\'t valid',
  tokenExpired: 'The Apple Music developer token has expired',
+ tokenExpiring: 'The Apple Music setup expires soon and needs a new developer token',
  helperFailing: 'The Apple Music player keeps stopping',
  noComponents: 'This Apple Music player can\'t load protected playback',
  cdmTimeout: 'Protected playback took too long to get ready',

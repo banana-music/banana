@@ -139,6 +139,25 @@ test('every reason has a plain line: as the whole line when unavailable, as a ca
   }
 });
 
+test('a developer token that expires soon is a calm note under Connected and under Sign in, and changes no button', () => {
+  const warning = 'The Apple Music setup expires soon and needs a new developer token.';
+  assert.equal(words.reasonLine('tokenExpiring') + '.', warning);
+  status('connected', { reason: 'tokenExpiring' });
+  assert.deepEqual(lines(card()), ['Connected', warning]);
+  assert.deepEqual(acts(card()), ['appleSignOut']);
+  status('signedOut', { reason: 'tokenExpiring', click: 21 });
+  assert.deepEqual(lines(card()), ['Sign in to play Apple Music', warning]);
+  assert.deepEqual(acts(card()), ['appleSignIn'], 'the warning does not stop a sign in');
+  assert.equal(apple.appleSignIn(true), true);
+  assert.deepEqual(env.take().at(-1), ['appleSignIn', { click: 21 }]);
+  // Without the reason the note is gone.
+  status('connected');
+  assert.deepEqual(lines(card()), ['Connected']);
+  // Searching is not affected by the warning.
+  status('connected', { reason: 'tokenExpiring' });
+  assert.equal(apple.appleConnected(), true);
+});
+
 test('helper strings never reach the card: the host sends closed values and anything else is ignored', () => {
   status('connected');
   const before = card();
@@ -590,7 +609,7 @@ test('the contract module holds the message names, fields and enum values the ho
   assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults' });
   assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
-  assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
+  assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
   assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);
   assert.deepEqual([wire.MAX_QUERY_BYTES, wire.MAX_RESULTS], [256, 25]);
   assert.deepEqual(wire.QUEUE_REASONS, ['notInStorefront', 'subscriptionInactive', 'authorizationExpired', 'restricted', 'connection']);
