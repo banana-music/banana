@@ -52,6 +52,9 @@ struct Answers {
     search_status: Option<u16>,
     /// Catalog ids the storefront has.
     playable: Vec<&'static str>,
+    /// Library song ids, in API order, and the status of a library read when it fails.
+    library: Vec<&'static str>,
+    library_status: Option<u16>,
 }
 
 #[derive(Clone, Default)]
@@ -96,6 +99,13 @@ impl HelperLink for Link {
                 status,
                 json!({"data": [{"id": "us", "type": "storefronts"}]}),
             )
+        } else if path == "/v1/me/library/songs" {
+            let items: Vec<Value> = a
+                .library
+                .iter()
+                .map(|id| json!({"id": id, "type": "library-songs"}))
+                .collect();
+            answer(id, a.library_status, json!({"data": items}))
         } else if path.ends_with("/search") {
             answer(
                 id,
@@ -394,12 +404,12 @@ fn a_sign_in_reads_the_storefront_as_account_evidence() {
                 library_fingerprint: None
             }
         )))),
-        "{out:?}"
+        "an empty library has no fingerprint: {out:?}"
     );
     // The same sign-in reported again is not a new account.
     rig.send(auth(AuthState::SignedIn));
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(rig.sent(), ["/v1/me/storefront"]);
+    assert_eq!(rig.sent(), ["/v1/me/storefront", "/v1/me/library/songs"]);
     // Evidence that cannot be read is unknown, never a guess.
     let mut rig = new_rig(&[]);
     rig.link.0.lock().unwrap().storefront_status = Some(500);
@@ -561,4 +571,43 @@ fn an_upcoming_item_is_confirmed_after_a_rate_limited_storefront_read() {
             "/v1/catalog/us/songs"
         ]
     );
+}
+
+fn evidence_after_sign_in(
+    library: &[&'static str],
+    library_status: Option<u16>,
+) -> AccountEvidence {
+    let mut rig = new_rig(&[]);
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        answers.library = library.to_vec();
+        answers.library_status = library_status;
+    }
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Account(_)))
+    });
+    let found = events(&out).into_iter().find_map(|e| match e {
+        AppleEvent::Account(AppleAccount::SignedIn(Some(evidence))) => Some(evidence.clone()),
+        _ => None,
+    });
+    found.expect("evidence")
+}
+
+/// Sol finding 5: a sign-in reads the library, so a sign-in to the same account is recognised and another is not.
+#[test]
+fn a_sign_in_fingerprints_the_library_so_the_same_account_is_recognised() {
+    use banana_core::account::AccountMatch;
+    let first = evidence_after_sign_in(&["i.a1", "i.b2"], None);
+    assert!(first.library_fingerprint.is_some(), "{first:?}");
+    let again = evidence_after_sign_in(&["i.a1", "i.b2"], None);
+    assert_eq!(first.compare(&again), AccountMatch::Confirmed);
+    let other = evidence_after_sign_in(&["i.zz"], None);
+    assert_eq!(first.compare(&other), AccountMatch::Different);
+    // A library that cannot be read is unknown: the router fails closed on it.
+    let unread = evidence_after_sign_in(&["i.a1", "i.b2"], Some(500));
+    assert_eq!(unread.library_fingerprint, None);
+    assert_eq!(first.compare(&unread), AccountMatch::Unknown);
 }

@@ -81,6 +81,8 @@ enum Waiting {
     Storefront(Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
     Lookup(WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
+    /// The library read for the evidence of a sign-in in this storefront.
+    Library(StorefrontId, Pending<Option<String>>),
 }
 
 /// What a storefront read was for.
@@ -353,14 +355,12 @@ impl<P: HelperPort> Worker<P> {
         out: &mut Vec<WorkerOut>,
     ) {
         match then {
-            AfterStorefront::Account => {
-                out.push(WorkerOut::Event(AppleEvent::Account(
-                    AppleAccount::SignedIn(Some(AccountEvidence {
-                        storefront: storefront.clone(),
-                        library_fingerprint: None,
-                    })),
-                )));
-            }
+            AfterStorefront::Account => match self.catalog.library_fingerprint() {
+                Ok(pending) => self
+                    .waiting
+                    .push(Waiting::Library(storefront.clone(), pending)),
+                Err(error) => self.evidence(storefront, None, Some(&error), out),
+            },
             AfterStorefront::Search(query_id, query) => {
                 match self
                     .catalog
@@ -421,6 +421,29 @@ impl<P: HelperPort> Worker<P> {
         self.engine.lookup_failed(self.now(), &entries);
     }
 
+    /// The evidence of a sign-in. A library that could not be read leaves the fingerprint unknown, and the router treats an
+    /// unknown as a possible switch of account (it fails closed).
+    fn evidence(
+        &mut self,
+        storefront: &StorefrontId,
+        library_fingerprint: Option<String>,
+        error: Option<&CatalogError>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if let Some(error) = error {
+            out.push(WorkerOut::Log(format!(
+                "apple library read failed: {}",
+                error_name(error)
+            )));
+        }
+        out.push(WorkerOut::Event(AppleEvent::Account(
+            AppleAccount::SignedIn(Some(AccountEvidence {
+                storefront: storefront.clone(),
+                library_fingerprint,
+            })),
+        )));
+    }
+
     fn search_failed(query_id: u32, error: &CatalogError) -> WorkerOut {
         WorkerOut::Event(AppleEvent::SearchFailed {
             query_id,
@@ -437,6 +460,11 @@ impl<P: HelperPort> Worker<P> {
                     self.after_storefront(&storefront, then, out);
                 }
                 Some(Err(error)) => self.storefront_failed(then, &error, out),
+            },
+            Waiting::Library(storefront, pending) => match pending.try_result() {
+                None => self.waiting.push(Waiting::Library(storefront, pending)),
+                Some(Ok(fingerprint)) => self.evidence(&storefront, fingerprint, None, out),
+                Some(Err(error)) => self.evidence(&storefront, None, Some(&error), out),
             },
             Waiting::Search(query_id, pending) => match pending.try_result() {
                 None => self.waiting.push(Waiting::Search(query_id, pending)),

@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 const DEFAULT_STOREFRONT: &str = "us";
 const COLLECTION_PAGE_SIZE: usize = 25;
 const GENERATED_LIBRARY_TRACKS: usize = 50_000;
-const FINGERPRINT_SONGS: usize = 25;
 
 #[derive(Debug)]
 struct CollectionFixture {
@@ -189,21 +188,18 @@ impl AppleLibrary for MockAppleCatalog {
 
     fn library_fingerprint(&self) -> Result<Option<String>, ApiError> {
         self.take_failure()?;
-        if self.library.is_empty() {
-            return Ok(None);
-        }
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for track in self.library.iter().take(FINGERPRINT_SONGS) {
-            let key = match &track.library_id {
+        let keys: Vec<String> = self
+            .library
+            .iter()
+            .take(crate::FINGERPRINT_SONGS)
+            .map(|track| match &track.library_id {
                 Some(id) => id.as_str().to_owned(),
                 None => track.identity.as_key(),
-            };
-            for byte in key.bytes().chain(std::iter::once(b'\n')) {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        }
-        Ok(Some(format!("{hash:016x}")))
+            })
+            .collect();
+        Ok(crate::library_fingerprint_of(
+            keys.iter().map(String::as_str),
+        ))
     }
 }
 

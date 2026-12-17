@@ -311,6 +311,19 @@ impl Catalog {
         )
     }
 
+    /// The account fingerprint of the listener's library (`GET /v1/me/library/songs`, the first songs only).
+    pub fn library_fingerprint(&self) -> Result<Pending<Option<String>>, CatalogError> {
+        let params = BTreeMap::from([(
+            "limit".to_owned(),
+            ParamValue::Number(banana_api::FINGERPRINT_SONGS as f64),
+        )]);
+        self.submit(
+            "/v1/me/library/songs".to_owned(),
+            params,
+            apple_json::parse_library_fingerprint,
+        )
+    }
+
     /// One page of song search results (`GET /v1/catalog/<storefront>/search?types=songs`). `limit` is 1 to
     /// [`MAX_SEARCH_LIMIT`]; `offset` pages through the results.
     pub fn search_songs(
