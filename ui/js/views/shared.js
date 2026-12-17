@@ -17,10 +17,10 @@ export function trackTable(ids, ctx, opts = {}) {
    '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
-   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + heartBtn(id) + '</td></tr>';
+   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + (opts.likes === false ? '' : heartBtn(id)) + '</td></tr>';
  }).join('');
  ctxs.set(ctx.key, ctx);
- return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk"><span class="sr">Liked</span></th></tr></thead><tbody>' + rows + '</tbody></table>';
+ return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk">' + (opts.likes === false ? '' : '<span class="sr">Liked</span>') + '</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 export const ctxs = new Map();
 export function songCard(id) {

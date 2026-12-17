@@ -5,11 +5,13 @@ import {field, hashHue} from './logic/util.js';
 /* ---------- Library model ---------- */
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
 export function loadLibrary(data) {
- // SoundCloud queue items are not part of any library: they stay while the queue holds them.
- const sc = [...Lib.songs.values()].filter(s => s.sc);
+ // SoundCloud and Apple Music queue items are not part of any library: they stay while the queue holds them.
+ const sc = [...Lib.songs.values()].filter(s => s.sc || s.apple);
  Lib.data = data; Lib.songs.clear(); for (const s of sc) Lib.songs.set(s.id, s); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
  for (const a of data.albums || []) Lib.albums.set(a.id, a);
+ // An Apple song keeps its page id across a library swap, so the queue's entry for it keeps its marks.
+ for (const s of sc) if (s.apple) Lib.byIdent.set(identKey(s.identity), s.id);
  for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
  for (const p of data.playlists || []) Lib.playlists.set(p.id, {...p, mine: true});
  for (const p of store.playlists) Lib.playlists.set(p.id, {...p, mine: true, local: true});

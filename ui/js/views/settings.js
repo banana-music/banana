@@ -1,3 +1,4 @@
+import {appleCardHtml, appleLocks} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
@@ -23,6 +24,9 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: ALWAYS_ON_NOTE}};
 // Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
 export const lockOf = k => {
+ // While an Apple Music song is current, the local-only settings are locked for it and say why.
+ const apple = appleLocks(k);
+ if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
@@ -87,7 +91,7 @@ export function sectionHtml(id) {
      sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
      sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
-    ]);
+    ]) + appleCardHtml();
   }
   case 'appearance': return group('Look', [
    seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
