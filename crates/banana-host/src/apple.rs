@@ -136,7 +136,8 @@ fn is_art_path(path: &str) -> bool {
         && matches!(extension, "jpg" | "png")
 }
 
-/// An unpredictable value for the Sign in button, from the standard library's per-process random hash keys.
+/// An unpredictable value for the Sign in button, from the standard library's per-process random hash keys. A render
+/// proof: it shows the page was given the button, not that a person clicked it.
 fn one_shot() -> u32 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u64(

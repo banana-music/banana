@@ -121,7 +121,8 @@ pub enum Inbound {
     Quit,
     TrayAction(TrayActionWire),
     /// The Sign in button on the Apple Music card. `click` is the one-shot value from the `appleStatus` that rendered the
-    /// button; the host sends `authorize` to the helper only when it matches.
+    /// button; the host sends `authorize` to the helper only when it matches. It is a render proof (the page was shown the
+    /// button), not a proof that a person clicked it.
     AppleSignIn {
         click: u32,
     },
@@ -309,7 +310,7 @@ pub enum Outbound {
         code: IpcError,
     }, // serialize the variant name only
     /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
-    /// it back with `appleSignIn`, once.
+    /// it back with `appleSignIn`, once, as a render proof.
     AppleStatus {
         state: AppleState,
         #[serde(skip_serializing_if = "Option::is_none")]

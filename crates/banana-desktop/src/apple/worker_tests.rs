@@ -539,10 +539,25 @@ fn a_forwarded_notice_never_reaches_the_log_with_its_content() {
     ] {
         let runtime = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            !runtime.contains(":?}"),
+            !formats_with_debug(runtime),
             "{name} formats a value with Debug"
         );
     }
+}
+
+/// Plain and pretty Debug formatting, with or without a name before the colon.
+fn formats_with_debug(source: &str) -> bool {
+    source.contains(":?}") || source.contains(":#?}")
+}
+
+/// Security (16597d4): the Debug scan also catches the pretty form.
+#[test]
+fn the_debug_scan_catches_plain_and_pretty_debug() {
+    for planted in ["{x:?}", "{:?}", "{x:#?}", "{:#?}"] {
+        let planted = format!("format!(\"{planted}\", x)");
+        assert!(formats_with_debug(&planted), "{planted}");
+    }
+    assert!(!formats_with_debug("format!(\"{x}\", x)"));
 }
 
 /// Sol finding 3: a rate limited storefront read does not orphan an upcoming item; the retry confirms it.

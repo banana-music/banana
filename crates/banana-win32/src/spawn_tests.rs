@@ -426,7 +426,7 @@ fn names_std_command(code: &[&str]) -> bool {
     {
         return true;
     }
-    joined
+    if joined
         .match_indices(&format!("{module}::{{"))
         .any(|(at, _)| {
             joined[at..]
@@ -434,6 +434,35 @@ fn names_std_command(code: &[&str]) -> bool {
                 .next()
                 .is_some_and(|group| group.contains("Command"))
         })
+    {
+        return true;
+    }
+    // A `use std::{..}` group, nested or over several lines, that brings in the process module or anything in it.
+    let open = concat!("std", "::{");
+    joined.match_indices(open).any(|(at, _)| {
+        let group = balanced_group(&joined[at + open.len()..]);
+        group
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| word == "process")
+    })
+}
+
+/// The text of a brace group up to its matching close brace (or the end), given the text after the open brace.
+fn balanced_group(after_open: &str) -> &str {
+    let mut depth = 1usize;
+    for (at, c) in after_open.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &after_open[..at];
+                }
+            }
+            _ => {}
+        }
+    }
+    after_open
 }
 
 /// Index of the first line of an inline test module (`#[cfg(test)]` then `mod`), or the end of the file.
@@ -592,6 +621,16 @@ fn the_spawn_scan_catches_unnamed_guards_aliases_and_every_call_kind() {
         "    step();\n".repeat(GUARD_REACH)
     );
     assert_eq!(check(&far), (true, (1, vec![7 + GUARD_REACH])));
+    // Security (16597d4): a nested `use std::{..}` group names Command too, on one line or over several.
+    let nested =
+        "use std::{fs, process::Command};\nfn f() {\n    Command::new(\"x\")@spawn();\n}\n";
+    assert_eq!(check(nested), (true, (1, vec![3])));
+    let nested_lines = "use std::{\n    fs,\n    process::{Child, Command},\n};\nfn f() {\n    Command::new(\"x\")@output();\n}\n";
+    assert_eq!(check(nested_lines), (true, (1, vec![6])));
+    let module =
+        "use std::{io, process};\nfn f() {\n    process::Command::new(\"x\")@status();\n}\n";
+    assert_eq!(check(module), (true, (1, vec![3])));
+    assert!(!check("use std::{fs, io};\nfn f() {}\n").0);
     // A response builder's status code is not a process start.
     let http = "use std::process::Command;\nfn f() {\n    Response::builder()@status(200);\n}\n";
     assert_eq!(check(http), (true, (0, vec![])));
