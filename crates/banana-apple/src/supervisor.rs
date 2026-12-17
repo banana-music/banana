@@ -7,7 +7,7 @@
 //! The developer token never leaves this file: the machine asks for `ConfigureWithFreshToken`, [`TokenSource::mint`] returns a
 //! [`Secret`], and it lives only inside the encoded `configure` line, which is zeroised after it is written.
 
-use crate::machine::{Action, Input, Machine, Policy, Status};
+use crate::machine::{Action, Input, Machine, Policy, Status, UserTransport};
 use crate::process::{HelperProcess, SendError, Sink, SpawnSpec, Wire};
 use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
 use banana_core::secret::Secret;
@@ -95,8 +95,8 @@ enum Msg {
     User {
         id: u32,
         command: crate::protocol::EncodedCommand,
-        /// A user transport command: it cancels a restore that is still pending.
-        transport: bool,
+        /// A user transport command: it cancels a restore that is still pending, in part or in full.
+        transport: Option<UserTransport>,
         /// A command the helper runs in its ordered queue: it counts towards the in-flight limit.
         serial: bool,
     },
@@ -160,7 +160,7 @@ impl Handle {
             .send(Msg::User {
                 id,
                 command: encoded,
-                transport: command.is_user_transport(),
+                transport: UserTransport::of(command),
                 serial: command.is_serial(),
             })
             .map_err(|_| CommandError::Stopped)?;
@@ -336,9 +336,9 @@ impl<T: TokenSource> Core<T> {
                 } else if serial && self.in_flight.len() >= MAX_IN_FLIGHT {
                     Some(DropReason::Busy)
                 } else {
-                    if transport {
+                    if let Some(kind) = transport {
                         // The user's command is newer than a restore that is still waiting for its track.
-                        self.drive(Input::UserTransport);
+                        self.drive(Input::UserTransport(kind));
                     }
                     match self.process.as_ref().map(|p| p.send(command)) {
                         Some(Ok(())) => {

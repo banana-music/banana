@@ -1,6 +1,6 @@
 //! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
 
-use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason};
+use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
 use crate::supervisor::{
@@ -2050,7 +2050,7 @@ fn a_user_transport_command_cancels_a_pending_restore() {
     let a = reconfigure(&mut m, secs(15));
     assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
     // The user pauses before the restored track reports.
-    m.step(secs(16), Input::UserTransport);
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert!(sent(&a).is_empty(), "no seek and no play: {a:?}");
 }
@@ -2063,7 +2063,7 @@ fn a_user_transport_command_while_recovering_leaves_the_restore_alone() {
     m.step(secs(12), Input::Event(time_at(30.5)));
     m.step(secs(13), Input::Event(crashed()));
     // The supervisor drops commands while the helper is not ready, so this input only arrives for a command that was accepted.
-    m.step(secs(14), Input::UserTransport);
+    m.step(secs(14), Input::UserTransport(UserTransport::Pause));
     reconfigure(&mut m, secs(15));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert_eq!(sent(&a), ["seek 30.5", "play"]);
@@ -2210,9 +2210,90 @@ fn a_user_transport_command_cancels_a_target_restore_too() {
     let mut m = machine_with_target(true);
     m.step(secs(13), Input::Event(crashed()));
     reconfigure(&mut m, secs(15));
-    m.step(secs(16), Input::UserTransport);
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+/// TPROBE7: the user drags the slider in the second after a restart. Their seek replaces the restore's seek, and the music that
+/// was playing keeps playing at the new position.
+#[test]
+fn a_user_seek_inside_the_restore_window_cancels_only_the_restore_seek() {
+    // The mirror path.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    assert_eq!(
+        sent(&reconfigure(&mut m, secs(15))),
+        ["setQueue a,b Some(1)"]
+    );
+    m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["play"], "no stale seek, and the music plays on");
+
+    // The target path, playing and paused.
+    for (playing, expected) in [(true, vec!["play"]), (false, vec![])] {
+        let mut m = machine_with_target(playing);
+        m.step(secs(13), Input::Event(crashed()));
+        assert_eq!(sent(&reconfigure(&mut m, secs(15))), ["setQueue b None"]);
+        m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+        let a = m.step(secs(17), Input::Event(track("b")));
+        assert_eq!(sent(&a), expected, "playing={playing}");
+    }
+}
+
+#[test]
+fn a_seek_then_a_pause_inside_the_restore_window_gives_nothing() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn play_and_queue_commands_inside_the_restore_window_cancel_the_whole_restore() {
+    for kind in [UserTransport::Play, UserTransport::Queue] {
+        let mut m = machine_with_target(true);
+        m.step(secs(13), Input::Event(crashed()));
+        reconfigure(&mut m, secs(15));
+        m.step(secs(16), Input::UserTransport(kind));
+        let a = m.step(secs(17), Input::Event(track("b")));
+        assert!(sent(&a).is_empty(), "{kind:?}: {a:?}");
+    }
+}
+
+#[test]
+fn user_transport_kinds_come_from_the_command() {
+    assert_eq!(UserTransport::of(&Command::Play), Some(UserTransport::Play));
+    assert_eq!(
+        UserTransport::of(&Command::Pause),
+        Some(UserTransport::Pause)
+    );
+    assert_eq!(
+        UserTransport::of(&Command::Seek { seconds: 12.5 }),
+        Some(UserTransport::Seek(12.5))
+    );
+    for queue in [
+        Command::Next,
+        Command::Previous,
+        Command::SetQueue {
+            ids: vec!["a".into()],
+            start_index: None,
+        },
+    ] {
+        assert_eq!(
+            UserTransport::of(&queue),
+            Some(UserTransport::Queue),
+            "{queue:?}"
+        );
+    }
+    assert_eq!(UserTransport::of(&Command::Volume { level: 0.5 }), None);
+    assert_eq!(UserTransport::of(&Command::GetState), None);
 }
 
 #[test]
@@ -2314,6 +2395,30 @@ fn without_a_user_command_the_same_restore_seeks_and_plays() {
             "configure",
             "setQueue a,b start=1",
             "seek 30.5",
+            "play"
+        ]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_seek_inside_the_restore_window_keeps_the_music_playing_at_the_new_position() {
+    let sb = Sandbox::new("page-crash-playing-slow");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    // The queue is restored; before the restored track reports, the user drags the slider.
+    handle.send(&Command::Seek { seconds: 50.0 }).expect("sent");
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "configure",
+            "setQueue a,b start=1",
+            "seek 50.0",
             "play"
         ]
     );

@@ -132,11 +132,38 @@ pub enum Input {
     Tick,
     Retry,
     Shutdown,
-    /// The user sent a transport command. A restore that is still waiting for its track is cancelled, because the user's
-    /// command is newer than the music the restore would bring back.
-    UserTransport,
+    /// The user sent a transport command. It is newer than the music a restore that is still waiting for its track would
+    /// bring back, so it cancels that restore, in part or in full (see [`UserTransport`]).
+    UserTransport(UserTransport),
     /// The queue owner's idea of the current track, or `None` to fall back to the machine's own mirror of helper events.
     SetRestoreTarget(Option<RestoreTarget>),
+}
+
+/// A user transport command, as far as a pending restore is concerned.
+///
+/// * `Pause` cancels the restore's seek and its play: the user wants silence.
+/// * `Seek` cancels only the restore's seek: the user chose a new position, and music that was playing keeps playing there.
+/// * `Play` and the queue commands (`setQueue`, `next`, `previous`) cancel the whole restore; a different track is
+///   dropped by the id match anyway.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UserTransport {
+    Play,
+    Pause,
+    Seek(f64),
+    Queue,
+}
+
+impl UserTransport {
+    /// The kind of a user transport command, or `None` for any other command.
+    pub fn of(command: &Command) -> Option<Self> {
+        match command {
+            Command::Play => Some(Self::Play),
+            Command::Pause => Some(Self::Pause),
+            Command::Seek { seconds } => Some(Self::Seek(*seconds)),
+            c if c.is_user_transport() => Some(Self::Queue),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -358,10 +385,14 @@ impl Machine {
                 }
                 _ => {}
             },
-            Input::UserTransport => {
+            Input::UserTransport(kind) => {
                 if self.phase == Phase::Ready {
-                    self.restore = None;
                     self.carry_seek = None;
+                    match (kind, self.restore.as_mut()) {
+                        // A new position from the user: the restore's seek is stale, its play still stands.
+                        (UserTransport::Seek(_), Some(restore)) => restore.seek = None,
+                        _ => self.restore = None,
+                    }
                 }
             }
             Input::SetRestoreTarget(target) => self.target = target,
