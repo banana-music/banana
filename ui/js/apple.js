@@ -24,8 +24,8 @@ export const WAIT_MS = 8000;
    sent: the sign-in click token last sent, so a token is used at most once and an older one never again.
    waiting: a Retry or Sign out is on its way; its button stays off until the next status, an error or WAIT_MS. */
 export const AP = {
- status: null, sent: null, signing: false, waiting: null, waitTimer: 0,
- search: {state: 'idle', id: null, ids: [], error: null, timer: 0}
+ status: null, sent: null, waiting: null, waitTimer: 0,
+ cache: new Map(), pending: new Map()
 };
 export const appleOn = () => AP.status !== null;
 export const appleConnected = () => AP.status !== null && AP.status.state === 'connected';
@@ -49,15 +49,12 @@ function startWait(kind) {
 export function onAppleStatus(p) {
  const st = cleanStatus(p);
  if (!st) return;
- const was = appleConnected();
- AP.status = st; AP.signing = false;
+ AP.status = st;
  clearWait();
- if (st.state !== 'connected') dropSearch();
+ if (st.state !== 'connected') dropSearches();
  repaintCard();
- if (route.name !== 'search') return;
- // A search typed before the account connected is sent now, so the section does not stay empty.
- if (!was && st.state === 'connected' && live && route.q && !looksLikeSoundCloud(route.q)) appleSearch(route.q);
- renderView({keepFocus: true});
+ // A search page already open asks for its query when the account connects (renderView does it), so it does not stay empty.
+ repaintSearch();
 }
 
 export function appleCardHtml() {
@@ -72,7 +69,7 @@ export function appleCardHtml() {
 export function appleSignIn(trusted) {
  if (trusted !== true || !signInReady()) return false;
  const click = AP.status.click;
- AP.sent = click; AP.signing = true;
+ AP.sent = click;
  send(WIRE.in.signIn, {[WIRE.field.click]: click});
  repaintCard();
  return true;
@@ -90,29 +87,63 @@ export function appleRetry() {
  return true;
 }
 
-/* ---------- Search ---------- */
-function dropSearch() {
- const s = AP.search;
- clearTimeout(s.timer);
- Object.assign(s, {state: 'idle', id: null, ids: [], error: null, timer: 0});
+/* ---------- Search ----------
+   Every Apple search belongs to the query it was asked for. AP.cache holds the last few by query text: its entry has the state,
+   the songs or the failure, and the section of the search page shows the entry of the query on screen, never another one.
+   AP.pending maps the message id of each search still waiting to its entry. An id is in there only until its search settles
+   (results, a failure or the timeout), so a later answer for it has no entry to change. Answers and failures name the search
+   by that id, so one search can never settle another. */
+export const CACHE_LIMIT = 8;
+function retire(entry) {
+ if (!entry) return;
+ clearTimeout(entry.timer); entry.timer = 0;
+ if (entry.id !== null && AP.pending.get(entry.id) === entry) AP.pending.delete(entry.id);
 }
-function settleSearch(state, error = null) {
- const s = AP.search;
- clearTimeout(s.timer); s.timer = 0; s.state = state; s.error = error;
+function dropSearches() {
+ for (const entry of AP.cache.values()) retire(entry);
+ AP.cache.clear(); AP.pending.clear();
+}
+function settle(entry, state, error = null) {
+ retire(entry);
+ entry.state = state; entry.error = error;
  repaintSearch();
 }
+function remember(entry) {
+ AP.cache.delete(entry.key);
+ AP.cache.set(entry.key, entry);
+ while (AP.cache.size > CACHE_LIMIT) {
+  const [oldest] = AP.cache.keys();
+  retire(AP.cache.get(oldest)); AP.cache.delete(oldest);
+ }
+}
+export const searchOf = q => AP.cache.get(clipQuery(q)) || null;
 
-/* One search is current at a time: asking again drops the older one, and an answer for any other query id is ignored. The
-   caller draws the page, so this does not. Never waits for ever: the section ends with a message after SEARCH_TIMEOUT_MS. */
+/* Sends one search for `term` and starts its entry. Asking again for the same text starts it over; other queries are left as
+   they are. The caller draws the page, so this does not. It never waits for ever: the entry ends with a message after
+   SEARCH_TIMEOUT_MS. */
 export function appleSearch(term) {
- dropSearch();
  if (!live || !appleConnected()) return;
- const q = clipQuery(term), s = AP.search;
+ const q = clipQuery(term);
  if (!q) return;
+ retire(AP.cache.get(q));
+ const entry = {key: q, id: null, state: 'failed', ids: [], error: 'unavailable', timer: 0};
+ remember(entry);
  const id = send(WIRE.in.search, {[WIRE.field.query]: q});
- if (!Number.isSafeInteger(id)) { s.state = 'failed'; s.error = 'unavailable'; return; }
- s.id = id; s.state = 'searching';
- s.timer = setTimeout(() => { if (s.id === id && s.state === 'searching') settleSearch('failed', 'timeout'); }, SEARCH_TIMEOUT_MS);
+ if (!Number.isSafeInteger(id)) return;
+ entry.id = id; entry.state = 'searching'; entry.error = null;
+ AP.pending.set(id, entry);
+ entry.timer = setTimeout(() => { if (AP.pending.get(id) === entry) settle(entry, 'failed', 'timeout'); }, SEARCH_TIMEOUT_MS);
+}
+
+/* Called when the search page is drawn. A query with no entry (never asked while the account was connected, or pushed out of
+   the cache) is asked now, and so is a failed one when the page got here by navigating, so Back never shows a stale failure or
+   rows of another query. A page redrawn for any other reason leaves entries as they are. */
+export function ensureAppleSearch(q, navigated) {
+ if (!live || !appleConnected()) return;
+ const text = String(q || '');
+ if (!text.trim() || looksLikeSoundCloud(text)) return;
+ const entry = searchOf(text);
+ if (!entry || (navigated && entry.state === 'failed')) appleSearch(text);
 }
 
 /* A catalog track from the host becomes a transient page song marked as Apple. The mark keeps it out of every library
@@ -122,38 +153,46 @@ function appleTrackId(meta) {
  if (s && s.transient) s.apple = true;
  return id;
 }
+/* The entry a message names, or null: only a search still waiting has one. */
+const pendingFor = p => {
+ if (!p || typeof p !== 'object' || !appleConnected()) return null;
+ const id = p[WIRE.field.queryId];
+ return Number.isSafeInteger(id) && AP.pending.has(id) ? AP.pending.get(id) : null;
+};
 export function onAppleResults(p) {
- const s = AP.search;
- if (!p || typeof p !== 'object' || s.id === null || !appleConnected()) return;
- const qid = p[WIRE.field.queryId];
- if (!Number.isSafeInteger(qid) || qid !== s.id) return;
- s.ids = cleanTracks(p[WIRE.field.tracks]).map(appleTrackId);
- settleSearch('done');
+ const entry = pendingFor(p);
+ if (!entry) return;
+ entry.ids = cleanTracks(p[WIRE.field.tracks]).map(appleTrackId);
+ settle(entry, 'done');
+}
+/* The host says one search failed. Only that search changes; a code it does not know still ends it, as unavailable. */
+export function onAppleSearchFailed(p) {
+ const entry = pendingFor(p);
+ if (!entry) return;
+ settle(entry, 'failed', p[WIRE.field.code] === 'appleBusy' ? 'busy' : 'unavailable');
 }
 
-/* Search section of the search page: nothing while Apple is off, one line while it is not connected, else the results. */
-export function appleSearchHtml() {
+/* Search section of the search page for the query on screen: nothing while Apple is off, one line while it is not connected,
+   else what that query's own search has. A query nobody asked yet shows nothing. */
+export function appleSearchHtml(q) {
  if (!appleOn()) return '';
  if (!appleConnected()) return '<section class="sec" aria-label="Apple Music"><p class="scmsg">' + esc(SEARCH_LINES.notConnected) + ' <button class="textlink" data-act="appleSettings">' + esc(SEARCH_LINES.openSettings) + '</button></p></section>';
- const s = AP.search;
+ const s = searchOf(q);
  let body = '';
- if (s.state === 'searching') body = '<p class="scmsg" role="status">' + esc(SEARCH_LINES.searching) + '</p>';
- else if (s.state === 'failed') body = '<p class="scmsg warn" role="status">' + esc(SEARCH_LINES[s.error] || SEARCH_LINES.unavailable) + '</p>';
- else if (s.state === 'done') body = s.ids.length ? trackTable(s.ids, {key: 'apple', ids: s.ids, src: null}, {label: 'Apple Music songs', likes: false}) : '<p class="scmsg">' + esc(SEARCH_LINES.empty) + '</p>';
+ if (s && s.state === 'searching') body = '<p class="scmsg" role="status">' + esc(SEARCH_LINES.searching) + '</p>';
+ else if (s && s.state === 'failed') body = '<p class="scmsg warn" role="status">' + esc(SEARCH_LINES[s.error] || SEARCH_LINES.unavailable) + '</p>';
+ else if (s && s.state === 'done') body = s.ids.length ? trackTable(s.ids, {key: 'apple', ids: s.ids, src: null}, {label: 'Apple Music songs', likes: false}) : '<p class="scmsg">' + esc(SEARCH_LINES.empty) + '</p>';
  if (!body) return '';
  return '<section class="sec" aria-label="Apple Music"><div class="sechead"><h2>Apple Music</h2></div>' + body + '</section>';
 }
 
-/* A host error that answers an Apple request. The two Apple codes always belong to Apple. The shared codes (bounds, notAllowed)
-   are taken only while an Apple search or sign in is waiting. True when handled, so no generic toast shows. */
+/* A transport refusal from the host that names Apple: the page says so calmly. It is never taken for the answer to a search
+   (a search failure names its search, see onAppleSearchFailed) and the shared codes, bounds and notAllowed, are not looked at:
+   they stay on the page's normal error path. True when handled, so no generic toast shows. */
 export function onAppleError(code) {
- if (!appleOn() || !Object.prototype.hasOwnProperty.call(ERROR_TOASTS, code)) return false;
- const ours = code === 'appleUnavailable' || code === 'appleBusy', s = AP.search;
- if (!ours && s.state !== 'searching' && !AP.signing) return false;
+ if (!appleOn() || (code !== 'appleUnavailable' && code !== 'appleBusy')) return false;
  clearWait();
- if (s.state === 'searching') settleSearch('failed', code === 'appleBusy' ? 'busy' : code === 'appleUnavailable' ? 'unavailable' : 'refused');
- else toast(ERROR_TOASTS[code]);
- AP.signing = false;
+ toast(ERROR_TOASTS[code]);
  repaintCard();
  return true;
 }

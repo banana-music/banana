@@ -43,15 +43,13 @@ export const SEARCH_LINES = {
  empty: 'No Apple Music matches.',
  unavailable: 'Apple Music isn\'t available right now.',
  busy: 'Apple Music is busy. Try again in a moment.',
- refused: 'Apple Music couldn\'t search for that.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.'
 };
-/* A calm message for a host error that answers an Apple request when no search is waiting for it. */
+/* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
+   page leaves them on its normal error path. */
 export const ERROR_TOASTS = {
  appleUnavailable: 'Apple Music isn\'t available right now.',
- appleBusy: 'Apple Music is busy. Try again in a moment.',
- bounds: 'Apple Music couldn\'t do that. Try again.',
- notAllowed: 'Apple Music couldn\'t do that. Try again.'
+ appleBusy: 'Apple Music is busy. Try again in a moment.'
 };
 
 /* Local-only controls: Apple Music plays through its own player, so these settings do not apply to its songs. */

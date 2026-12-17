@@ -9,13 +9,15 @@ import {cleanIdentity, str} from './clean.js';
    Host to page:
      appleStatus {state, reason?, click?}      closed enums, no free text
      appleSearchResults {query_id, tracks}     query_id is snake case, at most 25 tracks
-     error {code}                              appleUnavailable, appleBusy, bounds, notAllowed
+     appleSearchFailed {query_id, code}        code is appleBusy or appleUnavailable; names the search that failed
+     error {code}                              appleUnavailable, appleBusy for Apple transport refusals; bounds and
+                                               notAllowed are shared with every request and stay on the normal error path
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
  in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch'},
- out: {status: 'appleStatus', results: 'appleSearchResults'},
- field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl'}
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed'},
+ field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code'}
 };
 export const STATES = ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected'];
 export const REASONS = ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed'];

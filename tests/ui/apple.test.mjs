@@ -18,7 +18,8 @@ const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settin
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { setRoute } = await import('../../ui/js/router.js');
+const { setRoute, go, back, fwd, backStack, fwdStack } = await import('../../ui/js/router.js');
+const { renderView } = await import('../../ui/js/views/index.js');
 const { esc } = await import('../../ui/js/ui/dom.js');
 
 const BAD = '"><img src=x onerror=alert(1)>';
@@ -297,16 +298,19 @@ test('a connected account searches Apple Music with the query, and the section f
   assert.equal(section(viewSearch('nothing')), '<section class="sec" aria-label="Apple Music"><div class="sechead"><h2>Apple Music</h2></div><p class="scmsg">No Apple Music matches.</p></section>');
 });
 
-test('only the answer to the latest Apple search is shown', () => {
+test('an answer settles only the search it names, and shows only under that search\'s own query', () => {
   status('connected');
   apple.appleSearch('one');
   const first = nextQuery;
   apple.appleSearch('two');
   const second = nextQuery;
   assert.notEqual(first, second);
-  results(first, [track('21', 'Stale')]);
-  assert.doesNotMatch(section(viewSearch('two')), /Stale|<table/);
+  // The first search is still waiting, so its answer is taken, but it belongs to query one and never shows under two.
+  results(first, [track('21', 'Answer of one')]);
+  assert.doesNotMatch(section(viewSearch('two')), /Answer of one|<table/);
   assert.match(section(viewSearch('two')), /Searching Apple Music/);
+  assert.match(section(viewSearch('one')), /Answer of one/);
+  assert.doesNotMatch(section(viewSearch('one')), /Searching/);
   for (const queryId of [String(second), second + 0.5, second + 1, -1, null, undefined, [second], {}]) {
     results(queryId, [track('22', 'Wrong id')]);
     assert.doesNotMatch(section(viewSearch('two')), /Wrong id/, String(queryId));
@@ -315,10 +319,177 @@ test('only the answer to the latest Apple search is shown', () => {
   assert.doesNotMatch(section(viewSearch('two')), /Camel case/, 'the field is query_id');
   results(second, [track('23', 'Fresh')]);
   assert.match(section(viewSearch('two')), /Fresh/);
-  // An answer that arrives after the search was cleared is dropped too.
+  assert.match(section(viewSearch('one')), /Answer of one/, 'the other query keeps its own rows');
+  // A search that is settled has no id any more: a repeated or later answer cannot change it.
+  assert.equal(apple.AP.pending.size, 0);
+  results(second, [track('24', 'Replayed')]);
+  results(first, [track('25', 'Replayed too')]);
+  assert.doesNotMatch(section(viewSearch('two')) + section(viewSearch('one')), /Replayed/);
+  // Nothing is shown for a query nobody asked, and an empty query asks nothing.
+  assert.equal(section(viewSearch('never asked')), '');
+  env.take();
   apple.appleSearch('');
-  results(second, [track('24', 'After clear')]);
-  assert.equal(section(viewSearch('two')).includes('After clear'), false);
+  apple.appleSearch('   ');
+  assert.deepEqual(env.take(), []);
+});
+
+test('a failure names its search: one search failing leaves the others waiting', () => {
+  status('connected');
+  apple.appleSearch('alpha');
+  const alpha = nextQuery;
+  apple.appleSearch('beta');
+  const beta = nextQuery;
+  const failed = (queryId, code) => onBridge({ op: 'appleSearchFailed', payload: { query_id: queryId, code } });
+  failed(alpha, 'appleUnavailable');
+  assert.match(section(viewSearch('alpha')), /<p class="scmsg warn" role="status">Apple Music isn&#39;t available right now\.<\/p>/);
+  assert.match(section(viewSearch('beta')), /Searching Apple Music/);
+  assert.equal(apple.searchOf('beta').state, 'searching');
+  failed(beta, 'appleBusy');
+  assert.match(section(viewSearch('beta')), /<p class="scmsg warn" role="status">Apple Music is busy\. Try again in a moment\.<\/p>/);
+  assert.match(section(viewSearch('alpha')), /isn&#39;t available right now/, 'the first failure stays its own');
+  // Ids that name no waiting search change nothing, and a settled search cannot fail again.
+  apple.appleSearch('gamma');
+  const gamma = nextQuery;
+  for (const queryId of [alpha, beta, gamma + 1, String(gamma), gamma + 0.5, -1, null, undefined, {}]) failed(queryId, 'appleBusy');
+  assert.equal(apple.searchOf('gamma').state, 'searching');
+  onBridge({ op: 'appleSearchFailed', payload: { queryId: gamma, code: 'appleBusy' } });
+  onBridge({ op: 'appleSearchFailed', payload: null });
+  onBridge({ op: 'appleSearchFailed' });
+  assert.equal(apple.searchOf('gamma').state, 'searching', 'the field is query_id');
+  // A code the page does not know still ends that search, calmly.
+  failed(gamma, 'somethingNew');
+  assert.match(section(viewSearch('gamma')), /isn&#39;t available right now/);
+  results(gamma, [track('26', 'After failure')]);
+  assert.doesNotMatch(section(viewSearch('gamma')), /After failure/, 'a failed search is final');
+});
+
+test('a transport error never settles a search: the shared codes stay on the normal error path', () => {
+  LOCAL();
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.tr', size: 1 }]) });
+  status('connected');
+  apple.appleSearch('waiting');
+  const waiting = nextQuery;
+  env.el('#toast').innerHTML = '';
+  for (const code of ['bounds', 'notAllowed', 'appleBusy', 'appleUnavailable']) {
+    onBridge({ op: 'error', payload: { code } });
+    assert.equal(apple.searchOf('waiting').state, 'searching', code + ' is not the answer to a search');
+  }
+  // A local queue refusal is the generic error, shown as it always was.
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'bounds' } });
+  assert.match(env.el('#toast').innerHTML, /Banana could not do that/);
+  env.el('#toast').innerHTML = '';
+  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+  assert.match(env.el('#toast').innerHTML, /Banana could not do that/);
+  results(waiting, [track('27', 'Still answered')]);
+  assert.match(section(viewSearch('waiting')), /Still answered/);
+});
+
+test('Back and Forward show the rows of the query on screen, restore what is cached and ask again for the rest', () => {
+  status('connected');
+  setRoute({ name: 'home' });
+  backStack.length = fwdStack.length = 0;
+  withTimers(timers => {
+    const type = text => { onSearchInput(text); timers.filter(t => t[1] === 140).at(-1)[0](); };
+    const view = () => env.el('#view').innerHTML;
+    type('first search');
+    results(nextQuery, [track('61', 'First rows')]);
+    go({ name: 'home' });
+    type('second search');
+    results(nextQuery, [track('62', 'Second rows')]);
+    assert.match(view(), /Second rows/);
+    env.take();
+    back();
+    back();
+    assert.match(view(), /first search/);
+    assert.match(view(), /First rows/);
+    assert.doesNotMatch(view(), /Second rows/, 'the rows of the other query are not shown');
+    assert.deepEqual(env.take(), [], 'cached rows are restored without asking again');
+    fwd();
+    fwd();
+    assert.match(view(), /second search/);
+    assert.match(view(), /Second rows/);
+    assert.doesNotMatch(view(), /First rows/);
+    assert.deepEqual(env.take(), []);
+    // A query pushed out of the cache is asked again when navigation comes back to it.
+    for (let n = 0; n < apple.CACHE_LIMIT; n++) { go({ name: 'home' }); type('filler ' + n); results(nextQuery, []); }
+    assert.equal(apple.searchOf('first search'), null);
+    env.take();
+    setRoute({ name: 'search', q: 'first search' });
+    renderView({ keepFocus: true });
+    assert.deepEqual(env.take(), [['appleSearch', { query: 'first search' }]], 'a redraw of an unasked query asks for it');
+    assert.match(view(), /Searching Apple Music/);
+    assert.doesNotMatch(view(), /Second rows|First rows/);
+    results(nextQuery, [track('63', 'First rows again')]);
+    assert.match(view(), /First rows again/);
+    // A failed query is asked again on navigation, but not on a plain redraw.
+    go({ name: 'home' });
+    type('flaky');
+    onBridge({ op: 'appleSearchFailed', payload: { query_id: nextQuery, code: 'appleUnavailable' } });
+    assert.match(view(), /isn&#39;t available right now/);
+    env.take();
+    renderView({ keepFocus: true });
+    assert.deepEqual(env.take(), [], 'a redraw does not retry a failure');
+    go({ name: 'home' });
+    back();
+    assert.deepEqual(env.take(), [['appleSearch', { query: 'flaky' }]], 'coming back to a failed query asks again');
+    assert.match(view(), /Searching Apple Music/);
+  });
+  assert.ok(apple.AP.cache.size <= apple.CACHE_LIMIT);
+  setRoute({ name: 'home' });
+  backStack.length = fwdStack.length = 0;
+});
+
+test('the timeout is final: an answer after it, or after any other end, cannot bring rows back', () => {
+  status('connected');
+  withTimers(timers => {
+    apple.appleSearch('slow');
+    const slow = nextQuery;
+    const [f] = timers.find(([, t]) => t === apple.SEARCH_TIMEOUT_MS);
+    assert.ok(apple.AP.pending.has(slow));
+    f();
+    assert.equal(apple.searchOf('slow').error, 'timeout');
+    assert.equal(apple.AP.pending.has(slow), false, 'the id is retired when the search settles');
+    results(slow, [track('71', 'Too late')]);
+    assert.equal(apple.searchOf('slow').state, 'failed');
+    assert.doesNotMatch(section(viewSearch('slow')), /Too late|<table/);
+    assert.match(section(viewSearch('slow')), /didn&#39;t answer/);
+    onBridge({ op: 'appleSearchFailed', payload: { query_id: slow, code: 'appleBusy' } });
+    assert.equal(apple.searchOf('slow').error, 'timeout', 'a failure after the timeout changes nothing either');
+    // A timer that fires after the search was answered does not turn it into a timeout, and answering stops the timer.
+    const cleared = [], realClear = globalThis.clearTimeout;
+    globalThis.clearTimeout = id => { cleared.push(id); };
+    apple.appleSearch('quick');
+    const quick = nextQuery;
+    const [late] = timers.filter(([, t]) => t === apple.SEARCH_TIMEOUT_MS).at(-1);
+    const timerId = timers.length;
+    results(quick, [track('72', 'In time')]);
+    globalThis.clearTimeout = realClear;
+    assert.ok(cleared.includes(timerId), 'the timer of an answered search is stopped');
+    late();
+    assert.equal(apple.searchOf('quick').state, 'done');
+    assert.match(section(viewSearch('quick')), /In time/);
+    // Asking the same query again starts a new search with a new id; the old id is dead.
+    apple.appleSearch('quick');
+    const again = nextQuery;
+    assert.notEqual(again, quick);
+    results(quick, [track('73', 'Old id')]);
+    assert.equal(apple.searchOf('quick').state, 'searching');
+    results(again, [track('74', 'New id')]);
+    assert.match(section(viewSearch('quick')), /New id/);
+    assert.doesNotMatch(section(viewSearch('quick')), /Old id/);
+    // Asking the same query again while the first is still waiting retires the first id at once.
+    apple.appleSearch('twice');
+    const firstAsk = nextQuery;
+    apple.appleSearch('twice');
+    const secondAsk = nextQuery;
+    assert.equal(apple.AP.pending.has(firstAsk), false);
+    assert.equal(apple.AP.pending.get(secondAsk), apple.searchOf('twice'));
+    results(firstAsk, [track('75', 'First ask')]);
+    assert.equal(apple.searchOf('twice').state, 'searching');
+    results(secondAsk, [track('76', 'Second ask')]);
+    assert.match(section(viewSearch('twice')), /Second ask/);
+  });
 });
 
 test('results are bounded and cleaned: 25 at most, catalog identities only, text escaped', () => {
@@ -357,32 +528,25 @@ test('results are bounded and cleaned: 25 at most, catalog identities only, text
   assert.deepEqual(wire.cleanTracks('nope'), []);
 });
 
-test('the search never waits for ever: a lost answer, a refusal or a missing bridge each end in one calm line', () => {
+test('the search never waits for ever: a lost answer or a missing bridge each end in one calm line', () => {
   status('connected');
   withTimers(timers => {
     apple.appleSearch('lost');
     const [f, ms] = timers.find(([, t]) => t === apple.SEARCH_TIMEOUT_MS);
     assert.equal(ms, apple.SEARCH_TIMEOUT_MS);
-    const lost = nextQuery;
     assert.match(section(viewSearch('lost')), /Searching Apple Music…/);
     f();
     const html = section(viewSearch('lost'));
     assert.match(html, /<p class="scmsg warn" role="status">Apple Music didn&#39;t answer\. Try again in a moment\.<\/p>/);
     assert.doesNotMatch(html, /Searching|<table/);
-    results(lost, [track('31', 'Late but current')]);
-    assert.match(section(viewSearch('lost')), /Late but current/, 'a late answer to the latest search still counts');
     // A timer of an older search never ends a newer one.
     apple.appleSearch('first');
     const [older] = timers.filter(([, t]) => t === apple.SEARCH_TIMEOUT_MS).at(-1);
     apple.appleSearch('second');
     older();
-    assert.match(section(viewSearch('second')), /Searching Apple Music…/);
+    assert.match(section(viewSearch('first')), /didn&#39;t answer/, 'its own timer ends it');
+    assert.match(section(viewSearch('second')), /Searching Apple Music…/, 'and only it');
   });
-  for (const [code, text] of [['appleUnavailable', 'Apple Music isn&#39;t available right now.'], ['appleBusy', 'Apple Music is busy. Try again in a moment.'], ['bounds', 'Apple Music couldn&#39;t search for that.'], ['notAllowed', 'Apple Music couldn&#39;t search for that.']]) {
-    apple.appleSearch('refused');
-    onBridge({ op: 'error', payload: { code } });
-    assert.ok(section(viewSearch('refused')).includes('<p class="scmsg warn" role="status">' + text + '</p>'), code);
-  }
   // No bridge answer id: one line, no endless wait.
   const real = window.banana.appleSearch;
   window.banana.appleSearch = () => null;
@@ -433,10 +597,10 @@ test('typing a search sends one Apple search with the plain search, clipped like
   assert.deepEqual(env.take(), []);
   type('   ');
   assert.deepEqual(env.take(), []);
-  assert.equal(apple.AP.search.state, 'idle');
+  assert.equal(apple.searchOf('   '), null);
 });
 
-test('errors for Apple requests are calm: the Apple codes always, the shared codes only while an Apple request waits', () => {
+test('Apple transport refusals are a calm toast; the shared codes are the normal error, even after a sign in', () => {
   // The host has answered for the library and the settings, so a generic error is the user's to see.
   LOCAL();
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.err', size: 1 }]) });
@@ -447,16 +611,18 @@ test('errors for Apple requests are calm: the Apple codes always, the shared cod
   assert.equal(toast(), '<span>' + esc(words.ERROR_TOASTS.appleUnavailable) + '</span>');
   onBridge({ op: 'error', payload: { code: 'appleBusy' } });
   assert.equal(toast(), '<span>' + esc(words.ERROR_TOASTS.appleBusy) + '</span>');
-  // bounds and notAllowed are shared with other requests: with no Apple request waiting they stay the generic error.
-  env.el('#toast').innerHTML = '';
-  onBridge({ op: 'error', payload: { code: 'bounds' } });
-  assert.match(toast(), /Banana could not do that/);
-  // While a sign in waits, the same code is the sign in's answer.
+  assert.deepEqual(Object.keys(words.ERROR_TOASTS), ['appleUnavailable', 'appleBusy']);
+  // bounds and notAllowed are shared with every other request: they stay the generic error, also while a sign in is waiting.
   status('signedOut', { click: 11 });
   apple.appleSignIn(true);
+  env.el('#toast').innerHTML = '';
   onBridge({ op: 'error', payload: { code: 'notAllowed' } });
-  assert.equal(toast(), '<span>' + esc(words.ERROR_TOASTS.notAllowed) + '</span>');
-  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the token is spent, so the button waits for a fresh one');
+  assert.match(toast(), /Banana could not do that/);
+  onBridge({ op: 'error', payload: { code: 'bounds' } });
+  assert.match(toast(), /Banana could not do that/);
+  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the token is spent, so the button waits for the fresh status the host sends');
+  status('signedOut', { click: 12, reason: 'signInFailed' });
+  assert.deepEqual(acts(card()), ['appleSignIn'], 'the next status brings the button back');
   env.take();
 });
 
@@ -606,8 +772,8 @@ test('Apple items have no song menu, no like key and no library action in the pa
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
   assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults' });
-  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed' });
+  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
   assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);
@@ -655,6 +821,7 @@ test('the Apple page code keeps the page rules: no inline code, no direct bridge
 
 test('leaving the page ends the waiting timers, so a test run does not hang on them', () => {
   status('notInstalled');
-  assert.equal(apple.AP.search.state, 'idle');
+  assert.equal(apple.AP.pending.size, 0);
+  assert.equal(apple.AP.cache.size, 0);
   assert.equal(apple.AP.waiting, null);
 });
