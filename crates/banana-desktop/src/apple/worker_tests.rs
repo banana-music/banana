@@ -47,6 +47,8 @@ struct Answers {
     inbox: VecDeque<Notice>,
     next_id: u32,
     storefront_status: Option<u16>,
+    /// The first this many storefront reads answer 429.
+    storefront_limited: u32,
     search_status: Option<u16>,
     /// Catalog ids the storefront has.
     playable: Vec<&'static str>,
@@ -83,9 +85,15 @@ impl HelperLink for Link {
         };
         a.sent.push(path.clone());
         let notice = if path == "/v1/me/storefront" {
+            let status = if a.storefront_limited > 0 {
+                a.storefront_limited -= 1;
+                Some(429)
+            } else {
+                a.storefront_status
+            };
             answer(
                 id,
-                a.storefront_status,
+                status,
                 json!({"data": [{"id": "us", "type": "storefronts"}]}),
             )
         } else if path.ends_with("/search") {
@@ -525,4 +533,32 @@ fn a_forwarded_notice_never_reaches_the_log_with_its_content() {
             "{name} formats a value with Debug"
         );
     }
+}
+
+/// Sol finding 3: a rate limited storefront read does not orphan an upcoming item; the retry confirms it.
+#[test]
+fn an_upcoming_item_is_confirmed_after_a_rate_limited_storefront_read() {
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().storefront_limited = 1;
+    rig.send(load(Some(slot(1, "a1")), [Some(slot(2, "a2")), None]));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+    });
+    assert!(
+        events(&out).contains(&&AppleEvent::Report(PlayerReport::Accepted {
+            rev: WindowRev(1),
+            entry: EntryId::from_raw(2)
+        })),
+        "{out:?}"
+    );
+    assert_eq!(
+        rig.sent(),
+        [
+            "/v1/me/storefront",
+            "/v1/me/storefront",
+            "/v1/catalog/us/songs"
+        ]
+    );
 }

@@ -42,6 +42,21 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// Lookups of one upcoming item: the first try and at most two more after a failure, 2 s then 4 s later.
+pub(crate) const LOOKUP_TRIES: u8 = 3;
+pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
+
+/// Where the catalog check of an upcoming item stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lookup {
+    /// Asked; `tries` lookups were sent so far.
+    Pending { tries: u8 },
+    /// The last try failed; the next one may go out at `retry_at`.
+    Failed { tries: u8, retry_at: Duration },
+    /// Answered, or out of tries.
+    Done,
+}
+
 /// Transport commands remembered for matching a refusal to its command.
 const SENT_MEMORY: usize = 32;
 
@@ -114,7 +129,9 @@ pub(crate) struct AppleEngine {
     /// The newest seek (position, until when): older `time` reports must not move the position back.
     seek_settle: Option<(u32, Duration)>,
     /// Upcoming entries already looked up for the current window revision.
-    looked_up: Vec<EntryId>,
+    lookups: Vec<(EntryId, Lookup)>,
+    /// The revision of the window `next` came from, for lookups sent again later.
+    next_rev: Option<WindowRev>,
     status: Option<Status>,
     signed_in: Option<bool>,
     /// Since when the helper has been recovering, to tell a restore that could not resume.
@@ -236,6 +253,7 @@ impl AppleEngine {
             self.pending_seek = None;
             self.send_seek(now, position_ms, helper, &mut out);
         }
+        self.send_lookups(now, &mut out);
         if self.pause_retry_at.is_some_and(|at| now >= at) {
             self.pause_retry_at = None;
             if !self.want_playing
@@ -263,6 +281,49 @@ impl AppleEngine {
         out
     }
 
+    /// Sends a lookup for every upcoming item that has none pending, and has not had its answer or used up its tries.
+    fn send_lookups(&mut self, now: Duration, out: &mut Vec<EngineOut>) {
+        let mut items = Vec::new();
+        for (entry, id) in self.next.iter().flatten() {
+            let state = self
+                .lookups
+                .iter()
+                .find(|(known, _)| known == entry)
+                .map(|(_, state)| *state);
+            let tries = match state {
+                None => 0,
+                Some(Lookup::Failed { tries, retry_at }) if now >= retry_at => tries,
+                Some(_) => continue,
+            };
+            self.lookups.retain(|(known, _)| known != entry);
+            self.lookups
+                .push((*entry, Lookup::Pending { tries: tries + 1 }));
+            items.push((*entry, id.clone()));
+        }
+        if let (Some(rev), false) = (self.next_rev, items.is_empty()) {
+            out.push(EngineOut::Lookup { rev, items });
+        }
+    }
+
+    /// A lookup could not be answered (the storefront or the song read failed). Each item may be asked again later, up to
+    /// [`LOOKUP_TRIES`] times in all.
+    pub(crate) fn lookup_failed(&mut self, now: Duration, entries: &[EntryId]) {
+        for (entry, state) in &mut self.lookups {
+            if let Lookup::Pending { tries } = *state
+                && entries.contains(entry)
+            {
+                *state = if tries >= LOOKUP_TRIES {
+                    Lookup::Done
+                } else {
+                    Lookup::Failed {
+                        tries,
+                        retry_at: now + LOOKUP_BACKOFF * (1 << (tries - 1)),
+                    }
+                };
+            }
+        }
+    }
+
     /// The catalog answered a [`EngineOut::Lookup`].
     pub(crate) fn confirmed(
         &mut self,
@@ -273,6 +334,11 @@ impl AppleEngine {
         let upcoming = self.next.iter().flatten().any(|(next, _)| *next == entry);
         if !upcoming {
             return Vec::new();
+        }
+        for (known, state) in &mut self.lookups {
+            if *known == entry {
+                *state = Lookup::Done;
+            }
         }
         let report = if playable {
             PlayerReport::Accepted { rev, entry }
@@ -382,25 +448,12 @@ impl AppleEngine {
             .next
             .clone()
             .map(|slot| slot.and_then(|slot| catalog_id(&slot).map(|id| (slot.entry, id))));
+        self.next_rev = Some(window.rev);
         // Remember lookups only for what is still coming up, so this stays at two entries.
         let next = self.next.clone();
-        self.looked_up
-            .retain(|entry| next.iter().flatten().any(|(upcoming, _)| upcoming == entry));
-        let lookups: Vec<(EntryId, String)> = self
-            .next
-            .iter()
-            .flatten()
-            .filter(|(entry, _)| !self.looked_up.contains(entry))
-            .cloned()
-            .collect();
-        if !lookups.is_empty() {
-            self.looked_up
-                .extend(lookups.iter().map(|(entry, _)| *entry));
-            out.push(EngineOut::Lookup {
-                rev: window.rev,
-                items: lookups,
-            });
-        }
+        self.lookups
+            .retain(|(entry, _)| next.iter().flatten().any(|(upcoming, _)| upcoming == entry));
+        self.send_lookups(now, out);
         let Some(slot) = window.current else {
             if self.current.is_some() {
                 self.stop(now, helper, out);
@@ -1377,6 +1430,62 @@ mod tests {
             helper.take().is_empty(),
             "a lookup never touches the player"
         );
+    }
+
+    /// Sol finding 3: a lookup that failed is asked again later, a bounded number of times, and a newer window does not
+    /// skip the wait or forget the item.
+    #[test]
+    fn a_failed_lookup_is_retried_with_backoff_a_few_times() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let upcoming = |rev| window(rev, None, [Some(slot(5, "n5")), None], false, 0);
+        let lookup = |rev| {
+            vec![EngineOut::Lookup {
+                rev: WindowRev(rev),
+                items: vec![(entry(5), "n5".into())],
+            }]
+        };
+        assert_eq!(engine.player(ms(0), upcoming(1), &mut helper), lookup(1));
+        // Still pending: a newer window does not ask twice.
+        assert!(engine.player(ms(100), upcoming(2), &mut helper).is_empty());
+        engine.lookup_failed(ms(1_000), &[entry(5)]);
+        assert!(
+            engine.tick(ms(2_900), &mut helper).is_empty(),
+            "not before the backoff"
+        );
+        assert!(
+            engine
+                .player(ms(2_950), upcoming(3), &mut helper)
+                .is_empty()
+        );
+        assert_eq!(engine.tick(ms(3_000), &mut helper), lookup(3));
+        engine.lookup_failed(ms(3_500), &[entry(5)]);
+        assert!(
+            engine.tick(ms(7_400), &mut helper).is_empty(),
+            "the backoff doubles"
+        );
+        assert_eq!(engine.tick(ms(7_500), &mut helper), lookup(3));
+        // The third failure is the last: nothing more is asked.
+        engine.lookup_failed(ms(8_000), &[entry(5)]);
+        assert!(engine.tick(ms(60_000), &mut helper).is_empty());
+        assert!(
+            engine
+                .player(ms(60_000), upcoming(4), &mut helper)
+                .is_empty()
+        );
+        // A retry that is answered confirms the item as usual.
+        let mut engine = AppleEngine::default();
+        engine.player(ms(0), upcoming(1), &mut helper);
+        engine.lookup_failed(ms(0), &[entry(5)]);
+        assert_eq!(engine.tick(ms(2_000), &mut helper), lookup(1));
+        assert_eq!(
+            reports(&engine.confirmed(WindowRev(1), entry(5), true)),
+            [PlayerReport::Accepted {
+                rev: WindowRev(1),
+                entry: entry(5)
+            }]
+        );
+        assert!(engine.tick(ms(60_000), &mut helper).is_empty());
     }
 
     #[test]

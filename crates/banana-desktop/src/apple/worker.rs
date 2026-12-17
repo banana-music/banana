@@ -376,14 +376,18 @@ impl<P: HelperPort> Worker<P> {
                     .filter_map(|(_, id)| CatalogId::new(id.as_str()).ok())
                     .collect();
                 if ids.is_empty() {
+                    self.lookup_failed(&items);
                     return;
                 }
                 match self.catalog.songs(storefront, &ids) {
                     Ok(pending) => self.waiting.push(Waiting::Lookup(rev, items, pending)),
-                    Err(error) => out.push(WorkerOut::Log(format!(
-                        "apple lookup not sent: {}",
-                        error_name(&error)
-                    ))),
+                    Err(error) => {
+                        out.push(WorkerOut::Log(format!(
+                            "apple lookup not sent: {}",
+                            error_name(&error)
+                        )));
+                        self.lookup_failed(&items);
+                    }
                 }
             }
         }
@@ -407,8 +411,14 @@ impl<P: HelperPort> Worker<P> {
                 )));
             }
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
-            AfterStorefront::Lookup(..) => {}
+            AfterStorefront::Lookup(_, items) => self.lookup_failed(&items),
         }
+    }
+
+    /// The engine may ask again for these items later.
+    fn lookup_failed(&mut self, items: &[(EntryId, String)]) {
+        let entries: Vec<EntryId> = items.iter().map(|(entry, _)| *entry).collect();
+        self.engine.lookup_failed(self.now(), &entries);
     }
 
     fn search_failed(query_id: u32, error: &CatalogError) -> WorkerOut {
@@ -464,10 +474,13 @@ impl<P: HelperPort> Worker<P> {
                         self.engine_out(engine_out, out);
                     }
                 }
-                Some(Err(error)) => out.push(WorkerOut::Log(format!(
-                    "apple lookup failed: {}",
-                    error_name(&error)
-                ))),
+                Some(Err(error)) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple lookup failed: {}",
+                        error_name(&error)
+                    )));
+                    self.lookup_failed(&items);
+                }
             },
         }
     }
