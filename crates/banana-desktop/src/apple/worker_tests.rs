@@ -202,6 +202,8 @@ struct Fetcher {
     size: AtomicUsize,
     /// Every fetch fails.
     broken: std::sync::atomic::AtomicBool,
+    /// How long a fetch takes, in milliseconds. 0 means 100.
+    delay: AtomicUsize,
 }
 
 impl ArtFetcher for Fetcher {
@@ -210,7 +212,12 @@ impl ArtFetcher for Fetcher {
         self.urls.lock().unwrap().push(url.as_str().to_owned());
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(100));
+        let delay = self.delay.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(if delay == 0 {
+            100
+        } else {
+            delay as u64
+        }));
         self.running.fetch_sub(1, Ordering::SeqCst);
         if self.broken.load(Ordering::SeqCst) {
             return Err(ArtError::Fetch);
@@ -714,7 +721,7 @@ fn only_the_first_results_get_a_thumbnail_and_only_a_few_download_at_once() {
         (2..=THUMB_THREADS).contains(&most),
         "downloads run side by side, but never more than {THUMB_THREADS}: {most}"
     );
-    assert_eq!(rig.worker.thumbs_running, 0);
+    assert!(rig.worker.thumb_running.is_empty());
     assert!(rig.worker.thumb_queue.is_empty() && rig.worker.thumb_waiters.is_empty());
 }
 
@@ -730,7 +737,7 @@ fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
         rig.worker.queue_thumbs(q as u32 + 1, &songs, &mut out);
     }
     // 100 images were asked for; four are downloading and no more than the cap are waiting.
-    assert_eq!(rig.worker.thumbs_running, THUMB_THREADS);
+    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
     assert_eq!(rig.worker.thumb_queue.len(), THUMB_QUEUE_CAP);
     assert_eq!(
         rig.worker.thumb_waiters.len(),
@@ -767,7 +774,7 @@ fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
         let mut late = late;
         late.extend(rig.drain(Duration::from_millis(300)));
         assert!(covers(&late).is_empty(), "{late:?}");
-        assert_eq!(rig.worker.thumbs_running, 0);
+        assert!(rig.worker.thumb_running.is_empty());
         assert!(rig.worker.thumb_waiters.is_empty());
         // A good image after that works again.
         rig.fetcher.broken.store(false, Ordering::SeqCst);
@@ -834,6 +841,137 @@ fn the_song_that_plays_from_a_result_reuses_the_thumbnail_without_another_downlo
             .any(|e| matches!(e, AppleEvent::Art { .. }))
     });
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+}
+
+/// What a fetcher saw, sorted: every address it was asked for.
+fn fetched(rig: &Rig) -> Vec<String> {
+    let mut urls = rig.fetcher.urls.lock().unwrap().clone();
+    urls.sort();
+    urls
+}
+
+fn arts(out: &[WorkerOut]) -> Vec<(EntryId, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::Art { entry, path } => Some((*entry, path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_search_thumbnail_and_the_playing_song_share_one_download_search_first() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(400, Ordering::SeqCst);
+    answer_search(&rig, &["101"], Art::Own);
+    rig.send(search(7));
+    rig.until(|seen| !events(seen).is_empty());
+    // The thumbnail is downloading now. The song plays from that result and wants the same image.
+    assert_eq!(rig.worker.thumb_running.len(), 1);
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    let mut out = rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
+    assert!(
+        arts(&out).is_empty(),
+        "nothing yet: the download is still running"
+    );
+    out.extend(rig.until(|seen| !covers(seen).is_empty() && !arts(seen).is_empty()));
+    assert_eq!(fetched(&rig), [thumb_url("101", Art::Own)], "one request");
+    let (query_id, id, cover) = covers(&out).remove(0);
+    assert_eq!((query_id, id.as_str()), (7, "101"));
+    let art = arts(&out);
+    assert_eq!(art.len(), 1);
+    assert_eq!(art[0].0, EntryId::from_raw(1));
+    assert!(art[0].1.starts_with("/art/") && art[0].1.ends_with(".png"));
+    assert_ne!(
+        art[0].1, cover,
+        "the playing song has a copy in the list that searches do not touch"
+    );
+    assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.art_in_flight.is_empty());
+}
+
+#[test]
+fn a_search_thumbnail_and_the_playing_song_share_one_download_playback_first() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(400, Ordering::SeqCst);
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    // A search that names the same image while the song's fetch is running starts no download of its own.
+    answer_search(&rig, &["101", "102"], Art::Own);
+    rig.send(search(7));
+    let out = rig.until(|seen| covers(seen).len() == 2 && !arts(seen).is_empty());
+    assert_eq!(
+        fetched(&rig),
+        [thumb_url("101", Art::Own), thumb_url("102", Art::Own)],
+        "one request for the shared image, one for the other"
+    );
+    let mut got: Vec<_> = covers(&out).into_iter().map(|(q, id, _)| (q, id)).collect();
+    got.sort();
+    assert_eq!(got, [(7, "101".to_owned()), (7, "102".to_owned())]);
+    assert_eq!(arts(&out).len(), 1);
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
+}
+
+#[test]
+fn an_image_too_big_for_a_thumbnail_is_still_fetched_for_the_playing_song() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(300, Ordering::SeqCst);
+    rig.fetcher
+        .size
+        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+    answer_search(&rig, &["101"], Art::Own);
+    rig.send(search(7));
+    rig.until(|seen| !events(seen).is_empty());
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
+    let out = rig.until(|seen| !arts(seen).is_empty());
+    assert!(
+        covers(&out).is_empty(),
+        "the thumbnail was too big: no cover"
+    );
+    let late = rig.drain(Duration::from_millis(200));
+    assert!(covers(&late).is_empty());
+    // The thumbnail download, then the playing song's own fetch after it said no.
+    assert_eq!(
+        fetched(&rig),
+        [thumb_url("101", Art::Own), thumb_url("101", Art::Own)]
+    );
+    assert_eq!(arts(&out).len(), 1);
+    assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.thumb_waiters.is_empty());
+    assert!(rig.worker.thumb_running.is_empty() && rig.worker.art_in_flight.is_empty());
+}
+
+#[test]
+fn a_playing_song_takes_over_a_thumbnail_that_is_still_waiting_for_a_thread() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(200, Ordering::SeqCst);
+    let ids = numbered("w", 10);
+    let mut out = Vec::new();
+    rig.worker
+        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
+    assert_eq!(rig.worker.thumb_queue.len(), 6);
+    // w9 has not started. The playing song wants it now.
+    rig.send(load(Some(slot(1, "w9")), [None, None]));
+    rig.send(now_playing("w9", Some(&thumb_url("w9", Art::Own))));
+    assert_eq!(rig.worker.thumb_queue.len(), 5, "it left the queue");
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    let out = rig.until(|seen| covers(seen).len() == 10 && !arts(seen).is_empty());
+    let mut urls = fetched(&rig);
+    urls.dedup();
+    assert_eq!(urls.len(), 10);
+    assert_eq!(
+        fetched(&rig).len(),
+        10,
+        "every image once, also the shared one"
+    );
+    assert!(
+        covers(&out).iter().any(|(_, id, _)| id == "w9"),
+        "the track in the results got its cover from that fetch"
+    );
+    assert_eq!(arts(&out).len(), 1);
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
 }
 
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.

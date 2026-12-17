@@ -451,6 +451,43 @@ test('a late cover for a replaced, pushed out or unfinished search never lands o
   assert.equal(apple.AP.artTimer, 0);
 });
 
+test('a repeat search that brings a new cover path for the same song draws the new path, and queue art still wins', () => {
+  status('connected');
+  const COVER_C = '/art/cccccccccccccccccccccccccccccccc.jpg';
+  const COVER_Q = '/art/dddddddddddddddddddddddddddddddd.jpg';
+  apple.appleSearch('again');
+  const first = nextQuery;
+  results(first, [track('r1', 'Again one'), track('r2', 'Again two')]);
+  coverTimers(() => { cover(first, 'r1', COVER_A); cover(first, 'r2', COVER_B); });
+  assert.deepEqual(imgs(section(viewSearch('again'))), [COVER_A, COVER_B]);
+  // The same words again: the host downloaded an evicted cover once more and issued a new path for it.
+  apple.appleSearch('again');
+  const second = nextQuery;
+  assert.notEqual(first, second);
+  results(second, [track('r1', 'Again one'), track('r2', 'Again two')]);
+  assert.equal(coverTimers(() => cover(second, 'r1', COVER_C)), 1);
+  assert.equal(songOf('r1').thumb, COVER_C);
+  assert.equal(songOf('r1').art, COVER_C, 'the row draws the new path');
+  const html = section(viewSearch('again'));
+  assert.ok(!html.includes(COVER_A), 'the old path is gone from the page');
+  assert.deepEqual(imgs(html), [COVER_C, COVER_B], 'the other song keeps the cover it had');
+  // The song plays: the art the queue entry brings wins over the thumbnail. A newer thumbnail changes the thumbnail only.
+  LOCAL();
+  snapshot(entry(71, 'r1', {}, { artUrl: COVER_Q }));
+  assert.equal(song(S.cur.song).art, COVER_Q);
+  apple.appleSearch('again');
+  const third = nextQuery;
+  results(third, [track('r1', 'Again one')]);
+  coverTimers(() => cover(third, 'r1', COVER_A));
+  assert.equal(songOf('r1').thumb, COVER_A);
+  assert.equal(songOf('r1').queueArt, COVER_Q);
+  assert.equal(songOf('r1').art, COVER_Q, 'queue art still wins');
+  // When the entry has no art any more, the newest thumbnail is drawn, not the first one.
+  snapshot(entry(72, 'r1'));
+  assert.equal(song(S.cur.song).art, COVER_A);
+  assert.equal(song(S.cur.song).queueArt, undefined);
+});
+
 test('only a well formed cover with a local art path is taken', () => {
   status('connected');
   apple.appleSearch('shape');

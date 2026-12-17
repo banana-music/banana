@@ -170,8 +170,10 @@ export function onAppleResults(p) {
 }
 /* The cover of one result, sent after the results. It belongs to the search that has this id in the cache and to a track that
    search returned: anything else is dropped, so a late cover for a replaced or pushed out search never lands on other rows.
-   The song keeps it as `thumb`; the art of the queue entry, when the song plays, wins over it. A result with no cover keeps
-   the page's own placeholder. */
+   The song keeps it as `thumb`, apart from `queueArt`, the art of its queue entry. What rows draw, `art`, is the queue art when
+   the song has one, else the newest thumbnail: a repeat search can bring a new path for the same song (the host issues a
+   new one when it had to download an evicted cover again), and the old path must not stay on screen. A result with no cover
+   keeps the page's own placeholder. */
 export function onAppleSearchArt(p) {
  const a = cleanSearchArt(p);
  if (!a || !appleConnected()) return;
@@ -181,7 +183,7 @@ export function onAppleSearchArt(p) {
  const s = entry.ids.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
  if (!s || s.thumb === a.art) return;
  s.thumb = a.art;
- if (!s.art) s.art = a.art;
+ s.art = s.queueArt || s.thumb;
  if (!AP.artTimer) AP.artTimer = setTimeout(() => { AP.artTimer = 0; repaintSearch(); }, ART_REPAINT_MS);
 }
 /* The host says one search failed. Only that search changes; a code it does not know still ends it, as unavailable. */
@@ -227,6 +229,6 @@ export function appleEntrySong(v) {
  const ms = +(tr.durationMs ?? tr.duration_ms);
  const id = appleTrackId({identity, title: str(tr.title), artist: str(tr.artist), album: str(tr.album) || null, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : null, libraryId: null});
  const s = Lib.songs.get(id);
- if (s && s.apple) s.art = artUrl(v[WIRE.field.artUrl]) || s.thumb;
+ if (s && s.apple) { s.queueArt = artUrl(v[WIRE.field.artUrl]); s.art = s.queueArt || s.thumb; }
  return id;
 }

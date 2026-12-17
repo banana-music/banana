@@ -139,11 +139,14 @@ pub(crate) struct Worker<P: HelperPort> {
     art_in_flight: HashSet<String>,
     /// Thumbnail sources waiting for a free thread, oldest first.
     thumb_queue: VecDeque<ArtworkUrl>,
-    /// Who wants each thumbnail source that is queued or downloading: a source is downloaded once, however many tracks
-    /// name it.
+    /// Who wants each thumbnail source that is queued, downloading, or being downloaded for the playing song: a source
+    /// is downloaded once, however many tracks name it.
     thumb_waiters: HashMap<String, Vec<(u32, CatalogId)>>,
-    /// Thumbnail downloads running now.
-    thumbs_running: usize,
+    /// The thumbnail sources downloading now.
+    thumb_running: HashSet<String>,
+    /// The playing item that asked for a source whose thumbnail download is already running: it takes that download's
+    /// image, or fetches the image itself when the thumbnail could not be used.
+    play_after_thumb: HashMap<String, EntryId>,
     /// Art threads report back through this.
     tx: Sender<WorkerMsg>,
     storefront: Option<StorefrontId>,
@@ -211,7 +214,8 @@ impl<P: HelperPort> Worker<P> {
             art_in_flight: HashSet::new(),
             thumb_queue: VecDeque::new(),
             thumb_waiters: HashMap::new(),
-            thumbs_running: 0,
+            thumb_running: HashSet::new(),
+            play_after_thumb: HashMap::new(),
             tx,
             storefront: None,
             waiting: Vec::new(),
@@ -259,21 +263,26 @@ impl<P: HelperPort> Worker<P> {
             } => {
                 self.art_in_flight.remove(&source);
                 let current = self.engine.current_item().map(|(current, _)| current);
+                // Searches that asked for this image while the playing song was fetching it get it too.
+                if let Some(path) = &path {
+                    self.search_art(&source, path, out);
+                } else {
+                    self.thumb_waiters.remove(&source);
+                }
                 if let Some(path) = path.filter(|_| current == Some(entry)) {
                     out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                 }
             }
             WorkerMsg::Thumb { source, path } => {
-                self.thumbs_running = self.thumbs_running.saturating_sub(1);
-                let waiters = self.thumb_waiters.remove(&source).unwrap_or_default();
-                if let Some(path) = path {
-                    out.extend(waiters.into_iter().map(|(query_id, id)| {
-                        WorkerOut::Event(AppleEvent::SearchArt {
-                            query_id,
-                            id,
-                            path: path.clone(),
-                        })
-                    }));
+                self.thumb_running.remove(&source);
+                match &path {
+                    Some(path) => self.search_art(&source, path, out),
+                    None => {
+                        self.thumb_waiters.remove(&source);
+                    }
+                }
+                if let Some(entry) = self.play_after_thumb.remove(&source) {
+                    self.play_art_after_thumb(entry, &source, path.is_some(), out);
                 }
                 self.start_thumbs(out);
             }
@@ -364,6 +373,37 @@ impl<P: HelperPort> Worker<P> {
         self.logged_diagnostics = lines;
     }
 
+    /// Reports the cover at `path` to every track that waits for `source`.
+    fn search_art(&mut self, source: &str, path: &str, out: &mut Vec<WorkerOut>) {
+        let waiters = self.thumb_waiters.remove(source).unwrap_or_default();
+        out.extend(waiters.into_iter().map(|(query_id, id)| {
+            WorkerOut::Event(AppleEvent::SearchArt {
+                query_id,
+                id,
+                path: path.to_owned(),
+            })
+        }));
+    }
+
+    /// The playing item `entry` was waiting for a thumbnail download of `source`. With the thumbnail it takes a copy of
+    /// it; without one (too big for a thumbnail, or a failed download) it fetches the image itself, as it always did.
+    fn play_art_after_thumb(
+        &mut self,
+        entry: EntryId,
+        source: &str,
+        have_image: bool,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if self.engine.current_item().map(|(current, _)| current) != Some(entry) {
+            return;
+        }
+        if have_image && let Some(path) = self.art.store.adopt(source) {
+            out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
+        } else if let Some(url) = ArtworkUrl::parse(source) {
+            self.fetch_art(entry, url, out);
+        }
+    }
+
     /// Asks for the thumbnails of the first results of one search. Each one that is already held is reported now; the rest
     /// wait for a download thread. A thumbnail wanted by several tracks is downloaded once.
     fn queue_thumbs(&mut self, query_id: u32, songs: &[AppleSong], out: &mut Vec<WorkerOut>) {
@@ -388,10 +428,14 @@ impl<P: HelperPort> Worker<P> {
                 }));
                 continue;
             }
-            let waiters = self.thumb_waiters.entry(source).or_default();
-            if waiters.is_empty() {
+            // The image is queued only when nothing else is getting it: not a thumbnail download and not the playing
+            // song's own fetch, which serves these tracks when it finishes.
+            let wanted =
+                self.thumb_waiters.contains_key(&source) || self.art_in_flight.contains(&source);
+            if !wanted {
                 self.thumb_queue.push_back(url);
             }
+            let waiters = self.thumb_waiters.entry(source).or_default();
             if !waiters
                 .iter()
                 .any(|(q, known)| *q == query_id && known == id)
@@ -409,7 +453,7 @@ impl<P: HelperPort> Worker<P> {
 
     /// Starts queued thumbnail downloads while there are free threads.
     fn start_thumbs(&mut self, out: &mut Vec<WorkerOut>) {
-        while self.thumbs_running < THUMB_THREADS {
+        while self.thumb_running.len() < THUMB_THREADS {
             let Some(url) = self.thumb_queue.pop_front() else {
                 return;
             };
@@ -429,8 +473,11 @@ impl<P: HelperPort> Worker<P> {
             if started.is_err() {
                 self.thumb_waiters.remove(&source);
                 out.push(WorkerOut::Log("apple thumbnail fetch not started".into()));
+                if let Some(entry) = self.play_after_thumb.remove(&source) {
+                    self.play_art_after_thumb(entry, &source, false, out);
+                }
             } else {
-                self.thumbs_running += 1;
+                self.thumb_running.insert(source);
             }
         }
     }
@@ -442,9 +489,19 @@ impl<P: HelperPort> Worker<P> {
             out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
             return;
         }
-        if !self.art_in_flight.insert(source.clone()) {
+        if self.art_in_flight.contains(&source) {
             return;
         }
+        // The same image is already downloading as a search thumbnail: wait for that download instead of starting another.
+        // When it cannot be used (too big for a thumbnail), the playing item fetches the image itself afterwards.
+        if self.thumb_running.contains(&source) {
+            self.play_after_thumb.insert(source, entry);
+            return;
+        }
+        // The same image is waiting for a free thumbnail thread: the playing item is more urgent, so it takes the image
+        // over, and the waiting tracks get it from this fetch.
+        self.thumb_queue.retain(|queued| queued.as_str() != source);
+        self.art_in_flight.insert(source.clone());
         let key = source.clone();
         let art = Arc::clone(&self.art);
         let tx = self.tx.clone();
