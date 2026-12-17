@@ -79,17 +79,20 @@ export function cleanProviderAccounts(payload) {
 }
 
 /* A host message with real account states. Returns false for malformed input, leaving the page untouched.
-   Identical snapshots keep the existing quiet-retry deadline instead of restarting the minute. */
+   Account or connection changes end an in-flight retry. Other updates keep its deadline. */
 export function applyProviderAccounts(payload) {
  const accounts = cleanProviderAccounts(payload);
  if (!accounts) return false;
  const hadFixture = P.fixture !== null;
+ const previous = P.accounts;
  P.active = true; P.fixture = null; P.accounts = accounts;
  const failed = failedServices();
  for (const id of [...P.retryTimers.keys()]) if (!failed.includes(id)) clearTimer(id);
  for (const id of [...P.retryDue.keys()]) if (!failed.includes(id)) P.retryDue.delete(id);
  if (hadFixture) for (const id of failed) { clearTimer(id); P.retryDue.delete(id); }
- for (const id of SERVICES) P.retryInFlight.delete(id);
+ for (const id of SERVICES) {
+  if (hadFixture || previous[id]?.status !== accounts[id].status || previous[id]?.account !== accounts[id].account) P.retryInFlight.delete(id);
+ }
  for (const id of failed) if (!P.retryDue.has(id)) P.retryDue.set(id, Date.now() + SYNC_RETRY_MS);
  if (!P.retryPaused) scheduleSyncRetries();
  return true;

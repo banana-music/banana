@@ -55,7 +55,7 @@ document.addEventListener('click', e => {
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'like': toggleLike(id); break;
   case 'playSong': A.playSong(id); break;
-  case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b)); break; }
+  case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
   case 'playTop': A.playSong(id, ctxFromEl(b)); break;
   case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
@@ -74,7 +74,7 @@ document.addEventListener('click', e => {
    const kind = b.dataset.kind;
    if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next'}, {id: 'artist', label: 'Go to artist'}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
    else { const p = Lib.playlists.get(id); const items = [{id: 'next', label: 'Play next'}]; if (p.local) items.push({id: 'rename', label: 'Rename'}, {id: 'delete', label: 'Delete playlist'}); openMenu(b, items, {align: 'right', onPick: mi => {
-    if (mi === 'next') A.queueNext(p.songIds);
+    if (mi === 'next') A.queueNext(p.songIds, p);
     else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
     else if (mi === 'delete') { const i = store.playlists.findIndex(x => x.id === id); if (i >= 0) { const [gone] = store.playlists.splice(i, 1); save(); loadLibrary(Lib.data); go({name: 'home'}, {replace: true}); toast('Deleted ' + gone.title, () => { store.playlists.splice(i, 0, gone); save(); loadLibrary(Lib.data); renderPlaylists(); }); } }
    }}); }
@@ -121,7 +121,7 @@ document.addEventListener('click', e => {
 document.addEventListener('click', e => { if (e.target.closest('[data-set]') && !e.target.closest('[data-act]')) settingControl(e.target.closest('[data-set]')); });
 document.addEventListener('dblclick', e => {
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
- A.playSong(tr.dataset.song, ctxFromEl(tr));
+ A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
 document.addEventListener('contextmenu', e => {
  // A SoundCloud or Apple Music item has no song menu: it cannot be liked, added to a playlist or played next by id.
@@ -170,7 +170,7 @@ document.addEventListener('keydown', e => {
  }
  if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open) return;
- if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t)); return; }
+ if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && !isApple(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }

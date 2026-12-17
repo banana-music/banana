@@ -786,6 +786,10 @@ test('quiet retry deadlines survive identical snapshots, manual retry cancels an
   assert.equal(P.retryTimers.has('spotify'), false);
   assert.equal(P.retryDue.has('spotify'), false);
   assert.equal(beginProviderAction('spotify', 'retry'), false, 'a second retry while one is in flight is ignored');
+  const manualPending = P.retryInFlight.get('spotify');
+  applyProviderAccounts(accounts);
+  assert.equal(P.retryInFlight.get('spotify'), manualPending);
+  assert.equal(beginProviderAction('spotify', 'retry'), false, 'an identical snapshot keeps the manual retry pending');
   // A new failure arms a fresh timer; pausing clears the handle and resuming uses the remaining deadline.
   resetProviderState();
   applyProviderAccounts(accounts);
@@ -811,6 +815,12 @@ test('quiet retry deadlines survive identical snapshots, manual retry cancels an
   assert.equal(timers.length, beforeQuiet + 1);
   assert.equal(beginProviderAction('spotify', 'retry'), false, 'manual retry is ignored while the quiet retry is in flight');
   assert.equal(hooks, 1);
+  const pending = P.retryInFlight.get('spotify');
+  applyProviderAccounts({services: accounts.services.slice().reverse()});
+  assert.equal(P.retryInFlight.get('spotify'), pending, 'identical snapshots keep the pending retry');
+  assert.equal(beginProviderAction('spotify', 'retry'), false);
+  applyProviderAccounts([{id: 'spotify', status: 'connected', account: 'alex'}]);
+  assert.equal(P.retryInFlight.has('spotify'), false, 'a status change clears the pending retry');
  });
  P.retryHook = null;
  resetProviderState();
@@ -823,50 +833,145 @@ test('quiet retry deadlines survive identical snapshots, manual retry cancels an
  assert.match(main, /if \(document\.visibilityState === 'hidden'\) \{ flushSave\(\); pauseSyncRetries\(\); \} else resumeSyncRetries\(\);/);
 });
 
-test('disconnected rows are disabled in mixed and single-provider playlists and never issue play commands', () => {
+test('rendered playlist controls play only connected songs at their displayed positions', async () => {
+ const listeners = new Map();
+ const register = document.addEventListener;
+ const query = document.querySelector;
+ const globals = {ResizeObserver: globalThis.ResizeObserver, addEventListener: globalThis.addEventListener,
+  setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout, innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight};
+ document.addEventListener = (type, fn) => listeners.set(type, [...(listeners.get(type) || []), fn]);
+ document.querySelector = selector => selector === '.side' ? null : query(selector);
+ Object.assign(globalThis, {ResizeObserver: class { observe() {} }, addEventListener() {},
+  setInterval() {}, setTimeout() {}, innerWidth: 1280, innerHeight: 900});
+ try { await import('../../ui/js/main.js'); }
+ finally {
+  document.addEventListener = register;
+  document.querySelector = query;
+  Object.assign(globalThis, globals);
+ }
+ const node = (tag, dataset = {}, selectors = {}) => ({
+  ...env.el('#mockPlaylistControl'), dataset, disabled: /\sdisabled(?:\s|>)/.test(tag),
+  matches: selector => selector === '.tt tbody tr' && tag.startsWith('<tr '),
+  closest(selector) { return selectors[selector] || (this.matches(selector) ? this : null); }
+ });
+ const fire = (type, target, key) => {
+  for (const fn of listeners.get(type)) fn({target, key, preventDefault() {}});
+  return env.take();
+ };
+ const control = (page, act) => {
+  const tag = page.match(new RegExp('<button[^>]+data-act="' + act + '"[^>]*>'))[0];
+  const b = node(tag, {act, id: /data-id="([^"]+)"/.exec(tag)?.[1], kind: /data-kind="([^"]+)"/.exec(tag)?.[1]});
+  b.closest = selector => selector === '[data-act]' ? b
+   : selector === '[data-ctx]' && /data-ctx="([^"]+)"/.test(tag) ? {dataset: {ctx: /data-ctx="([^"]+)"/.exec(tag)[1]}} : null;
+  return b;
+ };
+ const row = (page, id, occurrence = 0) => {
+  const table = {dataset: {ctx: /<table[^>]+data-ctx="([^"]+)"/.exec(page)[1]}};
+  const tag = [...page.matchAll(/<tr[^>]+>/g)].filter(([tag]) => tag.includes('data-song="' + id + '"'))[occurrence][0];
+  return node(tag, {song: id, i: /data-i="(\d+)"/.exec(tag)[1], unavailable: /data-unavailable="true"/.test(tag) ? 'true' : undefined}, {'[data-ctx]': table});
+ };
+ const playlistId = 'pl.everything-i-love';
  fixture('all');
- assert.equal(applyProviderAction('soundcloud', 'disconnect'), true);
- env.el('#view').innerHTML = viewPlaylist('pl.everything-i-love');
- const mixedPage = env.el('#view').innerHTML;
- const mixedCtx = ctxs.get('playlist:pl.everything-i-love');
- const mixed = Lib.playlists.get('pl.everything-i-love');
- assert.deepEqual(mixedCtx.ids, ['fx.a.ivy', 'fx.a.korea', 'fx.a.lovers-rock', 'fx.p.two-slow-dancers', 'fx.a.heaven', 'fx.p.15-step']);
- assert.ok(!mixedCtx.ids.includes('fx.s.elite') && !mixedCtx.ids.includes('fx.s.futura-free'));
- assert.equal((mixedPage.match(/<tr tabindex="-1"[^>]*data-unavailable="true"[^>]*class="off">/g) || []).length, 2);
- assert.equal((mixedPage.match(/class="rowplay" data-act="playRow"[^>]*disabled/g) || []).length, 2);
- assert.match(mixedPage, /data-act="playCtx" data-ctx="playlist:pl\.everything-i-love">/);
- assert.match(mixedPage, /data-act="shuffleCtx" data-ctx="playlist:pl\.everything-i-love">/);
- // Playing or shuffling the mixed playlist queues only the playable rows, never a full host collection.
+ applyProviderAction('soundcloud', 'disconnect');
+ const page = viewPlaylist(playlistId);
+ const playable = ['fx.a.ivy', 'fx.a.korea', 'fx.a.lovers-rock', 'fx.p.two-slow-dancers', 'fx.a.heaven', 'fx.p.15-step'];
+ const heaven = row(page, 'fx.a.heaven');
+ assert.equal(+heaven.dataset.i, Lib.playlists.get(playlistId).songIds.indexOf('fx.a.heaven'));
+ const picked = node('<button>', {act: 'playRow'}, {tr: heaven, '[data-ctx]': heaven.closest('[data-ctx]')});
+ picked.closest = selector => selector === '[data-act]' ? picked : selector === 'tr' ? heaven : heaven.closest(selector);
+ const off = row(page, 'fx.s.elite');
+ assert.equal(off.dataset.unavailable, 'true');
  env.take();
- A.playList(mixed.songIds, 0, {kind: 'playlist', id: mixed.id, title: mixed.title});
- const calls = env.take();
- assert.ok(calls.length > 0);
- assert.ok(!calls.some(([op]) => op === 'startCollection'), 'trimmed playlist does not start a full host collection');
- const identities = calls.flatMap(([op, payload]) => op === 'playNow' ? [payload.track.identity] : op === 'playNext' ? [payload.track.identity] : []);
- assert.ok(identities.length > 0);
- assert.ok(identities.every(id => id && !id.soundcloud), 'no disconnected SoundCloud identity is sent');
- assert.ok(identities.some(id => id.spotify || id.catalog));
- // Direct row activation on unavailable songs does nothing too.
- env.take();
- A.playSong('fx.s.elite', mixedCtx);
- assert.deepEqual(env.take(), []);
- A.playSong('fx.s.elite');
- assert.deepEqual(env.take(), []);
- // A single-provider playlist whose service is disconnected is greyed too, not only mixed rows.
- assert.equal(applyProviderAction('spotify', 'disconnect'), true);
- env.el('#view').innerHTML = viewPlaylist('pl.car-singalongs');
- const single = env.el('#view').innerHTML;
- assert.match(single, /data-act="playCtx" data-ctx="playlist:pl\.car-singalongs" disabled>/);
- assert.match(single, /data-act="shuffleCtx" data-ctx="playlist:pl\.car-singalongs" disabled>/);
- assert.equal((single.match(/data-unavailable="true"/g) || []).length, 22);
+ for (const [type, target, key] of [['click', picked], ['keydown', heaven, 'Enter'], ['dblclick', heaven]]) {
+  const calls = fire(type, target, key);
+  assert.deepEqual(calls.map(([op, p]) => [op, p.track?.identity]), [
+   ['playNow', metaOf('fx.a.heaven').identity], ['playNext', metaOf('fx.p.15-step').identity]
+  ], type);
+ }
+ assert.deepEqual(fire('keydown', off, 'Enter'), []);
+ assert.deepEqual(fire('dblclick', off), []);
+ const identities = calls => calls.filter(([op]) => op === 'playNow' || op === 'playNext').map(([, p]) => p.track.identity);
+ const expected = playable.map(id => metaOf(id).identity);
+ const play = fire('click', control(page, 'playCtx'));
+ assert.deepEqual(play.map(([op]) => op), ['playNow', ...Array(5).fill('playNext')]);
+ assert.deepEqual(identities(play), [expected[0], ...expected.slice(1).reverse()]);
+ const shuffle = fire('click', control(page, 'shuffleCtx'));
+ assert.equal(shuffle[0][0], 'setShuffle');
+ assert.equal(shuffle[1][0], 'playNow');
+ assert.equal(shuffle.length, 7);
+ assert.deepEqual(new Set(identities(shuffle).map(identKey)), new Set(expected.map(identKey)));
+ const playNext = page => {
+  fire('click', control(page, 'more'));
+  const menu = env.el('#menu').innerHTML;
+  assert.match(menu, /data-mi="next"[^>]*>.*Play next/);
+  return fire('click', node('<button>', {mi: 'next'}, {'#menu [data-mi]': {dataset: {mi: 'next'}}}));
+ };
+ assert.deepEqual(playNext(page).map(([op, p]) => [op, p.track.identity]), expected.slice().reverse().map(identity => ['playNext', identity]));
+
+ applyProviderAction('spotify', 'disconnect');
+ const single = viewPlaylist('pl.car-singalongs');
+ assert.match(single, /data-act="playCtx"[^>]+disabled>/);
+ assert.match(single, /data-act="shuffleCtx"[^>]+disabled>/);
  assert.equal((single.match(/Reconnect Spotify to play/g) || []).length, 22);
- assert.equal((single.match(/class="rowplay" data-act="playRow"[^>]*disabled/g) || []).length, 22);
- assert.equal(ctxs.get('playlist:pl.car-singalongs').ids.length, 0);
- env.take();
- A.playList(Lib.playlists.get('pl.car-singalongs').songIds, 0, {kind: 'playlist', id: 'pl.car-singalongs', title: 'Car singalongs'});
- assert.deepEqual(env.take(), [], 'a fully unavailable playlist sends no playback command');
- assert.match(read('ui/js/main.js'), /tr\.dataset\.unavailable === 'true'/);
- assert.match(read('ui/js/main.js'), /t\.dataset\.unavailable === 'true'/);
+ assert.deepEqual(fire('click', control(single, 'playCtx')), []);
+ assert.deepEqual(fire('click', control(single, 'shuffleCtx')), []);
+ assert.deepEqual(playNext(single), []);
+
+ const playlist = Lib.playlists.get(playlistId);
+ playlist.songIds = ['fx.a.heaven', 'fx.a.ivy', 'fx.a.heaven'];
+ const duplicate = row(viewPlaylist(playlistId), 'fx.a.heaven', 1);
+ assert.deepEqual(fire('keydown', duplicate, 'Enter'), [['startCollection', {
+  source: {kind: 'playlist', id: playlistId, title: playlist.title}, startAt: 2
+ }]]);
+ resetProviderState();
+});
+
+test('grouped sidebar keeps a Banana playlist whose only provider is disconnected', () => {
+ fixture('all');
+ const id = 'pl.cloud-only';
+ Lib.playlists.set(id, {id, title: 'Cloud queue', source: 'banana', songIds: ['fx.s.elite']});
+ store.plGroup = true;
+ assert.equal(applyProviderAction('soundcloud', 'disconnect'), true);
+ assert.deepEqual(connectedServices(), ['apple', 'spotify']);
+ const html = listHtml();
+ assert.match(html, /id="plgroup-banana"[^]*?data-id="pl\.cloud-only"[^]*?Reconnect SoundCloud to play/);
+ assert.match(viewPlaylist(id), /data-song="fx\.s\.elite"[^>]+data-unavailable="true"/);
+ resetProviderState();
+});
+
+test('playlist cleaning respects explicit providers and keeps repeated track positions', () => {
+ const lib = cleanLibrary({
+  songs: [
+   {id: 'same', identity: {catalog: 'a1'}},
+   {id: 'same', identity: {spotify: 's1'}},
+   {id: 'spotify:same', identity: {spotify: 's2'}},
+   {id: 'only', identity: {spotify: 's3'}},
+   {id: 'apple:wrong', identity: {spotify: 's4'}},
+   {id: 'spotify:wrong', identity: {catalog: 'a2'}},
+   {id: 'wrong', service: 'soundcloud', identity: {catalog: 'a3'}},
+   {id: 'wrong2', service: 'apple', identity: {local: 'l.' + '0'.repeat(32)}}
+  ],
+  playlists: [
+   {id: 'apple:pl.apple', songIds: ['only', 'same', 'apple:same', 'spotify:same']},
+   {id: 'pl.sp', source: 'spotify', songIds: ['same', 'apple:same', 'only']},
+   {id: 'pl.cloud', source: 'soundcloud', songIds: ['only', 'spotify:only']},
+   {id: 'pl.mix', source: 'banana', songIds: ['soundcloud:only', 'apple:only', 'same', 'spotify:same', 'spotify:same']},
+   {id: 'apple:pl.bad', source: 'spotify', songIds: ['only']}
+  ]
+ });
+ assert.deepEqual(lib.songs.map(s => [s.id, s.identity]), [
+  ['same', {catalog: 'a1'}], ['spotify:same', {spotify: 's1'}], ['spotify:only', {spotify: 's3'}]
+ ]);
+ assert.deepEqual(lib.playlists.map(p => [p.id, p.songIds]), [
+  ['pl.apple', ['same', 'same']], ['spotify:pl.sp', ['spotify:same', 'spotify:only']],
+  ['soundcloud:pl.cloud', []], ['pl.mix', ['same', 'spotify:same', 'spotify:same']]
+ ]);
+});
+
+test('library cleaning drops timestamps outside the valid date range', () => {
+ const lib = cleanLibrary({playlists: [8640000000000000, 8640000000000001, Infinity, NaN]
+  .map((syncedAt, i) => ({id: 'pl.ts' + i, syncedAt}))});
+ assert.deepEqual(lib.playlists.map(p => p.syncedAt), ['+275760-09-13T00:00:00.000Z', undefined, undefined, undefined]);
 });
 
 test('the multi-service UI files keep the page rules: no inline styles, no direct bridge, no extra assets', () => {

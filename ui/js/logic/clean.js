@@ -47,7 +47,10 @@ const splitId = v => {
 };
 const qualified = (service, base) => service === 'spotify' || service === 'soundcloud' ? service + ':' + base : base;
 const syncTime = v => {
- if (typeof v === 'number' && Number.isFinite(v) && v > 0) return new Date(v).toISOString();
+ if (typeof v === 'number' && v > 0) {
+  const when = new Date(v);
+  if (Number.isFinite(when.getTime())) return when.toISOString();
+ }
  if (typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v))) return v;
  return undefined;
 };
@@ -83,12 +86,10 @@ export function cleanLibrary(raw) {
   if (!isId(SONG_ID, id.base)) continue;
   const identity = cleanIdentity(s.identity); if (!identity) continue;
   const declared = cleanService(s.service);
-  const inferred = identity.spotify !== undefined ? 'spotify' : identity.soundcloud !== undefined ? 'soundcloud' : null;
-  const prefix = id.prefix === 'spotify' || id.prefix === 'soundcloud' ? id.prefix : null;
-  if (declared && inferred && declared !== inferred) continue;
-  if (prefix && declared && prefix !== declared) continue;
-  if (prefix && inferred && prefix !== inferred) continue;
-  const service = declared || inferred || prefix || undefined;
+  const identityKey = Object.keys(identity)[0];
+  const identityService = identityKey === 'catalog' || identityKey === 'libraryUpload' ? 'apple' : identityKey;
+  if ((declared && declared !== identityService) || (id.prefix && id.prefix !== identityService)) continue;
+  const service = declared || id.prefix || cleanService(identityKey) || undefined;
   const storedId = qualified(service, id.base);
   if (songs.has(storedId)) continue;
   const ms = +s.durationMs;
@@ -105,18 +106,18 @@ export function cleanLibrary(raw) {
   if (typeof rawId !== 'string') return null;
   const id = splitId(rawId);
   if (!isId(SONG_ID, id.base)) return null;
-  if (source === 'spotify' || source === 'soundcloud') {
-   if (id.prefix && id.prefix !== source) return null;
-   const own = source + ':' + id.base;
-   return songs.has(own) ? own : null;
+  const playlistService = cleanService(source);
+  if (playlistService && id.prefix && id.prefix !== playlistService) return null;
+  const service = playlistService || id.prefix;
+  if (service) {
+   const own = qualified(service, id.base);
+   const song = songs.get(own);
+   if (!song || (service === 'apple' && song.identity.local !== undefined)) return null;
+   return own;
   }
-  if (source === 'apple' && id.prefix && id.prefix !== 'apple') return null;
-  if (songs.has(rawId) && (!id.prefix || id.prefix !== 'spotify' && id.prefix !== 'soundcloud')) return rawId;
-  if (id.prefix && (id.prefix === 'spotify' || id.prefix === 'soundcloud') && songs.has(rawId)) return rawId;
+  if (songs.has(rawId)) return rawId;
   const candidates = byRawSong.get(id.base) || [];
-  if (candidates.length === 1) return candidates[0];
-  if (id.prefix) return candidates.includes(id.prefix + ':' + id.base) ? id.prefix + ':' + id.base : candidates.includes(id.base) ? id.base : null;
-  return null;
+  return candidates.length === 1 ? candidates[0] : null;
  };
  for (const a of arr(raw.albums, LIMITS.albums)) {
   if (!a || !isId(GROUP_ID, a.id) || albums.has(a.id)) continue;
@@ -128,9 +129,8 @@ export function cleanLibrary(raw) {
   const id = splitId(p.id);
   if (!isId(GROUP_ID, id.base)) continue;
   const declared = cleanSource(p.source);
-  const prefix = id.prefix === 'spotify' || id.prefix === 'soundcloud' ? id.prefix : null;
-  if (prefix && declared && prefix !== declared) continue;
-  const source = declared || prefix || undefined;
+  if (id.prefix && declared && id.prefix !== declared) continue;
+  const source = declared || id.prefix || undefined;
   const storedId = qualified(source, id.base);
   if (playlists.has(storedId)) continue;
   const songIds = arr(p.songIds, LIMITS.songs).map(songId => resolveSong(songId, source)).filter(Boolean);

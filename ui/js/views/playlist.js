@@ -16,7 +16,7 @@ export function viewPlaylist(id) {
  const view = playlistRows(p, lookup);
  const playable = view.playableIds;
  setTint(coverTint({cover: p.cover, art: p.art}));
- const ctx = {key: 'playlist:' + id, ids: playable, src: {kind: 'playlist', id, title: p.title}};
+ const ctx = {key: 'playlist:' + id, ids: p.songIds, src: {kind: 'playlist', id, title: p.title}};
  const libraryButton = p.songIds.length
   ? (mixed
    ? '<button class="btn ghost" data-act="addSongs" data-id="' + esc(id) + '" disabled aria-disabled="true" aria-describedby="addSongsNote" title="Adding songs is coming in a later update">' + icon('plus') + 'Add songs</button><span class="sr" id="addSongsNote">Adding songs to a Banana playlist is coming in a later update.</span>'

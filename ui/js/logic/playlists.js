@@ -108,7 +108,7 @@ export function searchPlaylists(list, query) {
 }
 
 /* Grouped by service: one section per connected service in model order, then Banana-owned local
-   playlists, then Mixed only for Banana playlists that really span two or more services. Each section
+   playlists (including lists from one disconnected service), then Mixed only for Banana playlists that really span two or more services. Each section
    keeps the sorted order it was given and empty sections are left out. */
 export function groupPlaylists(list, opts = {}) {
  const connected = orderServices(opts.connected || []);
@@ -124,7 +124,11 @@ export function groupPlaylists(list, opts = {}) {
   });
   if (playlists.length) sections.push({id: service, label: SERVICE_NAMES[service], services: [service], playlists});
  }
- const local = list.filter(p => playlistSource(p) === 'banana' && playlistServices(p, lookup).length === 0);
+ const local = list.filter(p => {
+  if (playlistSource(p) !== 'banana') return false;
+  const services = playlistServices(p, lookup);
+  return !services.length || (services.length === 1 && !connected.includes(services[0]));
+ });
  if (local.length) sections.push({id: 'banana', label: 'Banana', services: [], playlists: local});
  const mixed = list.filter(p => playlistSource(p) === 'banana' && playlistServices(p, lookup).length >= 2);
  if (mixed.length) {

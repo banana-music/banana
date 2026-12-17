@@ -67,17 +67,24 @@ export function played(id) {
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
   const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
-  const present = ids.filter(id => !!song(id));
-  ids = present.filter(id => isSongPlayable(contextPlaylist, song(id)));
-  if (!ids.length) return;
-  const trimmed = ids.length !== present.length;
-  if (at >= ids.length) at = Math.max(0, ids.length - 1);
+  const playable = [];
+  let pickedAt = -1;
+  for (const [index, id] of ids.entries()) {
+   if (!isSongPlayable(contextPlaylist, song(id))) continue;
+   if (index === at) pickedAt = playable.length;
+   playable.push(id);
+  }
+  if (!playable.length || (pick && pickedAt < 0)) return;
+  // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
+  const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
+   playable.every((id, index) => id === contextPlaylist.songIds[index]);
+  ids = playable;
+  at = Math.max(0, pickedAt);
   if (shuffle) at = Math.floor(Math.random() * ids.length);
   if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-  const pl = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
-  if (pl && !pl.local && !trimmed) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
+  if (wholePlaylist && !contextPlaylist.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
   // Albums the host library marks as collections start on the host, which fills the tracks itself.
   const al = src && src.kind === 'album' ? album(src.id) : null;
   if (al && al.collection === true) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
@@ -99,14 +106,31 @@ export const A = {
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
   for (let i = rest.length - 1; i >= 0; i--) { const r = metaOf(rest[i]); if (r) send('playNext', {track: r}); }
  },
- playSong(id, ctx) {
+ playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
-  if (ctx && ctx.ids) { const i = ctx.ids.indexOf(id); if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true); }
+  if (ctx && ctx.ids) {
+   const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);
+   if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true);
+  }
   if (!live) return Sim.now(id);
   const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'});
  },
- queueNext(ids) { ids = ids.filter(id => song(id)); if (!ids.length) return; if (!live) { Sim.next(ids); toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next'); return; } if (ids.length > 1) quiet(Math.min(ids.length, 60), 'added', Math.min(ids.length, 60) + ' songs will play next'); for (let i = Math.min(ids.length, 60) - 1; i >= 0; i--) { const m = metaOf(ids[i]); if (m) send('playNext', {track: m}); } },
+ queueNext(ids, playlist = null) {
+  ids = ids.filter(id => isSongPlayable(playlist, song(id)));
+  if (!ids.length) return;
+  if (!live) {
+   Sim.next(ids);
+   toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next');
+   return;
+  }
+  const count = Math.min(ids.length, 60);
+  if (count > 1) quiet(count, 'added', count + ' songs will play next');
+  for (let i = count - 1; i >= 0; i--) {
+   const track = metaOf(ids[i]);
+   if (track) send('playNext', {track});
+  }
+ },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
  next() { if (live) send('next'); else Sim.skip(false); },
  prev() { if (live) send('previous'); else Sim.prev(); },
