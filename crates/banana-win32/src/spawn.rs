@@ -41,8 +41,9 @@ static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 /// Held while a process is being started anywhere in Banana. `spawn_in_job` holds it around its pipes and `CreateProcessW`;
 /// any other code that starts a process (for example `std::process::Command`, which hands every inheritable handle to the
-/// child) must hold it too, so it cannot start while this module's pipe ends are inheritable. That includes test code in
-/// this crate and in every crate that depends on it (`every_std_spawn_where_the_helper_can_run_holds_the_spawn_guard`).
+/// child) must hold it in a named binding until the start returns, so it cannot start while this module's pipe ends are
+/// inheritable. That covers the runtime code of every crate and the test code of this crate and of every crate that depends
+/// on it (`every_process_start_holds_a_named_spawn_guard`).
 #[derive(Debug)]
 pub struct SpawnGuard {
     _held: MutexGuard<'static, ()>,

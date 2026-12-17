@@ -399,15 +399,125 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The spawn rule holds for test code too. In banana-win32 and in every crate that depends on it (the crates whose process
-/// can start the helper), each `std::process::Command` is built right after `spawn_guard` is taken. A crate without
-/// banana-win32 never has the helper's pipe ends in its process, so it is not scanned.
+/// How far above a call site the guard may be taken.
+const GUARD_REACH: usize = 20;
+
+/// The source with comment lines blanked, so doc text about `std::process` neither marks a file nor counts as a call.
+fn code_lines(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("//") {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect()
+}
+
+/// A file names std's process `Command`: directly, in a `use` group, through an alias, or through the `process` module.
+fn names_std_command(code: &[&str]) -> bool {
+    let joined = code.join("\n");
+    let module = concat!("std::", "process");
+    if joined.contains(&format!("{module}::Command"))
+        || joined.contains(&format!("use {module};"))
+        || joined.contains(&format!("{module} as "))
+    {
+        return true;
+    }
+    joined
+        .match_indices(&format!("{module}::{{"))
+        .any(|(at, _)| {
+            joined[at..]
+                .split('}')
+                .next()
+                .is_some_and(|group| group.contains("Command"))
+        })
+}
+
+/// Index of the first line of an inline test module (`#[cfg(test)]` then `mod`), or the end of the file.
+fn inline_tests_from(code: &[&str]) -> usize {
+    (0..code.len())
+        .find(|&i| {
+            code[i].trim() == "#[cfg(test)]"
+                && code[i + 1..]
+                    .iter()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty())
+                    .is_some_and(|l| {
+                        l.starts_with("mod ")
+                            || l.starts_with("pub mod ")
+                            || l.starts_with("pub(crate) mod ")
+                    })
+        })
+        .unwrap_or(code.len())
+}
+
+/// Test code by its path: a `tests` folder, `tests.rs` or `*_tests.rs`.
+fn is_test_path(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "tests")
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "tests.rs" || n.ends_with("_tests.rs"))
+}
+
+/// The name a `let` binds to `spawn_guard()` on this line, if any.
+fn guard_binding(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("let ")?;
+    if !line.contains(concat!("spawn_guard", "()")) {
+        return None;
+    }
+    let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
+/// Call sites in `code[from..to]` that start a process (`Command`'s `spawn`, `output` and `status`, which take no arguments,
+/// unlike an HTTP builder's `status(code)`), and the ones that do not hold a named guard taken in the lines above and not
+/// dropped before the call. `let _ = spawn_guard();` drops the guard at once, so it does not count.
+fn unguarded_spawns(code: &[&str], from: usize, to: usize) -> (usize, Vec<usize>) {
+    let calls = [
+        concat!(".", "spawn()"),
+        concat!(".", "output()"),
+        concat!(".", "status()"),
+    ];
+    let mut found = 0;
+    let mut unguarded = Vec::new();
+    for i in from..to {
+        if !calls.iter().any(|c| code[i].contains(c)) {
+            continue;
+        }
+        found += 1;
+        let start = i.saturating_sub(GUARD_REACH).max(from);
+        let held = (start..i).rev().find_map(|g| {
+            let name = guard_binding(code[g])?;
+            let dropped = code[g + 1..i]
+                .iter()
+                .any(|l| l.contains(&format!("drop({name})")));
+            Some(name != "_" && !dropped)
+        });
+        if held != Some(true) {
+            unguarded.push(i + 1);
+        }
+    }
+    (found, unguarded)
+}
+
+/// The spawn rule (banana-desktop main.rs): every process start holds `spawn_guard`, so the helper's pipe ends are never
+/// inherited by another child. The scan covers the runtime code of every crate, since any of them can run inside the desktop
+/// process, and the test code of banana-win32 and of every crate that depends on it (their tests can start the helper). Other
+/// crates' tests run in their own test binaries, which never hold the helper's pipes.
 #[test]
-fn every_std_spawn_where_the_helper_can_run_holds_the_spawn_guard() {
+fn every_process_start_holds_a_named_spawn_guard() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates folder");
-    let mut scanned = Vec::new();
+    let mut crate_count = 0;
+    let mut command_files = 0;
     let mut spawns = 0;
     let mut unguarded = Vec::new();
     for entry in std::fs::read_dir(crates).expect("crates folder").flatten() {
@@ -415,39 +525,84 @@ fn every_std_spawn_where_the_helper_can_run_holds_the_spawn_guard() {
         let Ok(text) = std::fs::read_to_string(&manifest) else {
             continue;
         };
-        if entry.file_name() != "banana-win32" && !text.contains("banana-win32") {
-            continue;
-        }
-        scanned.push(entry.file_name().to_string_lossy().into_owned());
+        crate_count += 1;
+        let helper_can_run = entry.file_name() == "banana-win32" || text.contains("banana-win32");
         let mut files = Vec::new();
         rust_files(&entry.path(), &mut files);
         for file in files {
             let source = std::fs::read_to_string(&file).expect("readable source");
-            let lines: Vec<&str> = source.lines().collect();
-            for (i, line) in lines.iter().enumerate() {
-                // Split, so this line does not match itself.
-                if !line.contains(concat!("Command", "::new(")) {
-                    continue;
-                }
-                spawns += 1;
-                if !lines[i.saturating_sub(6)..i]
-                    .iter()
-                    .any(|l| l.contains("spawn_guard()"))
-                {
-                    unguarded.push(format!("{}:{}", file.display(), i + 1));
-                }
+            let code = code_lines(&source);
+            if !names_std_command(&code) {
+                continue;
             }
+            command_files += 1;
+            let end = match (helper_can_run, is_test_path(&file)) {
+                (true, _) => code.len(),
+                (false, true) => 0,
+                (false, false) => inline_tests_from(&code),
+            };
+            let (found, missing) = unguarded_spawns(&code, 0, end);
+            spawns += found;
+            unguarded.extend(
+                missing
+                    .into_iter()
+                    .map(|l| format!("{}:{l}", file.display())),
+            );
         }
     }
-    // This crate, the desktop app and the helper host (not named here: the dormant gate allows no other crate to name it).
-    assert_eq!(scanned.len(), 3, "{scanned:?}");
+    assert!(crate_count >= 13, "every crate is scanned: {crate_count}");
     assert!(
-        scanned.iter().any(|c| c == "banana-win32")
-            && scanned.iter().any(|c| c == "banana-desktop")
+        command_files >= 6,
+        "the scan found the files that start processes: {command_files}"
     );
-    assert!(spawns >= 4, "the scan found the known spawns: {spawns}");
+    assert!(
+        spawns >= 6,
+        "the scan found the known process starts: {spawns}"
+    );
     assert!(
         unguarded.is_empty(),
-        "spawns without the guard: {unguarded:#?}"
+        "process starts without a named guard: {unguarded:#?}"
     );
+}
+
+/// The scan itself, on sources it must catch. `@` stands for the call dot and `#` splits the guard name, so these lines never
+/// match in this file.
+#[test]
+fn the_spawn_scan_catches_unnamed_guards_aliases_and_every_call_kind() {
+    let check = |source: &str| {
+        let source = source.replace('@', ".").replace('#', "");
+        let code = code_lines(&source);
+        let to = code.len();
+        (names_std_command(&code), unguarded_spawns(&code, 0, to))
+    };
+    let guarded = "use std::process::Command;\nfn f() {\n    let guard = spawn_#guard();\n    Command::new(\"x\")\n        @spawn()\n        .unwrap();\n    drop(guard);\n}\n";
+    assert_eq!(check(guarded), (true, (1, vec![])));
+    // `let _ =` drops the guard on the spot.
+    let unnamed = "use std::process::Command;\nfn f() {\n    let _ = spawn_#guard();\n    Command::new(\"x\")@status();\n}\n";
+    assert_eq!(check(unnamed), (true, (1, vec![4])));
+    // An alias does not hide the call.
+    let alias = "use std::process::Command as Cmd;\nfn f() {\n    Cmd::new(\"x\")@output();\n}\n";
+    assert_eq!(check(alias), (true, (1, vec![3])));
+    // A guard dropped before the call does not cover it.
+    let early = "use std::process;\nfn f() {\n    let g = spawn_#guard();\n    drop(g);\n    process::Command::new(\"x\")@spawn();\n}\n";
+    assert_eq!(check(early), (true, (1, vec![5])));
+    // A use group over several lines, and a guard too far above.
+    let far = format!(
+        "use std::process::{{\n    Child,\n    Command,\n}};\nfn f() {{\n    let g = spawn_#guard();\n{}    Command::new(\"x\")@spawn();\n}}\n",
+        "    step();\n".repeat(GUARD_REACH)
+    );
+    assert_eq!(check(&far), (true, (1, vec![7 + GUARD_REACH])));
+    // A response builder's status code is not a process start.
+    let http = "use std::process::Command;\nfn f() {\n    Response::builder()@status(200);\n}\n";
+    assert_eq!(check(http), (true, (0, vec![])));
+    // A file that only takes the process id is not about starting processes.
+    assert!(!check("fn f() -> u32 {\n    std::process::id()\n}\n").0);
+    // Runtime code of a crate without banana-win32 is scanned up to its inline tests.
+    let runtime = "fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+    assert_eq!(inline_tests_from(&code_lines(runtime)), 1);
+    assert!(is_test_path(std::path::Path::new("crates/x/tests/cli.rs")));
+    assert!(is_test_path(std::path::Path::new(
+        "crates/x/src/roots_tests.rs"
+    )));
+    assert!(!is_test_path(std::path::Path::new("crates/x/src/main.rs")));
 }
