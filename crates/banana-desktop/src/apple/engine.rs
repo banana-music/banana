@@ -1,0 +1,1290 @@
+//! The Apple engine (W2): plays the core's one Apple item at a time through the helper and reports back in the core's terms.
+//!
+//! It is a state machine with no threads and no clock of its own: the worker feeds it the router's player commands, the
+//! helper's notices and the time, and carries out what it returns. The helper is reached through [`HelperPort`] (the
+//! supervisor's [`Commander`], or a fake in tests).
+//!
+//! Rules:
+//! * One item: a new Apple `current` sends `setQueue` with that one id, then `seek` and `play` when the window asks for them,
+//!   in that order. It never sends the helper's `next` or `previous`; the core advances on `Ended`.
+//! * The restore target (W11) is set before every `setQueue`, so a helper restart restores the core's item and never falls
+//!   back to the supervisor's own mirror for an Apple item. It follows the core's play state, helper-side pauses (W14) and
+//!   `Ended` (W15: the next Apple item from its start, or nothing).
+//! * W15: scrub seeks are sent at most four times a second, the last one always; a play, pause or volume that matches the
+//!   settled reported state is not sent.
+//! * Upcoming Apple items are confirmed by a catalog lookup (`Accepted`, or `Rejected { NotInStorefront }`), through the
+//!   catalog boundary.
+//! * `EngineRestarted` goes to the core only when the supervisor gives up (`Unavailable`), a restore could not resume the
+//!   music (the loss is older than the resume age limit), or the user retried after a failure. A restart that restored the
+//!   item is invisible to the core.
+
+use banana_apple::machine::{RESUME_MAX_AGE, Status};
+use banana_apple::protocol::{
+    AuthState, Command as HelperCommand, ErrorCode, Event, NowPlaying, Playback, RestoreTarget,
+};
+use banana_apple::supervisor::{CommandError, Commander, DropReason, Notice};
+use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::player::{
+    PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
+};
+use banana_host::{AppleAccount, AppleEvent};
+use banana_ipc::{AppleReason, AppleState};
+use std::time::Duration;
+
+/// At most four scrub seeks a second.
+pub(crate) const SEEK_SPACING: Duration = Duration::from_millis(250);
+/// A reported state this soon after a transport command may still be the old one.
+pub(crate) const SETTLE: Duration = Duration::from_millis(1_500);
+
+/// The helper as the engine sees it.
+pub(crate) trait HelperPort {
+    fn send(&mut self, command: &HelperCommand) -> Result<u32, CommandError>;
+    fn set_restore_target(&mut self, target: Option<RestoreTarget>) -> Result<(), CommandError>;
+    fn retry(&mut self);
+}
+
+impl HelperPort for Commander {
+    fn send(&mut self, command: &HelperCommand) -> Result<u32, CommandError> {
+        Commander::send(self, command)
+    }
+    fn set_restore_target(&mut self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
+        Commander::set_restore_target(self, target)
+    }
+    fn retry(&mut self) {
+        Commander::retry(self);
+    }
+}
+
+/// What the worker does with the engine's results.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum EngineOut {
+    /// For the router.
+    Event(AppleEvent),
+    /// Check that these upcoming Apple items are playable here; answer with [`AppleEngine::confirmed`].
+    Lookup {
+        rev: WindowRev,
+        items: Vec<(EntryId, String)>,
+    },
+    /// A log line: names only, never helper text or payloads.
+    Log(&'static str),
+}
+
+#[derive(Clone, Debug)]
+struct Current {
+    entry: EntryId,
+    id: String,
+    rev: WindowRev,
+    /// `Accepted` was reported: the helper said it is playing this id.
+    accepted: bool,
+    ended: bool,
+    position_ms: u32,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AppleEngine {
+    current: Option<Current>,
+    /// The Apple ids among the window's next two slots (a non-Apple slot is `None`).
+    next: [Option<(EntryId, String)>; 2],
+    /// The core wants the current item playing.
+    want_playing: bool,
+    /// The last state the helper reported and when the last transport command went out.
+    reported: Option<Playback>,
+    reported_volume: Option<f64>,
+    last_transport: Option<Duration>,
+    /// W15 scrub coalescing: when the last seek went out and the latest one still waiting.
+    last_seek: Option<Duration>,
+    pending_seek: Option<u32>,
+    /// Upcoming entries already looked up for the current window revision.
+    looked_up: Vec<EntryId>,
+    status: Option<Status>,
+    signed_in: Option<bool>,
+    /// Since when the helper has been recovering, to tell a restore that could not resume.
+    recovering_since: Option<Duration>,
+    restarted_reported: bool,
+}
+
+fn seconds(ms: u32) -> f64 {
+    f64::from(ms) / 1_000.0
+}
+
+fn catalog_id(slot: &banana_core::player::WindowSlot) -> Option<String> {
+    match &slot.track.identity {
+        TrackIdentity::Catalog(id) => Some(id.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+/// The reason for a `playback-failed`. MusicKit's message is the only detail; S6 records the real texts and S7 narrows this.
+pub(crate) fn failure_reason(message: &str) -> UnavailableReason {
+    let text = message.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if has(&["subscription"]) {
+        UnavailableReason::SubscriptionInactive
+    } else if has(&["authoriz", "unauthenticated", "not signed in"]) {
+        UnavailableReason::AuthorizationExpired
+    } else if has(&["restrict", "explicit", "parental"]) {
+        UnavailableReason::Restricted
+    } else if has(&["network", "connection", "offline", "timed out", "timeout"]) {
+        UnavailableReason::Connection
+    } else if has(&["not available in", "storefront", "region"]) {
+        UnavailableReason::NotInStorefront
+    } else {
+        UnavailableReason::Unknown
+    }
+}
+
+impl AppleEngine {
+    /// A command from the router's Apple route.
+    pub(crate) fn player(
+        &mut self,
+        now: Duration,
+        command: PlayerCommand,
+        helper: &mut impl HelperPort,
+    ) -> Vec<EngineOut> {
+        let mut out = Vec::new();
+        match command {
+            PlayerCommand::LoadWindow(window) => self.load(now, window, helper, &mut out),
+            PlayerCommand::Play => {
+                self.want_playing = true;
+                if self.current.is_some() && !self.settled_as(now, Playback::Playing) {
+                    self.transport(now, &HelperCommand::Play, helper, &mut out);
+                }
+            }
+            PlayerCommand::Pause => {
+                self.want_playing = false;
+                if self.current.is_some() && !self.settled_as(now, Playback::Paused) {
+                    self.transport(now, &HelperCommand::Pause, helper, &mut out);
+                }
+                self.feed_target(helper);
+            }
+            PlayerCommand::Seek { position_ms } => {
+                if let Some(current) = &mut self.current {
+                    current.position_ms = position_ms;
+                    current.ended = false;
+                    if self
+                        .last_seek
+                        .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
+                    {
+                        self.pending_seek = Some(position_ms);
+                    } else {
+                        // This one is the latest: an older one still waiting must not follow it.
+                        self.pending_seek = None;
+                        self.send_seek(now, position_ms, helper, &mut out);
+                    }
+                }
+            }
+            PlayerCommand::SetVolume { percent, muted } => {
+                let level = if muted {
+                    0.0
+                } else {
+                    f64::from(percent.min(100)) / 100.0
+                };
+                let same = self
+                    .reported_volume
+                    .is_some_and(|reported| (reported - level).abs() < 0.005);
+                if !same {
+                    let _ = helper.send(&HelperCommand::Volume { level });
+                }
+            }
+            PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
+        }
+        out
+    }
+
+    /// The time passed: sends the last scrub seek once the spacing allows it.
+    pub(crate) fn tick(&mut self, now: Duration, helper: &mut impl HelperPort) -> Vec<EngineOut> {
+        let mut out = Vec::new();
+        if let Some(position_ms) = self.pending_seek
+            && self
+                .last_seek
+                .is_none_or(|at| now.saturating_sub(at) >= SEEK_SPACING)
+        {
+            self.pending_seek = None;
+            self.send_seek(now, position_ms, helper, &mut out);
+        }
+        out
+    }
+
+    /// The user pressed Retry on the Apple card.
+    pub(crate) fn retry(&mut self, helper: &mut impl HelperPort) -> Vec<EngineOut> {
+        let mut out = Vec::new();
+        helper.retry();
+        // A retry never resumes music from before the failure: the core starts the item again.
+        if matches!(
+            self.status,
+            Some(Status::Unavailable(_) | Status::CdmUnavailable(_))
+        ) {
+            self.report_restarted(&mut out);
+        }
+        out
+    }
+
+    /// The catalog answered a [`EngineOut::Lookup`].
+    pub(crate) fn confirmed(
+        &mut self,
+        rev: WindowRev,
+        entry: EntryId,
+        playable: bool,
+    ) -> Vec<EngineOut> {
+        let upcoming = self.next.iter().flatten().any(|(next, _)| *next == entry);
+        if !upcoming {
+            return Vec::new();
+        }
+        let report = if playable {
+            PlayerReport::Accepted { rev, entry }
+        } else {
+            PlayerReport::Rejected {
+                rev,
+                entry,
+                reason: UnavailableReason::NotInStorefront,
+            }
+        };
+        vec![EngineOut::Event(AppleEvent::Report(report))]
+    }
+
+    /// A notice from the supervisor that is not a catalog reply.
+    pub(crate) fn notice(
+        &mut self,
+        now: Duration,
+        notice: Notice,
+        helper: &mut impl HelperPort,
+    ) -> Vec<EngineOut> {
+        let mut out = Vec::new();
+        match notice {
+            Notice::Status(status) => self.on_status(now, status, &mut out),
+            Notice::Dropped { reason, .. } => out.push(EngineOut::Log(match reason {
+                DropReason::NotReady => "apple command dropped: not ready",
+                DropReason::Unwritable => "apple command dropped: unwritable",
+                DropReason::Busy => "apple command dropped: busy",
+            })),
+            Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
+        }
+        out
+    }
+
+    fn load(
+        &mut self,
+        now: Duration,
+        window: PlayerWindow,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        self.next = window
+            .next
+            .clone()
+            .map(|slot| slot.and_then(|slot| catalog_id(&slot).map(|id| (slot.entry, id))));
+        // Remember lookups only for what is still coming up, so this stays at two entries.
+        let next = self.next.clone();
+        self.looked_up
+            .retain(|entry| next.iter().flatten().any(|(upcoming, _)| upcoming == entry));
+        let lookups: Vec<(EntryId, String)> = self
+            .next
+            .iter()
+            .flatten()
+            .filter(|(entry, _)| !self.looked_up.contains(entry))
+            .cloned()
+            .collect();
+        if !lookups.is_empty() {
+            self.looked_up
+                .extend(lookups.iter().map(|(entry, _)| *entry));
+            out.push(EngineOut::Lookup {
+                rev: window.rev,
+                items: lookups,
+            });
+        }
+        let Some(slot) = window.current else {
+            if self.current.is_some() {
+                self.stop(now, helper, out);
+            }
+            return;
+        };
+        let Some(id) = catalog_id(&slot) else {
+            return;
+        };
+        if let Some(current) = &mut self.current
+            && current.entry == slot.entry
+        {
+            // The same item in a newer window: follow the play state, never reload or seek.
+            current.rev = window.rev;
+            if window.playing != self.want_playing {
+                let command = if window.playing {
+                    PlayerCommand::Play
+                } else {
+                    PlayerCommand::Pause
+                };
+                out.extend(self.player(now, command, helper));
+            }
+            return;
+        }
+        self.want_playing = window.playing;
+        self.pending_seek = None;
+        self.current = Some(Current {
+            entry: slot.entry,
+            id: id.clone(),
+            rev: window.rev,
+            accepted: false,
+            ended: false,
+            position_ms: window.position_ms,
+        });
+        // The target first: a restart from here on restores this item, never the supervisor's mirror.
+        self.feed_target(helper);
+        let mut commands = vec![HelperCommand::SetQueue {
+            ids: vec![id],
+            start_index: None,
+        }];
+        if window.position_ms > 0 {
+            commands.push(HelperCommand::Seek {
+                seconds: seconds(window.position_ms),
+            });
+        }
+        if window.playing {
+            commands.push(HelperCommand::Play);
+        }
+        for command in &commands {
+            if helper.send(command).is_err() {
+                out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
+            }
+        }
+        self.last_transport = Some(now);
+        self.reported = None;
+    }
+
+    /// No Apple item is current any more: the music stops and a restart restores nothing that plays.
+    fn stop(&mut self, now: Duration, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        self.want_playing = false;
+        self.pending_seek = None;
+        if self.current.is_some() && !self.settled_as(now, Playback::Paused) {
+            self.transport(now, &HelperCommand::Pause, helper, out);
+        }
+        self.feed_target(helper);
+        self.current = None;
+    }
+
+    fn transport(
+        &mut self,
+        now: Duration,
+        command: &HelperCommand,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        if helper.send(command).is_err() {
+            out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
+        }
+        self.last_transport = Some(now);
+    }
+
+    fn send_seek(
+        &mut self,
+        now: Duration,
+        position_ms: u32,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        self.last_seek = Some(now);
+        self.transport(
+            now,
+            &HelperCommand::Seek {
+                seconds: seconds(position_ms),
+            },
+            helper,
+            out,
+        );
+    }
+
+    /// The helper reported `playback` and nothing was sent since that could change it.
+    fn settled_as(&self, now: Duration, playback: Playback) -> bool {
+        self.reported == Some(playback)
+            && self
+                .last_transport
+                .is_none_or(|at| now.saturating_sub(at) >= SETTLE)
+    }
+
+    /// The restore target from the core's view: the current item, its position and whether it should play.
+    fn feed_target(&self, helper: &mut impl HelperPort) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let target = RestoreTarget {
+            id: current.id.clone(),
+            position_s: seconds(current.position_ms),
+            playing: self.want_playing && !current.ended,
+        };
+        let _ = helper.set_restore_target(Some(target));
+    }
+
+    fn on_status(&mut self, now: Duration, status: Status, out: &mut Vec<EngineOut>) {
+        let previous = self.status.replace(status);
+        match status {
+            Status::Recovering => {
+                if !matches!(previous, Some(Status::Recovering)) {
+                    self.recovering_since = Some(now);
+                }
+            }
+            Status::Ready => {
+                let lost_for = self
+                    .recovering_since
+                    .take()
+                    .map(|since| now.saturating_sub(since));
+                // The supervisor drops the resume intent of a loss older than its age limit: the music the core thinks
+                // is playing did not come back.
+                if lost_for.is_some_and(|lost| lost > RESUME_MAX_AGE)
+                    && self.want_playing
+                    && self.current.is_some()
+                {
+                    self.report_restarted(out);
+                } else {
+                    self.restarted_reported = false;
+                }
+            }
+            Status::Unavailable(_) => self.report_restarted(out),
+            _ => {}
+        }
+        out.push(EngineOut::Event(self.status_event()));
+    }
+
+    fn report_restarted(&mut self, out: &mut Vec<EngineOut>) {
+        if self.current.is_some() && !std::mem::replace(&mut self.restarted_reported, true) {
+            self.want_playing = false;
+            out.push(EngineOut::Event(AppleEvent::Report(
+                PlayerReport::EngineRestarted,
+            )));
+        }
+    }
+
+    /// The Apple card's state from the supervisor status and the helper's sign-in state.
+    pub(crate) fn status_event(&self) -> AppleEvent {
+        use banana_apple::machine::UnavailableReason as Why;
+        use banana_apple::protocol::CdmReason;
+        let (state, reason) = match self.status {
+            None | Some(Status::Stopped | Status::Starting | Status::ShuttingDown) => {
+                (AppleState::Starting, None)
+            }
+            Some(Status::Recovering) => (AppleState::Recovering, None),
+            Some(Status::CdmUnavailable(reason)) => (
+                AppleState::CdmUnavailable,
+                reason.map(|reason| match reason {
+                    CdmReason::NoComponentsApi => AppleReason::NoComponents,
+                    CdmReason::Timeout => AppleReason::CdmTimeout,
+                    CdmReason::Rejected => AppleReason::CdmRejected,
+                }),
+            ),
+            Some(Status::Unavailable(why)) => (
+                AppleState::Unavailable,
+                Some(match why {
+                    Why::BadDataDir => AppleReason::DataDirUnusable,
+                    Why::AnotherInstance => AppleReason::AnotherInstance,
+                    Why::ConfigureFailed => AppleReason::ConfigureFailed,
+                    Why::TokenFailed => AppleReason::TokenInvalid,
+                    Why::HelperFailing => AppleReason::HelperFailing,
+                }),
+            ),
+            Some(Status::Ready) => match self.signed_in {
+                Some(true) => (AppleState::Connected, None),
+                // Until the helper says, the card shows it starting rather than guessing.
+                None => (AppleState::Starting, None),
+                Some(false) => (AppleState::SignedOut, None),
+            },
+        };
+        AppleEvent::Status { state, reason }
+    }
+
+    fn on_event(
+        &mut self,
+        now: Duration,
+        event: Event,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        match event {
+            Event::AuthStatus(auth) => {
+                let signed_in = match auth.state {
+                    AuthState::SignedIn => Some(true),
+                    AuthState::SignedOut | AuthState::Failed => Some(false),
+                    AuthState::Authorizing => None,
+                };
+                if let Some(signed_in) = signed_in
+                    && self.signed_in != Some(signed_in)
+                {
+                    self.signed_in = Some(signed_in);
+                    if !signed_in {
+                        out.push(EngineOut::Event(AppleEvent::Account(
+                            AppleAccount::SignedOut,
+                        )));
+                    }
+                    out.push(EngineOut::Event(self.status_event()));
+                }
+            }
+            Event::NowPlaying(NowPlaying::Item(track)) => {
+                if let Some(current) = &mut self.current
+                    && current.id == track.id
+                    && !current.accepted
+                {
+                    current.accepted = true;
+                    out.push(EngineOut::Event(AppleEvent::Report(
+                        PlayerReport::Accepted {
+                            rev: current.rev,
+                            entry: current.entry,
+                        },
+                    )));
+                }
+            }
+            Event::NowPlaying(NowPlaying::Cleared) => {}
+            Event::State(state) => {
+                let before = self.reported.replace(state.playback);
+                self.reported_volume = Some(state.volume);
+                self.on_playback(now, before, state.playback, helper, out);
+            }
+            Event::Time(time) => {
+                if let Some(current) = &mut self.current
+                    && current.accepted
+                    && !current.ended
+                {
+                    // Bounded: the helper's seconds are finite and at most a day.
+                    let position_ms = (time.seconds.clamp(0.0, 86_400.0) * 1_000.0) as u32;
+                    current.position_ms = position_ms;
+                    out.push(EngineOut::Event(AppleEvent::Report(
+                        PlayerReport::Position {
+                            entry: current.entry,
+                            position_ms,
+                        },
+                    )));
+                }
+            }
+            Event::Error(error) => self.on_error(error.code, &error.message, helper, out),
+            Event::Ready(_) | Event::Queue(_) | Event::ApiResult(_) => {}
+        }
+    }
+
+    fn on_playback(
+        &mut self,
+        now: Duration,
+        before: Option<Playback>,
+        playback: Playback,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        let Some((entry, position_ms, ended)) = self
+            .current
+            .as_ref()
+            .filter(|current| current.accepted)
+            .map(|current| (current.entry, current.position_ms, current.ended))
+        else {
+            return;
+        };
+        match playback {
+            Playback::Playing if before != Some(Playback::Playing) => {
+                out.push(EngineOut::Event(AppleEvent::Report(
+                    PlayerReport::Started { entry },
+                )));
+            }
+            Playback::Paused if before != Some(Playback::Paused) => {
+                let settled = self
+                    .last_transport
+                    .is_none_or(|at| now.saturating_sub(at) >= SETTLE);
+                // A pause right after a command may be MusicKit passing through; a settled one is real, also when the
+                // helper paused on its own (W14: the core and the restore target follow it).
+                if self.want_playing && !settled {
+                    return;
+                }
+                self.want_playing = false;
+                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                    entry,
+                    position_ms,
+                })));
+                self.feed_target(helper);
+            }
+            Playback::Ended | Playback::Completed if !ended => {
+                if let Some(current) = &mut self.current {
+                    current.ended = true;
+                }
+                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Ended {
+                    entry,
+                })));
+                self.advance_target(helper);
+            }
+            _ => {}
+        }
+    }
+
+    /// W15: after `Ended` the target moves on, so a restart before the core loads the next item does not replay the end of
+    /// the finished one. The next Apple item from its start, or the finished item stopped.
+    fn advance_target(&self, helper: &mut impl HelperPort) {
+        let target = match (&self.next[0], &self.current) {
+            (Some((_, id)), _) => Some(RestoreTarget {
+                id: id.clone(),
+                position_s: 0.0,
+                playing: self.want_playing,
+            }),
+            (None, Some(current)) => Some(RestoreTarget {
+                id: current.id.clone(),
+                position_s: seconds(current.position_ms),
+                playing: false,
+            }),
+            (None, None) => None,
+        };
+        if target.is_some() {
+            let _ = helper.set_restore_target(target);
+        }
+    }
+
+    fn on_error(
+        &mut self,
+        code: ErrorCode,
+        message: &str,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        match code {
+            ErrorCode::PlaybackFailed => {
+                let Some(current) = &self.current else {
+                    return;
+                };
+                let reason = failure_reason(message);
+                let entry = current.entry;
+                self.want_playing = false;
+                self.feed_target(helper);
+                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Failed {
+                    entry,
+                    reason,
+                })));
+                if reason == UnavailableReason::AuthorizationExpired {
+                    out.push(EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)));
+                }
+            }
+            ErrorCode::Busy => out.push(EngineOut::Log("apple helper busy")),
+            _ => out.push(EngineOut::Log("apple helper error")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_apple::protocol::{AuthStatus, HelperError, PlayerState, Received, Time, TrackInfo};
+    use banana_core::ids::CatalogId;
+    use banana_core::player::WindowSlot;
+    use banana_core::track::{PlainText, TrackMeta};
+
+    /// Records what the engine asks of the helper, in order: commands by short name and restore targets.
+    #[derive(Default)]
+    struct FakeHelper {
+        log: Vec<String>,
+        retries: u32,
+    }
+
+    impl HelperPort for FakeHelper {
+        fn send(&mut self, command: &HelperCommand) -> Result<u32, CommandError> {
+            self.log.push(match command {
+                HelperCommand::SetQueue { ids, .. } => format!("setQueue {}", ids.join(",")),
+                HelperCommand::Seek { seconds } => format!("seek {seconds}"),
+                HelperCommand::Play => "play".into(),
+                HelperCommand::Pause => "pause".into(),
+                HelperCommand::Volume { level } => format!("volume {level}"),
+                HelperCommand::Next | HelperCommand::Previous => "never".into(),
+                _ => "other".into(),
+            });
+            Ok(1)
+        }
+        fn set_restore_target(
+            &mut self,
+            target: Option<RestoreTarget>,
+        ) -> Result<(), CommandError> {
+            self.log.push(match target {
+                Some(t) => format!(
+                    "target {} {} {}",
+                    t.id,
+                    t.position_s,
+                    if t.playing { "playing" } else { "stopped" }
+                ),
+                None => "target none".into(),
+            });
+            Ok(())
+        }
+        fn retry(&mut self) {
+            self.retries += 1;
+        }
+    }
+
+    impl FakeHelper {
+        fn take(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.log)
+        }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn slot(entry: u64, id: &str) -> WindowSlot {
+        WindowSlot {
+            entry: EntryId::from_raw(entry),
+            track: TrackMeta {
+                identity: TrackIdentity::Catalog(CatalogId::new(id).unwrap()),
+                library_id: None,
+                title: PlainText::sanitize("t"),
+                artist: PlainText::sanitize("a"),
+                album: None,
+                duration_ms: Some(180_000),
+            },
+        }
+    }
+
+    fn window(
+        rev: u64,
+        current: Option<WindowSlot>,
+        next: [Option<WindowSlot>; 2],
+        playing: bool,
+        position_ms: u32,
+    ) -> PlayerCommand {
+        PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(rev),
+            current,
+            next,
+            playing,
+            position_ms,
+        })
+    }
+
+    fn event(event: Event) -> Notice {
+        Notice::Event(Received {
+            event,
+            reply_to: None,
+        })
+    }
+
+    fn state(playback: Playback) -> Notice {
+        event(Event::State(PlayerState {
+            playback,
+            volume: 1.0,
+            index: 0,
+        }))
+    }
+
+    fn now_playing(id: &str) -> Notice {
+        event(Event::NowPlaying(NowPlaying::Item(TrackInfo {
+            id: id.into(),
+            title: PlainText::sanitize("t"),
+            artist: PlainText::sanitize("a"),
+            album: PlainText::sanitize("b"),
+            duration_ms: 180_000,
+            artwork: None,
+        })))
+    }
+
+    fn time(seconds: f64) -> Notice {
+        event(Event::Time(Time {
+            seconds,
+            duration_seconds: Some(180.0),
+        }))
+    }
+
+    fn failed(message: &str) -> Notice {
+        event(Event::Error(HelperError {
+            code: ErrorCode::PlaybackFailed,
+            message: message.into(),
+        }))
+    }
+
+    fn reports(out: &[EngineOut]) -> Vec<PlayerReport> {
+        out.iter()
+            .filter_map(|out| match out {
+                EngineOut::Event(AppleEvent::Report(report)) => Some(report.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn entry(n: u64) -> EntryId {
+        EntryId::from_raw(n)
+    }
+
+    /// An engine playing item 1 ("a1"), confirmed by the helper and reported playing at `t`.
+    fn playing(t: u64) -> (AppleEngine, FakeHelper) {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(t),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(t), now_playing("a1"), &mut helper);
+        engine.notice(ms(t), state(Playback::Playing), &mut helper);
+        helper.take();
+        (engine, helper)
+    }
+
+    #[test]
+    fn a_new_item_sets_the_target_first_then_one_set_queue_seek_and_play() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 30_500),
+            &mut helper,
+        );
+        assert_eq!(
+            helper.take(),
+            ["target a1 30.5 playing", "setQueue a1", "seek 30.5", "play"]
+        );
+        // Not playing, from the start: only the queue.
+        engine.player(
+            ms(10),
+            window(2, Some(slot(2, "a2")), [None, None], false, 0),
+            &mut helper,
+        );
+        assert_eq!(helper.take(), ["target a2 0 stopped", "setQueue a2"]);
+    }
+
+    /// Security, PR #57: the wired path never leaves an Apple item to the supervisor's mirror. Every `setQueue` is preceded
+    /// by a target naming the same item, and no target is ever cleared.
+    #[test]
+    fn the_wired_path_never_falls_back_to_the_mirror_for_an_apple_item() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let steps = [
+            window(1, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+            PlayerCommand::Pause,
+            window(2, Some(slot(2, "a2")), [None, None], true, 5_000),
+            window(3, None, [None, None], false, 0),
+            PlayerCommand::ResetSession,
+            window(4, Some(slot(1, "a1")), [None, None], false, 0),
+        ];
+        let mut log = Vec::new();
+        for (n, step) in steps.into_iter().enumerate() {
+            engine.player(ms(n as u64 * 2_000), step, &mut helper);
+            log.extend(helper.take());
+        }
+        assert!(!log.contains(&"target none".to_owned()), "{log:?}");
+        for (n, line) in log.iter().enumerate() {
+            if let Some(id) = line.strip_prefix("setQueue ") {
+                let before = log[..n].iter().rev().find(|l| l.starts_with("target "));
+                assert!(
+                    before.is_some_and(|t| t.starts_with(&format!("target {id} "))),
+                    "setQueue {id} without its target first: {log:?}"
+                );
+            }
+        }
+        assert!(
+            !log.iter().any(|l| l == "never"),
+            "no helper next or previous"
+        );
+    }
+
+    #[test]
+    fn the_same_item_in_a_newer_window_is_not_reloaded() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(
+            ms(5_000),
+            window(2, Some(slot(1, "a1")), [None, None], true, 40_000),
+            &mut helper,
+        );
+        assert!(helper.take().is_empty(), "no setQueue, no seek");
+        engine.player(
+            ms(6_000),
+            window(3, Some(slot(1, "a1")), [None, None], false, 40_000),
+            &mut helper,
+        );
+        assert!(helper.take().contains(&"pause".to_owned()));
+    }
+
+    #[test]
+    fn helper_events_become_core_reports_for_the_current_item_only() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(7, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        // Before the helper names the item, nothing counts.
+        assert!(reports(&engine.notice(ms(10), time(1.0), &mut helper)).is_empty());
+        assert!(reports(&engine.notice(ms(10), now_playing("other"), &mut helper)).is_empty());
+        assert_eq!(
+            reports(&engine.notice(ms(20), now_playing("a1"), &mut helper)),
+            [PlayerReport::Accepted {
+                rev: WindowRev(7),
+                entry: entry(1)
+            }]
+        );
+        assert!(
+            reports(&engine.notice(ms(20), now_playing("a1"), &mut helper)).is_empty(),
+            "once"
+        );
+        assert_eq!(
+            reports(&engine.notice(ms(30), state(Playback::Playing), &mut helper)),
+            [PlayerReport::Started { entry: entry(1) }]
+        );
+        assert_eq!(
+            reports(&engine.notice(ms(40), time(12.25), &mut helper)),
+            [PlayerReport::Position {
+                entry: entry(1),
+                position_ms: 12_250
+            }]
+        );
+        assert_eq!(
+            reports(&engine.notice(ms(50), state(Playback::Ended), &mut helper)),
+            [PlayerReport::Ended { entry: entry(1) }]
+        );
+        assert!(
+            reports(&engine.notice(ms(60), state(Playback::Completed), &mut helper)).is_empty(),
+            "ended once"
+        );
+    }
+
+    #[test]
+    fn a_settled_helper_side_pause_reaches_the_core_and_the_target() {
+        let (mut engine, mut helper) = playing(0);
+        engine.notice(ms(500), time(42.0), &mut helper);
+        // A pause right after a command may be MusicKit passing through.
+        engine.player(
+            ms(10_000),
+            PlayerCommand::Seek {
+                position_ms: 50_000,
+            },
+            &mut helper,
+        );
+        helper.take();
+        assert!(
+            reports(&engine.notice(ms(10_100), state(Playback::Paused), &mut helper)).is_empty()
+        );
+        engine.notice(ms(10_200), state(Playback::Playing), &mut helper);
+        // The helper pauses on its own (an audio device went away): the core and the restore target follow (W14).
+        let out = engine.notice(ms(20_000), state(Playback::Paused), &mut helper);
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Paused {
+                entry: entry(1),
+                position_ms: 50_000
+            }]
+        );
+        assert_eq!(helper.take(), ["target a1 50 stopped"]);
+    }
+
+    #[test]
+    fn ended_moves_the_target_to_the_next_apple_item_or_stops_it() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        engine.notice(ms(10), time(179.5), &mut helper);
+        helper.take();
+        engine.notice(ms(20), state(Playback::Ended), &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["target a2 0 playing"],
+            "TPROBE6: not the end of the finished item"
+        );
+
+        let mut engine = AppleEngine::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        engine.notice(ms(10), time(179.5), &mut helper);
+        helper.take();
+        engine.notice(ms(20), state(Playback::Ended), &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["target a1 179.5 stopped"],
+            "a local item or nothing comes next"
+        );
+    }
+
+    #[test]
+    fn scrub_seeks_are_coalesced_to_four_a_second_and_the_last_one_is_sent() {
+        // A one second drag ending on a position that has to wait, and one ending right on a send.
+        for last_step in [39u64, 40] {
+            let (mut engine, mut helper) = playing(0);
+            let mut seeks = Vec::new();
+            let mut collect = |helper: &mut FakeHelper| {
+                seeks.extend(helper.take().into_iter().filter(|l| l.starts_with("seek")));
+            };
+            for step in 0..=last_step {
+                let t = 10_000 + step * 25;
+                engine.player(
+                    ms(t),
+                    PlayerCommand::Seek {
+                        position_ms: 1_000 * step as u32,
+                    },
+                    &mut helper,
+                );
+                engine.tick(ms(t), &mut helper);
+                collect(&mut helper);
+            }
+            for t in [11_300, 12_000, 13_000] {
+                engine.tick(ms(t), &mut helper);
+                collect(&mut helper);
+            }
+            let last = format!("seek {last_step}");
+            // At most five (the first at once, then one per 250 ms); the final position always goes out, last and once.
+            assert!(seeks.len() <= 5, "{seeks:?}");
+            assert_eq!(seeks.last(), Some(&last), "{seeks:?}");
+            assert_eq!(seeks.iter().filter(|s| **s == last).count(), 1, "{seeks:?}");
+        }
+    }
+
+    #[test]
+    fn commands_matching_the_settled_state_are_not_sent() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(ms(5_000), PlayerCommand::Play, &mut helper);
+        assert!(helper.take().is_empty(), "already playing");
+        engine.player(
+            ms(5_000),
+            PlayerCommand::SetVolume {
+                percent: 100,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert!(helper.take().is_empty(), "already at full volume");
+        engine.player(
+            ms(5_000),
+            PlayerCommand::SetVolume {
+                percent: 100,
+                muted: true,
+            },
+            &mut helper,
+        );
+        assert_eq!(helper.take(), ["volume 0"]);
+        engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+        // The helper still says playing, but a pause was just sent: a play is not dropped.
+        engine.player(ms(5_100), PlayerCommand::Play, &mut helper);
+        assert_eq!(helper.take(), ["play"]);
+        engine.notice(ms(5_200), state(Playback::Paused), &mut helper);
+        // A pause is never dropped while a play may still be landing.
+        engine.player(ms(5_300), PlayerCommand::Pause, &mut helper);
+        assert!(helper.take().contains(&"pause".to_owned()));
+        engine.player(ms(9_000), PlayerCommand::Pause, &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["target a1 0 stopped"],
+            "settled paused: only the target"
+        );
+    }
+
+    #[test]
+    fn upcoming_apple_items_are_confirmed_by_lookup_once() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let out = engine.player(
+            ms(0),
+            window(
+                3,
+                None,
+                [Some(slot(5, "n5")), Some(slot(6, "n6"))],
+                false,
+                0,
+            ),
+            &mut helper,
+        );
+        assert_eq!(
+            out,
+            [EngineOut::Lookup {
+                rev: WindowRev(3),
+                items: vec![(entry(5), "n5".into()), (entry(6), "n6".into())],
+            }]
+        );
+        let again = engine.player(
+            ms(10),
+            window(
+                4,
+                None,
+                [Some(slot(5, "n5")), Some(slot(6, "n6"))],
+                false,
+                0,
+            ),
+            &mut helper,
+        );
+        assert!(again.is_empty(), "no second lookup");
+        assert_eq!(
+            reports(&engine.confirmed(WindowRev(3), entry(5), true)),
+            [PlayerReport::Accepted {
+                rev: WindowRev(3),
+                entry: entry(5)
+            }]
+        );
+        assert_eq!(
+            reports(&engine.confirmed(WindowRev(3), entry(6), false)),
+            [PlayerReport::Rejected {
+                rev: WindowRev(3),
+                entry: entry(6),
+                reason: UnavailableReason::NotInStorefront
+            }]
+        );
+        assert!(
+            engine.confirmed(WindowRev(3), entry(9), true).is_empty(),
+            "not upcoming"
+        );
+        assert!(
+            helper.take().is_empty(),
+            "a lookup never touches the player"
+        );
+    }
+
+    #[test]
+    fn leaving_the_apple_item_pauses_it_and_stops_the_target() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(
+            ms(5_000),
+            window(2, None, [None, None], true, 0),
+            &mut helper,
+        );
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+        let (mut engine, mut helper) = playing(0);
+        engine.player(ms(5_000), PlayerCommand::ResetSession, &mut helper);
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+        engine.player(ms(6_000), PlayerCommand::Play, &mut helper);
+        assert!(helper.take().is_empty(), "nothing to play");
+    }
+
+    #[test]
+    fn engine_restarted_only_when_the_supervisor_gives_up_a_restore_lapses_or_the_user_retries() {
+        use banana_apple::machine::UnavailableReason as Why;
+        let restarted = |out: &[EngineOut]| reports(out).contains(&PlayerReport::EngineRestarted);
+        // A restart that restores the item is invisible.
+        let (mut engine, mut helper) = playing(0);
+        assert!(!restarted(&engine.notice(
+            ms(1_000),
+            Notice::Status(Status::Recovering),
+            &mut helper
+        )));
+        assert!(!restarted(&engine.notice(
+            ms(9_000),
+            Notice::Status(Status::Ready),
+            &mut helper
+        )));
+        // A loss older than the resume limit did not come back.
+        assert!(!restarted(&engine.notice(
+            ms(10_000),
+            Notice::Status(Status::Recovering),
+            &mut helper
+        )));
+        assert!(restarted(&engine.notice(
+            ms(140_000),
+            Notice::Status(Status::Ready),
+            &mut helper
+        )));
+        // Given up: once.
+        let (mut engine, mut helper) = playing(0);
+        assert!(restarted(&engine.notice(
+            ms(1_000),
+            Notice::Status(Status::Unavailable(Why::HelperFailing)),
+            &mut helper
+        )));
+        assert!(!restarted(&engine.retry(&mut helper)), "already told");
+        assert_eq!(helper.retries, 1);
+        // Retry from protected playback: the item starts over in the core.
+        let (mut engine, mut helper) = playing(0);
+        engine.notice(
+            ms(1_000),
+            Notice::Status(Status::CdmUnavailable(None)),
+            &mut helper,
+        );
+        assert!(restarted(&engine.retry(&mut helper)));
+        // Without an Apple item there is nothing to restart.
+        let mut engine = AppleEngine::default();
+        assert!(!restarted(&engine.notice(
+            ms(1_000),
+            Notice::Status(Status::Unavailable(Why::HelperFailing)),
+            &mut helper
+        )));
+    }
+
+    #[test]
+    fn playback_failures_name_a_reason_and_an_expired_authorization_suspends() {
+        let (mut engine, mut helper) = playing(0);
+        let out = engine.notice(
+            ms(1_000),
+            failed("The user's subscription has lapsed"),
+            &mut helper,
+        );
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Failed {
+                entry: entry(1),
+                reason: UnavailableReason::SubscriptionInactive
+            }]
+        );
+        assert_eq!(helper.take(), ["target a1 0 stopped"]);
+        let (mut engine, mut helper) = playing(0);
+        let out = engine.notice(
+            ms(1_000),
+            failed("AUTHORIZATION_ERROR: not authorized"),
+            &mut helper,
+        );
+        assert!(out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::Expired
+        ))));
+        for (message, reason) in [
+            (
+                "CONTENT_RESTRICTED explicit content",
+                UnavailableReason::Restricted,
+            ),
+            (
+                "NETWORK_ERROR: request timed out",
+                UnavailableReason::Connection,
+            ),
+            (
+                "This item is not available in your storefront",
+                UnavailableReason::NotInStorefront,
+            ),
+            ("decode failed", UnavailableReason::Unknown),
+        ] {
+            assert_eq!(failure_reason(message), reason, "{message}");
+        }
+        // No Apple item: nothing to fail.
+        let mut engine = AppleEngine::default();
+        assert!(reports(&engine.notice(ms(0), failed("subscription"), &mut helper)).is_empty());
+    }
+
+    #[test]
+    fn the_card_state_follows_the_supervisor_and_the_sign_in() {
+        use banana_apple::machine::UnavailableReason as Why;
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        let status = |engine: &AppleEngine| match engine.status_event() {
+            AppleEvent::Status { state, reason } => (state, reason),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(status(&engine), (AppleState::Starting, None));
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        assert_eq!(
+            status(&engine),
+            (AppleState::Starting, None),
+            "until the helper says who is signed in"
+        );
+        let auth = |state| {
+            event(Event::AuthStatus(AuthStatus {
+                configured: true,
+                state,
+                reason: None,
+            }))
+        };
+        engine.notice(ms(0), auth(AuthState::SignedOut), &mut helper);
+        assert_eq!(status(&engine), (AppleState::SignedOut, None));
+        engine.notice(ms(0), auth(AuthState::SignedIn), &mut helper);
+        assert_eq!(status(&engine), (AppleState::Connected, None));
+        let out = engine.notice(ms(0), auth(AuthState::SignedOut), &mut helper);
+        assert!(out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::SignedOut
+        ))));
+        engine.notice(
+            ms(0),
+            Notice::Status(Status::Unavailable(Why::TokenFailed)),
+            &mut helper,
+        );
+        assert_eq!(
+            status(&engine),
+            (AppleState::Unavailable, Some(AppleReason::TokenInvalid))
+        );
+        engine.notice(ms(0), Notice::Status(Status::Recovering), &mut helper);
+        assert_eq!(status(&engine), (AppleState::Recovering, None));
+    }
+}
