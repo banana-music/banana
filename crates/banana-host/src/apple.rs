@@ -1,0 +1,1200 @@
+//! The Apple Music route: the router side of the one-item Apple engine (W2).
+//!
+//! The router never talks to the helper. It queues [`AppleRequest`]s for the desktop's Apple worker and takes back
+//! [`AppleEvent`]s, the way the SoundCloud route queues widget commands. It keeps the host-side allowlist of Apple tracks,
+//! so a catalog identity from the page is accepted only when Apple search or lookup results named it first.
+//!
+//! The route sits after the SoundCloud route in `apply_engine_command`. An Apple `current` goes to the Apple engine and the
+//! base engine gets an empty window; the base engine's `next` is cut before the first Apple item; transport commands go to
+//! the engine that owns `current`; `SetVolume` and `ResetSession` go to every engine.
+
+use super::Router;
+use banana_core::account::{AccountEvidence, AccountMatch};
+use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
+use banana_core::session::{AccountEvent, Input};
+use banana_core::track::TrackMeta;
+use banana_ipc::{AppleReason, AppleState, IpcError, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hasher};
+
+/// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
+pub const APPLE_ALLOWLIST_CAP: usize = 2_048;
+
+/// Work for the Apple worker, in order.
+#[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "player commands are the common case and travel inline, as in the core contract"
+)]
+pub enum AppleRequest {
+    /// For the Apple engine. A `LoadWindow` carries only Apple slots: `current` when it is an Apple item, and the Apple
+    /// items among `next` (other slots are `None`).
+    Player(PlayerCommand),
+    /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
+    SignIn,
+    SignOut,
+    Retry,
+    Search {
+        query_id: u32,
+        query: String,
+    },
+}
+
+/// What the Apple worker reports back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppleEvent {
+    /// From the Apple engine, about an item it was given.
+    Report(PlayerReport),
+    Status {
+        state: AppleState,
+        reason: Option<AppleReason>,
+    },
+    /// Results of an `appleSearch`. They also fill the allowlist.
+    SearchResults {
+        query_id: u32,
+        tracks: Vec<TrackMeta>,
+    },
+    SearchFailed {
+        query_id: u32,
+        busy: bool,
+    },
+    /// Playable tracks from a lookup. They only fill the allowlist.
+    Tracks(Vec<TrackMeta>),
+    Account(AppleAccount),
+}
+
+/// The Apple account, as the helper reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppleAccount {
+    /// Signed in. The evidence is `None` when the storefront or the library fingerprint could not be read.
+    SignedIn(Option<AccountEvidence>),
+    /// Signed out, by the user or by Apple.
+    SignedOut,
+    /// The authorization expired or was revoked while signed in.
+    Expired,
+}
+
+#[derive(Default)]
+pub(super) struct Apple {
+    pub(super) enabled: bool,
+    /// The Apple entry that is `current`, when there is one.
+    pub(super) active: Option<EntryId>,
+    /// Apple entries in the windows the engine was given, whose `Accepted` or `Rejected` the core may take.
+    handed: HashSet<EntryId>,
+    requests: Vec<AppleRequest>,
+    allowed: HashMap<TrackIdentity, TrackMeta>,
+    allowed_order: VecDeque<TrackIdentity>,
+    state: Option<(AppleState, Option<AppleReason>)>,
+    click: Option<u32>,
+    signed_in: bool,
+    evidence: Option<AccountEvidence>,
+}
+
+impl std::fmt::Debug for Apple {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Apple")
+            .field("enabled", &self.enabled)
+            .field("active", &self.active)
+            .field("allowed", &self.allowed.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A Catalog identity is the only kind the Apple route plays. `LibraryUpload` stays refused until it is proven to play.
+pub(super) fn is_apple(slot: &WindowSlot) -> bool {
+    matches!(slot.track.identity, TrackIdentity::Catalog(_))
+}
+
+/// An unpredictable value for the Sign in button, from the standard library's per-process random hash keys.
+fn one_shot() -> u32 {
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
+    (hasher.finish() as u32).max(1)
+}
+
+impl Router {
+    /// Turns the Apple route on. Only in Local mode, so Apple items never mix with Demo's mock catalog; returns whether it
+    /// is on. The mode does not change afterwards while the route is on.
+    pub fn enable_apple(&mut self) -> bool {
+        self.apple.enabled = self.mode == super::HostMode::Local;
+        self.apple.enabled
+    }
+
+    /// Startup with Apple Music available (route on, a stored token): Local mode even with no folders, then the route.
+    /// Decided once, at startup. The page has not loaded yet, so the messages of the switch are not needed.
+    pub fn start_apple_route(&mut self) -> bool {
+        let _ = self.enter_local();
+        self.enable_apple()
+    }
+
+    pub fn apple_enabled(&self) -> bool {
+        self.apple.enabled
+    }
+
+    /// Work for the Apple worker since the last call, in order.
+    pub fn take_apple_requests(&mut self) -> Vec<AppleRequest> {
+        std::mem::take(&mut self.apple.requests)
+    }
+
+    /// The Apple card's status message, when the route is on and the worker has reported one.
+    pub fn apple_status(&self) -> Option<Outbound> {
+        let (state, reason) = self.apple.state.filter(|_| self.apple.enabled)?;
+        Some(Outbound::AppleStatus {
+            state,
+            reason,
+            click: self.apple.click,
+        })
+    }
+
+    /// Feeds one report from the Apple worker.
+    pub fn apple_event(&mut self, event: AppleEvent) -> Vec<Outbound> {
+        if !self.apple.enabled {
+            return Vec::new();
+        }
+        match event {
+            AppleEvent::Report(report) => self.report_apple(report),
+            AppleEvent::Status { state, reason } => {
+                self.apple.state = Some((state, reason));
+                // A new value every time the button may render; an older one is no longer accepted.
+                self.apple.click = (state == AppleState::SignedOut).then(one_shot);
+                self.apple_status().into_iter().collect()
+            }
+            AppleEvent::SearchResults { query_id, tracks } => {
+                let tracks: Vec<TrackMeta> = tracks
+                    .into_iter()
+                    .filter(|track| matches!(track.identity, TrackIdentity::Catalog(_)))
+                    .take(MAX_APPLE_RESULTS)
+                    .collect();
+                self.allow_apple_tracks(tracks.iter().cloned());
+                vec![Outbound::AppleSearchResults { query_id, tracks }]
+            }
+            AppleEvent::SearchFailed { busy, .. } => vec![Outbound::Error {
+                code: if busy {
+                    IpcError::AppleBusy
+                } else {
+                    IpcError::AppleUnavailable
+                },
+            }],
+            AppleEvent::Tracks(tracks) => {
+                self.allow_apple_tracks(tracks);
+                Vec::new()
+            }
+            AppleEvent::Account(account) => self.apple_account(account),
+        }
+    }
+
+    fn allow_apple_tracks(&mut self, tracks: impl IntoIterator<Item = TrackMeta>) {
+        let apple = &mut self.apple;
+        for track in tracks {
+            if !matches!(track.identity, TrackIdentity::Catalog(_)) {
+                continue;
+            }
+            let identity = track.identity.clone();
+            if apple.allowed.insert(identity.clone(), track).is_none() {
+                apple.allowed_order.push_back(identity);
+            }
+            while apple.allowed_order.len() > APPLE_ALLOWLIST_CAP {
+                if let Some(oldest) = apple.allowed_order.pop_front() {
+                    apple.allowed.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    /// The metadata the router trusts for an Apple identity from the page: only what Apple results gave it.
+    pub(super) fn allowed_apple_track(&self, identity: &TrackIdentity) -> Option<&TrackMeta> {
+        self.apple
+            .enabled
+            .then(|| self.apple.allowed.get(identity))
+            .flatten()
+    }
+
+    fn report_apple(&mut self, report: PlayerReport) -> Vec<Outbound> {
+        let accepted = match &report {
+            PlayerReport::Accepted { entry, .. } | PlayerReport::Rejected { entry, .. } => {
+                self.apple.handed.contains(entry)
+            }
+            PlayerReport::Started { entry }
+            | PlayerReport::Paused { entry, .. }
+            | PlayerReport::Position { entry, .. }
+            | PlayerReport::Ended { entry }
+            | PlayerReport::Failed { entry, .. } => self.apple.active == Some(*entry),
+            // Only when the supervisor gave up or a restore was dropped; nothing to restart while no Apple item plays.
+            PlayerReport::EngineRestarted => self.apple.active.is_some(),
+            PlayerReport::Ready | PlayerReport::Duration { .. } | PlayerReport::Sound { .. } => {
+                false
+            }
+        };
+        if !accepted {
+            return Vec::new();
+        }
+        self.apply(Input::Player(report)).0
+    }
+
+    fn apple_account(&mut self, account: AppleAccount) -> Vec<Outbound> {
+        match account {
+            AppleAccount::SignedIn(evidence) => {
+                let first = !self.apple.signed_in && self.apple.evidence.is_none();
+                self.apple.signed_in = true;
+                if first {
+                    // The first sign-in of this run has nothing to compare with.
+                    self.apple.evidence = evidence;
+                    return Vec::new();
+                }
+                let result = match (&self.apple.evidence, &evidence) {
+                    (Some(known), Some(newer)) => known.compare(newer),
+                    _ => AccountMatch::Unknown,
+                };
+                if result != AccountMatch::Confirmed {
+                    self.forget_apple_account();
+                }
+                self.apple.evidence = evidence;
+                let mut outbound = self
+                    .apply(Input::Account(AccountEvent::Reauthorized { result }))
+                    .0;
+                outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound
+            }
+            AppleAccount::SignedOut => {
+                if !std::mem::take(&mut self.apple.signed_in) {
+                    return Vec::new();
+                }
+                self.apple_wipe()
+            }
+            AppleAccount::Expired => {
+                if !self.apple.signed_in {
+                    return Vec::new();
+                }
+                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound
+            }
+        }
+    }
+
+    /// Account data the route holds: the remembered tracks. The evidence stays, to compare the next sign-in with.
+    fn forget_apple_account(&mut self) {
+        self.apple.allowed.clear();
+        self.apple.allowed_order.clear();
+    }
+
+    /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
+    fn apple_wipe(&mut self) -> Vec<Outbound> {
+        self.forget_apple_account();
+        self.apple.signed_in = false;
+        self.apple.evidence = None;
+        let mut outbound = self.apply(Input::Account(AccountEvent::SignedOut)).0;
+        outbound.extend(
+            self.apply(Input::Account(AccountEvent::Reauthorized {
+                result: AccountMatch::Confirmed,
+            }))
+            .0,
+        );
+        outbound.push(self.snapshot_message(self.session.snapshot()));
+        outbound
+    }
+
+    /// An Apple message from the page. `None` when the route is off, so the caller refuses it as before.
+    pub(super) fn apple_inbound(
+        &mut self,
+        id: u32,
+        message: &banana_ipc::Inbound,
+    ) -> Option<Vec<Outbound>> {
+        use banana_ipc::Inbound;
+        if !self.apple.enabled {
+            return None;
+        }
+        Some(match message {
+            Inbound::AppleSignIn { click } => {
+                let ready = matches!(self.apple.state, Some((AppleState::SignedOut, _)));
+                if ready && self.apple.click.take() == Some(*click) {
+                    self.apple.requests.push(AppleRequest::SignIn);
+                    Vec::new()
+                } else {
+                    vec![Outbound::Error {
+                        code: IpcError::NotAllowed,
+                    }]
+                }
+            }
+            Inbound::AppleSignOut => {
+                self.apple.requests.push(AppleRequest::SignOut);
+                self.apple_wipe()
+            }
+            Inbound::AppleRetry => {
+                self.apple.requests.push(AppleRequest::Retry);
+                Vec::new()
+            }
+            Inbound::AppleSearch { query } => {
+                if query.len() > MAX_QUERY_BYTES {
+                    return Some(vec![Outbound::Error {
+                        code: IpcError::Bounds,
+                    }]);
+                }
+                if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
+                    return Some(vec![Outbound::Error {
+                        code: IpcError::AppleUnavailable,
+                    }]);
+                }
+                self.apple.requests.push(AppleRequest::Search {
+                    query_id: id,
+                    query: query.clone(),
+                });
+                Vec::new()
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Apple {
+    /// Splits one engine command between the Apple engine (queued) and the base engine (returned).
+    pub(super) fn route(
+        &mut self,
+        command: &PlayerCommand,
+        unavailable: bool,
+    ) -> Option<PlayerCommand> {
+        match command {
+            PlayerCommand::LoadWindow(window) => {
+                let current = window.current.as_ref().filter(|slot| is_apple(slot));
+                let previous = std::mem::replace(&mut self.active, current.map(|slot| slot.entry));
+                let apple_next = window.next.clone().map(|slot| slot.filter(is_apple));
+                self.handed = current
+                    .into_iter()
+                    .chain(apple_next.iter().flatten())
+                    .map(|slot| slot.entry)
+                    .collect();
+                // The Apple engine always sees the window: it plays an Apple `current`, stops when there is none, and
+                // checks the Apple items coming up.
+                self.requests
+                    .push(AppleRequest::Player(PlayerCommand::LoadWindow(
+                        PlayerWindow {
+                            current: current.filter(|_| !unavailable).cloned(),
+                            next: apple_next,
+                            ..window.clone()
+                        },
+                    )));
+                if current.is_some() {
+                    return previous
+                        .is_none()
+                        .then_some(PlayerCommand::LoadWindow(PlayerWindow {
+                            current: None,
+                            next: [None, None],
+                            playing: false,
+                            position_ms: 0,
+                            rev: window.rev,
+                        }));
+                }
+                let mut window = window.clone();
+                if let Some(index) = window
+                    .next
+                    .iter()
+                    .position(|slot| slot.as_ref().is_some_and(is_apple))
+                {
+                    window.next[index..].fill(None);
+                }
+                Some(PlayerCommand::LoadWindow(window))
+            }
+            PlayerCommand::ResetSession => {
+                self.active = None;
+                self.handed.clear();
+                self.requests.push(AppleRequest::Player(command.clone()));
+                Some(command.clone())
+            }
+            PlayerCommand::SetVolume { .. } => {
+                self.requests.push(AppleRequest::Player(command.clone()));
+                Some(command.clone())
+            }
+            _ if self.active.is_some() => {
+                if !unavailable {
+                    self.requests.push(AppleRequest::Player(command.clone()));
+                }
+                None
+            }
+            _ => Some(command.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostMode;
+    use banana_core::account::WipeReason;
+    use banana_core::ids::{CatalogId, LibraryId, LocalId};
+    use banana_core::player::{Availability, UnavailableReason, WindowRev};
+    use banana_core::queue::Origin;
+    use banana_core::session::{Command, QueueSnapshot};
+    use banana_core::soundcloud::Permalink;
+    use banana_core::track::PlainText;
+    use banana_ipc::{Inbound, LibAlbum, LibArtist, LibSong, LocalLibrary};
+    use banana_playback::{EngineError, EngineKind, PlaybackEngine};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    /// A local engine that records what it is given, confirms its window at once and reports what a test pushes.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        applied: Arc<Mutex<Vec<PlayerCommand>>>,
+        reports: Arc<Mutex<Vec<PlayerReport>>>,
+    }
+
+    impl PlaybackEngine for Recorder {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Fake
+        }
+        fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
+            if let PlayerCommand::LoadWindow(window) = command {
+                let mut reports = self.reports.lock().unwrap();
+                for slot in window.current.iter().chain(window.next.iter().flatten()) {
+                    reports.push(PlayerReport::Accepted {
+                        rev: window.rev,
+                        entry: slot.entry,
+                    });
+                }
+            }
+            self.applied.lock().unwrap().push(command.clone());
+            Ok(())
+        }
+        fn drain_reports(&mut self) -> Vec<PlayerReport> {
+            std::mem::take(&mut *self.reports.lock().unwrap())
+        }
+    }
+
+    impl Recorder {
+        fn take(&self) -> Vec<PlayerCommand> {
+            std::mem::take(&mut *self.applied.lock().unwrap())
+        }
+        fn last_window(&self) -> Option<PlayerWindow> {
+            self.take()
+                .into_iter()
+                .rev()
+                .find_map(|command| match command {
+                    PlayerCommand::LoadWindow(window) => Some(window),
+                    _ => None,
+                })
+        }
+        fn push(&self, report: PlayerReport) {
+            self.reports.lock().unwrap().push(report);
+        }
+    }
+
+    const ARTIST: &str = "ar.0000000000000001";
+    const ALBUM: &str = "al.0000000000000001";
+
+    fn local_id(n: u8) -> LocalId {
+        LocalId::from_bytes(u128::from(n).to_be_bytes())
+    }
+
+    fn library() -> LocalLibrary {
+        let songs: Vec<LibSong> = (1..=3)
+            .map(|n| LibSong {
+                id: local_id(n).as_str().into(),
+                title: PlainText::sanitize(&format!("Local {n}")),
+                artist_id: ARTIST.into(),
+                album_id: ALBUM.into(),
+                duration_ms: 60_000,
+                identity: TrackIdentity::Local(local_id(n)),
+            })
+            .collect();
+        let ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
+        LocalLibrary {
+            artists: vec![LibArtist {
+                id: ARTIST.into(),
+                name: PlainText::sanitize("Local artist"),
+                avatar: ["#111111".into(), "#222222".into(), "#333333".into()],
+                banner: None,
+                art: None,
+            }],
+            albums: vec![LibAlbum {
+                id: ALBUM.into(),
+                title: PlainText::sanitize("Local album"),
+                artist_id: ARTIST.into(),
+                released: "2026".into(),
+                genre: PlainText::sanitize("Indie"),
+                added: String::new(),
+                cover: vec!["orb".into(), "#123abc".into()],
+                song_ids: ids.clone(),
+                collection: true,
+                art: None,
+            }],
+            songs,
+            playlists: Vec::new(),
+            artist_order: BTreeMap::from([(ARTIST.into(), ids.clone())]),
+            library_order: ids,
+        }
+    }
+
+    fn local(n: u8) -> TrackMeta {
+        TrackMeta {
+            identity: TrackIdentity::Local(local_id(n)),
+            library_id: None,
+            title: PlainText::sanitize("page title"),
+            artist: PlainText::sanitize("page artist"),
+            album: None,
+            duration_ms: None,
+        }
+    }
+
+    fn apple(id: &str, title: &str) -> TrackMeta {
+        TrackMeta {
+            identity: TrackIdentity::Catalog(CatalogId::new(id).unwrap()),
+            library_id: None,
+            title: PlainText::sanitize(title),
+            artist: PlainText::sanitize("Apple artist"),
+            album: Some(PlainText::sanitize("Apple album")),
+            duration_ms: Some(180_000),
+        }
+    }
+
+    /// A Local router with the Apple route on, its recording engine and Apple Music connected.
+    fn router() -> (Router, Recorder) {
+        let engine = Recorder::default();
+        let mut router = Router::with_local(Box::new(engine.clone()), library());
+        assert!(router.enable_apple());
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        router.take_apple_requests();
+        engine.take();
+        (router, engine)
+    }
+
+    fn found(router: &mut Router, tracks: &[TrackMeta]) {
+        router.apple_event(AppleEvent::SearchResults {
+            query_id: 1,
+            tracks: tracks.to_vec(),
+        });
+    }
+
+    fn command(router: &mut Router, command: Command) -> Vec<Outbound> {
+        router.relay(Inbound::Command(command))
+    }
+
+    fn play_now(router: &mut Router, track: TrackMeta) -> Vec<Outbound> {
+        command(
+            router,
+            Command::PlayNow {
+                track,
+                origin: Origin::Pick,
+            },
+        )
+    }
+
+    fn apple_players(router: &mut Router) -> Vec<PlayerCommand> {
+        router
+            .take_apple_requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                AppleRequest::Player(command) => Some(command),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn apple_window(router: &mut Router) -> PlayerWindow {
+        apple_players(router)
+            .into_iter()
+            .rev()
+            .find_map(|command| match command {
+                PlayerCommand::LoadWindow(window) => Some(window),
+                _ => None,
+            })
+            .expect("an Apple window")
+    }
+
+    fn open(
+        router: &Router,
+    ) -> (
+        Option<banana_core::session::EntryView>,
+        bool,
+        Vec<banana_core::session::EntryView>,
+    ) {
+        match router.snapshot() {
+            QueueSnapshot::Open {
+                current,
+                playing,
+                picks,
+                ..
+            } => (current, playing, picks),
+            QueueSnapshot::Locked { .. } => panic!("the queue is locked"),
+        }
+    }
+
+    fn title(view: &banana_core::session::EntryView) -> &str {
+        view.entry.track.title.as_str()
+    }
+
+    fn refused(outbound: &[Outbound], code: IpcError) -> bool {
+        matches!(outbound, [Outbound::Error { code: got }] if *got == code)
+    }
+
+    #[test]
+    fn the_route_is_off_until_enabled_and_only_in_local_mode() {
+        let mut demo = Router::new(HostMode::Demo);
+        assert!(!demo.enable_apple());
+        let mut router = Router::with_local(Box::new(Recorder::default()), library());
+        for message in [
+            Inbound::AppleSignIn { click: 1 },
+            Inbound::AppleSignOut,
+            Inbound::AppleRetry,
+            Inbound::AppleSearch { query: "x".into() },
+        ] {
+            assert!(refused(&router.relay(message), IpcError::NotAllowed));
+        }
+        found(&mut router, &[apple("1", "One")]);
+        assert!(refused(
+            &play_now(&mut router, apple("1", "One")),
+            IpcError::NotAllowed
+        ));
+        assert!(router.take_apple_requests().is_empty());
+        assert!(router.apple_status().is_none());
+    }
+
+    #[test]
+    fn startup_with_apple_is_local_and_stays_local_without_folders() {
+        let mut router = Router::with_engines(Box::new(Recorder::default()));
+        assert_eq!(router.mode(), HostMode::Demo);
+        assert!(router.start_apple_route());
+        assert_eq!(router.mode(), HostMode::Local);
+        router.set_roots(vec![PlainText::sanitize("C:/Music")]);
+        router.set_roots(Vec::new());
+        assert_eq!(
+            router.mode(),
+            HostMode::Local,
+            "no switch back to Demo mid-session"
+        );
+    }
+
+    #[test]
+    fn page_metadata_for_an_unknown_catalog_id_is_refused() {
+        let (mut router, _) = router();
+        assert!(refused(
+            &play_now(&mut router, apple("7", "Page title")),
+            IpcError::NotAllowed
+        ));
+        let library = TrackMeta {
+            identity: TrackIdentity::LibraryUpload(LibraryId::new("i.AbC").unwrap()),
+            ..apple("7", "x")
+        };
+        assert!(refused(
+            &play_now(&mut router, library),
+            IpcError::NotAllowed
+        ));
+        found(&mut router, &[apple("7", "Trusted title")]);
+        play_now(&mut router, apple("7", "Spoofed <title>"));
+        let (current, _, _) = open(&router);
+        assert_eq!(
+            title(&current.unwrap()),
+            "Trusted title",
+            "the router's metadata, not the page's"
+        );
+        // Results carry only catalog songs; anything else never enters the allowlist.
+        router.apple_event(AppleEvent::Tracks(vec![TrackMeta {
+            identity: TrackIdentity::Local(local_id(9)),
+            ..apple("8", "x")
+        }]));
+        assert_eq!(router.apple.allowed.len(), 1);
+    }
+
+    #[test]
+    fn the_allowlist_is_bounded_and_forgets_the_oldest_first() {
+        let (mut router, _) = router();
+        let tracks: Vec<TrackMeta> = (0..=APPLE_ALLOWLIST_CAP)
+            .map(|n| apple(&n.to_string(), "t"))
+            .collect();
+        router.apple_event(AppleEvent::Tracks(tracks));
+        assert_eq!(router.apple.allowed.len(), APPLE_ALLOWLIST_CAP);
+        assert!(refused(
+            &play_now(&mut router, apple("0", "t")),
+            IpcError::NotAllowed
+        ));
+        assert!(!refused(
+            &play_now(&mut router, apple("1", "t")),
+            IpcError::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn an_apple_item_plays_pauses_seeks_and_ends_on_the_apple_engine() {
+        let (mut router, engine) = router();
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        let window = apple_window(&mut router);
+        let slot = window.current.clone().expect("the Apple engine plays it");
+        assert!(window.playing);
+        let base = engine.last_window().expect("the base engine is told");
+        assert!(
+            base.current.is_none() && base.next == [None, None],
+            "{base:?}"
+        );
+        let entry = slot.entry;
+        router.apple_event(AppleEvent::Report(PlayerReport::Accepted {
+            rev: window.rev,
+            entry,
+        }));
+        router.apple_event(AppleEvent::Report(PlayerReport::Started { entry }));
+        router.apple_event(AppleEvent::Report(PlayerReport::Position {
+            entry,
+            position_ms: 31_000,
+        }));
+        let (current, playing, _) = open(&router);
+        let current = current.unwrap();
+        assert_eq!(current.availability, Availability::Confirmed);
+        assert!(playing);
+
+        command(&mut router, Command::TogglePlay);
+        assert_eq!(apple_players(&mut router), [PlayerCommand::Pause]);
+        assert!(
+            engine
+                .take()
+                .iter()
+                .all(|c| !matches!(c, PlayerCommand::Pause)),
+            "not the base engine"
+        );
+        command(
+            &mut router,
+            Command::SeekCommit {
+                position_ms: 40_000,
+            },
+        );
+        assert!(apple_players(&mut router).contains(&PlayerCommand::Seek {
+            position_ms: 40_000
+        }));
+        command(
+            &mut router,
+            Command::SetVolume {
+                percent: 30,
+                muted: false,
+            },
+        );
+        assert!(
+            apple_players(&mut router).contains(&PlayerCommand::SetVolume {
+                percent: 30,
+                muted: false
+            })
+        );
+        assert!(engine.take().contains(&PlayerCommand::SetVolume {
+            percent: 30,
+            muted: false
+        }));
+
+        router.apple_event(AppleEvent::Report(PlayerReport::Ended { entry }));
+        router.tick(1_000);
+        let (_, playing, _) = open(&router);
+        assert!(!playing, "the queue ran out and nothing plays");
+    }
+
+    #[test]
+    fn auto_advance_goes_apple_to_local_to_apple() {
+        let (mut router, engine) = router();
+        found(&mut router, &[apple("1", "One"), apple("2", "Two")]);
+        play_now(&mut router, apple("1", "One"));
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: apple("2", "Two"),
+            },
+        );
+        command(&mut router, Command::PlayNext { track: local(1) });
+        // Queue: One (Apple), Local 1, Two (Apple).
+        let window = apple_window(&mut router);
+        let one = window.current.clone().unwrap().entry;
+        assert!(
+            window.next[0].is_none(),
+            "a local slot is not the Apple engine's"
+        );
+        let two = window.next[1]
+            .clone()
+            .expect("the Apple engine checks Two ahead")
+            .entry;
+        router.apple_event(AppleEvent::Report(PlayerReport::Accepted {
+            rev: window.rev,
+            entry: two,
+        }));
+        let (_, _, picks) = open(&router);
+        let two_view = picks.iter().find(|view| view.entry.id == two).unwrap();
+        assert_eq!(two_view.availability, Availability::Confirmed);
+
+        router.apple_event(AppleEvent::Report(PlayerReport::Ended { entry: one }));
+        router.tick(1_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "Local 1");
+        let base = engine
+            .last_window()
+            .expect("the base engine plays the local item");
+        assert!(
+            base.current
+                .as_ref()
+                .is_some_and(|slot| matches!(slot.track.identity, TrackIdentity::Local(_)))
+        );
+        assert_eq!(base.next, [None, None], "cut before the Apple item");
+        let window = apple_window(&mut router);
+        assert!(window.current.is_none(), "the Apple engine stops");
+        let local_entry = base.current.unwrap().entry;
+
+        engine.push(PlayerReport::Ended { entry: local_entry });
+        router.tick(2_000);
+        router.tick(3_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "Two");
+        assert_eq!(apple_window(&mut router).current.unwrap().entry, two);
+    }
+
+    #[test]
+    fn reports_count_only_for_items_the_apple_engine_was_given() {
+        let (mut router, _) = router();
+        found(&mut router, &[apple("1", "One")]);
+        command(&mut router, Command::PlayNext { track: local(1) });
+        command(&mut router, Command::TogglePlay);
+        let (current, _, _) = open(&router);
+        let local_entry = current.unwrap().entry.id;
+        let before = router.snapshot();
+        for report in [
+            PlayerReport::Ended { entry: local_entry },
+            PlayerReport::Failed {
+                entry: local_entry,
+                reason: UnavailableReason::Connection,
+            },
+            PlayerReport::Accepted {
+                rev: WindowRev(1),
+                entry: local_entry,
+            },
+            PlayerReport::EngineRestarted,
+        ] {
+            assert!(router.apple_event(AppleEvent::Report(report)).is_empty());
+        }
+        assert_eq!(router.snapshot(), before);
+    }
+
+    #[test]
+    fn a_click_value_signs_in_once_and_only_while_signed_out() {
+        let (mut router, _) = router();
+        assert!(
+            refused(
+                &router.relay(Inbound::AppleSignIn { click: 5 }),
+                IpcError::NotAllowed
+            ),
+            "connected"
+        );
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let [
+            Outbound::AppleStatus {
+                click: Some(click), ..
+            },
+        ] = status.as_slice()
+        else {
+            panic!("a click value with the Sign in button: {status:?}");
+        };
+        let click = *click;
+        assert!(refused(
+            &router.relay(Inbound::AppleSignIn { click: click ^ 1 }),
+            IpcError::NotAllowed
+        ));
+        assert!(router.take_apple_requests().is_empty());
+        // A wrong guess burns the value, so it cannot be guessed in a loop.
+        assert!(refused(
+            &router.relay(Inbound::AppleSignIn { click }),
+            IpcError::NotAllowed
+        ));
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::SignedOut,
+            reason: None,
+        });
+        let [
+            Outbound::AppleStatus {
+                click: Some(click), ..
+            },
+        ] = status.as_slice()
+        else {
+            panic!("a new value");
+        };
+        let click = *click;
+        assert!(router.relay(Inbound::AppleSignIn { click }).is_empty());
+        assert_eq!(router.take_apple_requests(), [AppleRequest::SignIn]);
+        assert!(
+            refused(
+                &router.relay(Inbound::AppleSignIn { click }),
+                IpcError::NotAllowed
+            ),
+            "one shot"
+        );
+        // Other states carry no value.
+        let status = router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        assert!(matches!(
+            status.as_slice(),
+            [Outbound::AppleStatus { click: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn search_runs_only_when_connected_and_fills_the_allowlist() {
+        let (mut router, _) = router();
+        assert!(
+            router
+                .relay_with_id(
+                    4,
+                    Inbound::AppleSearch {
+                        query: "song".into()
+                    }
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            router.take_apple_requests(),
+            [AppleRequest::Search {
+                query_id: 4,
+                query: "song".into()
+            }]
+        );
+        let mut tracks: Vec<TrackMeta> = (0..30).map(|n| apple(&n.to_string(), "t")).collect();
+        tracks.insert(0, local(1));
+        let results = router.apple_event(AppleEvent::SearchResults {
+            query_id: 4,
+            tracks,
+        });
+        let [
+            Outbound::AppleSearchResults {
+                query_id: 4,
+                tracks,
+            },
+        ] = results.as_slice()
+        else {
+            panic!("{results:?}");
+        };
+        assert_eq!(tracks.len(), MAX_APPLE_RESULTS);
+        assert!(
+            tracks
+                .iter()
+                .all(|t| matches!(t.identity, TrackIdentity::Catalog(_)))
+        );
+        assert!(
+            router
+                .allowed_apple_track(&apple("0", "t").identity)
+                .is_some()
+        );
+        assert!(refused(
+            &router.apple_event(AppleEvent::SearchFailed {
+                query_id: 5,
+                busy: true
+            }),
+            IpcError::AppleBusy
+        ));
+        assert!(refused(
+            &router.apple_event(AppleEvent::SearchFailed {
+                query_id: 6,
+                busy: false
+            }),
+            IpcError::AppleUnavailable
+        ));
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Recovering,
+            reason: None,
+        });
+        assert!(refused(
+            &router.relay(Inbound::AppleSearch {
+                query: "song".into()
+            }),
+            IpcError::AppleUnavailable
+        ));
+        assert!(router.take_apple_requests().is_empty());
+    }
+
+    #[test]
+    fn settings_requests_also_get_the_apple_status() {
+        let (mut router, _) = router();
+        let reply = router.relay(Inbound::RequestSettings);
+        assert!(matches!(
+            reply.as_slice(),
+            [
+                Outbound::Settings(_),
+                Outbound::AppleStatus {
+                    state: AppleState::Connected,
+                    ..
+                }
+            ]
+        ));
+        let mut plain = Router::with_local(Box::new(Recorder::default()), library());
+        assert!(matches!(
+            plain.relay(Inbound::RequestSettings).as_slice(),
+            [Outbound::Settings(_)]
+        ));
+    }
+
+    fn evidence(storefront: &str, fingerprint: &str) -> Option<AccountEvidence> {
+        Some(AccountEvidence {
+            storefront: banana_core::ids::StorefrontId::new(storefront).unwrap(),
+            library_fingerprint: Some(fingerprint.into()),
+        })
+    }
+
+    #[test]
+    fn the_first_sign_in_keeps_the_queue_and_a_different_account_wipes_it() {
+        let (mut router, _) = router();
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        assert!(router.take_wiped().is_empty());
+        assert!(open(&router).0.is_some());
+        // The same account again: nothing changes.
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        assert!(router.take_wiped().is_empty());
+        assert!(open(&router).0.is_some());
+        // Another account: wiped, and the remembered Apple tracks are gone.
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "bb",
+        ))));
+        assert_eq!(router.take_wiped(), [WipeReason::AccountChanged]);
+        assert!(open(&router).0.is_none());
+        assert!(refused(
+            &play_now(&mut router, apple("1", "One")),
+            IpcError::NotAllowed
+        ));
+        // Evidence that cannot be read fails closed.
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(None)));
+        assert_eq!(router.take_wiped(), [WipeReason::AccountUnmatched]);
+        // Local music keeps working after a wipe.
+        command(
+            &mut router,
+            Command::PlayNow {
+                track: local(2),
+                origin: Origin::Pick,
+            },
+        );
+        assert_eq!(title(&open(&router).0.unwrap()), "Local 2");
+    }
+
+    #[test]
+    fn signing_out_wipes_and_reopens_and_an_expiry_suspends() {
+        let (mut router, _) = router();
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        // Signed out before any sign-in is the helper's starting state: nothing to wipe.
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+        assert!(router.take_wiped().is_empty());
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+        assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        assert!(
+            open(&router).0.is_some(),
+            "the same account resumes the queue"
+        );
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+        assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
+        assert!(open(&router).0.is_none());
+        // From Banana: the helper is told, then the same wipe.
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        found(&mut router, &[apple("1", "One")]);
+        play_now(&mut router, apple("1", "One"));
+        router.take_apple_requests();
+        router.relay(Inbound::AppleSignOut);
+        let requests = router.take_apple_requests();
+        assert_eq!(requests.first(), Some(&AppleRequest::SignOut));
+        assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
+        assert!(open(&router).0.is_none());
+        assert!(refused(
+            &play_now(&mut router, apple("1", "One")),
+            IpcError::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn a_mixed_queue_routes_soundcloud_apple_and_local_to_their_own_engines() {
+        let (mut router, engine) = router();
+        router.enable_soundcloud();
+        found(&mut router, &[apple("1", "One")]);
+        // What a resolved link queues (the SoundCloud tests cover the lookup itself).
+        router.apply(Input::Command(Command::QueueSoundCloud {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    Permalink::parse("https://soundcloud.com/a/b").unwrap(),
+                ),
+                library_id: None,
+                title: PlainText::sanitize("Widget track"),
+                artist: PlainText::sanitize("Uploader"),
+                album: None,
+                duration_ms: None,
+            },
+            thumbnail_url: None,
+        }));
+        command(&mut router, Command::TogglePlay);
+        // Then an Apple item and a local item behind it.
+        command(&mut router, Command::PlayNext { track: local(1) });
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: apple("1", "One"),
+            },
+        );
+        // The SoundCloud item plays: the Apple engine and the base engine hold nothing current.
+        let (current, _, picks) = open(&router);
+        let sc = current.unwrap();
+        assert!(matches!(
+            sc.entry.track.identity,
+            TrackIdentity::SoundCloud(_)
+        ));
+        assert_eq!(picks.len(), 2);
+        assert!(
+            router
+                .take_soundcloud_commands()
+                .iter()
+                .any(|c| matches!(c, PlayerCommand::LoadWindow(_)))
+        );
+        assert!(apple_players(&mut router).iter().all(|c| match c {
+            PlayerCommand::LoadWindow(window) => window.current.is_none(),
+            _ => true,
+        }));
+        assert!(
+            engine.take().iter().all(|c| match c {
+                PlayerCommand::LoadWindow(window) => window.current.is_none(),
+                _ => true,
+            }),
+            "the base engine holds nothing current"
+        );
+        command(&mut router, Command::TogglePlay);
+        assert_eq!(router.take_soundcloud_commands(), [PlayerCommand::Pause]);
+        assert!(
+            apple_players(&mut router).is_empty(),
+            "transport goes to the owner of current only"
+        );
+        assert!(engine.take().is_empty());
+
+        // The widget ends: the Apple item is next and goes to the Apple engine, the base engine gets an empty window.
+        router.report_soundcloud(PlayerReport::Ended { entry: sc.entry.id });
+        router.tick(1_000);
+        let (current, _, _) = open(&router);
+        assert_eq!(title(current.as_ref().unwrap()), "One");
+        assert_eq!(
+            router.take_soundcloud_commands(),
+            [PlayerCommand::ResetSession]
+        );
+        let window = apple_window(&mut router);
+        assert_eq!(window.current.unwrap().track.title.as_str(), "One");
+        assert!(engine.take().iter().all(|c| match c {
+            PlayerCommand::LoadWindow(window) => window.current.is_none(),
+            _ => true,
+        }));
+    }
+}
