@@ -3,6 +3,7 @@ import {live} from '../host.js';
 import {keyOk, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
 import {curFixButtons, renderBar} from './bar.js';
+import {coverInSidebar, flyCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -11,10 +12,14 @@ import {artistLinkHtml} from '../ui/links.js';
 import {heartBtn} from '../views/shared.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
+import {syncSling} from '../slingshot.js';
 
 /* ---------- Now playing panel and player bar ---------- */
+// Up next shows 4 songs beside the big cover, and 8 while the big cover lives in the sidebar.
+export const UP_NEXT = 4, UP_NEXT_EXPANDED = 8;
+
 export function renderNP() {
- const np = $('#np'), s = curSong();
+ const np = $('#np'), s = curSong(), side = coverInSidebar();
  const head = '<div class="nphead"><h2>Now playing</h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></div>';
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
@@ -22,13 +27,16 @@ export function renderNP() {
   const al = album(s.albumId);
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
   // artist or album page and no like: it is not part of the library.
-  body = artHtml(songCover(s.id), 'bigart') + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
+  // With the big cover in the sidebar the panel drops its own cover: title, artist, album and the
+  // like button sit at the top and Up next takes the freed space.
+  body = (side ? '' : artHtml(songCover(s.id), 'bigart')) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
- const up = S.up.slice(0, 40);
+ const up = S.up.slice(0, side ? UP_NEXT_EXPANDED : UP_NEXT);
  const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled'; return '<div class="uprow' + (u.sc ? ' sc' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + esc(u.title) + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + '</span>') + (e.unavailable ? '<span class="ar warn ellipsis db">' + esc(reasonText(e.unavailable)) + '</span>' : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
+ if (np.classList) np.classList.toggle('cover-side', side);
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
@@ -37,14 +45,37 @@ export function markPlaying() {
 }
 export let lastNPKey = '', lastApple = false;
 export function onPlayerChange() {
- const s = curSong();
+ const s = curSong(), side = coverInSidebar();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, s.appleArtistId] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked]);
+ const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, s.appleArtistId] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); markPlaying(); applyAccent();
+ renderBar(); markPlaying(); applyAccent(); renderSideCover();
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';
 }
 export function resetNPKey() { lastNPKey = ''; }
+
+/* Moves the big cover between the Now playing view and the bottom of the sidebar. The layer flies
+   from the box it is leaving to the box it is entering; with Reduce animations on it swaps at once. */
+export function toggleCoverInSidebar(open, opts = {}) {
+ const s = curSong();
+ const was = coverInSidebar();
+ const next = open === undefined ? !was : !!open;
+ if (next === was) return was;
+ if (next && !s) { renderSideCover(); return false; }
+ const from = rectOf($(next ? '#barNow .barcover' : '#sideCover'));
+ rememberCover(next);
+ resetNPKey();
+ onPlayerChange();
+ const dest = $(next ? '#sideCover' : '#barNow .barcover');
+ const to = rectOf(dest);
+ const reveal = () => { if (dest && dest.classList) dest.classList.remove('cover-arriving'); };
+ if (dest && dest.classList) dest.classList.add('cover-arriving');
+ slideBar(next ? 1 : -1);
+ flyCover(from, s, to, reveal, next);
+ syncSling();
+ if (opts.focus) { const arrow = $(next ? '#sideCover .coverarrow' : '#barNow .coverarrow'); if (arrow && arrow.focus) arrow.focus({preventScroll: true}); }
+ return next;
+}

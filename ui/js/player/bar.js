@@ -1,12 +1,12 @@
 import {SET, Sim, live} from '../host.js';
 import {keyOk, reasonText} from '../logic/availability.js';
 import {clamp, fmt} from '../logic/util.js';
-import {S, albumTitle, artistName, curSong, position, seekDrag, store} from '../state.js';
-import {artHtml, songCover} from '../ui/art.js';
+import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
+import {barCoverHtml, coverInSidebar} from './cover.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
@@ -21,7 +21,7 @@ export function buildBar() {
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
@@ -40,7 +40,9 @@ export function curFixButtons() {
 export function nowHtml(s) {
  if (!s) return '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
  const un = S.cur && S.cur.unavailable;
- const art = s.albumId ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + artHtml(songCover(s.id)) + '</button>' : artHtml(songCover(s.id));
+ // With the big cover in the sidebar the small cover leaves the bar and the text slides into its place.
+ const side = coverInSidebar();
+ const art = side ? '' : barCoverHtml(s);
  const reason = un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : '';
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
@@ -48,10 +50,10 @@ export function nowHtml(s) {
  const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;
  const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
- if (!un) return '<div class="now" id="barNow">' + art + text + '</div>';
+ if (!un) return '<div class="now' + (side ? ' no-cover' : '') + '" id="barNow">' + art + text + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
  // buttons would squeeze the title out. player.css sizes it by the width .now really gets.
- return '<div class="now un" id="barNow"><div class="nowin">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
+ return '<div class="now un' + (side ? ' no-cover' : '') + '" id="barNow"><div class="nowin' + (side ? ' no-cover' : '') + '">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
 }
 export function renderVolume() {
  const v = $('#vol'); if (!v) return;

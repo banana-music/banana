@@ -19,18 +19,20 @@
  #npBtn,.right .vol{display:none}
 }
 @media (max-width:420px){
- #shufBtn,#repBtn,.now>.open,.now>.art,.nowin>.open,.nowin>.art{display:none}
+ #shufBtn,#repBtn,.now>.barcover,.nowin>.barcover{display:none}
  .now,.nowin{gap:8px}
  .now .mini{padding:4px 6px}
 }
-/* Short windows: tighten the fixed sidebar chrome so the playlist scroll area keeps its room above the player. */
-@media (max-height:640px){
+/* Short windows: compact the fixed sidebar chrome and let the big cover shrink further so the
+   playlist list above it keeps about 200px, or as much as the minimum window height allows. */
+@media (max-height:840px){
  .side{padding-top:12px;padding-bottom:12px}
  .brand{margin-bottom:10px}
  .navitem{height:38px}
  .rule{margin:12px 0 10px}
- .side .navitem.settings{margin-top:2px}
  .pllist{margin-top:4px}
+ .demo{padding-top:10px}
+ .sidecover{--cover-side:clamp(64px,calc(100vh - var(--bar) - 484px),208px);margin-top:8px}
 }
 @container main (max-width:1000px){
  .topbar,.view{--pad:28px}

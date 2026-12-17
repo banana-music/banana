@@ -289,7 +289,7 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /@supports not selector\(::-webkit-scrollbar\)\{\.pllist\{scrollbar-width:thin;scrollbar-color:var\(--b3\) transparent\}\}/);
  // Short windows compact the fixed sidebar chrome so the card and rows keep their scroll area above the player.
  const responsive = read('ui/styles/responsive.css');
- assert.match(responsive, /@media \(max-height:640px\)\{[^]*?\.side\{padding-top:12px;padding-bottom:12px\}[^]*?\.pllist\{margin-top:4px\}/);
+ assert.match(responsive, /@media \(max-height:840px\)\{[^]*?\.side\{padding-top:12px;padding-bottom:12px\}[^]*?\.pllist\{margin-top:4px\}/);
  // At <=760px of main width the hero stacks copy above art and its actions wrap before the cover.
  assert.match(responsive, /@container main \(max-width:760px\)\{[^]*?\.hero\{grid-template-columns:minmax\(0,1fr\);height:auto\}/);
  assert.match(responsive, /\.hero \.acts\{flex-wrap:wrap\}/);
