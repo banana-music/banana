@@ -36,8 +36,8 @@ const MUSICKIT_STATES = ['loading', 'loaded', 'unavailable'];
 const ERROR_CODES = [
   'bad-json', 'bad-envelope', 'bad-version', 'unknown-op', 'bad-payload', 'too-large', 'rate-limited',
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
-  'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large',
-  'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'internal',
+  'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
+  'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
 ];
 
 class Reject extends Error {
@@ -342,7 +342,8 @@ function encodeEvent(op, payload, replyTo) {
   if (Buffer.byteLength(line, 'utf8') > MAX_EVENT_BYTES) {
     return { ok: false, code: op === 'apiResult' ? 'response-too-large' : 'too-large' };
   }
-  if (looksSecret(line)) return { ok: false, code: 'bad-event' };
+  // A filtered apiResult gets its own code, so the host can tell filtering from a malformed event.
+  if (looksSecret(line)) return { ok: false, code: op === 'apiResult' ? 'response-filtered' : 'bad-event' };
   return { ok: true, line };
 }
 

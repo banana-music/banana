@@ -1,0 +1,24 @@
+//! Non-Windows placeholder for the kill-on-close job.
+
+use std::io;
+use std::process::Child;
+
+/// Non-Windows placeholder: there is no job object, so creating one reports the platform as unsupported.
+#[derive(Debug)]
+pub struct KillOnCloseJob;
+
+impl KillOnCloseJob {
+    pub fn new() -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "job objects exist only on Windows",
+        ))
+    }
+
+    pub fn assign(&self, _child: &Child) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "job objects exist only on Windows",
+        ))
+    }
+}

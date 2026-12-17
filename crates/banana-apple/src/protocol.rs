@@ -1,0 +1,773 @@
+//! Typed host side of the helper protocol. Mirrors `apps/apple-player/PROTOCOL.md` and `lib/protocol.js`.
+//!
+//! Wire format, one JSON object per line:
+//!
+//! * host to helper: `{"v":1,"id":<u32>,"op":"<command>","payload":{...}}`
+//! * helper to host: `{"v":1,"op":"<event>","payload":{...},"replyTo":<u32>?}`
+//!
+//! Every inbound structure rejects unknown fields and out-of-range values. The helper's text is untrusted: titles, artists
+//! and messages are sanitised, never trusted to be clean, and the UI must still escape them.
+
+use banana_core::{secret::Secret, track::PlainText};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+pub const WIRE_VERSION: u8 = 1;
+pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
+pub const MAX_EVENT_BYTES: usize = 256 * 1024;
+pub const MAX_IDS: usize = 300;
+pub const MAX_QUEUE_ITEMS: usize = 300;
+const MAX_TOKEN_BYTES: usize = 4096;
+const MAX_SECONDS: f64 = 86_400.0;
+
+/// Failures while building or reading a protocol line. Display strings never carry payload values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("command is not valid for the helper protocol")]
+    InvalidCommand,
+    #[error("command line is larger than the helper accepts")]
+    CommandTooLarge,
+    #[error("event line is larger than allowed")]
+    EventTooLarge,
+    #[error("line is not valid JSON")]
+    Json,
+    #[error("unsupported protocol version")]
+    Version,
+    #[error("unknown event")]
+    UnknownOp,
+    #[error("event has an unexpected field or value")]
+    Schema,
+}
+
+// ---------- commands ----------
+
+/// A value in `apiRequest` params: text, a finite number or a flag. Nothing nested.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamValue {
+    Text(String),
+    Number(f64),
+    Flag(bool),
+}
+
+/// Host to helper commands, with the exact names of `PROTOCOL.md`.
+#[derive(Clone, Debug)]
+pub enum Command {
+    /// Once per helper run. The developer token is a secret: redacted in `Debug`, and the encoded line is zeroised on drop.
+    Configure {
+        developer_token: Secret,
+        app_name: String,
+        app_build: String,
+    },
+    Authorize,
+    SignOut,
+    /// Does not start playback.
+    SetQueue {
+        ids: Vec<String>,
+        start_index: Option<u32>,
+    },
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek {
+        seconds: f64,
+    },
+    Volume {
+        level: f64,
+    },
+    GetState,
+    /// A read through MusicKit's own API client: `/v1/catalog/<cc>/...` or `/v1/me/...`.
+    ApiRequest {
+        path: String,
+        params: BTreeMap<String, ParamValue>,
+    },
+    RetryCdm,
+}
+
+/// One encoded command line, newline included. Zeroised on drop because `configure` carries the developer token.
+pub struct EncodedCommand(Zeroizing<Vec<u8>>);
+
+impl EncodedCommand {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for EncodedCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodedCommand")
+            .field("len", &self.0.len())
+            .finish()
+    }
+}
+
+fn all_chars(s: &str, min: usize, max: usize, ok: impl Fn(char) -> bool) -> bool {
+    (min..=max).contains(&s.len()) && s.chars().all(ok)
+}
+
+fn valid_id(s: &str) -> bool {
+    all_chars(s, 1, 64, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+    })
+}
+
+fn valid_token(s: &str) -> bool {
+    if s.len() > MAX_TOKEN_BYTES {
+        return false;
+    }
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            p.len() >= 16
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        })
+}
+
+fn valid_app_name(s: &str) -> bool {
+    all_chars(s, 1, 64, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-')
+    })
+}
+
+fn valid_app_build(s: &str) -> bool {
+    all_chars(s, 1, 32, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')
+    })
+}
+
+/// `/v1/catalog/<two lowercase letters>/...` or `/v1/me/...`, plain segments only, at most 256 bytes. No query, no `..`.
+fn valid_api_path(p: &str) -> bool {
+    if p.len() > 256 || p.contains("..") {
+        return false;
+    }
+    let Some(rest) = p.strip_prefix("/v1/") else {
+        return false;
+    };
+    let tail = if let Some(r) = rest.strip_prefix("me") {
+        r
+    } else if let Some(r) = rest.strip_prefix("catalog/") {
+        let mut chars = r.chars();
+        let (a, b) = (chars.next(), chars.next());
+        if !matches!((a, b), (Some('a'..='z'), Some('a'..='z'))) {
+            return false;
+        }
+        &r[2..]
+    } else {
+        return false;
+    };
+    tail.split('/').skip(1).all(|seg| {
+        !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    }) && (tail.is_empty() || tail.starts_with('/'))
+}
+
+fn valid_param_key(k: &str) -> bool {
+    all_chars(k, 1, 48, |c| {
+        c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '-')
+    })
+}
+
+fn valid_param_text(v: &str) -> bool {
+    v.len() <= 256 && !v.chars().any(char::is_control)
+}
+
+impl Command {
+    /// The wire name.
+    pub fn op(&self) -> &'static str {
+        match self {
+            Self::Configure { .. } => "configure",
+            Self::Authorize => "authorize",
+            Self::SignOut => "signOut",
+            Self::SetQueue { .. } => "setQueue",
+            Self::Play => "play",
+            Self::Pause => "pause",
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::Seek { .. } => "seek",
+            Self::Volume { .. } => "volume",
+            Self::GetState => "getState",
+            Self::ApiRequest { .. } => "apiRequest",
+            Self::RetryCdm => "retryCdm",
+        }
+    }
+
+    /// Commands the helper refuses with `cdm-unavailable` until Widevine is ready.
+    pub fn needs_cdm(&self) -> bool {
+        matches!(
+            self,
+            Self::Configure { .. } | Self::Authorize | Self::SetQueue { .. } | Self::Play
+        )
+    }
+
+    fn validate(&self) -> Result<(), ProtocolError> {
+        let ok = match self {
+            Self::Configure {
+                developer_token,
+                app_name,
+                app_build,
+            } => {
+                valid_token(developer_token.expose_secret())
+                    && valid_app_name(app_name)
+                    && valid_app_build(app_build)
+            }
+            Self::SetQueue { ids, start_index } => {
+                (1..=MAX_IDS).contains(&ids.len())
+                    && ids.iter().all(|id| valid_id(id))
+                    && start_index.is_none_or(|i| usize::try_from(i).is_ok_and(|i| i < ids.len()))
+            }
+            Self::Seek { seconds } => seconds.is_finite() && (0.0..=MAX_SECONDS).contains(seconds),
+            Self::Volume { level } => level.is_finite() && (0.0..=1.0).contains(level),
+            Self::ApiRequest { path, params } => {
+                valid_api_path(path)
+                    && params.len() <= 16
+                    && params.iter().all(|(k, v)| {
+                        valid_param_key(k)
+                            && match v {
+                                ParamValue::Text(t) => valid_param_text(t),
+                                ParamValue::Number(n) => n.is_finite() && n.abs() <= 1e9,
+                                ParamValue::Flag(_) => true,
+                            }
+                    })
+            }
+            Self::Authorize
+            | Self::SignOut
+            | Self::Play
+            | Self::Pause
+            | Self::Next
+            | Self::Previous
+            | Self::GetState
+            | Self::RetryCdm => true,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(ProtocolError::InvalidCommand)
+        }
+    }
+
+    /// Validates and encodes one line with the given id. The helper is stricter than this, so a command that passes here is
+    /// accepted by it; a command that fails here is never sent.
+    pub fn encode(&self, id: u32) -> Result<EncodedCommand, ProtocolError> {
+        self.validate()?;
+        // The buffer is sized for the largest legal line up front, so growing it never leaves a copy of the token in freed memory.
+        let mut out = Zeroizing::new(Vec::with_capacity(MAX_COMMAND_BYTES + 1));
+        out.extend_from_slice(
+            format!(
+                "{{\"v\":{WIRE_VERSION},\"id\":{id},\"op\":\"{}\",\"payload\":",
+                self.op()
+            )
+            .as_bytes(),
+        );
+        match self {
+            Self::Configure {
+                developer_token,
+                app_name,
+                app_build,
+            } => {
+                out.extend_from_slice(b"{\"developerToken\":");
+                serde_json::to_writer(&mut *out, developer_token.expose_secret())
+                    .map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"appName\":");
+                serde_json::to_writer(&mut *out, app_name).map_err(|_| ProtocolError::Json)?;
+                out.extend_from_slice(b",\"appBuild\":");
+                serde_json::to_writer(&mut *out, app_build).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::SetQueue { ids, start_index } => {
+                out.extend_from_slice(b"{\"ids\":");
+                serde_json::to_writer(&mut *out, ids).map_err(|_| ProtocolError::Json)?;
+                if let Some(i) = start_index {
+                    out.extend_from_slice(format!(",\"startIndex\":{i}").as_bytes());
+                }
+                out.push(b'}');
+            }
+            Self::Seek { seconds } => {
+                out.extend_from_slice(b"{\"s\":");
+                serde_json::to_writer(&mut *out, seconds).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::Volume { level } => {
+                out.extend_from_slice(b"{\"level\":");
+                serde_json::to_writer(&mut *out, level).map_err(|_| ProtocolError::Json)?;
+                out.push(b'}');
+            }
+            Self::ApiRequest { path, params } => {
+                out.extend_from_slice(b"{\"path\":");
+                serde_json::to_writer(&mut *out, path).map_err(|_| ProtocolError::Json)?;
+                if !params.is_empty() {
+                    out.extend_from_slice(b",\"params\":{");
+                    for (n, (k, v)) in params.iter().enumerate() {
+                        if n > 0 {
+                            out.push(b',');
+                        }
+                        serde_json::to_writer(&mut *out, k).map_err(|_| ProtocolError::Json)?;
+                        out.push(b':');
+                        match v {
+                            ParamValue::Text(t) => serde_json::to_writer(&mut *out, t),
+                            ParamValue::Number(x) => serde_json::to_writer(&mut *out, x),
+                            ParamValue::Flag(b) => serde_json::to_writer(&mut *out, b),
+                        }
+                        .map_err(|_| ProtocolError::Json)?;
+                    }
+                    out.push(b'}');
+                }
+                out.push(b'}');
+            }
+            Self::Authorize
+            | Self::SignOut
+            | Self::Play
+            | Self::Pause
+            | Self::Next
+            | Self::Previous
+            | Self::GetState
+            | Self::RetryCdm => {
+                out.extend_from_slice(b"{}");
+            }
+        }
+        out.push(b'}');
+        out.push(b'\n');
+        if out.len() > MAX_COMMAND_BYTES {
+            return Err(ProtocolError::CommandTooLarge);
+        }
+        Ok(EncodedCommand(out))
+    }
+}
+
+// ---------- events ----------
+
+macro_rules! wire_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub enum $name {
+            $(#[serde(rename = $text)] $variant),+
+        }
+    };
+}
+
+wire_enum!(Cdm { Ready = "ready", Unavailable = "unavailable" });
+wire_enum!(CdmReason { NoComponentsApi = "no-components-api", Timeout = "timeout", Rejected = "rejected" });
+wire_enum!(MusicKitState { Loading = "loading", Loaded = "loaded", Unavailable = "unavailable" });
+wire_enum!(AuthState { SignedOut = "signedOut", Authorizing = "authorizing", SignedIn = "signedIn", Failed = "failed" });
+wire_enum!(AuthReason {
+    Cancelled = "cancelled", Denied = "denied", Unsupported = "unsupported", NotConfigured = "not-configured", Unknown = "unknown",
+});
+wire_enum!(Playback {
+    Idle = "idle", Loading = "loading", Playing = "playing", Paused = "paused", Stopped = "stopped", Ended = "ended",
+    Seeking = "seeking", Waiting = "waiting", Stalled = "stalled", Completed = "completed",
+});
+wire_enum!(
+    /// Error codes the helper can report. A code the host does not know is a protocol violation, not an error to guess at.
+    ErrorCode {
+        BadJson = "bad-json", BadEnvelope = "bad-envelope", BadVersion = "bad-version", UnknownOp = "unknown-op",
+        BadPayload = "bad-payload", TooLarge = "too-large", RateLimited = "rate-limited", CdmUnavailable = "cdm-unavailable",
+        PlayerNotReady = "player-not-ready", MusickitUnavailable = "musickit-unavailable", NotConfigured = "not-configured",
+        AlreadyConfigured = "already-configured", ConfigureFailed = "configure-failed", AuthFailed = "auth-failed",
+        PlaybackFailed = "playback-failed", ApiFailed = "api-failed", ResponseTooLarge = "response-too-large",
+        ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
+        PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
+        Internal = "internal",
+    }
+);
+
+impl Playback {
+    /// Nothing is being played or prepared: safe moment to restart the helper.
+    pub fn is_idle(self) -> bool {
+        matches!(
+            self,
+            Self::Idle | Self::Paused | Self::Stopped | Self::Ended | Self::Completed
+        )
+    }
+}
+
+/// An artwork URL that passed the host check: `https`, no user info, no port, host under `mzstatic.com`, at most 512 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtworkUrl(String);
+
+impl ArtworkUrl {
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() > 512 || text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        let rest = text.strip_prefix("https://")?;
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let host = &rest[..authority_end];
+        let label_ok = |l: &str| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        let ok = host
+            .strip_suffix(".mzstatic.com")
+            .is_some_and(|prefix| prefix.split('.').all(label_ok));
+        ok.then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ready {
+    pub cdm: Cdm,
+    pub reason: Option<CdmReason>,
+    pub cdm_version: Option<String>,
+    pub helper_version: String,
+    pub electron: String,
+    pub musickit: MusicKitState,
+    pub musickit_version: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthStatus {
+    pub configured: bool,
+    pub state: AuthState,
+    pub reason: Option<AuthReason>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerState {
+    pub playback: Playback,
+    pub volume: f64,
+    /// Index of the playing item in the queue, or -1.
+    pub index: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackInfo {
+    pub id: String,
+    pub title: PlainText,
+    pub artist: PlainText,
+    pub album: PlainText,
+    pub duration_ms: u32,
+    pub artwork: Option<ArtworkUrl>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NowPlaying {
+    Cleared,
+    Item(TrackInfo),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Time {
+    pub seconds: f64,
+    pub duration_seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueueItem {
+    pub id: String,
+    pub title: PlainText,
+    pub artist: PlainText,
+    pub duration_ms: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Queue {
+    pub index: i32,
+    pub items: Vec<QueueItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HelperError {
+    pub code: ErrorCode,
+    /// Sanitised, at most 200 characters.
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApiResult {
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub data: Option<Value>,
+    pub code: Option<ErrorCode>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Ready(Ready),
+    AuthStatus(AuthStatus),
+    State(PlayerState),
+    NowPlaying(NowPlaying),
+    Time(Time),
+    Queue(Queue),
+    Error(HelperError),
+    ApiResult(ApiResult),
+}
+
+/// An event with the id of the command it answers, when it answers one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Received {
+    pub event: Event,
+    pub reply_to: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Envelope {
+    v: u8,
+    op: String,
+    payload: Value,
+    #[serde(default)]
+    reply_to: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReadyWire {
+    cdm: Cdm,
+    reason: Option<CdmReason>,
+    cdm_version: Option<String>,
+    helper_version: String,
+    electron: String,
+    musickit: MusicKitState,
+    musickit_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AuthWire {
+    configured: bool,
+    state: AuthState,
+    reason: Option<AuthReason>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateWire {
+    playback: Playback,
+    volume: f64,
+    index: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ItemWire {
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_ms: u32,
+    artwork_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearedWire {
+    #[allow(dead_code)]
+    id: (),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TimeWire {
+    s: f64,
+    duration_s: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct QueueItemWire {
+    id: String,
+    title: String,
+    artist: String,
+    duration_ms: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueWire {
+    index: i32,
+    items: Vec<QueueItemWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorWire {
+    code: ErrorCode,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiWire {
+    ok: bool,
+    status: Option<u16>,
+    data: Option<Value>,
+    code: Option<ErrorCode>,
+}
+
+fn version_ok(s: &str) -> bool {
+    let mut chars = s.chars();
+    s.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+fn schema<T>(ok: bool, value: T) -> Result<T, ProtocolError> {
+    if ok {
+        Ok(value)
+    } else {
+        Err(ProtocolError::Schema)
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(payload: Value) -> Result<T, ProtocolError> {
+    serde_json::from_value(payload).map_err(|_| ProtocolError::Schema)
+}
+
+fn text_of(s: &str, max_chars: usize) -> PlainText {
+    let clean = PlainText::sanitize(s);
+    if clean.as_str().chars().count() <= max_chars {
+        clean
+    } else {
+        PlainText::sanitize(&clean.as_str().chars().take(max_chars).collect::<String>())
+    }
+}
+
+fn index_ok(i: i32) -> bool {
+    (-1..=MAX_QUEUE_ITEMS as i32).contains(&i)
+}
+
+fn seconds_ok(s: f64) -> bool {
+    s.is_finite() && (0.0..=MAX_SECONDS).contains(&s)
+}
+
+/// Parse one NDJSON line from the helper. Anything outside the contract is an error, never a guess.
+pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
+    if line.len() > MAX_EVENT_BYTES {
+        return Err(ProtocolError::EventTooLarge);
+    }
+    let env: Envelope = serde_json::from_str(line).map_err(|_| ProtocolError::Json)?;
+    if env.v != WIRE_VERSION {
+        return Err(ProtocolError::Version);
+    }
+    let event = match env.op.as_str() {
+        "ready" => {
+            let w: ReadyWire = parse(env.payload)?;
+            let versions = version_ok(&w.helper_version)
+                && version_ok(&w.electron)
+                && w.cdm_version.as_deref().is_none_or(version_ok)
+                && w.musickit_version.as_deref().is_none_or(version_ok);
+            schema(
+                versions,
+                Event::Ready(Ready {
+                    cdm: w.cdm,
+                    reason: w.reason,
+                    cdm_version: w.cdm_version,
+                    helper_version: w.helper_version,
+                    electron: w.electron,
+                    musickit: w.musickit,
+                    musickit_version: w.musickit_version,
+                }),
+            )?
+        }
+        "authStatus" => {
+            let w: AuthWire = parse(env.payload)?;
+            Event::AuthStatus(AuthStatus {
+                configured: w.configured,
+                state: w.state,
+                reason: w.reason,
+            })
+        }
+        "state" => {
+            let w: StateWire = parse(env.payload)?;
+            schema(
+                w.volume.is_finite() && (0.0..=1.0).contains(&w.volume) && index_ok(w.index),
+                Event::State(PlayerState {
+                    playback: w.playback,
+                    volume: w.volume,
+                    index: w.index,
+                }),
+            )?
+        }
+        "nowPlaying" => {
+            if env.payload.get("id").is_some_and(Value::is_null) {
+                let _: ClearedWire = parse(env.payload)?;
+                Event::NowPlaying(NowPlaying::Cleared)
+            } else {
+                let w: ItemWire = parse(env.payload)?;
+                let artwork = match w.artwork_url.as_deref() {
+                    None => None,
+                    Some(u) => Some(ArtworkUrl::parse(u).ok_or(ProtocolError::Schema)?),
+                };
+                schema(
+                    valid_id(&w.id) && w.duration_ms <= 86_400_000,
+                    Event::NowPlaying(NowPlaying::Item(TrackInfo {
+                        id: w.id,
+                        title: text_of(&w.title, 300),
+                        artist: text_of(&w.artist, 200),
+                        album: text_of(&w.album, 300),
+                        duration_ms: w.duration_ms,
+                        artwork,
+                    })),
+                )?
+            }
+        }
+        "time" => {
+            let w: TimeWire = parse(env.payload)?;
+            schema(
+                seconds_ok(w.s) && w.duration_s.is_none_or(seconds_ok),
+                Event::Time(Time {
+                    seconds: w.s,
+                    duration_seconds: w.duration_s,
+                }),
+            )?
+        }
+        "queue" => {
+            let w: QueueWire = parse(env.payload)?;
+            let items_ok = w.items.len() <= MAX_QUEUE_ITEMS
+                && w.items
+                    .iter()
+                    .all(|i| valid_id(&i.id) && i.duration_ms <= 86_400_000);
+            schema(
+                items_ok && index_ok(w.index),
+                Event::Queue(Queue {
+                    index: w.index,
+                    items: w
+                        .items
+                        .into_iter()
+                        .map(|i| QueueItem {
+                            id: i.id,
+                            title: text_of(&i.title, 300),
+                            artist: text_of(&i.artist, 200),
+                            duration_ms: i.duration_ms,
+                        })
+                        .collect(),
+                }),
+            )?
+        }
+        "error" => {
+            let w: ErrorWire = parse(env.payload)?;
+            Event::Error(HelperError {
+                code: w.code,
+                message: text_of(&w.message, 200).to_string(),
+            })
+        }
+        "apiResult" => {
+            let w: ApiWire = parse(env.payload)?;
+            schema(
+                w.status.is_none_or(|s| s <= 999),
+                Event::ApiResult(ApiResult {
+                    ok: w.ok,
+                    status: w.status,
+                    data: w.data,
+                    code: w.code,
+                }),
+            )?
+        }
+        _ => return Err(ProtocolError::UnknownOp),
+    };
+    Ok(Received {
+        event,
+        reply_to: env.reply_to,
+    })
+}

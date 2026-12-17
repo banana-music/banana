@@ -1,0 +1,1931 @@
+//! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
+
+use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason};
+use crate::process::SpawnSpec;
+use crate::protocol::*;
+use crate::supervisor::{
+    CommandError, DropReason, IssuedToken, Notice, StartError, SupervisorConfig, TokenError,
+    TokenSource, start, start_unchecked,
+};
+use banana_core::secret::Secret;
+use banana_core::track::PlainText;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+// ---------- dormant gate ----------
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if !matches!(name.as_str(), "target" | "node_modules" | ".git") {
+                walk(&path, out);
+            }
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// While the gate is `false`, nothing outside this crate may depend on it or name it. Whoever wires Apple Music into the
+/// player flips `APPLE_HOST_ENABLED` and updates this test in the same change.
+#[test]
+fn dormant() {
+    let enabled = std::hint::black_box(crate::APPLE_HOST_ENABLED);
+    assert!(!enabled, "flip this test together with the gate");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir");
+    let root = crates.parent().expect("repo root");
+    let mut files = Vec::new();
+    walk(crates, &mut files);
+    walk(&root.join("ui"), &mut files);
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut checked = 0;
+    for file in files.iter().filter(|f| !f.starts_with(own)) {
+        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "rs" | "toml" | "js" | "mjs" | "ts" | "html") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        checked += 1;
+        for needle in ["banana-apple", "banana_apple", "APPLE_HOST_ENABLED"] {
+            assert!(
+                !text.contains(needle),
+                "{} refers to {needle}",
+                file.display()
+            );
+        }
+    }
+    assert!(checked > 20, "the scan found only {checked} files");
+}
+
+#[test]
+fn start_refuses_while_disabled() {
+    let config = SupervisorConfig {
+        spec: SpawnSpec {
+            electron_exe: std::env::temp_dir(),
+            app_dir: std::env::temp_dir(),
+            data_dir: std::env::temp_dir(),
+        },
+        policy: Policy::default(),
+        app_name: "Banana".into(),
+        app_build: "0".into(),
+    };
+    assert_eq!(
+        start(config, Tokens::ok()).unwrap_err(),
+        StartError::Disabled
+    );
+}
+
+// ---------- protocol ----------
+
+fn jwt() -> Secret {
+    Secret::new(format!(
+        "{}.{}.{}",
+        "a".repeat(20),
+        "b".repeat(40),
+        "c".repeat(30)
+    ))
+}
+
+fn line(op: &str, payload: &str) -> String {
+    format!(r#"{{"v":1,"op":"{op}","payload":{payload}}}"#)
+}
+
+#[test]
+fn every_command_encodes_with_its_exact_wire_shape() {
+    let mut params = BTreeMap::new();
+    params.insert("limit".to_owned(), ParamValue::Number(10.0));
+    params.insert("l".to_owned(), ParamValue::Text("en-US".into()));
+    params.insert("extend".to_owned(), ParamValue::Flag(true));
+    let cases: Vec<(Command, &str)> = vec![
+        (
+            Command::Authorize,
+            r#"{"v":1,"id":7,"op":"authorize","payload":{}}"#,
+        ),
+        (
+            Command::SignOut,
+            r#"{"v":1,"id":7,"op":"signOut","payload":{}}"#,
+        ),
+        (
+            Command::SetQueue {
+                ids: vec!["1".into(), "i.2_x-3".into()],
+                start_index: Some(1),
+            },
+            r#"{"v":1,"id":7,"op":"setQueue","payload":{"ids":["1","i.2_x-3"],"startIndex":1}}"#,
+        ),
+        (
+            Command::SetQueue {
+                ids: vec!["1".into()],
+                start_index: None,
+            },
+            r#"{"v":1,"id":7,"op":"setQueue","payload":{"ids":["1"]}}"#,
+        ),
+        (Command::Play, r#"{"v":1,"id":7,"op":"play","payload":{}}"#),
+        (
+            Command::Pause,
+            r#"{"v":1,"id":7,"op":"pause","payload":{}}"#,
+        ),
+        (Command::Next, r#"{"v":1,"id":7,"op":"next","payload":{}}"#),
+        (
+            Command::Previous,
+            r#"{"v":1,"id":7,"op":"previous","payload":{}}"#,
+        ),
+        (
+            Command::Seek { seconds: 12.5 },
+            r#"{"v":1,"id":7,"op":"seek","payload":{"s":12.5}}"#,
+        ),
+        (
+            Command::Volume { level: 0.5 },
+            r#"{"v":1,"id":7,"op":"volume","payload":{"level":0.5}}"#,
+        ),
+        (
+            Command::GetState,
+            r#"{"v":1,"id":7,"op":"getState","payload":{}}"#,
+        ),
+        (
+            Command::RetryCdm,
+            r#"{"v":1,"id":7,"op":"retryCdm","payload":{}}"#,
+        ),
+        (
+            Command::ApiRequest {
+                path: "/v1/catalog/us/songs/123".into(),
+                params,
+            },
+            r#"{"v":1,"id":7,"op":"apiRequest","payload":{"path":"/v1/catalog/us/songs/123","params":{"extend":true,"l":"en-US","limit":10.0}}}"#,
+        ),
+        (
+            Command::ApiRequest {
+                path: "/v1/me/library/songs".into(),
+                params: BTreeMap::new(),
+            },
+            r#"{"v":1,"id":7,"op":"apiRequest","payload":{"path":"/v1/me/library/songs"}}"#,
+        ),
+    ];
+    for (command, expected) in cases {
+        let encoded = command.encode(7).expect("valid");
+        assert_eq!(
+            std::str::from_utf8(encoded.as_bytes()).expect("utf8"),
+            format!("{expected}\n")
+        );
+    }
+    let configure = Command::Configure {
+        developer_token: jwt(),
+        app_name: "Banana".into(),
+        app_build: "1.2.3".into(),
+    }
+    .encode(1)
+    .expect("valid");
+    let text = std::str::from_utf8(configure.as_bytes()).expect("utf8");
+    assert!(
+        text.starts_with(r#"{"v":1,"id":1,"op":"configure","payload":{"developerToken":"aaaa"#)
+    );
+    assert!(text.ends_with(",\"appName\":\"Banana\",\"appBuild\":\"1.2.3\"}}\n"));
+}
+
+#[test]
+fn out_of_range_commands_are_refused_before_they_are_sent() {
+    let bad = [
+        Command::Seek { seconds: -1.0 },
+        Command::Seek { seconds: 86_401.0 },
+        Command::Seek { seconds: f64::NAN },
+        Command::Seek {
+            seconds: f64::INFINITY,
+        },
+        Command::Volume { level: 1.01 },
+        Command::Volume { level: -0.1 },
+        Command::Volume { level: f64::NAN },
+        Command::SetQueue {
+            ids: vec![],
+            start_index: None,
+        },
+        Command::SetQueue {
+            ids: vec!["a".into(); 301],
+            start_index: None,
+        },
+        Command::SetQueue {
+            ids: vec!["a b".into()],
+            start_index: None,
+        },
+        Command::SetQueue {
+            ids: vec!["a\"b".into()],
+            start_index: None,
+        },
+        Command::SetQueue {
+            ids: vec!["x".repeat(65)],
+            start_index: None,
+        },
+        Command::SetQueue {
+            ids: vec!["a".into()],
+            start_index: Some(1),
+        },
+        Command::ApiRequest {
+            path: "/v1/catalog/us/songs?x=1".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "/v1/catalog/us/../me".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "/v1/catalog/USA/songs".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "/v1/catalogue/us/songs".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "/v1/meow".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "https://evil.example/v1/me".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: "/v1/me//x".into(),
+            params: BTreeMap::new(),
+        },
+        Command::ApiRequest {
+            path: format!("/v1/me/{}", "a".repeat(300)),
+            params: BTreeMap::new(),
+        },
+        Command::Configure {
+            developer_token: Secret::new("not-a-jwt".into()),
+            app_name: "Banana".into(),
+            app_build: "1".into(),
+        },
+        Command::Configure {
+            developer_token: jwt(),
+            app_name: "Ban\nana".into(),
+            app_build: "1".into(),
+        },
+        Command::Configure {
+            developer_token: Secret::new(format!(
+                "{}.{}.{}",
+                "a".repeat(2000),
+                "b".repeat(2000),
+                "c".repeat(200)
+            )),
+            app_name: "B".into(),
+            app_build: "1".into(),
+        },
+    ];
+    for command in bad {
+        assert_eq!(
+            command.encode(1).unwrap_err(),
+            ProtocolError::InvalidCommand,
+            "{command:?}"
+        );
+    }
+    let many: BTreeMap<String, ParamValue> = (0..17)
+        .map(|i| (format!("k{i}"), ParamValue::Flag(true)))
+        .collect();
+    assert!(
+        Command::ApiRequest {
+            path: "/v1/me/x".into(),
+            params: many
+        }
+        .encode(1)
+        .is_err()
+    );
+    let nan = BTreeMap::from([("k".to_owned(), ParamValue::Number(f64::NAN))]);
+    assert!(
+        Command::ApiRequest {
+            path: "/v1/me/x".into(),
+            params: nan
+        }
+        .encode(1)
+        .is_err()
+    );
+}
+
+#[test]
+fn queue_of_300_ids_fits_the_command_limit() {
+    let ids: Vec<String> = (0..300).map(|i| format!("{:0>64}", i)).collect();
+    let encoded = Command::SetQueue {
+        ids,
+        start_index: Some(299),
+    }
+    .encode(1);
+    assert_eq!(
+        encoded.unwrap_err(),
+        ProtocolError::CommandTooLarge,
+        "300 ids of 64 bytes exceed 16 KiB"
+    );
+    let ids: Vec<String> = (0..300).map(|i| format!("{:0>12}", i)).collect();
+    assert!(
+        Command::SetQueue {
+            ids,
+            start_index: Some(299)
+        }
+        .encode(1)
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_token_never_shows_in_debug_output() {
+    let secret = jwt();
+    let command = Command::Configure {
+        developer_token: secret,
+        app_name: "Banana".into(),
+        app_build: "1".into(),
+    };
+    let encoded = command.encode(1).expect("valid");
+    for text in [format!("{command:?}"), format!("{encoded:?}")] {
+        assert!(!text.contains("aaaaaaaa"), "{text}");
+    }
+    assert!(!ProtocolError::InvalidCommand.to_string().contains("aaaa"));
+}
+
+#[test]
+fn valid_events_parse() {
+    let r = parse_event(&line("ready", r#"{"cdm":"ready","cdmVersion":"4.10.3112.0","helperVersion":"0.1.0","electron":"45.5.0","musickit":"loaded","musickitVersion":"3.2.1"}"#)).expect("ready");
+    assert!(
+        matches!(r.event, Event::Ready(ref x) if x.cdm == Cdm::Ready && x.musickit == MusicKitState::Loaded)
+    );
+    let r = parse_event(&line("ready", r#"{"cdm":"unavailable","reason":"timeout","helperVersion":"0.1.0","electron":"45.5.0","musickit":"loading"}"#)).expect("ready");
+    assert!(matches!(r.event, Event::Ready(ref x) if x.reason == Some(CdmReason::Timeout)));
+    parse_event(&line(
+        "authStatus",
+        r#"{"configured":true,"state":"signedIn"}"#,
+    ))
+    .expect("auth");
+    parse_event(&line(
+        "authStatus",
+        r#"{"configured":true,"state":"failed","reason":"cancelled"}"#,
+    ))
+    .expect("auth");
+    let s = parse_event(&line(
+        "state",
+        r#"{"playback":"playing","volume":0.4,"index":2}"#,
+    ))
+    .expect("state");
+    assert!(matches!(s.event, Event::State(x) if x.playback == Playback::Playing && x.index == 2));
+    let n = parse_event(&line("nowPlaying", r#"{"id":"123","title":"T\u0000\u001b[31m","artist":"A","album":"B","durationMs":1000,"artworkUrl":"https://is1-ssl.mzstatic.com/a.jpg"}"#)).expect("np");
+    let Event::NowPlaying(NowPlaying::Item(t)) = n.event else {
+        panic!("item")
+    };
+    assert!(
+        !t.title.as_str().chars().any(char::is_control),
+        "{:?}",
+        t.title.as_str()
+    );
+    assert!(t.artwork.is_some());
+    let n = parse_event(&line(
+        "nowPlaying",
+        r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":null}"#,
+    ))
+    .expect("np");
+    assert!(matches!(n.event, Event::NowPlaying(NowPlaying::Item(ref t)) if t.artwork.is_none()));
+    let c = parse_event(&line("nowPlaying", r#"{"id":null}"#)).expect("cleared");
+    assert_eq!(c.event, Event::NowPlaying(NowPlaying::Cleared));
+    parse_event(&line("time", r#"{"s":1.5,"durationS":200}"#)).expect("time");
+    parse_event(&line("time", r#"{"s":1.5}"#)).expect("time");
+    let q = parse_event(&line(
+        "queue",
+        r#"{"index":0,"items":[{"id":"1","title":"T","artist":"A","durationMs":5}]}"#,
+    ))
+    .expect("queue");
+    assert!(matches!(q.event, Event::Queue(ref x) if x.items.len() == 1));
+    let e = parse_event(
+        r#"{"v":1,"op":"error","payload":{"code":"response-filtered","message":"m"},"replyTo":9}"#,
+    )
+    .expect("error");
+    assert_eq!(e.reply_to, Some(9));
+    assert!(matches!(e.event, Event::Error(ref x) if x.code == ErrorCode::ResponseFiltered));
+    let a = parse_event(r#"{"v":1,"op":"apiResult","payload":{"ok":true,"status":200,"data":{"data":[]}},"replyTo":3}"#).expect("api");
+    assert_eq!(a.reply_to, Some(3));
+}
+
+#[test]
+fn every_error_code_of_the_protocol_doc_is_known() {
+    let doc = include_str!("../../../apps/apple-player/PROTOCOL.md");
+    let codes_line = doc
+        .lines()
+        .find(|l| l.starts_with("Error codes:"))
+        .expect("codes line");
+    let codes: Vec<&str> = codes_line
+        .split('`')
+        .nth(1)
+        .expect("code list")
+        .split_whitespace()
+        .collect();
+    assert!(codes.len() >= 20);
+    for code in codes {
+        let text = format!(r#"{{"v":1,"op":"error","payload":{{"code":"{code}","message":"m"}}}}"#);
+        assert!(parse_event(&text).is_ok(), "{code}");
+    }
+}
+
+#[test]
+fn malformed_events_are_rejected() {
+    let bad = [
+        "".to_owned(),
+        "not json".to_owned(),
+        "[]".to_owned(),
+        r#"{"v":2,"op":"state","payload":{"playback":"idle","volume":1,"index":-1}}"#.to_owned(),
+        r#"{"v":1,"op":"mystery","payload":{}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1,"index":-1},"extra":1}"#
+            .to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1,"index":-1,"extra":1}}"#
+            .to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"dancing","volume":1,"index":-1}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":2,"index":-1}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1,"index":-2}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1,"index":301}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1}}"#.to_owned(),
+        r#"{"v":1,"op":"state","payload":{"playback":"idle","volume":1,"index":-1},"replyTo":-1}"#
+            .to_owned(),
+        line("time", r#"{"s":-1}"#),
+        line("time", r#"{"s":99999}"#),
+        line(
+            "authStatus",
+            r#"{"configured":true,"state":"signedIn","extra":1}"#,
+        ),
+        line("authStatus", r#"{"configured":"yes","state":"signedIn"}"#),
+        line(
+            "ready",
+            r#"{"cdm":"ready","helperVersion":"1","electron":"1","musickit":"loaded","extra":1}"#,
+        ),
+        line(
+            "ready",
+            r#"{"cdm":"ready","helperVersion":"<script>","electron":"1","musickit":"loaded"}"#,
+        ),
+        line(
+            "ready",
+            r#"{"cdm":"maybe","helperVersion":"1","electron":"1","musickit":"loaded"}"#,
+        ),
+        line("error", r#"{"code":"made-up","message":"m"}"#),
+        line("error", r#"{"code":"internal","message":"m","stack":"x"}"#),
+        line(
+            "nowPlaying",
+            r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":"https://evil.example/a.jpg"}"#,
+        ),
+        line(
+            "nowPlaying",
+            r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":"http://is1-ssl.mzstatic.com/a.jpg"}"#,
+        ),
+        line(
+            "nowPlaying",
+            r#"{"id":"bad id","title":"T","artist":"A","album":"B","durationMs":1,"artworkUrl":null}"#,
+        ),
+        line(
+            "nowPlaying",
+            r#"{"id":"1","title":"T","artist":"A","album":"B","durationMs":-1,"artworkUrl":null}"#,
+        ),
+        line("nowPlaying", r#"{"id":null,"title":"x"}"#),
+        line(
+            "queue",
+            r#"{"index":0,"items":[{"id":"1","title":"T","artist":"A","durationMs":5,"extra":1}]}"#,
+        ),
+        line("apiResult", r#"{"ok":true,"status":5000}"#),
+    ];
+    for text in bad {
+        assert!(parse_event(&text).is_err(), "{text}");
+    }
+    let too_big = format!(
+        r#"{{"v":1,"op":"error","payload":{{"code":"internal","message":"{}"}}}}"#,
+        "x".repeat(MAX_EVENT_BYTES)
+    );
+    assert_eq!(
+        parse_event(&too_big).unwrap_err(),
+        ProtocolError::EventTooLarge
+    );
+}
+
+#[test]
+fn helper_text_is_sanitised_and_bounded() {
+    let long = "x".repeat(5000);
+    let n = parse_event(&line("nowPlaying", &format!(r#"{{"id":"1","title":"{long}","artist":"A","album":"B","durationMs":1,"artworkUrl":null}}"#))).expect("np");
+    let Event::NowPlaying(NowPlaying::Item(t)) = n.event else {
+        panic!("item")
+    };
+    assert_eq!(t.title.as_str().chars().count(), 300);
+    let e = parse_event(&line(
+        "error",
+        &format!(r#"{{"code":"internal","message":"{long}"}}"#),
+    ))
+    .expect("error");
+    assert!(matches!(e.event, Event::Error(ref x) if x.message.chars().count() == 200));
+}
+
+// ---------- state machine ----------
+
+const T0: Duration = Duration::ZERO;
+
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+fn ready_event(cdm: Cdm, musickit: MusicKitState) -> Event {
+    Event::Ready(Ready {
+        cdm,
+        reason: (cdm == Cdm::Unavailable).then_some(CdmReason::Timeout),
+        cdm_version: None,
+        helper_version: "1".into(),
+        electron: "45".into(),
+        musickit,
+        musickit_version: None,
+    })
+}
+
+fn good_ready() -> Event {
+    ready_event(Cdm::Ready, MusicKitState::Loaded)
+}
+
+fn configured() -> Event {
+    Event::AuthStatus(AuthStatus {
+        configured: true,
+        state: AuthState::SignedOut,
+        reason: None,
+    })
+}
+
+fn crashed() -> Event {
+    Event::Error(HelperError {
+        code: ErrorCode::PlayerCrashed,
+        message: "gone".into(),
+    })
+}
+
+fn playback(p: Playback) -> Event {
+    Event::State(PlayerState {
+        playback: p,
+        volume: 1.0,
+        index: 0,
+    })
+}
+
+fn queue_at(index: i32) -> Event {
+    let item = |id: &str| QueueItem {
+        id: id.into(),
+        title: PlainText::sanitize("t"),
+        artist: PlainText::sanitize("a"),
+        duration_ms: 1000,
+    };
+    Event::Queue(Queue {
+        index,
+        items: vec![item("a"), item("b")],
+    })
+}
+
+fn queue_ab() -> Event {
+    queue_at(1)
+}
+
+fn empty_queue() -> Event {
+    Event::Queue(Queue {
+        index: -1,
+        items: vec![],
+    })
+}
+
+fn track(id: &str) -> Event {
+    Event::NowPlaying(NowPlaying::Item(TrackInfo {
+        id: id.into(),
+        title: PlainText::sanitize("t"),
+        artist: PlainText::sanitize("a"),
+        album: PlainText::sanitize("b"),
+        duration_ms: 1000,
+        artwork: None,
+    }))
+}
+
+fn now_playing() -> Event {
+    track("a")
+}
+
+fn time_at(seconds: f64) -> Event {
+    Event::Time(Time {
+        seconds,
+        duration_seconds: Some(180.0),
+    })
+}
+
+/// The commands a step sent, by short name, in order.
+fn sent(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send(Command::SetQueue { ids, start_index }) => {
+                Some(format!("setQueue {} {start_index:?}", ids.join(",")))
+            }
+            Action::Send(Command::Seek { seconds }) => Some(format!("seek {seconds}")),
+            Action::Send(Command::Play) => Some("play".to_owned()),
+            Action::Send(_) => Some("other".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// After a page crash or a process start: `ready`, token, `authStatus`. Returns what the last step asked for.
+fn reconfigure(m: &mut Machine, at: Duration) -> Vec<Action> {
+    assert!(configures(&m.step(at, Input::Event(good_ready()))));
+    m.step(
+        at,
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    m.step(at + secs(1), Input::Event(configured()))
+}
+
+fn has(actions: &[Action], f: impl Fn(&Action) -> bool) -> bool {
+    actions.iter().any(f)
+}
+
+fn spawns(a: &[Action]) -> bool {
+    has(a, |x| matches!(x, Action::Spawn))
+}
+
+fn kills(a: &[Action]) -> bool {
+    has(a, |x| matches!(x, Action::Kill))
+}
+
+fn closes(a: &[Action]) -> bool {
+    has(a, |x| matches!(x, Action::CloseStdin))
+}
+
+fn configures(a: &[Action]) -> bool {
+    has(a, |x| matches!(x, Action::ConfigureWithFreshToken))
+}
+
+/// Drives a machine to `Ready` at time `t`, token valid for `ttl`.
+fn ready_machine(ttl: Duration) -> Machine {
+    let mut m = Machine::new(Policy::default());
+    assert!(spawns(&m.step(T0, Input::Start)));
+    m.step(T0, Input::Spawned);
+    assert!(configures(&m.step(secs(2), Input::Event(good_ready()))));
+    m.step(secs(2), Input::TokenIssued { expires_in: ttl });
+    let a = m.step(secs(3), Input::Event(configured()));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Ready))));
+    assert!(
+        !has(&a, |x| matches!(x, Action::Send(_))),
+        "nothing to restore the first time"
+    );
+    assert!(m.accepts_commands());
+    m
+}
+
+#[test]
+fn happy_path_reaches_ready_and_only_then_accepts_commands() {
+    let mut m = Machine::new(Policy::default());
+    assert!(!m.accepts_commands());
+    let a = m.step(T0, Input::Start);
+    assert!(spawns(&a) && has(&a, |x| matches!(x, Action::Status(Status::Starting))));
+    m.step(T0, Input::Spawned);
+    assert!(!m.accepts_commands());
+    m.step(secs(1), Input::Event(good_ready()));
+    assert!(!m.accepts_commands());
+    m.step(
+        secs(1),
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    m.step(secs(2), Input::Event(configured()));
+    assert!(m.accepts_commands());
+}
+
+#[test]
+fn ready_must_arrive_within_the_deadline_then_backoff_then_respawn() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    assert!(!kills(&m.step(secs(44), Input::Tick)));
+    assert_eq!(m.next_deadline(secs(44)), Some(secs(45)));
+    let a = m.step(secs(45), Input::Tick);
+    assert!(kills(&a));
+    assert_eq!(
+        m.next_deadline(secs(45)),
+        Some(secs(46)),
+        "first backoff is 1 s"
+    );
+    assert!(!spawns(
+        &m.step(secs(45) + Duration::from_millis(900), Input::Tick)
+    ));
+    assert!(spawns(&m.step(secs(46), Input::Tick)));
+}
+
+#[test]
+fn backoff_doubles_and_gives_up_after_the_restart_limit() {
+    let mut m = Machine::new(Policy::default());
+    let mut now = T0;
+    m.step(now, Input::Start);
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        m.step(now, Input::Spawned);
+        m.step(now, Input::Exited(Some(1)));
+        let until = m.next_deadline(now).expect("backoff");
+        waits.push(until - now);
+        now = until;
+        assert!(spawns(&m.step(now, Input::Tick)));
+    }
+    assert_eq!(waits, [secs(1), secs(2), secs(4)]);
+    m.step(now, Input::Spawned);
+    let a = m.step(now, Input::Exited(Some(1)));
+    assert!(has(&a, |x| matches!(
+        x,
+        Action::Status(Status::Unavailable(UnavailableReason::HelperFailing))
+    )));
+    assert_eq!(m.next_deadline(now), None);
+    assert!(
+        !spawns(&m.step(now + secs(100), Input::Tick)),
+        "no respawn without a retry"
+    );
+    // The user retries: counters reset.
+    assert!(spawns(&m.step(now + secs(101), Input::Retry)));
+    assert_eq!(m.restarts(), 0);
+}
+
+#[test]
+fn backoff_is_capped_at_eight_seconds() {
+    assert_eq!(
+        [1, 2, 3, 4, 5, 9].map(Policy::backoff),
+        [secs(1), secs(2), secs(4), secs(8), secs(8), secs(8)]
+    );
+}
+
+#[test]
+fn exit_codes_4_and_5_are_final() {
+    for (code, reason) in [
+        (4, UnavailableReason::BadDataDir),
+        (5, UnavailableReason::AnotherInstance),
+    ] {
+        let mut m = Machine::new(Policy::default());
+        m.step(T0, Input::Start);
+        m.step(T0, Input::Spawned);
+        let a = m.step(secs(1), Input::Exited(Some(code)));
+        assert!(has(
+            &a,
+            |x| matches!(x, Action::Status(Status::Unavailable(r)) if *r == reason)
+        ));
+        assert!(!spawns(&m.step(secs(60), Input::Tick)));
+        assert_eq!(m.restarts(), 0);
+    }
+}
+
+#[test]
+fn musickit_unavailable_restarts_the_process() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    let a = m.step(
+        secs(1),
+        Input::Event(ready_event(Cdm::Ready, MusicKitState::Unavailable)),
+    );
+    assert!(kills(&a));
+    assert_eq!(m.restarts(), 1);
+    // `loading` just keeps waiting.
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    let a = m.step(
+        secs(1),
+        Input::Event(ready_event(Cdm::Ready, MusicKitState::Loading)),
+    );
+    assert!(!kills(&a) && !configures(&a));
+    assert!(configures(&m.step(secs(2), Input::Event(good_ready()))));
+}
+
+#[test]
+fn cdm_unavailable_waits_for_the_user_retry() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    let a = m.step(
+        secs(1),
+        Input::Event(ready_event(Cdm::Unavailable, MusicKitState::Loaded)),
+    );
+    assert!(has(&a, |x| matches!(
+        x,
+        Action::Status(Status::CdmUnavailable(Some(CdmReason::Timeout)))
+    )));
+    assert!(
+        !kills(&m.step(secs(600), Input::Tick)),
+        "no deadline while waiting for the user"
+    );
+    let a = m.step(secs(601), Input::Retry);
+    assert!(has(&a, |x| matches!(x, Action::Send(Command::RetryCdm))));
+    assert!(configures(&m.step(secs(602), Input::Event(good_ready()))));
+}
+
+#[test]
+fn page_crash_waits_for_ready_reconfigures_and_restores_the_queue() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(
+        secs(11),
+        Input::Event(Event::Time(Time {
+            seconds: 30.5,
+            duration_seconds: Some(180.0),
+        })),
+    );
+    let a = m.step(secs(12), Input::Event(crashed()));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+    assert!(!m.accepts_commands());
+    // An empty queue event from the recreated page must not erase the saved queue.
+    m.step(
+        secs(12),
+        Input::Event(Event::Queue(Queue {
+            index: -1,
+            items: vec![],
+        })),
+    );
+    assert!(configures(&m.step(secs(14), Input::Event(good_ready()))));
+    m.step(
+        secs(14),
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    let a = m.step(secs(15), Input::Event(configured()));
+    let restore = a.iter().find_map(|x| match x {
+        Action::Send(Command::SetQueue { ids, start_index }) => Some((ids.clone(), *start_index)),
+        _ => None,
+    });
+    assert_eq!(
+        restore,
+        Some((vec!["a".to_owned(), "b".to_owned()], Some(1)))
+    );
+    assert!(
+        !has(&a, |x| matches!(x, Action::Send(Command::Play))),
+        "restoring never starts playback"
+    );
+    let a = m.step(secs(16), Input::Event(track("b")));
+    assert!(has(
+        &a,
+        |x| matches!(x, Action::Send(Command::Seek { seconds }) if (*seconds - 30.5).abs() < 1e-9)
+    ));
+    // The seek is applied once.
+    assert!(!has(
+        &m.step(secs(17), Input::Event(track("b"))),
+        |x| matches!(x, Action::Send(_))
+    ));
+}
+
+#[test]
+fn after_three_page_recreations_the_process_is_restarted() {
+    let mut m = ready_machine(secs(86_400));
+    let mut now = secs(10);
+    for _ in 0..3 {
+        let a = m.step(now, Input::Event(crashed()));
+        assert!(!kills(&a));
+        m.step(now, Input::Event(good_ready()));
+        m.step(
+            now,
+            Input::TokenIssued {
+                expires_in: secs(86_400),
+            },
+        );
+        m.step(now, Input::Event(configured()));
+        now += secs(5);
+    }
+    let a = m.step(now, Input::Event(crashed()));
+    assert!(kills(&a), "fourth crash: replace the process");
+    assert_eq!(m.restarts(), 1);
+    assert!(spawns(&m.step(now + secs(1), Input::Tick)));
+}
+
+#[test]
+fn token_and_configure_failures_are_final_until_retry() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(1), Input::Event(good_ready()));
+    let a = m.step(secs(1), Input::TokenFailed);
+    assert!(
+        kills(&a)
+            && has(&a, |x| matches!(
+                x,
+                Action::Status(Status::Unavailable(UnavailableReason::TokenFailed))
+            ))
+    );
+    assert!(!spawns(&m.step(secs(100), Input::Tick)));
+
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(1), Input::Event(good_ready()));
+    m.step(
+        secs(1),
+        Input::TokenIssued {
+            expires_in: secs(100_000),
+        },
+    );
+    let a = m.step(
+        secs(2),
+        Input::Event(Event::Error(HelperError {
+            code: ErrorCode::ConfigureFailed,
+            message: "bad".into(),
+        })),
+    );
+    assert!(
+        kills(&a)
+            && has(&a, |x| matches!(
+                x,
+                Action::Status(Status::Unavailable(UnavailableReason::ConfigureFailed))
+            ))
+    );
+    assert!(spawns(&m.step(secs(3), Input::Retry)));
+}
+
+#[test]
+fn configure_must_finish_within_its_deadline() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(1), Input::Event(good_ready()));
+    assert!(!kills(&m.step(secs(20), Input::Tick)));
+    assert!(kills(&m.step(secs(21), Input::Tick)));
+}
+
+#[test]
+fn token_is_renewed_by_a_planned_restart_while_idle() {
+    let ttl = secs(4 * 3600);
+    let expires = secs(2) + ttl;
+    let soft = expires - secs(3600);
+    let mut m = ready_machine(ttl);
+    assert_eq!(m.next_deadline(secs(3)), Some(soft));
+    assert!(!closes(&m.step(soft - secs(1), Input::Tick)));
+    // Playing: not yet.
+    m.step(soft - secs(1), Input::Event(playback(Playback::Playing)));
+    assert!(!closes(&m.step(soft, Input::Tick)));
+    assert!(
+        m.next_deadline(soft).is_some_and(|d| d <= soft + secs(30)),
+        "looks again soon"
+    );
+    // Idle: planned restart, not counted as a failure.
+    m.step(soft + secs(10), Input::Event(playback(Playback::Paused)));
+    let a = m.step(soft + secs(30), Input::Tick);
+    assert!(closes(&a) && has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+    assert!(!m.accepts_commands());
+    let a = m.step(soft + secs(31), Input::Exited(Some(0)));
+    assert!(spawns(&a));
+    assert_eq!(m.restarts(), 0);
+}
+
+#[test]
+fn token_is_renewed_even_while_playing_at_the_hard_margin() {
+    let ttl = secs(4 * 3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(10), Input::Event(playback(Playback::Playing)));
+    let hard = secs(2) + ttl - secs(120);
+    assert!(!closes(&m.step(hard - secs(1), Input::Tick)));
+    assert!(closes(&m.step(hard, Input::Tick)));
+}
+
+#[test]
+fn a_helper_that_ignores_the_closed_pipe_is_killed_after_the_grace() {
+    let mut m = ready_machine(secs(4 * 3600));
+    m.step(secs(10), Input::Event(playback(Playback::Idle)));
+    let soft = secs(2) + secs(4 * 3600) - secs(3600);
+    m.step(soft, Input::Tick);
+    assert!(!kills(&m.step(soft + secs(2), Input::Tick)));
+    assert!(kills(&m.step(soft + secs(3), Input::Tick)));
+    assert!(spawns(&m.step(soft + secs(3), Input::Exited(None))));
+}
+
+#[test]
+fn shutdown_closes_stdin_then_kills_after_the_grace() {
+    let mut m = ready_machine(secs(86_400));
+    let a = m.step(secs(10), Input::Shutdown);
+    assert!(closes(&a) && has(&a, |x| matches!(x, Action::Status(Status::ShuttingDown))));
+    assert!(!m.accepts_commands());
+    assert!(!kills(&m.step(secs(12), Input::Tick)));
+    assert!(kills(&m.step(secs(13), Input::Tick)));
+    let a = m.step(secs(13), Input::Exited(None));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Stopped))));
+
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Shutdown);
+    let a = m.step(secs(10), Input::Exited(Some(0)));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Stopped))));
+}
+
+#[test]
+fn shutdown_while_waiting_to_restart_stops_at_once() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(1), Input::Exited(Some(1)));
+    let a = m.step(secs(1), Input::Shutdown);
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Stopped))));
+    assert!(!spawns(&m.step(secs(10), Input::Tick)));
+}
+
+#[test]
+fn a_late_exit_of_a_killed_process_is_ignored() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::Spawned);
+    m.step(secs(45), Input::Tick);
+    assert_eq!(m.restarts(), 1);
+    m.step(secs(45), Input::Exited(None));
+    assert_eq!(
+        m.restarts(),
+        1,
+        "the kill's own exit is not a second failure"
+    );
+}
+
+#[test]
+fn too_many_malformed_lines_replace_the_process() {
+    let mut m = ready_machine(secs(86_400));
+    for _ in 0..20 {
+        assert!(!kills(&m.step(secs(5), Input::Malformed)));
+    }
+    assert!(kills(&m.step(secs(5), Input::Malformed)));
+}
+
+#[test]
+fn spawn_failure_counts_like_a_crash() {
+    let mut m = Machine::new(Policy::default());
+    m.step(T0, Input::Start);
+    m.step(T0, Input::SpawnFailed);
+    assert_eq!(m.restarts(), 1);
+    assert_eq!(m.next_deadline(T0), Some(secs(1)));
+}
+
+#[test]
+fn an_empty_queue_from_the_running_player_is_honoured() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(time_at(30.5)));
+    // The user cleared the queue while the helper was healthy.
+    m.step(secs(20), Input::Event(empty_queue()));
+    m.step(secs(21), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(23));
+    assert!(m.accepts_commands());
+    assert_eq!(sent(&a), Vec::<String>::new(), "nothing is left to restore");
+}
+
+#[test]
+fn an_empty_queue_while_the_helper_starts_keeps_the_saved_queue() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(12), Input::Event(crashed()));
+    for at in [12, 13] {
+        m.step(secs(at), Input::Event(empty_queue()));
+    }
+    let a = reconfigure(&mut m, secs(14));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+}
+
+#[test]
+fn malformed_lines_are_counted_over_a_window() {
+    let mut m = ready_machine(secs(86_400));
+    // 20 lines now and 20 lines two minutes later are fine: each burst is under the limit.
+    for _ in 0..20 {
+        assert!(!kills(&m.step(secs(5), Input::Malformed)));
+    }
+    for _ in 0..20 {
+        assert!(!kills(&m.step(secs(125), Input::Malformed)));
+    }
+    // A burst over the limit inside one window still replaces the process.
+    let mut m = ready_machine(secs(86_400));
+    for i in 0..20 {
+        assert!(!kills(
+            &m.step(secs(5) + Duration::from_secs(i), Input::Malformed)
+        ));
+    }
+    assert!(kills(&m.step(secs(30), Input::Malformed)));
+    // Lines that aged out of the window no longer count.
+    let mut m = ready_machine(secs(86_400));
+    for _ in 0..20 {
+        m.step(secs(5), Input::Malformed);
+    }
+    assert!(!kills(&m.step(secs(65), Input::Malformed)));
+}
+
+#[test]
+fn a_crash_while_playing_restores_the_position_and_resumes() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(10), Input::Event(now_playing()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    // The recreated page reports an idle player before it is configured.
+    m.step(secs(14), Input::Event(playback(Playback::Idle)));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(
+        sent(&a),
+        ["setQueue a,b Some(1)"],
+        "play waits for the track"
+    );
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+    assert!(sent(&m.step(secs(18), Input::Event(track("b")))).is_empty());
+}
+
+#[test]
+fn a_crash_while_paused_does_not_start_playback() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Paused)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+#[test]
+fn a_process_failure_while_playing_resumes_after_the_restart() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(5.0)));
+    m.step(secs(13), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(14), Input::Tick)));
+    m.step(secs(14), Input::Spawned);
+    // A second failure before the helper is up must not lose the intent to resume.
+    m.step(secs(20), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(22), Input::Tick)));
+    m.step(secs(22), Input::Spawned);
+    let a = reconfigure(&mut m, secs(24));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(26), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 5", "play"]);
+}
+
+#[test]
+fn a_manual_retry_never_resumes_old_music() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    let mut now = secs(12);
+    for _ in 0..4 {
+        m.step(now, Input::Exited(Some(1)));
+        now += secs(10);
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+    }
+    m.step(now, Input::Exited(Some(1)));
+    assert_eq!(
+        m.status(),
+        Status::Unavailable(UnavailableReason::HelperFailing)
+    );
+    now += secs(100);
+    assert!(spawns(&m.step(now, Input::Retry)));
+    m.step(now, Input::Spawned);
+    let a = reconfigure(&mut m, now + secs(2));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(now + secs(4), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "no play after a manual retry: {a:?}");
+}
+
+#[test]
+fn past_the_soft_margin_the_planned_restart_waits_for_a_track_boundary() {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    // Before the soft margin a track change is nothing special.
+    let a = m.step(secs(100), Input::Event(track("b")));
+    assert!(!closes(&a));
+    m.step(secs(101), Input::Event(track("a")));
+    m.step(soft - secs(1), Input::Event(time_at(150.0)));
+    // Past it, mid-track, the restart is not forced.
+    assert!(!closes(&m.step(soft, Input::Tick)));
+    assert!(!closes(&m.step(soft + secs(60), Input::Tick)));
+    // The next track boundary starts it, without a seek and with the new track as the start.
+    let a = m.step(soft + secs(90), Input::Event(track("b")));
+    assert!(closes(&a) && has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+    let a = m.step(soft + secs(91), Input::Exited(Some(0)));
+    assert!(spawns(&a));
+    assert_eq!(m.restarts(), 0, "a planned restart is not a failure");
+    m.step(soft + secs(91), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(93));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(soft + secs(95), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["play"],
+        "music continues, from the start of the track"
+    );
+}
+
+#[test]
+fn a_boundary_restart_while_paused_does_not_start_playback() {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Paused)));
+    // Paused counts as idle: the plain idle restart happens at the soft margin.
+    assert!(closes(&m.step(soft, Input::Tick)));
+    m.step(soft + secs(1), Input::Exited(Some(0)));
+    m.step(soft + secs(1), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(3));
+    assert_eq!(sent(&a), ["setQueue a,b Some(0)"]);
+    let a = m.step(soft + secs(5), Input::Event(track("a")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn the_hard_margin_interrupts_a_track_and_then_resumes_it() {
+    let ttl = secs(4 * 3600);
+    let hard = secs(2) + ttl - secs(120);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    m.step(hard - secs(5), Input::Event(time_at(61.0)));
+    assert!(closes(&m.step(hard, Input::Tick)));
+    // The helper reports an idle player while it shuts down; that must not cancel the resume.
+    m.step(hard + secs(1), Input::Event(playback(Playback::Idle)));
+    m.step(hard + secs(1), Input::Exited(Some(0)));
+    m.step(hard + secs(1), Input::Spawned);
+    let a = reconfigure(&mut m, hard + secs(3));
+    assert_eq!(sent(&a), ["setQueue a,b Some(0)"]);
+    let a = m.step(hard + secs(5), Input::Event(track("a")));
+    assert_eq!(sent(&a), ["seek 61", "play"]);
+}
+
+#[test]
+fn a_restore_that_never_reports_a_track_does_not_resume_much_later() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    // Minutes later the user starts something else.
+    let a = m.step(secs(400), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+/// Plays queue [a, b] on track `a`, then runs past the soft margin of a 4 hour token. Returns the machine and the soft margin.
+fn playing_past_soft_margin() -> (Machine, Duration) {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    m.step(soft - secs(1), Input::Event(time_at(170.0)));
+    (m, soft)
+}
+
+#[test]
+fn ended_between_tracks_is_not_idle_so_the_boundary_restart_resumes() {
+    let (mut m, soft) = playing_past_soft_margin();
+    // The track ends; `ended` arrives before the next `nowPlaying`. No tick may restart the helper on it.
+    m.step(soft + secs(10), Input::Event(playback(Playback::Ended)));
+    for at in [11, 12, 20, 40] {
+        assert!(
+            !closes(&m.step(soft + secs(at), Input::Tick)),
+            "no restart on ended, tick at +{at}"
+        );
+    }
+    let a = m.step(soft + secs(41), Input::Event(track("b")));
+    assert!(closes(&a), "the track change is the boundary");
+    m.step(soft + secs(42), Input::Exited(Some(0)));
+    m.step(soft + secs(42), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(44));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(soft + secs(46), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["play"]);
+}
+
+#[test]
+fn idle_must_hold_for_a_few_seconds_before_the_renewal_restart() {
+    let (mut m, soft) = playing_past_soft_margin();
+    m.step(soft + secs(10), Input::Event(playback(Playback::Stopped)));
+    assert!(!closes(&m.step(soft + secs(11), Input::Tick)));
+    assert!(!closes(&m.step(soft + secs(12), Input::Tick)));
+    // The player starts something again: the clock starts over.
+    m.step(soft + secs(12), Input::Event(playback(Playback::Loading)));
+    m.step(soft + secs(13), Input::Event(playback(Playback::Idle)));
+    assert!(!closes(&m.step(soft + secs(15), Input::Tick)));
+    assert!(closes(&m.step(soft + secs(16), Input::Tick)));
+}
+
+#[test]
+fn a_crash_while_ended_continues_at_the_next_track_not_the_finished_one() {
+    let (mut m, soft) = playing_past_soft_margin();
+    m.step(soft + secs(10), Input::Event(playback(Playback::Ended)));
+    m.step(soft + secs(11), Input::Event(crashed()));
+    let a = reconfigure(&mut m, soft + secs(14));
+    assert_eq!(
+        sent(&a),
+        ["setQueue a,b Some(1)"],
+        "queue restored at the next track"
+    );
+    let a = m.step(soft + secs(16), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["play"],
+        "from its start, no seek into the finished track"
+    );
+}
+
+#[test]
+fn a_crash_after_the_last_track_ended_plays_nothing() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(179.0)));
+    m.step(secs(13), Input::Event(playback(Playback::Ended)));
+    m.step(secs(14), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(16));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(18), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn a_second_page_crash_inside_the_restore_window_keeps_the_play_intent() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    // The restored track has not reported yet when the page dies again. The fresh page is idle at position 0.
+    m.step(secs(18), Input::Event(crashed()));
+    m.step(secs(19), Input::Event(playback(Playback::Idle)));
+    m.step(secs(19), Input::Event(time_at(0.0)));
+    let a = reconfigure(&mut m, secs(21));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(23), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn a_process_exit_inside_the_restore_window_keeps_the_play_intent() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(18), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(19), Input::Tick)));
+    m.step(secs(19), Input::Spawned);
+    m.step(secs(20), Input::Event(time_at(0.0)));
+    let a = reconfigure(&mut m, secs(21));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(23), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+}
+
+#[test]
+fn a_different_track_cancels_the_restore() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    // The restored track (b) never reports; the user starts track x inside the window.
+    let a = m.step(secs(20), Input::Event(track("x")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+    let a = m.step(secs(21), Input::Event(track("b")));
+    assert!(
+        sent(&a).is_empty(),
+        "the restore is gone, not postponed: {a:?}"
+    );
+}
+
+#[test]
+fn a_manual_retry_after_cdm_unavailable_never_plays() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = m.step(
+        secs(14),
+        Input::Event(ready_event(Cdm::Unavailable, MusicKitState::Loaded)),
+    );
+    assert!(has(&a, |x| matches!(
+        x,
+        Action::Status(Status::CdmUnavailable(_))
+    )));
+    // Ten minutes later the user retries.
+    let a = m.step(secs(614), Input::Retry);
+    assert!(has(&a, |x| matches!(x, Action::Send(Command::RetryCdm))));
+    let a = reconfigure(&mut m, secs(616));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(618), Input::Event(track("b")));
+    assert!(!sent(&a).contains(&"play".to_owned()), "{a:?}");
+}
+
+#[test]
+fn a_resume_intent_expires_with_age() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(5.0)));
+    // The helper keeps failing to come up; it finally recovers about two minutes after the music stopped.
+    m.step(secs(13), Input::Exited(Some(1)));
+    let mut now = secs(14);
+    for _ in 0..2 {
+        assert!(spawns(&m.step(now, Input::Tick)));
+        m.step(now, Input::Spawned);
+        now += secs(45);
+        assert!(kills(&m.step(now, Input::Tick)));
+        now += Policy::backoff(m.restarts());
+    }
+    assert!(spawns(&m.step(now, Input::Tick)));
+    m.step(now, Input::Spawned);
+    let a = reconfigure(&mut m, now + secs(40));
+    assert!(now + secs(41) - secs(13) > crate::machine::RESUME_MAX_AGE);
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(now + secs(43), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["seek 5"],
+        "the position is still restored, the music is not started"
+    );
+}
+
+// ---------- supervisor with the fake helper ----------
+
+struct Tokens {
+    minted: Arc<AtomicU32>,
+    fail: bool,
+}
+
+impl Tokens {
+    fn ok() -> Self {
+        Self {
+            minted: Arc::new(AtomicU32::new(0)),
+            fail: false,
+        }
+    }
+}
+
+impl TokenSource for Tokens {
+    fn mint(&mut self) -> Result<IssuedToken, TokenError> {
+        self.minted.fetch_add(1, Ordering::Relaxed);
+        if self.fail {
+            Err(TokenError)
+        } else {
+            Ok(IssuedToken {
+                token: jwt(),
+                expires_in: secs(86_400),
+            })
+        }
+    }
+}
+
+fn fake_exe() -> PathBuf {
+    let exe = std::env::current_exe().expect("test exe");
+    let debug_dir = exe.parent().and_then(Path::parent).expect("target dir");
+    let path = debug_dir
+        .join("examples")
+        .join(format!("fake_helper{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "build the examples first: cargo test builds {} too",
+        path.display()
+    );
+    path
+}
+
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(mode: &str) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "banana-apple-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("app")).expect("app dir");
+        std::fs::create_dir_all(root.join("data")).expect("data dir");
+        let sb = Self { root };
+        sb.mode(mode);
+        sb
+    }
+
+    fn mode(&self, mode: &str) {
+        std::fs::write(self.root.join("app").join("mode"), mode).expect("mode");
+    }
+
+    fn app(&self) -> PathBuf {
+        self.root.join("app")
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.app().join(name)).unwrap_or_default()
+    }
+
+    fn runs(&self) -> u32 {
+        self.read("runs").trim().parse().unwrap_or(0)
+    }
+
+    fn config(&self, policy: Policy) -> SupervisorConfig {
+        SupervisorConfig {
+            spec: SpawnSpec {
+                electron_exe: fake_exe(),
+                app_dir: self.app(),
+                data_dir: self.root.join("data"),
+            },
+            policy,
+            app_name: "Banana".into(),
+            app_build: "0.0.0".into(),
+        }
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn quick() -> Policy {
+    Policy {
+        ready_deadline: Duration::from_secs(10),
+        configure_deadline: Duration::from_secs(10),
+        shutdown_grace: Duration::from_millis(500),
+        ..Policy::default()
+    }
+}
+
+/// Collects notices until `done` says so. Fails the test after 30 s.
+fn wait_for(
+    handle: &crate::supervisor::Handle,
+    mut done: impl FnMut(&Notice) -> bool,
+) -> Vec<Notice> {
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    while Instant::now() < end {
+        if let Ok(n) = handle.notices().recv_timeout(Duration::from_millis(100)) {
+            let stop = done(&n);
+            seen.push(n);
+            if stop {
+                return seen;
+            }
+        }
+    }
+    panic!("timed out; saw {seen:?}");
+}
+
+fn wait_status(handle: &crate::supervisor::Handle, status: Status) -> Vec<Notice> {
+    wait_for(handle, |n| matches!(n, Notice::Status(s) if *s == status))
+}
+
+fn eventually(mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < end {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("condition not reached");
+}
+
+#[test]
+fn supervised_helper_reaches_ready_and_takes_commands() {
+    let sb = Sandbox::new("normal");
+    let tokens = Tokens::ok();
+    let minted = Arc::clone(&tokens.minted);
+    let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
+    wait_status(&handle, Status::Ready);
+    assert_eq!(
+        minted.load(Ordering::Relaxed),
+        1,
+        "one token per helper run"
+    );
+
+    let id = handle
+        .send(&Command::ApiRequest {
+            path: "/v1/catalog/us/songs/1".into(),
+            params: BTreeMap::new(),
+        })
+        .expect("sent");
+    assert!(id < 0x8000_0000);
+    let seen = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(r.event, Event::ApiResult(_))),
+    );
+    let Some(Notice::Event(reply)) = seen.last() else {
+        panic!("reply")
+    };
+    assert_eq!(reply.reply_to, Some(id), "replies are matched by id");
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+
+    assert_eq!(
+        handle
+            .send(&Command::Configure {
+                developer_token: jwt(),
+                app_name: "B".into(),
+                app_build: "1".into()
+            })
+            .unwrap_err(),
+        CommandError::Reserved
+    );
+    assert_eq!(
+        handle.send(&Command::Volume { level: 3.0 }).unwrap_err(),
+        CommandError::Invalid(ProtocolError::InvalidCommand)
+    );
+
+    let log = sb.read("received.log");
+    assert_eq!(log.matches("configure").count(), 1);
+    assert!(!log.contains("aaaaaaaa"), "the token is never logged");
+    handle.shutdown();
+    assert_eq!(sb.runs(), 1);
+}
+
+#[test]
+fn the_helper_gets_exactly_the_documented_arguments_and_environment() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let probe: serde_json::Value = serde_json::from_str(&sb.read("probe.json")).expect("probe");
+    let args: Vec<&str> = probe["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .filter_map(|a| a.as_str())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            sb.app().to_str().expect("utf8"),
+            format!("--data-dir={}", sb.root.join("data").display()).as_str()
+        ]
+    );
+    let env: Vec<String> = probe["env"]
+        .as_array()
+        .expect("env")
+        .iter()
+        .filter_map(|a| a.as_str())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let allowed: Vec<String> = crate::process::ENV_ALLOWLIST
+        .iter()
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
+    for name in &env {
+        assert!(
+            allowed.contains(name),
+            "unexpected variable {name} in {env:?}"
+        );
+    }
+    for forbidden in [
+        "node_options",
+        "appdata",
+        "userprofile",
+        "homepath",
+        "computername",
+    ] {
+        assert!(!env.iter().any(|e| e == forbidden), "{forbidden} leaked");
+    }
+    handle.shutdown();
+}
+
+#[test]
+fn commands_before_ready_are_dropped_not_queued() {
+    let sb = Sandbox::new("never-ready");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Starting);
+    let id = handle.send(&Command::Play).expect("accepted by the handle");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id: got, reason: DropReason::NotReady }) if *got == id)
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn exit_codes_4_and_5_become_final_statuses() {
+    for (mode, reason) in [
+        ("exit4", UnavailableReason::BadDataDir),
+        ("exit5", UnavailableReason::AnotherInstance),
+    ] {
+        let sb = Sandbox::new(mode);
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        wait_status(&handle, Status::Unavailable(reason));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(sb.runs(), 1, "{mode} must not be retried");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
+    let sb = Sandbox::new("never-ready");
+    // The deadline is far above the time a helper needs to start, so the retry below cannot miss it on a loaded machine.
+    let policy = Policy {
+        ready_deadline: Duration::from_secs(3),
+        max_restarts: 1,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    // Counted by the supervisor, not by the helper: a helper killed early may not have written anything yet.
+    assert_eq!(handle.processes_started(), 2);
+    // Retry starts over.
+    sb.mode("normal");
+    handle.retry();
+    wait_status(&handle, Status::Ready);
+    handle.shutdown();
+}
+
+#[test]
+fn a_crashing_helper_is_restarted_after_backoff_and_configured_again() {
+    let sb = Sandbox::new("crash-exit 1");
+    let tokens = Tokens::ok();
+    let minted = Arc::clone(&tokens.minted);
+    let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
+    wait_status(&handle, Status::Ready);
+    assert_eq!(sb.runs(), 2);
+    assert!(
+        minted.load(Ordering::Relaxed) >= 2,
+        "a new run needs a configure"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn page_crash_is_recovered_with_configure_and_queue_restore() {
+    let sb = Sandbox::new("page-crash");
+    let tokens = Tokens::ok();
+    let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("seek 30.5"));
+    let log: Vec<String> = sb
+        .read("received.log")
+        .lines()
+        .map(|l| l.split(" tokenlen").next().unwrap_or(l).to_owned())
+        .collect();
+    assert_eq!(
+        log,
+        [
+            "configure",
+            "configure",
+            "setQueue a,b start=1",
+            "seek 30.5"
+        ]
+    );
+    assert_eq!(sb.runs(), 1, "a page crash does not restart the process");
+    handle.shutdown();
+}
+
+#[test]
+fn oversize_and_garbage_lines_do_not_stop_the_session() {
+    for mode in ["oversize", "garbage"] {
+        let sb = Sandbox::new(mode);
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        wait_status(&handle, Status::Ready);
+        assert_eq!(sb.runs(), 1, "{mode}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
+    let sb = Sandbox::new("stderr-crash");
+    let policy = Policy {
+        max_restarts: 0,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    let lines = handle.diagnostics();
+    assert_eq!(
+        lines,
+        [
+            "apple-helper: ended with exit code 1",
+            "apple-helper: GPU process exited unexpectedly",
+            "apple-helper: bidi ?text? and control ?[0m",
+            "apple-helper: [filtered]",
+            "apple-helper: [filtered]",
+        ]
+    );
+    let all = lines.join("\n");
+    assert!(!all.contains("aaaaaaaa") && !all.contains("zzzzzzzz"));
+    handle.shutdown();
+}
+
+#[test]
+fn a_planned_shutdown_leaves_no_diagnostics() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    assert!(handle.diagnostics().is_empty());
+    handle.shutdown();
+}
+
+#[test]
+fn a_flood_of_garbage_replaces_the_process() {
+    let sb = Sandbox::new("flood-malformed 100");
+    let policy = Policy {
+        max_restarts: 1,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    assert_eq!(sb.runs(), 2);
+    handle.shutdown();
+}
+
+#[test]
+fn musickit_unavailable_is_treated_as_a_failing_helper() {
+    let sb = Sandbox::new("musickit-unavailable");
+    let policy = Policy {
+        max_restarts: 1,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    assert_eq!(sb.runs(), 2);
+    handle.shutdown();
+}
+
+#[test]
+fn cdm_unavailable_waits_for_retry_and_then_recovers() {
+    let sb = Sandbox::new("cdm-unavailable");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::CdmUnavailable(None));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        handle.status(),
+        Status::CdmUnavailable(None),
+        "no automatic retry"
+    );
+    handle.retry();
+    wait_status(&handle, Status::Ready);
+    assert!(sb.read("received.log").contains("retryCdm"));
+    assert_eq!(sb.runs(), 1);
+    handle.shutdown();
+}
+
+#[test]
+fn a_failed_token_mint_is_final() {
+    let sb = Sandbox::new("normal");
+    let tokens = Tokens {
+        minted: Arc::new(AtomicU32::new(0)),
+        fail: true,
+    };
+    let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
+    wait_status(&handle, Status::Unavailable(UnavailableReason::TokenFailed));
+    handle.shutdown();
+}
+
+#[test]
+fn shutdown_closes_stdin_and_a_stubborn_helper_is_killed() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let start = Instant::now();
+    handle.shutdown();
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "a polite helper exits on stdin close"
+    );
+
+    let sb = Sandbox::new("ignore-stdin");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let start = Instant::now();
+    handle.shutdown();
+    let took = start.elapsed();
+    assert!(
+        took >= Duration::from_millis(450) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+}

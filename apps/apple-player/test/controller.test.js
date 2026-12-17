@@ -202,3 +202,154 @@ test('CSP violations report the directive and host only', async () => {
   t.ctl.reportViolation('script-src', 'inline');
   assert.equal(t.sent[1].payload.message, 'script-src inline');
 });
+
+// ---------- player command ordering ----------
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+const flush = () => new Promise((r) => setImmediate(r));
+
+function slowSeek(extra = {}) {
+  const log = [];
+  const gate = deferred();
+  const t = setup({
+    async seekToTime(s) {
+      log.push('seek:start');
+      await gate.promise;
+      this.currentPlaybackTime = s;
+      log.push('seek:end');
+    },
+    async play() { log.push('play:start'); },
+    async pause() { log.push('pause:start'); },
+    async skipToNextItem() { log.push('next:start'); },
+    ...extra,
+  });
+  return { t, log, gate };
+}
+
+test('play starts only after the seek before it has finished', async () => {
+  const { t, log, gate } = slowSeek();
+  await configure(t.ctl);
+  const seek = t.ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 30.5 } });
+  const play = t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  await flush();
+  assert.deepEqual(log, ['seek:start'], 'play waits while the seek is pending');
+  gate.resolve();
+  await Promise.all([seek, play]);
+  assert.deepEqual(log, ['seek:start', 'seek:end', 'play:start']);
+});
+
+test('a pause sent during a slow seek lands after it and is not lost', async () => {
+  const { t, log, gate } = slowSeek();
+  await configure(t.ctl);
+  const all = [
+    t.ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } }),
+    t.ctl.handleCommand({ id: 3, op: 'play', payload: {} }),
+    t.ctl.handleCommand({ id: 4, op: 'pause', payload: {} }),
+    t.ctl.handleCommand({ id: 5, op: 'next', payload: {} }),
+  ];
+  await flush();
+  gate.resolve();
+  await Promise.all(all);
+  assert.deepEqual(log, ['seek:start', 'seek:end', 'play:start', 'pause:start', 'next:start']);
+});
+
+test('a failing player command is reported and does not wedge the ones behind it', async () => {
+  const { t, log } = slowSeek({
+    async seekToTime() {
+      log.push('seek:start');
+      throw new Error('seek failed');
+    },
+  });
+  await configure(t.ctl);
+  const seek = t.ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } });
+  const play = t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  await Promise.all([seek, play]);
+  assert.deepEqual(log, ['seek:start', 'play:start']);
+  const failure = t.sent.find((e) => e.op === 'error' && e.replyTo === 2);
+  assert.equal(failure.payload.code, 'playback-failed');
+});
+
+test('a player command that never settles is given up on after the timeout', async () => {
+  const log = [];
+  const t = setup({
+    async seekToTime() { log.push('seek:start'); await new Promise(() => {}); },
+    async play() { log.push('play:start'); },
+  });
+  const ctl = createController({
+    getMusicKit: () => t.MK,
+    send: (op, payload, replyTo) => t.sent.push({ op, payload, replyTo }),
+    commandTimeoutMs: 20,
+  });
+  await configure(ctl);
+  ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } });
+  await ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  assert.deepEqual(log, ['seek:start', 'play:start']);
+});
+
+test('sign-in and API requests are not queued behind a pending seek', async () => {
+  const { t, log, gate } = slowSeek();
+  await configure(t.ctl);
+  const seek = t.ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } });
+  await t.ctl.handleCommand({ id: 3, op: 'authorize', payload: {} });
+  await t.ctl.handleCommand({ id: 4, op: 'apiRequest', payload: { path: '/v1/me/library/songs' } });
+  assert.ok(t.calls.some((c) => c[0] === 'authorize') && t.calls.some((c) => c[0] === 'api'));
+  assert.deepEqual(log, ['seek:start']);
+  gate.resolve();
+  await seek;
+});
+
+test('the timeout of a command starts when its slot begins, not when it was queued', async () => {
+  const log = [];
+  const playGate = deferred();
+  const t = setup({
+    async seekToTime() { log.push('seek:start'); await new Promise(() => {}); },
+    async play() { log.push('play:start'); await playGate.promise; log.push('play:end'); },
+    async pause() { log.push('pause:start'); },
+  });
+  const ctl = createController({
+    getMusicKit: () => t.MK,
+    send: (op, payload, replyTo) => t.sent.push({ op, payload, replyTo }),
+    commandTimeoutMs: 100,
+  });
+  await configure(ctl);
+  // All three arrive together. The seek hangs and is given up on after 100 ms; play then starts and is still pending.
+  ctl.handleCommand({ id: 2, op: 'seek', payload: { s: 10 } });
+  ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  const pause = ctl.handleCommand({ id: 4, op: 'pause', payload: {} });
+  await new Promise((r) => setTimeout(r, 150));
+  // 150 ms after queueing, play has been running for about 50 ms of its own 100 ms: pause must still wait.
+  assert.deepEqual(log, ['seek:start', 'play:start']);
+  playGate.resolve();
+  await pause;
+  assert.deepEqual(log, ['seek:start', 'play:start', 'play:end', 'pause:start']);
+});
+
+test('at most 32 player commands wait; the next one is answered busy and not run', async () => {
+  const { t, log, gate } = slowSeek();
+  await configure(t.ctl);
+  const queued = [t.ctl.handleCommand({ id: 100, op: 'seek', payload: { s: 1 } })];
+  for (let i = 1; i < 32; i += 1) queued.push(t.ctl.handleCommand({ id: 100 + i, op: 'play', payload: {} }));
+  await flush();
+  const before = t.sent.length;
+  await t.ctl.handleCommand({ id: 999, op: 'pause', payload: {} });
+  const busy = t.sent.slice(before);
+  assert.deepEqual(busy.map((e) => [e.op, e.payload.code, e.replyTo]), [['error', 'busy', 999]]);
+  assert.equal(P.encodeEvent(busy[0].op, busy[0].payload, busy[0].replyTo).ok, true, 'busy is a valid host event');
+  // Commands that are not queued are not affected.
+  await t.ctl.handleCommand({ id: 1000, op: 'getState', payload: {} });
+  gate.resolve();
+  await Promise.all(queued);
+  assert.equal(log.filter((l) => l === 'play:start').length, 31);
+  assert.equal(log.includes('pause:start'), false, 'the refused command never ran');
+  // The queue has drained: new commands are accepted again.
+  await t.ctl.handleCommand({ id: 1001, op: 'pause', payload: {} });
+  assert.equal(log.at(-1), 'pause:start');
+});

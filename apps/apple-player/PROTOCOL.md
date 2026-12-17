@@ -25,6 +25,13 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `apiRequest` | `{path, params?}` | Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
 | `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
 
+Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
+one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
+has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
+or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
+after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
+`replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `getState`, `configure` and `retryCdm` are not queued behind them.
+
 ## Events
 
 | op | payload |
@@ -38,9 +45,9 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large request-blocked csp-violation player-load-failed player-crashed bad-event internal`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal`.
 
-No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped.
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
 
 ## Network policy
 
@@ -62,3 +69,6 @@ The player page CSP is built from the same table (`buildCsp()`): `default-src 'n
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
 - `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
+- Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
+- The sign-in popup is brought to the front and flashes the taskbar until it has focus.
+- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the Windows media keys from Banana.
