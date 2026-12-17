@@ -149,7 +149,8 @@ const ARTIST_REF_RESERVE: usize = 2;
 
 /// A catalog request waiting for its answer.
 enum Waiting {
-    Storefront(Pending<StorefrontId>, AfterStorefront),
+    /// A storefront read, with the account generation it was asked in.
+    Storefront(u32, Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
     /// The page of an artist, for the `Artist` request with this id.
     Artist(u32, Pending<AppleArtist>),
@@ -377,12 +378,7 @@ impl<P: HelperPort> Worker<P> {
                 self.engine_out(engine_out, out);
             }
             AppleRequest::SignOut => {
-                self.storefront = None;
-                self.drop_old_account_work();
-                // Nothing of the signed out account's searches is waiting for an image any more.
-                self.thumb_queue.clear();
-                self.thumb_waiters.clear();
-                self.play_after_thumb.clear();
+                self.forget_account_work();
                 self.send(&HelperCommand::SignOut, out);
             }
             AppleRequest::Retry => {
@@ -398,6 +394,18 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
+    /// its searches were waiting for. Run for the page's Sign out and for a sign-out the helper reports, before any answer is
+    /// settled.
+    fn forget_account_work(&mut self) {
+        self.storefront = None;
+        self.drop_old_account_work();
+        // Nothing of the signed out account's searches is waiting for an image any more.
+        self.thumb_queue.clear();
+        self.thumb_waiters.clear();
+        self.play_after_thumb.clear();
+    }
+
     /// Searches, artist pages and artist lookups of an earlier account are not answered: the host forgot them with that
     /// account, and a late answer must not give its songs or artists to the next one. Work for the player (the engine's
     /// lookups) and the account's own reads go on.
@@ -411,8 +419,9 @@ impl<P: HelperPort> Worker<P> {
                 Waiting::Search(..)
                     | Waiting::Artist(..)
                     | Waiting::Artists(_)
-                    | Waiting::Storefront(_, AfterStorefront::Search(..))
-                    | Waiting::Storefront(_, AfterStorefront::Artist(..))
+                    | Waiting::Storefront(_, _, AfterStorefront::Search(..))
+                    | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
+                    | Waiting::Library(..)
             )
         });
     }
@@ -436,6 +445,11 @@ impl<P: HelperPort> Worker<P> {
                         self.storefront = None;
                         self.drop_old_account_work();
                         self.with_storefront(AfterStorefront::Account, out);
+                    }
+                    // A sign-out the helper reports ends the account as much as the page's Sign out does. Also when the worker
+                    // took the account for signed out already (an expired authorization), since the router wipes it either way.
+                    if auth.state == AuthState::SignedOut {
+                        self.forget_account_work();
                     }
                     if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
                         self.signed_in = signed_in;
@@ -707,7 +721,10 @@ impl<P: HelperPort> Worker<P> {
         match storefront {
             Some(storefront) => self.after_storefront(&storefront, then, out),
             None => match self.catalog.storefront() {
-                Ok(pending) => self.waiting.push(Waiting::Storefront(pending, then)),
+                Ok(pending) => {
+                    self.waiting
+                        .push(Waiting::Storefront(self.account_gen, pending, then));
+                }
                 Err(error) => self.storefront_failed(then, &error, out),
             },
         }
@@ -795,6 +812,14 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// A storefront read that an account change outdated. A playback lookup behind it may be asked again by the engine; a
+    /// search or artist read was dropped with the account, and the evidence of a sign-in is read again by the new sign-in.
+    fn stale_storefront(&mut self, then: AfterStorefront) {
+        if let AfterStorefront::Lookup(_, _, items) = then {
+            self.lookup_failed(&items);
+        }
+    }
+
     /// The engine may ask again for these items later.
     fn lookup_failed(&mut self, items: &[(EntryId, String)]) {
         let entries: Vec<EntryId> = items.iter().map(|(entry, _)| *entry).collect();
@@ -871,8 +896,12 @@ impl<P: HelperPort> Worker<P> {
 
     fn settle(&mut self, waiting: Waiting, out: &mut Vec<WorkerOut>) {
         match waiting {
-            Waiting::Storefront(pending, then) => match pending.try_result() {
-                None => self.waiting.push(Waiting::Storefront(pending, then)),
+            Waiting::Storefront(generation, pending, then) => match pending.try_result() {
+                None => self
+                    .waiting
+                    .push(Waiting::Storefront(generation, pending, then)),
+                // The read of an earlier account: its storefront is not kept, and nothing is asked or said for it.
+                Some(_) if generation != self.account_gen => self.stale_storefront(then),
                 Some(Ok(storefront)) => {
                     self.storefront = Some(storefront.clone());
                     self.after_storefront(&storefront, then, out);

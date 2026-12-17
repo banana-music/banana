@@ -79,6 +79,9 @@ struct Answers {
     /// Playback lookups (plain `songs` reads) wait, and their answers name the artist of each song.
     hold_lookup: bool,
     lookup_artists: bool,
+    /// The storefront read and the library read of a sign-in wait.
+    hold_storefront: bool,
+    hold_library: bool,
     held: Vec<Notice>,
 }
 
@@ -262,7 +265,9 @@ impl HelperLink for Link {
         let held = (a.hold_artist && path.contains("/artists/"))
             || (a.hold_refs && params.contains_key("include"))
             || (a.hold_search && path.ends_with("/search"))
-            || (a.hold_lookup && path.ends_with("/songs") && !params.contains_key("include"));
+            || (a.hold_lookup && path.ends_with("/songs") && !params.contains_key("include"))
+            || (a.hold_storefront && path == "/v1/me/storefront")
+            || (a.hold_library && path == "/v1/me/library/songs");
         if held {
             a.held.push(notice);
         } else {
@@ -1770,7 +1775,7 @@ fn a_playback_lookup_that_still_waits_for_its_storefront_at_sign_out_is_not_read
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Lookup(..))))
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Lookup(..))))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     let late = rig.drain(Duration::from_millis(300));
@@ -1782,6 +1787,166 @@ fn a_playback_lookup_that_still_waits_for_its_storefront_at_sign_out_is_not_read
     );
 }
 
+/// The sign-in evidence in some output.
+fn evidence_events(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+        .count()
+}
+
+fn signed_in_rig(playable: &[&'static str]) -> Rig {
+    let mut rig = new_rig(playable);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| evidence_events(seen) == 1);
+    rig
+}
+
+#[test]
+fn a_sign_out_the_helper_reports_retires_the_playback_lookups_in_flight() {
+    // The second round starts after an expired authorization, when the worker already took the account for signed out.
+    for already_taken_for_signed_out in [false, true] {
+        let mut rig = signed_in_rig(&["a2"]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_lookup = true;
+            a.lookup_artists = true;
+        }
+        rig.send(load(
+            Some(slot(1, "a1")),
+            [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+        ));
+        wait_for_request(&mut rig, "/songs");
+        let before = rig.worker.account_gen;
+        if already_taken_for_signed_out {
+            rig.worker.signed_in = false;
+        }
+        rig.send(auth(AuthState::SignedOut));
+        assert_ne!(rig.worker.account_gen, before, "the account ended");
+        assert!(
+            rig.worker.storefront.is_none(),
+            "the signed out account's storefront is forgotten"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            lookup_traffic(&late),
+            0,
+            "no track and no artist link of the signed out account: {late:?}"
+        );
+        assert!(
+            !events(&late)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::Report(_))),
+            "and no confirmation: {late:?}"
+        );
+        // The same account signs in again: a new lookup works as usual.
+        rig.link.0.lock().unwrap().hold_lookup = false;
+        rig.send(auth(AuthState::SignedIn));
+        rig.send(load(
+            Some(slot(11, "a1")),
+            [Some(slot(12, "a2")), Some(slot(13, "a3"))],
+        ));
+        let out = rig.until(|seen| {
+            lookup_traffic(seen) == 2
+                && events(seen)
+                    .iter()
+                    .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+        });
+        assert_eq!(pairs(&out), [("a2".to_owned(), "aa2".to_owned())]);
+    }
+}
+
+#[test]
+fn the_page_s_sign_out_forgets_the_storefront_of_the_account() {
+    let mut rig = signed_in_rig(&[]);
+    assert!(rig.worker.storefront.is_some(), "read for the evidence");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(rig.worker.storefront.is_none());
+}
+
+#[test]
+fn a_storefront_read_that_an_account_change_outdated_is_not_kept_and_the_engine_asks_again() {
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/v1/me/storefront");
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(300));
+    assert!(
+        rig.worker.storefront.is_none(),
+        "the old read must not fill the cache"
+    );
+    assert!(rig.sent().iter().all(|p| !p.ends_with("/songs")));
+    assert_eq!(lookup_traffic(&late), 0, "{late:?}");
+    // The engine still waits for its items: after its back-off it asks again, reads the storefront for itself, and is answered.
+    rig.link.0.lock().unwrap().hold_storefront = false;
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Report(PlayerReport::Accepted { .. })))
+    });
+    assert!(lookup_traffic(&out) >= 1, "{out:?}");
+    assert!(rig.worker.storefront.is_some());
+    // The same for a sign-out that the helper reports.
+    let mut rig = new_rig(&["a2"]);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.send(load(
+        Some(slot(1, "a1")),
+        [Some(slot(2, "a2")), Some(slot(3, "a3"))],
+    ));
+    wait_for_request(&mut rig, "/v1/me/storefront");
+    rig.send(auth(AuthState::SignedOut));
+    release(&rig);
+    rig.drain(Duration::from_millis(300));
+    assert!(rig.worker.storefront.is_none());
+}
+
+#[test]
+fn the_evidence_of_a_sign_in_that_a_sign_out_outdated_is_never_reported() {
+    // The storefront read is still waiting, then the library read.
+    for hold_library in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_storefront = !hold_library;
+            a.hold_library = hold_library;
+        }
+        rig.send(auth(AuthState::SignedIn));
+        wait_for_request(
+            &mut rig,
+            if hold_library {
+                "/v1/me/library/songs"
+            } else {
+                "/v1/me/storefront"
+            },
+        );
+        rig.send(auth(AuthState::SignedOut));
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            evidence_events(&late),
+            0,
+            "hold_library {hold_library}: {late:?}"
+        );
+        assert!(rig.worker.storefront.is_none() || hold_library);
+        // The next sign-in reads its own evidence.
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_storefront = false;
+            a.hold_library = false;
+        }
+        rig.send(auth(AuthState::SignedIn));
+        let out = rig.until(|seen| evidence_events(seen) == 1);
+        assert_eq!(evidence_events(&out), 1);
+    }
+}
+
 #[test]
 fn a_search_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
     let mut rig = new_rig(&[]);
@@ -1790,7 +1955,7 @@ fn a_search_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Search(7, _))))
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Search(7, _))))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     let late = rig.drain(Duration::from_millis(300));
@@ -1806,7 +1971,7 @@ fn an_artist_read_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Artist(9, _))))
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Artist(9, _))))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     let late = rig.drain(Duration::from_millis(300));
