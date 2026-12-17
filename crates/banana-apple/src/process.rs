@@ -382,50 +382,111 @@ fn secret_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// A character a wrapped token or key line can consist of: base64, base64url and the JWT dot.
+fn is_token_char(b: u8) -> bool {
+    is_blob_char(b) || b == b'.'
+}
+
+/// A line, trimmed of ASCII whitespace, made only of token characters.
+fn token_only(line: &str) -> bool {
+    !line.is_empty() && line.bytes().all(is_token_char)
+}
+
+/// Which of `lines` (already stripped of log-unsafe characters) must be shown as `[filtered]`:
+///
+/// * every line a credential overlaps, with all lines trimmed of ASCII whitespace and joined without separators, so neither
+///   wrapping nor indentation or trailing spaces on wrapped lines hide a token;
+/// * every run of two or more consecutive token-only lines that adds up to [`REDACT_RUN`] characters, a token or key
+///   wrapped with its start (and its `eyJ`) out of sight;
+/// * after a cut that may have split a token (`fragment_open`), the token-only lines right after the fragment, of any length.
+fn filtered_lines(lines: &[String], fragment_open: bool) -> Vec<bool> {
+    let probe: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim_matches(|c: char| c.is_ascii_whitespace()))
+        .collect();
+    let mut filtered = vec![false; lines.len()];
+
+    let spans = secret_spans(&probe.concat());
+    let mut start = 0usize;
+    for (line, flag) in probe.iter().zip(filtered.iter_mut()) {
+        let end = start + line.len();
+        *flag = spans.iter().any(|(s, e)| *s < end && *e > start);
+        start = end;
+    }
+
+    // Runs are counted among the lines no credential overlaps: a line next to a token that was found is not part of it (a
+    // `before.` above an `eyJ` line), and the found token is filtered already.
+    let spare: Vec<bool> = probe
+        .iter()
+        .zip(&filtered)
+        .map(|(l, f)| !f && token_only(l))
+        .collect();
+    let mut i = 0;
+    while i < probe.len() {
+        let run = spare[i..].iter().take_while(|s| **s).count();
+        let chars: usize = probe[i..i + run].iter().map(|l| l.len()).sum();
+        if run >= 2 && chars >= REDACT_RUN {
+            filtered[i..i + run].iter_mut().for_each(|f| *f = true);
+        }
+        i += run.max(1);
+    }
+
+    if fragment_open {
+        for (line, flag) in probe.iter().zip(filtered.iter_mut()) {
+            if !token_only(line) {
+                break;
+            }
+            *flag = true;
+        }
+    }
+    filtered
+}
+
 /// Turns raw stderr bytes into log lines: the last few lines only, control and bidi characters replaced by `?`, every run of
 /// 32 or more base64 characters replaced by `[redacted]`, each line capped and prefixed with [`STDERR_PREFIX`].
 ///
 /// Credentials are looked for in text with the log-unsafe characters deleted (not replaced), so zero-width or bidi characters
-/// slipped into a token do not hide it. A token can be wrapped over any number of lines, so all kept lines (at most
-/// [`DIAGNOSTIC_LINES`]) are scanned once as one text, joined without separators, and every line that a credential overlaps is
-/// replaced by `[filtered]`. A line that only borders a credential is kept; a line that starts with token characters right
-/// after one is overlapped, because there is no telling where the token ends.
-/// `cut` says older bytes were dropped, so the first line is a fragment and is skipped.
+/// slipped into a token do not hide it. A token can be wrapped over any number of lines, so all lines of the buffer are
+/// scanned (see `filtered_lines`) before the last [`DIAGNOSTIC_LINES`] are kept: a token whose start falls before the window
+/// is still found. Every line a credential overlaps is replaced by `[filtered]`. A line that only borders a credential is
+/// kept; a line that starts with token characters right after one is overlapped, because there is no telling where the token
+/// ends.
+/// `cut` says older bytes were dropped, so the first line is a fragment and is skipped. If the fragment ends in a token
+/// character, a token may run on into the next lines, so the token-only lines right after it are filtered.
 pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.split('\n');
-    if cut {
-        lines.next();
-    }
+    let fragment_open = cut
+        && lines.next().is_some_and(|f| {
+            f.trim_end_matches(|c: char| c.is_ascii_whitespace() || is_log_unsafe(c))
+                .bytes()
+                .last()
+                .is_some_and(is_token_char)
+        });
     let kept: Vec<&str> = lines
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty())
         .collect();
-    let kept = &kept[kept.len().saturating_sub(DIAGNOSTIC_LINES)..];
 
     // Each line twice: with the unsafe characters deleted (for detection and redaction) and replaced (for display).
     let stripped: Vec<String> = kept
         .iter()
         .map(|l| l.chars().filter(|c| !is_log_unsafe(*c)).collect())
         .collect();
-    let shown: Vec<String> = kept
-        .iter()
-        .map(|l| {
-            l.chars()
-                .map(|c| if is_log_unsafe(c) { '?' } else { c })
-                .collect()
-        })
-        .collect();
+    let filtered = filtered_lines(&stripped, fragment_open);
 
-    let joined: String = stripped.concat();
-    let spans = secret_spans(&joined);
-    let mut start = 0usize;
-    let mut out = Vec::with_capacity(kept.len());
-    for (line, shown) in stripped.iter().zip(&shown) {
-        let end = start + line.len();
-        let overlapped = spans.iter().any(|(s, e)| *s < end && *e > start);
-        start = end;
-        let body = if overlapped {
+    let from = kept.len().saturating_sub(DIAGNOSTIC_LINES);
+    let mut out = Vec::with_capacity(kept.len() - from);
+    for ((raw, line), filtered) in kept[from..]
+        .iter()
+        .zip(&stripped[from..])
+        .zip(&filtered[from..])
+    {
+        let shown: String = raw
+            .chars()
+            .map(|c| if is_log_unsafe(c) { '?' } else { c })
+            .collect();
+        let body = if *filtered {
             "[filtered]".to_owned()
         } else {
             let redacted = redact_runs(line);
@@ -885,9 +946,118 @@ mod tests {
         );
     }
 
+    /// A token wrapped over 9 lines, then 15 ordinary lines: the 20-line window starts inside the token, so only its tail is
+    /// shown, with no `eyJ` in sight.
+    #[test]
+    fn a_wrapped_token_whose_start_falls_outside_the_window_is_filtered() {
+        let parts = wrapped(&long_token(), 30);
+        assert_eq!(parts.len(), 9);
+        let after: Vec<String> = (0..15)
+            // Not starting with token characters: a line that does is taken as the token's continuation (tested above).
+            .map(|i| format!("[{i}] worker finished the task"))
+            .collect();
+        let raw = format!("before.\n{}\n{}\n", parts.join("\n"), after.join("\n"));
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(lines.len(), 20);
+        for line in &lines[..5] {
+            assert_eq!(line, "apple-helper: [filtered]");
+        }
+        for (line, want) in lines[5..].iter().zip(&after) {
+            assert_eq!(line, &format!("apple-helper: {want}"));
+        }
+    }
+
+    /// The buffer was cut inside a token: its start, `eyJ` included, is gone with the dropped bytes.
+    #[test]
+    fn token_lines_right_after_a_cut_fragment_are_filtered() {
+        let token = long_token();
+        let parts = wrapped(&token[50..], 30);
+        let raw = format!("{}\nnext ordinary line\n", parts.join("\n"));
+        let lines = diagnostic_lines(raw.as_bytes(), true);
+        let tail = parts.len() - 1;
+        assert_eq!(lines.len(), tail + 1);
+        for line in &lines[..tail] {
+            assert_eq!(line, "apple-helper: [filtered]");
+        }
+        assert_eq!(lines[tail], "apple-helper: next ordinary line");
+        // A tail shorter than 32 characters on its own line is filtered too.
+        let raw = format!(
+            "x{}\n{}\nnext ordinary line\n",
+            &token[..200],
+            &token[200..203]
+        );
+        let lines = diagnostic_lines(raw.as_bytes(), true);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: [filtered]",
+                "apple-helper: next ordinary line"
+            ]
+        );
+        // A fragment that ends outside a token does not affect the next line.
+        let lines = diagnostic_lines(b"half a line)\nwhole\n", true);
+        assert_eq!(lines, ["apple-helper: whole"]);
+    }
+
+    #[test]
+    fn indentation_and_trailing_spaces_on_wrapped_lines_do_not_hide_a_token() {
+        let parts = wrapped(&long_token(), 30);
+        for (name, before, after) in [
+            ("indented", "    ", ""),
+            ("trailing spaces", "", "   "),
+            ("both", "\t", " \t"),
+        ] {
+            let body: Vec<String> = parts
+                .iter()
+                .map(|p| format!("{before}{p}{after}"))
+                .collect();
+            let raw = format!("before.\n{}\n>> after\n", body.join("\n"));
+            let lines = diagnostic_lines(raw.as_bytes(), false);
+            assert_eq!(lines.len(), 11, "{name}");
+            assert_eq!(lines[0], "apple-helper: before.", "{name}");
+            for line in &lines[1..10] {
+                assert_eq!(line, "apple-helper: [filtered]", "{name}");
+            }
+            assert_eq!(lines[10], "apple-helper: >> after", "{name}");
+        }
+    }
+
+    #[test]
+    fn short_token_shaped_lines_in_a_row_are_filtered_when_they_add_up() {
+        // Two lines of 20 token characters: 40 together, filtered. (A one-word line next to them would count as part of the
+        // run, which is the price of not knowing where a headless token starts.)
+        let raw = format!(
+            "key follows\n{}\n{}\nend of it\n",
+            "Ab3+".repeat(5),
+            "x_y-".repeat(5)
+        );
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: key follows",
+                "apple-helper: [filtered]",
+                "apple-helper: [filtered]",
+                "apple-helper: end of it"
+            ]
+        );
+        // Two short ones that stay under 32 together, and one alone, are shown.
+        let raw = "ok\ndone.1\nthen a sentence\n12345678901234567890\n";
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: ok",
+                "apple-helper: done.1",
+                "apple-helper: then a sentence",
+                "apple-helper: 12345678901234567890"
+            ]
+        );
+    }
+
     #[test]
     fn diagnostic_lines_skip_a_cut_fragment_and_cap_length_and_count() {
-        let lines = diagnostic_lines(b"half a line\nwhole\n", true);
+        let lines = diagnostic_lines(b"half a line)\nwhole\n", true);
         assert_eq!(lines, ["apple-helper: whole"]);
         let long = format!("{}\n", "w ".repeat(400));
         let lines = diagnostic_lines(long.as_bytes(), false);

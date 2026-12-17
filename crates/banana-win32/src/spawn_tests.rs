@@ -385,3 +385,69 @@ fn a_spawn_waits_while_another_part_of_the_program_holds_the_spawn_guard() {
     assert_eq!(out.trim(), "guarded");
     worker.join().expect("thread");
 }
+
+fn rust_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("readable dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if entry.file_name() != "target" {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The spawn rule holds for test code too. In banana-win32 and in every crate that depends on it (the crates whose process
+/// can start the helper), each `std::process::Command` is built right after `spawn_guard` is taken. A crate without
+/// banana-win32 never has the helper's pipe ends in its process, so it is not scanned.
+#[test]
+fn every_std_spawn_where_the_helper_can_run_holds_the_spawn_guard() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates folder");
+    let mut scanned = Vec::new();
+    let mut spawns = 0;
+    let mut unguarded = Vec::new();
+    for entry in std::fs::read_dir(crates).expect("crates folder").flatten() {
+        let manifest = entry.path().join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        if entry.file_name() != "banana-win32" && !text.contains("banana-win32") {
+            continue;
+        }
+        scanned.push(entry.file_name().to_string_lossy().into_owned());
+        let mut files = Vec::new();
+        rust_files(&entry.path(), &mut files);
+        for file in files {
+            let source = std::fs::read_to_string(&file).expect("readable source");
+            let lines: Vec<&str> = source.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                // Split, so this line does not match itself.
+                if !line.contains(concat!("Command", "::new(")) {
+                    continue;
+                }
+                spawns += 1;
+                if !lines[i.saturating_sub(6)..i]
+                    .iter()
+                    .any(|l| l.contains("spawn_guard()"))
+                {
+                    unguarded.push(format!("{}:{}", file.display(), i + 1));
+                }
+            }
+        }
+    }
+    // This crate, the desktop app and the helper host (not named here: the dormant gate allows no other crate to name it).
+    assert_eq!(scanned.len(), 3, "{scanned:?}");
+    assert!(
+        scanned.iter().any(|c| c == "banana-win32")
+            && scanned.iter().any(|c| c == "banana-desktop")
+    );
+    assert!(spawns >= 4, "the scan found the known spawns: {spawns}");
+    assert!(
+        unguarded.is_empty(),
+        "spawns without the guard: {unguarded:#?}"
+    );
+}

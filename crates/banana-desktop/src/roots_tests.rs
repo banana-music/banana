@@ -87,12 +87,15 @@ fn a_junction_root_is_rejected_like_the_scanner_refuses_it() {
     let scratch = Scratch::new("junction");
     let target = scratch.dir("elsewhere");
     let junction = scratch.0.join("linked");
+    // The spawn rule (main.rs) covers tests: this process can start the Apple helper.
+    let spawn_guard = banana_win32::spawn_guard();
     let made = Command::new("cmd.exe")
         .args(["/C", "mklink", "/J"])
         .arg(&junction)
         .arg(&target)
         .output()
         .unwrap();
+    drop(spawn_guard);
     assert!(made.status.success(), "mklink /J works without elevation");
     // The target is a normal folder; the junction that points at it is not.
     assert_eq!(validate_new_root(&[], &target), Ok(text(&target)));

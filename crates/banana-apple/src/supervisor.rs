@@ -7,7 +7,7 @@
 //! The developer token never leaves this file: the machine asks for `ConfigureWithFreshToken`, [`TokenSource::mint`] returns a
 //! [`Secret`], and it lives only inside the encoded `configure` line, which is zeroised after it is written.
 
-use crate::machine::{Action, Input, Machine, Policy, Status};
+use crate::machine::{Action, Input, Machine, Policy, Status, UserTransport};
 use crate::process::{HelperProcess, SendError, Sink, SpawnSpec, Wire};
 use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
 use banana_core::secret::Secret;
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 const NOTICE_QUEUE: usize = 1024;
 /// Serial transport commands the host lets wait on one helper run. The helper's own limit is 32 (`busy`); staying far below
-/// it means the helper never has to refuse in normal use.
+/// it means the helper never has to refuse in normal use. `pause` is never refused by this limit.
 const MAX_IN_FLIGHT: usize = 8;
 /// A serial command that has had no visible effect for this long no longer counts as in flight: the helper gives up on a
 /// command after 15 seconds, and so does the host.
@@ -95,8 +95,8 @@ enum Msg {
     User {
         id: u32,
         command: crate::protocol::EncodedCommand,
-        /// A user transport command: it cancels a restore that is still pending.
-        transport: bool,
+        /// A user transport command: it cancels a restore that is still pending, in part or in full.
+        transport: Option<UserTransport>,
         /// A command the helper runs in its ordered queue: it counts towards the in-flight limit.
         serial: bool,
     },
@@ -160,7 +160,7 @@ impl Handle {
             .send(Msg::User {
                 id,
                 command: encoded,
-                transport: command.is_user_transport(),
+                transport: UserTransport::of(command),
                 serial: command.is_serial(),
             })
             .map_err(|_| CommandError::Stopped)?;
@@ -169,7 +169,12 @@ impl Handle {
 
     /// Tells the supervisor where the queue owner says the music is. After a helper restart or a page crash the music is
     /// restored from this track and position, and played again only if `playing` is set. `None` goes back to the supervisor's
-    /// own mirror of the helper's events. Keep it current: it is read when the restore happens.
+    /// own mirror of the helper's events.
+    ///
+    /// Between calls the supervisor keeps the target current itself: `playing` follows every user `play` and `pause` sent
+    /// through [`Handle::send`], also one dropped because the helper was not ready, and the position follows user seeks and
+    /// the ready helper's `time` reports while it plays the target's track. Set a new target when the track changes, and
+    /// whenever the owner's own state changes in a way the helper does not report.
     pub fn set_restore_target(&self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
         if let Some(t) = &target {
             t.validate()?;
@@ -333,12 +338,17 @@ impl<T: TokenSource> Core<T> {
                 self.expire_in_flight();
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)
-                } else if serial && self.in_flight.len() >= MAX_IN_FLIGHT {
+                } else if serial
+                    && transport != Some(UserTransport::Pause)
+                    && self.in_flight.len() >= MAX_IN_FLIGHT
+                {
+                    // Pause is exempt: stopping the audio never waits on this guess. It still counts as in flight, and the
+                    // helper's own limit still applies to it.
                     Some(DropReason::Busy)
                 } else {
-                    if transport {
+                    if let Some(kind) = transport {
                         // The user's command is newer than a restore that is still waiting for its track.
-                        self.drive(Input::UserTransport);
+                        self.drive(Input::UserTransport(kind));
                     }
                     match self.process.as_ref().map(|p| p.send(command)) {
                         Some(Ok(())) => {
@@ -353,6 +363,13 @@ impl<T: TokenSource> Core<T> {
                     }
                 };
                 if let Some(reason) = reason {
+                    // A command that never reached the helper still says what the user wants for the next restore. A busy
+                    // refusal leaves the music as it is, so it changes nothing.
+                    if let (Some(kind), DropReason::NotReady | DropReason::Unwritable) =
+                        (transport, reason)
+                    {
+                        self.drive(Input::UserTransportDropped(kind));
+                    }
                     self.notify(Notice::Dropped { id, reason });
                 }
             }

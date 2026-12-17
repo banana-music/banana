@@ -1,6 +1,6 @@
 //! Crate-level tests: the dormant gate, the state machine, the protocol, and the supervisor against the fake helper.
 
-use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason};
+use crate::machine::{Action, Input, Machine, Policy, Status, UnavailableReason, UserTransport};
 use crate::process::SpawnSpec;
 use crate::protocol::*;
 use crate::supervisor::{
@@ -2050,7 +2050,7 @@ fn a_user_transport_command_cancels_a_pending_restore() {
     let a = reconfigure(&mut m, secs(15));
     assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
     // The user pauses before the restored track reports.
-    m.step(secs(16), Input::UserTransport);
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert!(sent(&a).is_empty(), "no seek and no play: {a:?}");
 }
@@ -2063,7 +2063,7 @@ fn a_user_transport_command_while_recovering_leaves_the_restore_alone() {
     m.step(secs(12), Input::Event(time_at(30.5)));
     m.step(secs(13), Input::Event(crashed()));
     // The supervisor drops commands while the helper is not ready, so this input only arrives for a command that was accepted.
-    m.step(secs(14), Input::UserTransport);
+    m.step(secs(14), Input::UserTransport(UserTransport::Pause));
     reconfigure(&mut m, secs(15));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert_eq!(sent(&a), ["seek 30.5", "play"]);
@@ -2210,9 +2210,259 @@ fn a_user_transport_command_cancels_a_target_restore_too() {
     let mut m = machine_with_target(true);
     m.step(secs(13), Input::Event(crashed()));
     reconfigure(&mut m, secs(15));
-    m.step(secs(16), Input::UserTransport);
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
     let a = m.step(secs(17), Input::Event(track("b")));
     assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+/// TPROBE7: the user drags the slider in the second after a restart. Their seek replaces the restore's seek, and the music that
+/// was playing keeps playing at the new position.
+#[test]
+fn a_user_seek_inside_the_restore_window_cancels_only_the_restore_seek() {
+    // The mirror path.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    assert_eq!(
+        sent(&reconfigure(&mut m, secs(15))),
+        ["setQueue a,b Some(1)"]
+    );
+    m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["play"], "no stale seek, and the music plays on");
+
+    // The target path, playing and paused.
+    for (playing, expected) in [(true, vec!["play"]), (false, vec![])] {
+        let mut m = machine_with_target(playing);
+        m.step(secs(13), Input::Event(crashed()));
+        assert_eq!(sent(&reconfigure(&mut m, secs(15))), ["setQueue b None"]);
+        m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+        let a = m.step(secs(17), Input::Event(track("b")));
+        assert_eq!(sent(&a), expected, "playing={playing}");
+    }
+}
+
+#[test]
+fn a_seek_then_a_pause_inside_the_restore_window_gives_nothing() {
+    let mut m = machine_with_target(true);
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    m.step(secs(16), Input::UserTransport(UserTransport::Seek(50.0)));
+    m.step(secs(16), Input::UserTransport(UserTransport::Pause));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn play_and_queue_commands_inside_the_restore_window_cancel_the_whole_restore() {
+    for kind in [UserTransport::Play, UserTransport::Queue] {
+        let mut m = machine_with_target(true);
+        m.step(secs(13), Input::Event(crashed()));
+        reconfigure(&mut m, secs(15));
+        m.step(secs(16), Input::UserTransport(kind));
+        let a = m.step(secs(17), Input::Event(track("b")));
+        assert!(sent(&a).is_empty(), "{kind:?}: {a:?}");
+    }
+}
+
+// ---------- W14: the restore target stays current ----------
+
+/// A ready machine whose queue owner says track `b` is playing at 30.5 s, and whose helper is playing `b`.
+fn machine_playing_target() -> Machine {
+    let mut m = ready_machine(secs(86_400));
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m
+}
+
+/// Crashes the page at `at`, brings it back and returns what the restored track `b` gets.
+fn crash_and_restore(m: &mut Machine, at: Duration) -> Vec<String> {
+    m.step(at, Input::Event(crashed()));
+    assert_eq!(sent(&reconfigure(m, at + secs(2))), ["setQueue b None"]);
+    sent(&m.step(at + secs(4), Input::Event(track("b"))))
+}
+
+/// TPROBE8: the helper played on to 100 s and nobody refreshed the target.
+#[test]
+fn the_target_position_follows_the_helpers_time_reports_for_its_track() {
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::Event(time_at(100.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(41)), ["seek 100", "play"]);
+}
+
+#[test]
+fn time_reports_for_another_track_or_while_recovering_leave_the_target_alone() {
+    // The helper moved on to another track; the owner has not set a new target yet.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(track("x")));
+    m.step(secs(40), Input::Event(time_at(100.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(41)), ["seek 30.5", "play"]);
+    // A fresh page reports zero while it starts.
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::Event(crashed()));
+    m.step(secs(40), Input::Event(track("b")));
+    m.step(secs(40), Input::Event(time_at(0.0)));
+    assert_eq!(sent(&reconfigure(&mut m, secs(42))), ["setQueue b None"]);
+    // The restore is still waiting for its track: reports before it are the fresh page's.
+    m.step(secs(43), Input::Event(time_at(0.0)));
+    assert_eq!(
+        sent(&m.step(secs(44), Input::Event(track("b")))),
+        ["seek 30.5", "play"]
+    );
+}
+
+#[test]
+fn reports_from_before_a_restore_seek_lands_do_not_move_the_target() {
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::Event(time_at(100.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(41)), ["seek 100", "play"]);
+    // The fresh page still says 0 until the seek lands; a second crash then must not restore at 0.
+    m.step(secs(46), Input::Event(time_at(0.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(47)), ["seek 100", "play"]);
+    // Once a report shows the seek landed, reports are followed again.
+    m.step(secs(52), Input::Event(time_at(100.5)));
+    m.step(secs(60), Input::Event(time_at(120.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(61)), ["seek 120", "play"]);
+}
+
+#[test]
+fn a_user_seek_moves_the_target_and_older_reports_do_not_move_it_back() {
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::UserTransport(UserTransport::Seek(70.0)));
+    m.step(secs(41), Input::Event(time_at(31.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(42)), ["seek 70", "play"]);
+    // A seek that never shows up in the reports stops holding them after a while.
+    let mut m = machine_playing_target();
+    m.step(secs(40), Input::UserTransport(UserTransport::Seek(70.0)));
+    m.step(secs(51), Input::Event(time_at(31.0)));
+    assert_eq!(crash_and_restore(&mut m, secs(52)), ["seek 31", "play"]);
+}
+
+#[test]
+fn user_play_and_pause_keep_the_target_playing_state_current() {
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::UserTransport(UserTransport::Pause));
+    assert_eq!(crash_and_restore(&mut m, secs(21)), ["seek 30.5"]);
+    m.step(secs(30), Input::UserTransport(UserTransport::Play));
+    m.step(secs(31), Input::Event(playback(Playback::Playing)));
+    assert_eq!(crash_and_restore(&mut m, secs(32)), ["seek 30.5", "play"]);
+}
+
+/// TPROBE9: the user pauses while the helper is recovering; the command is dropped as NotReady.
+#[test]
+fn a_pause_dropped_while_recovering_stops_the_restore_from_playing() {
+    // The target path.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    m.step(secs(21), Input::UserTransportDropped(UserTransport::Pause));
+    assert_eq!(sent(&reconfigure(&mut m, secs(22))), ["setQueue b None"]);
+    assert_eq!(
+        sent(&m.step(secs(24), Input::Event(track("b")))),
+        ["seek 30.5"]
+    );
+    // The mirror path.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    m.step(secs(14), Input::UserTransportDropped(UserTransport::Pause));
+    assert_eq!(
+        sent(&reconfigure(&mut m, secs(15))),
+        ["setQueue a,b Some(1)"]
+    );
+    assert_eq!(
+        sent(&m.step(secs(17), Input::Event(track("b")))),
+        ["seek 30.5"]
+    );
+}
+
+#[test]
+fn a_seek_dropped_while_recovering_is_the_position_the_restore_goes_to() {
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    m.step(
+        secs(21),
+        Input::UserTransportDropped(UserTransport::Seek(80.0)),
+    );
+    reconfigure(&mut m, secs(22));
+    assert_eq!(
+        sent(&m.step(secs(24), Input::Event(track("b")))),
+        ["seek 80", "play"]
+    );
+    // Also over a position carried from a restore that a second crash interrupted.
+    let mut m = machine_playing_target();
+    m.step(secs(20), Input::Event(crashed()));
+    reconfigure(&mut m, secs(22));
+    m.step(secs(23), Input::Event(crashed()));
+    m.step(
+        secs(24),
+        Input::UserTransportDropped(UserTransport::Seek(80.0)),
+    );
+    reconfigure(&mut m, secs(25));
+    assert_eq!(
+        sent(&m.step(secs(27), Input::Event(track("b")))),
+        ["seek 80", "play"]
+    );
+    // The mirror path.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    m.step(
+        secs(14),
+        Input::UserTransportDropped(UserTransport::Seek(80.0)),
+    );
+    reconfigure(&mut m, secs(15));
+    assert_eq!(
+        sent(&m.step(secs(17), Input::Event(track("b")))),
+        ["seek 80", "play"]
+    );
+}
+
+#[test]
+fn a_play_dropped_while_recovering_does_not_start_music_that_was_paused() {
+    let mut m = machine_with_target(false);
+    m.step(secs(13), Input::Event(crashed()));
+    m.step(secs(14), Input::UserTransportDropped(UserTransport::Play));
+    reconfigure(&mut m, secs(15));
+    assert_eq!(
+        sent(&m.step(secs(17), Input::Event(track("b")))),
+        ["seek 30.5"]
+    );
+}
+
+#[test]
+fn user_transport_kinds_come_from_the_command() {
+    assert_eq!(UserTransport::of(&Command::Play), Some(UserTransport::Play));
+    assert_eq!(
+        UserTransport::of(&Command::Pause),
+        Some(UserTransport::Pause)
+    );
+    assert_eq!(
+        UserTransport::of(&Command::Seek { seconds: 12.5 }),
+        Some(UserTransport::Seek(12.5))
+    );
+    for queue in [
+        Command::Next,
+        Command::Previous,
+        Command::SetQueue {
+            ids: vec!["a".into()],
+            start_index: None,
+        },
+    ] {
+        assert_eq!(
+            UserTransport::of(&queue),
+            Some(UserTransport::Queue),
+            "{queue:?}"
+        );
+    }
+    assert_eq!(UserTransport::of(&Command::Volume { level: 0.5 }), None);
+    assert_eq!(UserTransport::of(&Command::GetState), None);
 }
 
 #[test]
@@ -2321,7 +2571,73 @@ fn without_a_user_command_the_same_restore_seeks_and_plays() {
 }
 
 #[test]
+fn a_seek_inside_the_restore_window_keeps_the_music_playing_at_the_new_position() {
+    let sb = Sandbox::new("page-crash-playing-slow");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    // The queue is restored; before the restored track reports, the user drags the slider.
+    handle.send(&Command::Seek { seconds: 50.0 }).expect("sent");
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "configure",
+            "setQueue a,b start=1",
+            "seek 50.0",
+            "play"
+        ]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_pause_dropped_before_ready_still_stops_the_next_restore_from_playing() {
+    let sb = Sandbox::new("crash-on-seek");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    handle
+        .set_restore_target(Some(target("z", 12.0, true)))
+        .expect("target");
+    // The helper is still starting: the pause is dropped, but the target remembers it.
+    let pause = handle
+        .send(&Command::Pause)
+        .expect("accepted by the handle");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id, reason: DropReason::NotReady }) if *id == pause),
+        "{seen:?}"
+    );
+    if !seen
+        .iter()
+        .any(|n| matches!(n, Notice::Status(Status::Ready)))
+    {
+        wait_status(&handle, Status::Ready);
+    }
+    // The page crashes on this seek; the restore goes to the seek's position and does not play.
+    handle.send(&Command::Seek { seconds: 5.0 }).expect("sent");
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("setQueue z"));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "seek 5.0",
+            "configure",
+            "setQueue z start=null",
+            "seek 5.0"
+        ]
+    );
+    handle.shutdown();
+}
+
+#[test]
 fn a_restart_restores_from_the_target_set_on_the_handle() {
+    // The target says 12 s; the user's seek to 5 s moves it there before the page crashes on that seek.
     for (playing, expected) in [
         (
             true,
@@ -2330,7 +2646,7 @@ fn a_restart_restores_from_the_target_set_on_the_handle() {
                 "seek 5.0",
                 "configure",
                 "setQueue z start=null",
-                "seek 12.0",
+                "seek 5.0",
                 "play",
             ],
         ),
@@ -2341,7 +2657,7 @@ fn a_restart_restores_from_the_target_set_on_the_handle() {
                 "seek 5.0",
                 "configure",
                 "setQueue z start=null",
-                "seek 12.0",
+                "seek 5.0",
             ],
         ),
     ] {
@@ -2355,7 +2671,7 @@ fn a_restart_restores_from_the_target_set_on_the_handle() {
         handle.send(&Command::Seek { seconds: 5.0 }).expect("sent");
         wait_status(&handle, Status::Recovering);
         wait_status(&handle, Status::Ready);
-        eventually(|| sb.read("received.log").contains("seek 12.0"));
+        eventually(|| sb.read("received.log").contains("setQueue z"));
         std::thread::sleep(Duration::from_millis(700));
         assert_eq!(handle_log(&sb), expected, "playing={playing}");
         handle.shutdown();
@@ -2406,6 +2722,39 @@ fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
         &handle,
         |n| matches!(n, Notice::Event(r) if matches!(r.event, Event::ApiResult(_))),
     );
+    handle.shutdown();
+}
+
+#[test]
+fn pause_is_never_held_back_by_the_in_flight_limit() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    // Eight commands with no visible effect fill the host's limit.
+    for _ in 0..8 {
+        handle.send(&Command::Play).expect("sent");
+    }
+    let plays = || handle_log(&sb).iter().filter(|l| *l == "play").count();
+    eventually(|| plays() >= 8);
+    // Stopping the audio must not wait for them: both pauses are written, the play after them is still held back.
+    let first = handle.send(&Command::Pause).expect("sent");
+    let second = handle.send(&Command::Pause).expect("sent");
+    let play = handle.send(&Command::Play).expect("accepted by the handle");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id, reason: DropReason::Busy }) if *id == play),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == first || *id == second)),
+        "{seen:?}"
+    );
+    let pauses = || handle_log(&sb).iter().filter(|l| *l == "pause").count();
+    eventually(|| pauses() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(plays(), 8, "the play after the pauses was not sent");
     handle.shutdown();
 }
 

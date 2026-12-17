@@ -7,6 +7,9 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str], stdin: &[u8]) -> Output {
+    // The spawn rule (banana-desktop main.rs) covers tests too. banana-win32 is a Windows-only dependency.
+    #[cfg(windows)]
+    let spawn_guard = banana_win32::spawn_guard();
     let mut child = Command::new(env!("CARGO_BIN_EXE_banana-musickit-token"))
         .args(args)
         .stdin(Stdio::piped())
@@ -14,6 +17,8 @@ fn run(args: &[&str], stdin: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("importer starts");
+    #[cfg(windows)]
+    drop(spawn_guard);
     // The importer stops reading at its limit, so a long write may hit a closed pipe: that is expected.
     let _ = child.stdin.take().expect("stdin").write_all(stdin);
     child.wait_with_output().expect("importer ends")
