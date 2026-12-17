@@ -169,7 +169,12 @@ impl Handle {
 
     /// Tells the supervisor where the queue owner says the music is. After a helper restart or a page crash the music is
     /// restored from this track and position, and played again only if `playing` is set. `None` goes back to the supervisor's
-    /// own mirror of the helper's events. Keep it current: it is read when the restore happens.
+    /// own mirror of the helper's events.
+    ///
+    /// Between calls the supervisor keeps the target current itself: `playing` follows every user `play` and `pause` sent
+    /// through [`Handle::send`], also one dropped because the helper was not ready, and the position follows user seeks and
+    /// the ready helper's `time` reports while it plays the target's track. Set a new target when the track changes, and
+    /// whenever the owner's own state changes in a way the helper does not report.
     pub fn set_restore_target(&self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
         if let Some(t) = &target {
             t.validate()?;
@@ -358,6 +363,13 @@ impl<T: TokenSource> Core<T> {
                     }
                 };
                 if let Some(reason) = reason {
+                    // A command that never reached the helper still says what the user wants for the next restore. A busy
+                    // refusal leaves the music as it is, so it changes nothing.
+                    if let (Some(kind), DropReason::NotReady | DropReason::Unwritable) =
+                        (transport, reason)
+                    {
+                        self.drive(Input::UserTransportDropped(kind));
+                    }
                     self.notify(Notice::Dropped { id, reason });
                 }
             }

@@ -33,6 +33,10 @@ const RESTORE_WINDOW: Duration = Duration::from_secs(30);
 pub const RESUME_MAX_AGE: Duration = Duration::from_secs(120);
 /// Idle must have held this long before the token-renewal restart treats it as idle.
 pub const IDLE_SETTLE: Duration = Duration::from_secs(3);
+/// After a seek is sent, `time` reports that are not near the new position are taken as older than the seek for this long.
+const SEEK_SETTLE: Duration = Duration::from_secs(10);
+/// How near the new position a `time` report must be to show that a seek has landed.
+const SEEK_LANDED_S: f64 = 2.0;
 
 /// States in which the user is listening (or about to): loading, playing, seeking, waiting and stalled. `Ended` is handled by
 /// the callers because it only means the gap before the next track.
@@ -132,9 +136,14 @@ pub enum Input {
     Tick,
     Retry,
     Shutdown,
-    /// The user sent a transport command. It is newer than the music a restore that is still waiting for its track would
-    /// bring back, so it cancels that restore, in part or in full (see [`UserTransport`]).
+    /// The user sent a transport command, and it is being written to the ready helper. It is newer than the music a restore
+    /// that is still waiting for its track would bring back, so it cancels that restore, in part or in full (see
+    /// [`UserTransport`]). A play, pause or seek also updates the restore target.
     UserTransport(UserTransport),
+    /// A user transport command that did not reach the helper because it was not ready (or could not be written). The user's
+    /// intent still counts for the next restore: a pause means do not resume, a seek is the position to restore, a play
+    /// marks the target as playing (it does not start music that was not playing when the helper was lost).
+    UserTransportDropped(UserTransport),
     /// The queue owner's idea of the current track, or `None` to fall back to the machine's own mirror of helper events.
     SetRestoreTarget(Option<RestoreTarget>),
 }
@@ -211,8 +220,12 @@ pub struct Machine {
     restore: Option<Restore>,
     /// Id of the track the player last reported, to see a track boundary.
     current_track: Option<String>,
-    /// Where the queue owner says the music is. When set, a restore comes from it and not from the mirror below.
+    /// Where the queue owner says the music is. When set, a restore comes from it and not from the mirror below. Its
+    /// `playing` follows the user's play and pause, and its position follows user seeks and the helper's `time` reports for
+    /// its track while the helper is ready.
     target: Option<RestoreTarget>,
+    /// A seek that was just sent (position, until when): `time` reports far from it are older than the seek.
+    seek_settle: Option<(f64, Duration)>,
     /// The helper was fully configured at some point, so a restart is a recovery.
     configured_once: bool,
     token_expires: Option<Duration>,
@@ -251,6 +264,7 @@ impl Machine {
             restore: None,
             current_track: None,
             target: None,
+            seek_settle: None,
             configured_once: false,
             token_expires: None,
             playback: Playback::Idle,
@@ -394,8 +408,33 @@ impl Machine {
                         _ => self.restore = None,
                     }
                 }
+                self.follow_user(now, kind);
             }
-            Input::SetRestoreTarget(target) => self.target = target,
+            Input::UserTransportDropped(kind) => {
+                match kind {
+                    UserTransport::Pause => {
+                        // The user wants silence: nothing is resumed by the next restore.
+                        self.resume_playing = false;
+                        self.resume_since = None;
+                        if let Some(restore) = self.restore.as_mut() {
+                            restore.play = false;
+                        }
+                    }
+                    UserTransport::Seek(seconds) => {
+                        // The next restore goes to the user's position, over a position carried from an earlier loss.
+                        self.carry_seek = Some(seconds);
+                        if let Some(restore) = self.restore.as_mut() {
+                            restore.seek = Some(seconds);
+                        }
+                    }
+                    UserTransport::Play | UserTransport::Queue => {}
+                }
+                self.follow_user(now, kind);
+            }
+            Input::SetRestoreTarget(target) => {
+                self.target = target;
+                self.seek_settle = None;
+            }
             Input::Shutdown => match self.phase {
                 Phase::Spawning
                 | Phase::AwaitingReady { .. }
@@ -412,6 +451,43 @@ impl Machine {
                 Phase::ShuttingDown { .. } | Phase::Stopped => {}
             },
         }
+    }
+
+    /// Keeps the restore target in step with the user's own play, pause and seek, delivered or not.
+    fn follow_user(&mut self, now: Duration, kind: UserTransport) {
+        let Some(target) = self.target.as_mut() else {
+            return;
+        };
+        match kind {
+            UserTransport::Play => target.playing = true,
+            UserTransport::Pause => target.playing = false,
+            UserTransport::Seek(seconds) => {
+                target.position_s = seconds;
+                self.seek_settle = Some((seconds, now + SEEK_SETTLE));
+            }
+            UserTransport::Queue => {}
+        }
+    }
+
+    /// A `time` report from the ready helper moves the target's position, when it is about the target's track, no restore is
+    /// still waiting, and it is not an older position from before a seek that was just sent.
+    fn follow_time(&mut self, now: Duration, seconds: f64) {
+        if self.phase != Phase::Ready || self.restore.as_ref().is_some_and(|r| now <= r.until) {
+            return;
+        }
+        let Some(target) = self.target.as_mut() else {
+            return;
+        };
+        if self.current_track.as_deref() != Some(target.id.as_str()) {
+            return;
+        }
+        if let Some((at, until)) = self.seek_settle {
+            if now < until && (seconds - at).abs() > SEEK_LANDED_S {
+                return;
+            }
+            self.seek_settle = None;
+        }
+        target.position_s = seconds;
     }
 
     fn is_running(&self) -> bool {
@@ -591,7 +667,10 @@ impl Machine {
                     Some(now)
                 };
             }
-            Event::Time(t) => self.seconds = t.seconds,
+            Event::Time(t) => {
+                self.seconds = t.seconds;
+                self.follow_time(now, t.seconds);
+            }
             Event::Queue(q) if !q.items.is_empty() => {
                 self.queue_ids = q.items.iter().map(|i| i.id.clone()).collect();
                 self.queue_index = q.index;
@@ -653,6 +732,8 @@ impl Machine {
             if now <= restore.until && restore.target == id {
                 if let Some(seconds) = restore.seek {
                     self.out.push(Action::Send(Command::Seek { seconds }));
+                    // The fresh page reports its own position until the seek lands; those reports must not move the target.
+                    self.seek_settle = Some((seconds, now + SEEK_SETTLE));
                 }
                 if restore.play {
                     self.out.push(Action::Send(Command::Play));
@@ -694,6 +775,8 @@ impl Machine {
         let restore = self.configured_once;
         self.configured_once = true;
         self.fold_restore();
+        // A seek sent to the previous page is no guide to this one's reports.
+        self.seek_settle = None;
         self.idle_since = settled_idle(self.playback).then_some(now);
         let since = self.resume_since.take();
         let play = std::mem::take(&mut self.resume_playing)
