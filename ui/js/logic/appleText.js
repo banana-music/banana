@@ -13,6 +13,10 @@ export const STATE_LINES = {
  connected: 'Connected'
 };
 export const SETUP_NOTE = 'Save an Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
+/* A token that is missing, expired or invalid at startup leaves Apple Music in a status-only mode until Banana restarts,
+   so the card says what to do. Retry stays: once the player is live it works again. */
+export const TOKEN_RESTART_NOTE = 'Save a new Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
+export const TOKEN_RESTART_REASONS = ['tokenExpired', 'tokenInvalid'];
 export const SIGNING_IN_NOTE = 'Finish signing in in the Apple Music window.';
 
 /* One calm sentence per reason, without the final full stop. */
@@ -63,8 +67,10 @@ export function describeStatus(status, ready = {}) {
  const st = status.state;
  const reason = reasonLine(status.reason);
  const d = {line: STATE_LINES[st], note: '', actions: []};
- if (st === 'unavailable' && reason) d.line = reason;
- else if (reason) d.note = reason + '.';
+ if (st === 'unavailable' && reason) {
+  d.line = reason;
+  if (TOKEN_RESTART_REASONS.includes(status.reason)) d.note = TOKEN_RESTART_NOTE;
+ } else if (reason) d.note = reason + '.';
  if (st === 'notSetUp') d.note = d.note ? d.note + ' ' + SETUP_NOTE : SETUP_NOTE;
  if (st === 'cdmUnavailable' || st === 'unavailable') d.actions.push({act: 'appleRetry', label: 'Retry', primary: false, disabled: !!ready.busy});
  if (st === 'signedOut') {
