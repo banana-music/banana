@@ -33,13 +33,18 @@ function denyDownloads(session, onDeny = () => {}) {
   });
 }
 
-/** Bring the sign-in popup forward and flash the taskbar until it has focus, so it is not lost behind a full-screen game. */
+/**
+ * Bring the sign-in popup forward and flash the taskbar until it has focus, so it is not lost behind a full-screen game.
+ * The focus listener goes first and the flash starts before focus is requested: a focus event that fires while we ask
+ * (or a popup that already has focus) must not leave the taskbar button flashing.
+ */
 function bringToFront(win) {
   if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
+  win.once('focus', () => win.flashFrame(false));
+  win.flashFrame(true);
   win.moveTop();
   win.focus();
-  win.flashFrame(true);
-  win.once('focus', () => win.flashFrame(false));
+  if (typeof win.isFocused === 'function' && win.isFocused()) win.flashFrame(false);
 }
 
 module.exports = { lockNavigation, lockdownContents, denyDownloads, bringToFront, NAVIGATION_EVENTS };
