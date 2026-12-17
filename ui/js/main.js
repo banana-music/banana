@@ -21,7 +21,7 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
@@ -119,7 +119,7 @@ document.addEventListener('click', e => {
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
-  case 'librarySettings': setSettingsTab('library'); openSettings(); break;
+  case 'librarySettings': openSettingsAt('library'); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);

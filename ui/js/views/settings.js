@@ -202,3 +202,5 @@ $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.
 $('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { settingsTab = t; }
+// Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
+export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

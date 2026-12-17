@@ -667,6 +667,15 @@ test('at 760px and below a list page header stacks and its actions wrap, so Shuf
   back();
 });
 
+test('Add music folders opens Settings at Library even when Settings has never been open', async () => {
+  // This file never opens Settings before this test, so it is the first open of the session.
+  assert.match(read('ui/js/main.js'), /case 'librarySettings': openSettingsAt\('library'\); break;/);
+  const { openSettingsAt, closeSettings } = await import('../../ui/js/views/settings.js');
+  openSettingsAt('library');
+  assert.match(env.el('#settings').innerHTML, /aria-labelledby="tab-library"/);
+  closeSettings();
+});
+
 test('leaving Apple Music ends every waiting timer and request', () => {
   status('notInstalled');
   assert.equal(AB.pending.size, 0);
