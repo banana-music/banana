@@ -209,12 +209,17 @@ fn browse_data(request: &BrowseRequest) -> Value {
                 }
             ]
         }),
-        BrowseRequest::LibraryPlaylists(_) => json!({
-            "data": [
+        BrowseRequest::LibraryPlaylists(page) => {
+            let data = json!([
                 {"id": "p.lib1", "type": "library-playlists", "attributes": {"name": "Road trip", "curatorName": "Me"}},
                 {"id": "p.lib2", "type": "library-playlists", "attributes": {"name": "Focus", "trackCount": 3}}
-            ]
-        }),
+            ]);
+            if page.offset == 0 {
+                json!({"next": "/v1/me/library/playlists?offset=25&limit=25", "data": data})
+            } else {
+                json!({"data": data})
+            }
+        }
         BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
             "data": [
                 lib_song("i.t1", "First track", Some("201")),
@@ -4368,6 +4373,160 @@ fn a_terminal_retryable_load_more_failure_keeps_the_cursor_for_the_same_cursor_r
         !rig.worker.browse.cursors.contains_key(&cursor),
         "the cursor is consumed once the retried read stores its page"
     );
+}
+
+#[test]
+fn coalesced_playlist_requests_echo_each_waiters_own_detail_handle() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    let card_ref = |items: &[AppleBrowseItem], title: &str| -> ResourceRef {
+        items
+            .iter()
+            .find_map(|item| match item {
+                AppleBrowseItem::Card(card) if card.title == title => Some(card.reference.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("card {title}"))
+    };
+
+    // Two live pages of the same collection show the same playlists, each page issuing its own detail handle.
+    let out = rig.browse(760, req(AppleBrowseView::LibraryPlaylists));
+    let first_page = page_for(&out, 760).expect("first playlists page");
+    let cursor = first_page.5.clone().expect("second playlists page cursor");
+    let road_first = card_ref(&first_page.4, "Road trip");
+    let focus_first = card_ref(&first_page.4, "Focus");
+    let out = rig.browse(
+        761,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibraryPlaylists)
+        },
+    );
+    let second_page = page_for(&out, 761).expect("second playlists page");
+    let road_second = card_ref(&second_page.4, "Road trip");
+    let focus_second = card_ref(&second_page.4, "Focus");
+    for (first, second) in [(&road_first, &road_second), (&focus_first, &focus_second)] {
+        assert_ne!(first.id, second.id, "each live page issues its own handle");
+        assert_eq!(
+            (&first.provider, &first.namespace, &first.kind),
+            (&second.provider, &second.namespace, &second.kind)
+        );
+    }
+    assert_eq!(
+        rig.worker
+            .browse
+            .collections
+            .get(&BrowseCollectionKey::LibraryPlaylists)
+            .map(|collection| collection.pages.len()),
+        Some(2)
+    );
+
+    // Two handles for the same playlist coalesce into one read; each waiter's page echoes its own original handle.
+    let sent_before = rig.browse_sent().len();
+    rig.hold_browse();
+    rig.send(browse_msg(
+        762,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(road_first.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.send(browse_msg(
+        763,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(road_second.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.worker.browse.jobs.len(), 1);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), 2);
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before + 1,
+        "two handles for one resolved playlist target share one upstream read"
+    );
+    rig.release_all_browse();
+    let out = rig.until(|seen| page_for(seen, 762).is_some() && page_for(seen, 763).is_some());
+    let road_reply_first = page_for(&out, 762).expect("first waiter page");
+    let road_reply_second = page_for(&out, 763).expect("second waiter page");
+    assert_eq!(
+        road_reply_first.3.detail.as_ref(),
+        Some(&road_first),
+        "first waiter gets its own handle"
+    );
+    assert_eq!(
+        road_reply_second.3.detail.as_ref(),
+        Some(&road_second),
+        "second waiter gets its own handle, not the first waiter's"
+    );
+    assert_ne!(road_reply_first.3.detail, road_reply_second.3.detail);
+    assert_eq!(road_reply_first.1, generation);
+    assert_eq!(road_reply_second.1, generation);
+    assert_eq!(road_reply_first.4.len(), 3);
+    assert_eq!(road_reply_second.4.len(), 3);
+
+    // A terminal failure of the coalesced read echoes each waiter's own handle too.
+    rig.script_browse([
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+    ]);
+    let sent_before = rig.browse_sent().len();
+    rig.hold_browse();
+    rig.send(browse_msg(
+        764,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(focus_first.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.send(browse_msg(
+        765,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(focus_second.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.worker.browse.jobs.len(), 1);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), 2);
+    rig.release_all_browse();
+    let out =
+        rig.until(|seen| failure_for(seen, 764).is_some() && failure_for(seen, 765).is_some());
+    let focus_reply_first = failure_for(&out, 764).expect("first waiter failure");
+    let focus_reply_second = failure_for(&out, 765).expect("second waiter failure");
+    assert_eq!(focus_reply_first.4, AppleBrowseFailure::Offline);
+    assert_eq!(focus_reply_second.4, AppleBrowseFailure::Offline);
+    assert_eq!(
+        focus_reply_first.3.as_ref(),
+        Some(&focus_first),
+        "first failing waiter keeps its own handle"
+    );
+    assert_eq!(
+        focus_reply_second.3.as_ref(),
+        Some(&focus_second),
+        "second failing waiter keeps its own handle"
+    );
+    assert_ne!(focus_reply_first.3, focus_reply_second.3);
+    assert_eq!(focus_reply_first.1, generation);
+    assert_eq!(focus_reply_second.1, generation);
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before + 3,
+        "both failing waiters share the same retried read"
+    );
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
 }
 
 #[test]

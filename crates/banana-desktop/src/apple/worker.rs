@@ -377,10 +377,18 @@ impl BrowsePending {
     }
 }
 
+/// One coalesced request waiting on a browse job. Each waiter keeps its own detail reference so a reply echoes the
+/// exact handle that request carried even when another page's handle resolves to the same target.
+#[derive(Clone, Debug)]
+struct BrowseWaiter {
+    id: u32,
+    detail: Option<ResourceRef>,
+}
+
 struct BrowseJob {
     /// The active request id: the first inbound id that started this read. A late completion must still match it.
     active_id: u32,
-    waiters: Vec<u32>,
+    waiters: Vec<BrowseWaiter>,
     template: AppleBrowseRequest,
     refresh: bool,
     generation: u64,
@@ -1367,7 +1375,7 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Answers every waiter of a retired job with the closed code. A job is removed before this is called, so every
-    /// waiter still listed in it is answered exactly once.
+    /// waiter still listed in it is answered exactly once with its own original detail reference.
     fn emit_browse_failures(
         &mut self,
         job: BrowseJob,
@@ -1375,12 +1383,12 @@ impl<P: HelperPort> Worker<P> {
         out: &mut Vec<WorkerOut>,
     ) {
         for waiter in job.waiters {
-            self.browse.active_ids.remove(&waiter);
+            self.browse.active_ids.remove(&waiter.id);
             out.push(WorkerOut::Event(AppleEvent::BrowseFailed {
-                id: waiter,
+                id: waiter.id,
                 generation: self.browse.generation,
                 view: job.template.view,
-                detail: job.template.detail.clone(),
+                detail: waiter.detail,
                 code,
             }));
         }
@@ -1923,8 +1931,14 @@ impl<P: HelperPort> Worker<P> {
             out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
             return true;
         }
-        if !self.browse.jobs[index].waiters.contains(&id) {
-            self.browse.jobs[index].waiters.push(id);
+        if !self.browse.jobs[index]
+            .waiters
+            .iter()
+            .any(|waiter| waiter.id == id)
+        {
+            self.browse.jobs[index]
+                .waiters
+                .push(BrowseWaiter { id, detail });
         }
         self.browse.active_ids.insert(id);
         true
@@ -1966,9 +1980,10 @@ impl<P: HelperPort> Worker<P> {
         let limit = browse_limit(&key);
         let scope = self.browse.scope();
         self.browse.active_ids.insert(id);
+        let detail = request.detail.clone();
         self.browse.jobs.push(BrowseJob {
             active_id: id,
-            waiters: vec![id],
+            waiters: vec![BrowseWaiter { id, detail }],
             template: request,
             refresh,
             generation,
@@ -2306,17 +2321,17 @@ impl<P: HelperPort> Worker<P> {
             }
         }
         for waiter in job.waiters {
-            if !self.browse.active_ids.remove(&waiter) {
+            if !self.browse.active_ids.remove(&waiter.id) {
                 continue;
             }
             out.push(WorkerOut::Event(AppleEvent::BrowsePage {
-                id: waiter,
+                id: waiter.id,
                 generation: job.generation,
                 scope: job.scope,
                 collection: collection_scope.clone(),
                 request: AppleBrowseRequest {
                     view: job.template.view,
-                    detail: job.template.detail.clone(),
+                    detail: waiter.detail,
                     cursor: None,
                     refresh: job.refresh,
                 },
