@@ -203,7 +203,107 @@ test('the default importer is looked up only in this repo\'s target folders', (t
   const dir = privateDir(t);
   assert.equal(defaultImporter(dir), null);
   const exe = fakeBuild(dir);
-  assert.deepEqual(defaultImporter(dir), { command: exe });
+  assert.deepEqual(defaultImporter(dir), { command: fs.realpathSync.native(exe) });
+});
+
+/**
+ * Windows refuses native file symlinks on an ordinary account, so a file symlink is simulated: while `fn` runs, resolving
+ * `alias` (and only that file) yields `target`. Everything else goes to the real resolver. The script calls
+ * `fs.realpathSync.native` at the moment it checks, so it sees the simulated link.
+ */
+function withFileLink(alias, target, fn) {
+  const original = fs.realpathSync.native;
+  const key = path.resolve(alias).toLowerCase();
+  fs.realpathSync.native = (p, ...rest) => {
+    if (path.resolve(String(p)).toLowerCase() === key) {
+      if (target instanceof Error) throw target;
+      return target;
+    }
+    return original(p, ...rest);
+  };
+  try {
+    return fn();
+  } finally {
+    fs.realpathSync.native = original;
+  }
+}
+
+test('a key file that is a link into a git tree is judged by its target', (t) => {
+  const dir = privateDir(t);
+  const real = path.join(dir, 'repo', 'keys', 'AuthKey.p8');
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'repo', '.git'));
+  fs.writeFileSync(real, pem);
+  const alias = path.join(dir, 'private', 'alias.p8');
+  fs.mkdirSync(path.dirname(alias));
+  fs.writeFileSync(alias, 'stand-in for a file symlink');
+  withFileLink(alias, real, () => {
+    assert.equal(unsafePlace(alias), 'a git working tree');
+    assert.throws(() => main(['--p8', alias, '--team-id', TEAM, '--key-id', KEY], { env: {} }), /inside a git working tree/);
+  });
+  // A link to a key in a shared folder is refused the same way.
+  const shared = path.join(dir, 'x', 'OpenBot', 'Shared', 'AuthKey.p8');
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.writeFileSync(shared, pem);
+  withFileLink(alias, shared, () => assert.equal(unsafePlace(alias), 'a folder shared with other agents'));
+});
+
+test('a default importer that is a link into a shared folder is refused', (t) => {
+  const dir = privateDir(t);
+  const exe = fakeBuild(dir);
+  const shared = path.join(dir, 'x', 'OpenBot', 'Shared', EXE);
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.writeFileSync(shared, '');
+  withFileLink(exe, shared, () => assert.deepEqual(defaultImporter(dir), { refused: 'a folder shared with other agents' }));
+});
+
+test('an existing file that cannot be resolved is refused (fail closed)', (t) => {
+  const dir = privateDir(t);
+  const key = path.join(dir, 'AuthKey.p8');
+  fs.writeFileSync(key, pem);
+  const exe = fakeBuild(dir);
+  withFileLink(key, new Error('cannot resolve'), () => assert.match(String(unsafePlace(key)), /cannot be resolved/));
+  withFileLink(exe, new Error('cannot resolve'), () => assert.match(String(defaultImporter(dir).refused), /cannot be resolved/));
+});
+
+test('a hard-linked key file or importer is refused', (t) => {
+  const dir = privateDir(t);
+  const inRepo = path.join(dir, 'repo', 'AuthKey.p8');
+  fs.mkdirSync(path.dirname(inRepo), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'repo', '.git'));
+  fs.writeFileSync(inRepo, pem);
+  const alias = path.join(dir, 'private', 'AuthKey.p8');
+  fs.mkdirSync(path.dirname(alias));
+  fs.linkSync(inRepo, alias);
+  assert.match(String(unsafePlace(alias)), /hard links/);
+  assert.throws(() => main(['--p8', alias, '--team-id', TEAM, '--key-id', KEY], { env: {} }), /refused: it is a file that has other names/);
+
+  const root = path.join(dir, 'build');
+  const exe = fakeBuild(root);
+  fs.linkSync(exe, path.join(dir, 'x-shared-copy.exe'));
+  assert.match(String(defaultImporter(root).refused), /hard links/);
+});
+
+test('the resolved key file is the one that is read, and the resolved importer the one that runs', (t) => {
+  const dir = privateDir(t);
+  const real = path.join(dir, 'keys', 'AuthKey.p8');
+  fs.mkdirSync(path.dirname(real));
+  fs.writeFileSync(real, pem);
+  const alias = path.join(dir, 'alias.p8');
+  fs.writeFileSync(alias, 'not a key: reading this would fail');
+  const { importer, got } = fakeImporter(dir);
+  const code = withFileLink(alias, real, () =>
+    main(['--p8', alias, '--team-id', TEAM, '--key-id', KEY], { importer, env: {}, write: () => {}, writeErr: () => {} }),
+  );
+  assert.equal(code, 0);
+  assert.equal(fs.readFileSync(got, 'utf8').trim().split('.').length, 3);
+
+  const root = path.join(dir, 'build');
+  const exe = fakeBuild(root);
+  const realExe = path.join(dir, 'bin', EXE);
+  fs.mkdirSync(path.dirname(realExe));
+  fs.writeFileSync(realExe, '');
+  withFileLink(exe, realExe, () => assert.deepEqual(defaultImporter(root), { command: realExe }));
 });
 
 test('a default importer in a folder other agents can write is refused, also behind a junction', (t) => {

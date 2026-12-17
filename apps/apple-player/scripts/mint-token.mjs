@@ -11,7 +11,8 @@
 // Safety:
 //   - the private key file is only read here, into a buffer that is wiped after use. It must not sit inside a git
 //     working tree (this repo or any other) or in the folders shared with other agents, judged both by the path as
-//     written and by its real location behind junctions, symlinks and subst drives;
+//     written and by its real location behind junctions, file symlinks and subst drives. A file that cannot be
+//     resolved, or that has other names (hard links), is refused, and the resolved file is the one that is read;
 //   - a default importer found in a folder other agents can write is refused; pass --importer to a trusted copy;
 //   - stray arguments are refused without echoing them, in case they are a pasted token or key;
 //   - the token is never printed, never written to a file and never put on a command line or in the environment. It goes
@@ -40,19 +41,32 @@ const fail = (m) => {
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
+const UNRESOLVED = 'a path that cannot be resolved to a real file';
+const HARD_LINKED = 'a file that has other names (hard links), so it may also live somewhere else';
+
 /**
- * The path as written and, when its folder exists, the same path with every junction, symlink and subst drive in the
- * folder resolved. A key reached through a junction into a git tree must be judged by where it really is.
+ * Where a path really leads. For an existing file the whole path is resolved (`real`), so a file symlink, a junction or a
+ * subst drive anywhere in it cannot hide the real location; if that fails, `problem` says so and the caller must refuse
+ * (fail closed). For a missing file only the folder can be resolved; the file cannot be read from there anyway.
  */
-function pathsToCheck(p) {
-  const full = path.resolve(p);
-  const out = [full];
-  try {
-    out.push(path.join(fs.realpathSync.native(path.dirname(full)), path.basename(full)));
-  } catch (_) {
-    // The folder does not exist: the key cannot be read from there either, so the written path is all there is.
+function locate(p) {
+  const written = path.resolve(p);
+  if (fs.existsSync(written)) {
+    try {
+      const real = fs.realpathSync.native(written);
+      // A hard link is the same file under another name, possibly inside a repo or a shared folder. It cannot be followed,
+      // so a file with more than one name is refused.
+      if (fs.statSync(real).nlink > 1) return { written, real, problem: HARD_LINKED };
+      return { written, real, problem: null };
+    } catch (_) {
+      return { written, real: null, problem: UNRESOLVED };
+    }
   }
-  return out;
+  try {
+    return { written, real: path.join(fs.realpathSync.native(path.dirname(written)), path.basename(written)), problem: null };
+  } catch (_) {
+    return { written, real: null, problem: null };
+  }
 }
 
 /** Why the path sits in a folder other agents can read or write, or null. */
@@ -62,18 +76,32 @@ function sharedPlace(full) {
   return null;
 }
 
-/** Why a private key file must not be used from this path, or null when the place is fine. */
-export function unsafePlace(p) {
-  for (const full of pathsToCheck(p)) {
-    const shared = sharedPlace(full);
-    if (shared) return shared;
-    for (let dir = path.dirname(full); ; dir = path.dirname(dir)) {
-      // A worktree has a .git file instead of a folder; both count.
-      if (fs.existsSync(path.join(dir, '.git'))) return 'a git working tree';
-      if (path.dirname(dir) === dir) break;
-    }
+/** Why a file at `full` would be unsafe: inside a shared folder or a git working tree. */
+function placeProblem(full) {
+  const shared = sharedPlace(full);
+  if (shared) return shared;
+  for (let dir = path.dirname(full); ; dir = path.dirname(dir)) {
+    // A worktree has a .git file instead of a folder; both count.
+    if (fs.existsSync(path.join(dir, '.git'))) return 'a git working tree';
+    if (path.dirname(dir) === dir) break;
   }
   return null;
+}
+
+/** Checks a key file path, as written and as resolved. Returns `{ problem }` or `{ path }`, the real path to read. */
+export function checkKeyPath(p) {
+  const loc = locate(p);
+  for (const full of [loc.written, loc.real]) {
+    const problem = full && placeProblem(full);
+    if (problem) return { problem };
+  }
+  if (loc.problem) return { problem: loc.problem };
+  return { path: loc.real || loc.written };
+}
+
+/** Why a private key file must not be used from this path, or null when the place is fine. */
+export function unsafePlace(p) {
+  return checkKeyPath(p).problem || null;
 }
 
 function loadKey(p8Path, p8Pem) {
@@ -132,13 +160,23 @@ export function defaultImporter(root = repoRoot) {
   for (const profile of ['release', 'debug']) {
     const candidate = path.join(root, 'target', profile, exe);
     if (!fs.existsSync(candidate)) continue;
-    for (const full of pathsToCheck(candidate)) {
-      const shared = sharedPlace(full);
+    const loc = locate(candidate);
+    for (const full of [loc.written, loc.real]) {
+      const shared = full && sharedPlace(full);
       if (shared) return { refused: shared };
     }
-    return { command: candidate };
+    if (loc.problem) return { refused: loc.problem };
+    // Launch the resolved file, so the program that runs is the one that was checked.
+    return { command: loc.real };
   }
   return null;
+}
+
+/** The user-facing sentence for a refused key file. */
+function keyRefusal(problem) {
+  return problem === UNRESOLVED || problem === HARD_LINKED
+    ? `the private key file is refused: it is ${problem}. Copy it to a private folder first`
+    : `the private key file is inside ${problem}. Move it to a private folder first`;
 }
 
 /** Sends the token to the importer on stdin. The importer's own output is returned for the caller to show. */
@@ -181,8 +219,8 @@ export function main(argv, { env = process.env, importer, write = (s) => process
   const teamId = a['team-id'] || env.APPLE_TEAM_ID;
   const keyId = a['key-id'] || env.APPLE_KEY_ID;
   if (!p8Path) fail('missing --p8 (or APPLE_P8_PATH)');
-  const bad = unsafePlace(p8Path);
-  if (bad) fail(`the private key file is inside ${bad}. Move it to a private folder first`);
+  const key = checkKeyPath(p8Path);
+  if (key.problem) fail(keyRefusal(key.problem));
   const days = a.days === undefined ? DEFAULT_DAYS : Number(a.days);
   if (!Number.isFinite(days)) fail('--days must be a number');
   let target = importer || (a.importer ? { command: a.importer } : null);
@@ -192,7 +230,8 @@ export function main(argv, { env = process.env, importer, write = (s) => process
     if (found.refused) fail(`the built banana-musickit-token sits in ${found.refused}. Pass --importer <path> to a copy you trust`);
     target = found;
   }
-  const { token } = mintToken({ p8Path, teamId, keyId, ttlSeconds: Math.round(days * 86400), now });
+  // Read the resolved file, the one that was checked, not the alias that was written.
+  const { token } = mintToken({ p8Path: key.path, teamId, keyId, ttlSeconds: Math.round(days * 86400), now });
   const r = importToken(token, target);
   if (r.stdout) write(r.stdout);
   if (r.stderr) writeErr(r.stderr);
