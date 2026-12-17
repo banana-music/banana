@@ -75,6 +75,24 @@ fn main() {
     match mode.as_str() {
         "exit4" => exit(4),
         "exit5" => exit(5),
+        "stderr-crash" => {
+            // What a crashing Electron might print: plain text, bidi and control characters, a token, a long blob.
+            let token = format!(
+                "eyJ{}.{}.{}",
+                "a".repeat(20),
+                "b".repeat(40),
+                "c".repeat(30)
+            );
+            let blob = "z".repeat(250);
+            let _ = writeln!(std::io::stderr(), "GPU process exited unexpectedly");
+            let _ = writeln!(
+                std::io::stderr(),
+                "bidi \u{202E}text\u{2066} and control \u{1b}[0m"
+            );
+            let _ = writeln!(std::io::stderr(), "Authorization: Bearer {token}");
+            let _ = writeln!(std::io::stderr(), "dump {blob}");
+            exit(1);
+        }
         "never-ready" => loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
         },

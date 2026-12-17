@@ -19,6 +19,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const NOTICE_QUEUE: usize = 1024;
+/// Lines kept in the local diagnostics buffer.
+const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
@@ -95,6 +97,8 @@ pub struct Handle {
     tx: Sender<Msg>,
     notices: Receiver<Notice>,
     status: Arc<Mutex<Status>>,
+    spawned: Arc<AtomicU32>,
+    diagnostics: Arc<Mutex<VecDeque<String>>>,
     next_id: AtomicU32,
     thread: Option<JoinHandle<()>>,
 }
@@ -114,6 +118,21 @@ impl Handle {
 
     pub fn notices(&self) -> &Receiver<Notice> {
         &self.notices
+    }
+
+    /// How many helper processes this supervisor has started so far.
+    pub fn processes_started(&self) -> u32 {
+        self.spawned.load(Ordering::Relaxed)
+    }
+
+    /// Recent diagnostics about abnormal helper exits, oldest first: the end of the helper's stderr after control and bidi
+    /// characters are replaced and credential-shaped lines are filtered, every line prefixed. For the host's local log only;
+    /// it is never part of a [`Notice`] and must not be sent anywhere.
+    pub fn diagnostics(&self) -> Vec<String> {
+        self.diagnostics
+            .lock()
+            .map(|d| d.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Validates a command and queues it. Returns the id the helper echoes as `replyTo`. Delivery is decided on the supervisor
@@ -158,17 +177,27 @@ pub fn start(config: SupervisorConfig, tokens: impl TokenSource) -> Result<Handl
     if !crate::APPLE_HOST_ENABLED {
         return Err(StartError::Disabled);
     }
-    start_unchecked(config, tokens)
+    launch(build(config, tokens))
 }
 
+/// Test builds only: run the supervisor, and let it start the helper, while the gate is closed.
+#[cfg(test)]
 pub(crate) fn start_unchecked(
     config: SupervisorConfig,
     tokens: impl TokenSource,
 ) -> Result<Handle, StartError> {
+    let (mut core, handle) = build(config, tokens);
+    core.ungated = true;
+    launch((core, handle))
+}
+
+fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handle) {
     let (tx, rx) = mpsc::channel();
     let (notice_tx, notices) = mpsc::sync_channel(NOTICE_QUEUE);
     let status = Arc::new(Mutex::new(Status::Stopped));
-    let mut core = Core {
+    let spawned = Arc::new(AtomicU32::new(0));
+    let diagnostics = Arc::new(Mutex::new(VecDeque::new()));
+    let core = Core {
         machine: Machine::new(config.policy.clone()),
         config,
         tokens,
@@ -176,22 +205,34 @@ pub(crate) fn start_unchecked(
         tx: tx.clone(),
         notices: notice_tx,
         status: Arc::clone(&status),
+        spawned: Arc::clone(&spawned),
+        diagnostics: Arc::clone(&diagnostics),
         process: None,
         generation: 0,
         internal_id: INTERNAL_ID_BASE,
         started: Instant::now(),
+        #[cfg(test)]
+        ungated: false,
     };
+    let handle = Handle {
+        tx,
+        notices,
+        status,
+        spawned,
+        diagnostics,
+        next_id: AtomicU32::new(1),
+        thread: None,
+    };
+    (core, handle)
+}
+
+fn launch<T: TokenSource>((mut core, mut handle): (Core<T>, Handle)) -> Result<Handle, StartError> {
     let thread = std::thread::Builder::new()
         .name("apple-supervisor".into())
         .spawn(move || core.run())
         .map_err(|_| StartError::Thread)?;
-    Ok(Handle {
-        tx,
-        notices,
-        status,
-        next_id: AtomicU32::new(1),
-        thread: Some(thread),
-    })
+    handle.thread = Some(thread);
+    Ok(handle)
 }
 
 struct Core<T: TokenSource> {
@@ -202,10 +243,15 @@ struct Core<T: TokenSource> {
     tx: Sender<Msg>,
     notices: SyncSender<Notice>,
     status: Arc<Mutex<Status>>,
+    spawned: Arc<AtomicU32>,
+    diagnostics: Arc<Mutex<VecDeque<String>>>,
     process: Option<HelperProcess>,
     generation: u64,
     internal_id: u32,
     started: Instant,
+    /// Test builds only: start the helper even though the gate is closed.
+    #[cfg(test)]
+    ungated: bool,
 }
 
 impl<T: TokenSource> Core<T> {
@@ -234,6 +280,7 @@ impl<T: TokenSource> Core<T> {
                 .as_mut()
                 .and_then(|p| p.try_exit().ok().flatten())
             {
+                self.record_exit(code);
                 self.process = None;
                 self.drive(Input::Exited(code));
             }
@@ -276,6 +323,32 @@ impl<T: TokenSource> Core<T> {
         }
     }
 
+    /// An abnormal exit: keep the end of the helper's stderr for the local diagnostics. A requested shutdown is not abnormal.
+    fn record_exit(&self, code: Option<i32>) {
+        if self.machine.status() == Status::ShuttingDown {
+            return;
+        }
+        let Some(p) = &self.process else { return };
+        let mut lines = p.stderr_tail_after_exit();
+        if lines.is_empty() {
+            return;
+        }
+        let exit = code.map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
+        lines.insert(
+            0,
+            format!("{}ended with {exit}", crate::process::STDERR_PREFIX),
+        );
+        self.record_diagnostics(lines);
+    }
+
+    fn record_diagnostics(&self, lines: Vec<String>) {
+        if let Ok(mut ring) = self.diagnostics.lock() {
+            ring.extend(lines);
+            let excess = ring.len().saturating_sub(DIAGNOSTIC_RING);
+            ring.drain(..excess);
+        }
+    }
+
     fn notify(&self, notice: Notice) {
         let _ = self.notices.try_send(notice);
     }
@@ -303,6 +376,10 @@ impl<T: TokenSource> Core<T> {
                     }
                     Action::Kill => {
                         if let Some(mut p) = self.process.take() {
+                            if self.machine.status() != Status::ShuttingDown {
+                                let lines = p.stderr_tail();
+                                self.record_diagnostics(lines);
+                            }
                             p.kill();
                         }
                         queue.push_back(Input::Exited(None));
@@ -327,8 +404,17 @@ impl<T: TokenSource> Core<T> {
         let sink: Sink = Arc::new(move |wire| {
             let _ = tx.send(Msg::Helper(generation, wire));
         });
-        match HelperProcess::spawn(&self.config.spec, sink) {
+        #[cfg(test)]
+        let started = if self.ungated {
+            HelperProcess::spawn_ungated(&self.config.spec, sink)
+        } else {
+            HelperProcess::spawn(&self.config.spec, sink)
+        };
+        #[cfg(not(test))]
+        let started = HelperProcess::spawn(&self.config.spec, sink);
+        match started {
             Ok(p) => {
+                self.spawned.fetch_add(1, Ordering::Relaxed);
                 self.process = Some(p);
                 Input::Spawned
             }

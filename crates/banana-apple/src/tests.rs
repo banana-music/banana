@@ -569,7 +569,7 @@ fn playback(p: Playback) -> Event {
     })
 }
 
-fn queue_ab() -> Event {
+fn queue_at(index: i32) -> Event {
     let item = |id: &str| QueueItem {
         id: id.into(),
         title: PlainText::sanitize("t"),
@@ -577,20 +577,70 @@ fn queue_ab() -> Event {
         duration_ms: 1000,
     };
     Event::Queue(Queue {
-        index: 1,
+        index,
         items: vec![item("a"), item("b")],
     })
 }
 
-fn now_playing() -> Event {
+fn queue_ab() -> Event {
+    queue_at(1)
+}
+
+fn empty_queue() -> Event {
+    Event::Queue(Queue {
+        index: -1,
+        items: vec![],
+    })
+}
+
+fn track(id: &str) -> Event {
     Event::NowPlaying(NowPlaying::Item(TrackInfo {
-        id: "a".into(),
+        id: id.into(),
         title: PlainText::sanitize("t"),
         artist: PlainText::sanitize("a"),
         album: PlainText::sanitize("b"),
         duration_ms: 1000,
         artwork: None,
     }))
+}
+
+fn now_playing() -> Event {
+    track("a")
+}
+
+fn time_at(seconds: f64) -> Event {
+    Event::Time(Time {
+        seconds,
+        duration_seconds: Some(180.0),
+    })
+}
+
+/// The commands a step sent, by short name, in order.
+fn sent(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send(Command::SetQueue { ids, start_index }) => {
+                Some(format!("setQueue {} {start_index:?}", ids.join(",")))
+            }
+            Action::Send(Command::Seek { seconds }) => Some(format!("seek {seconds}")),
+            Action::Send(Command::Play) => Some("play".to_owned()),
+            Action::Send(_) => Some("other".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// After a page crash or a process start: `ready`, token, `authStatus`. Returns what the last step asked for.
+fn reconfigure(m: &mut Machine, at: Duration) -> Vec<Action> {
+    assert!(configures(&m.step(at, Input::Event(good_ready()))));
+    m.step(
+        at,
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    m.step(at + secs(1), Input::Event(configured()))
 }
 
 fn has(actions: &[Action], f: impl Fn(&Action) -> bool) -> bool {
@@ -1010,6 +1060,219 @@ fn spawn_failure_counts_like_a_crash() {
     assert_eq!(m.next_deadline(T0), Some(secs(1)));
 }
 
+#[test]
+fn an_empty_queue_from_the_running_player_is_honoured() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(time_at(30.5)));
+    // The user cleared the queue while the helper was healthy.
+    m.step(secs(20), Input::Event(empty_queue()));
+    m.step(secs(21), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(23));
+    assert!(m.accepts_commands());
+    assert_eq!(sent(&a), Vec::<String>::new(), "nothing is left to restore");
+}
+
+#[test]
+fn an_empty_queue_while_the_helper_starts_keeps_the_saved_queue() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(12), Input::Event(crashed()));
+    for at in [12, 13] {
+        m.step(secs(at), Input::Event(empty_queue()));
+    }
+    let a = reconfigure(&mut m, secs(14));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+}
+
+#[test]
+fn malformed_lines_are_counted_over_a_window() {
+    let mut m = ready_machine(secs(86_400));
+    // 20 lines now and 20 lines two minutes later are fine: each burst is under the limit.
+    for _ in 0..20 {
+        assert!(!kills(&m.step(secs(5), Input::Malformed)));
+    }
+    for _ in 0..20 {
+        assert!(!kills(&m.step(secs(125), Input::Malformed)));
+    }
+    // A burst over the limit inside one window still replaces the process.
+    let mut m = ready_machine(secs(86_400));
+    for i in 0..20 {
+        assert!(!kills(
+            &m.step(secs(5) + Duration::from_secs(i), Input::Malformed)
+        ));
+    }
+    assert!(kills(&m.step(secs(30), Input::Malformed)));
+    // Lines that aged out of the window no longer count.
+    let mut m = ready_machine(secs(86_400));
+    for _ in 0..20 {
+        m.step(secs(5), Input::Malformed);
+    }
+    assert!(!kills(&m.step(secs(65), Input::Malformed)));
+}
+
+#[test]
+fn a_crash_while_playing_restores_the_position_and_resumes() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(10), Input::Event(now_playing()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    // The recreated page reports an idle player before it is configured.
+    m.step(secs(14), Input::Event(playback(Playback::Idle)));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(
+        sent(&a),
+        ["setQueue a,b Some(1)"],
+        "play waits for the track"
+    );
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
+    assert!(sent(&m.step(secs(18), Input::Event(track("b")))).is_empty());
+}
+
+#[test]
+fn a_crash_while_paused_does_not_start_playback() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Paused)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5"]);
+}
+
+#[test]
+fn a_process_failure_while_playing_resumes_after_the_restart() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(5.0)));
+    m.step(secs(13), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(14), Input::Tick)));
+    m.step(secs(14), Input::Spawned);
+    // A second failure before the helper is up must not lose the intent to resume.
+    m.step(secs(20), Input::Exited(Some(1)));
+    assert!(spawns(&m.step(secs(22), Input::Tick)));
+    m.step(secs(22), Input::Spawned);
+    let a = reconfigure(&mut m, secs(24));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(secs(26), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 5", "play"]);
+}
+
+#[test]
+fn a_manual_retry_never_resumes_old_music() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    let mut now = secs(12);
+    for _ in 0..4 {
+        m.step(now, Input::Exited(Some(1)));
+        now += secs(10);
+        m.step(now, Input::Tick);
+        m.step(now, Input::Spawned);
+    }
+    m.step(now, Input::Exited(Some(1)));
+    assert_eq!(
+        m.status(),
+        Status::Unavailable(UnavailableReason::HelperFailing)
+    );
+    now += secs(100);
+    assert!(spawns(&m.step(now, Input::Retry)));
+    m.step(now, Input::Spawned);
+    let a = reconfigure(&mut m, now + secs(2));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(now + secs(4), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "no play after a manual retry: {a:?}");
+}
+
+#[test]
+fn past_the_soft_margin_the_planned_restart_waits_for_a_track_boundary() {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    // Before the soft margin a track change is nothing special.
+    let a = m.step(secs(100), Input::Event(track("b")));
+    assert!(!closes(&a));
+    m.step(secs(101), Input::Event(track("a")));
+    m.step(soft - secs(1), Input::Event(time_at(150.0)));
+    // Past it, mid-track, the restart is not forced.
+    assert!(!closes(&m.step(soft, Input::Tick)));
+    assert!(!closes(&m.step(soft + secs(60), Input::Tick)));
+    // The next track boundary starts it, without a seek and with the new track as the start.
+    let a = m.step(soft + secs(90), Input::Event(track("b")));
+    assert!(closes(&a) && has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+    let a = m.step(soft + secs(91), Input::Exited(Some(0)));
+    assert!(spawns(&a));
+    assert_eq!(m.restarts(), 0, "a planned restart is not a failure");
+    m.step(soft + secs(91), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(93));
+    assert_eq!(sent(&a), ["setQueue a,b Some(1)"]);
+    let a = m.step(soft + secs(95), Input::Event(track("b")));
+    assert_eq!(
+        sent(&a),
+        ["play"],
+        "music continues, from the start of the track"
+    );
+}
+
+#[test]
+fn a_boundary_restart_while_paused_does_not_start_playback() {
+    let ttl = secs(4 * 3600);
+    let soft = secs(2) + ttl - secs(3600);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Paused)));
+    // Paused counts as idle: the plain idle restart happens at the soft margin.
+    assert!(closes(&m.step(soft, Input::Tick)));
+    m.step(soft + secs(1), Input::Exited(Some(0)));
+    m.step(soft + secs(1), Input::Spawned);
+    let a = reconfigure(&mut m, soft + secs(3));
+    assert_eq!(sent(&a), ["setQueue a,b Some(0)"]);
+    let a = m.step(soft + secs(5), Input::Event(track("a")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
+#[test]
+fn the_hard_margin_interrupts_a_track_and_then_resumes_it() {
+    let ttl = secs(4 * 3600);
+    let hard = secs(2) + ttl - secs(120);
+    let mut m = ready_machine(ttl);
+    m.step(secs(5), Input::Event(queue_at(0)));
+    m.step(secs(5), Input::Event(track("a")));
+    m.step(secs(6), Input::Event(playback(Playback::Playing)));
+    m.step(hard - secs(5), Input::Event(time_at(61.0)));
+    assert!(closes(&m.step(hard, Input::Tick)));
+    // The helper reports an idle player while it shuts down; that must not cancel the resume.
+    m.step(hard + secs(1), Input::Event(playback(Playback::Idle)));
+    m.step(hard + secs(1), Input::Exited(Some(0)));
+    m.step(hard + secs(1), Input::Spawned);
+    let a = reconfigure(&mut m, hard + secs(3));
+    assert_eq!(sent(&a), ["setQueue a,b Some(0)"]);
+    let a = m.step(hard + secs(5), Input::Event(track("a")));
+    assert_eq!(sent(&a), ["seek 61", "play"]);
+}
+
+#[test]
+fn a_restore_that_never_reports_a_track_does_not_resume_much_later() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(12), Input::Event(time_at(30.5)));
+    m.step(secs(13), Input::Event(crashed()));
+    reconfigure(&mut m, secs(15));
+    // Minutes later the user starts something else.
+    let a = m.step(secs(400), Input::Event(track("b")));
+    assert!(sent(&a).is_empty(), "{a:?}");
+}
+
 // ---------- supervisor with the fake helper ----------
 
 struct Tokens {
@@ -1284,8 +1547,9 @@ fn exit_codes_4_and_5_become_final_statuses() {
 #[test]
 fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
     let sb = Sandbox::new("never-ready");
+    // The deadline is far above the time a helper needs to start, so the retry below cannot miss it on a loaded machine.
     let policy = Policy {
-        ready_deadline: Duration::from_millis(400),
+        ready_deadline: Duration::from_secs(3),
         max_restarts: 1,
         ..quick()
     };
@@ -1294,7 +1558,8 @@ fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
         &handle,
         Status::Unavailable(UnavailableReason::HelperFailing),
     );
-    assert_eq!(sb.runs(), 2);
+    // Counted by the supervisor, not by the helper: a helper killed early may not have written anything yet.
+    assert_eq!(handle.processes_started(), 2);
     // Retry starts over.
     sb.mode("normal");
     handle.retry();
@@ -1353,6 +1618,43 @@ fn oversize_and_garbage_lines_do_not_stop_the_session() {
         assert_eq!(sb.runs(), 1, "{mode}");
         handle.shutdown();
     }
+}
+
+#[test]
+fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
+    let sb = Sandbox::new("stderr-crash");
+    let policy = Policy {
+        max_restarts: 0,
+        ..quick()
+    };
+    let handle = start_unchecked(sb.config(policy), Tokens::ok()).expect("start");
+    wait_status(
+        &handle,
+        Status::Unavailable(UnavailableReason::HelperFailing),
+    );
+    let lines = handle.diagnostics();
+    assert_eq!(
+        lines,
+        [
+            "apple-helper: ended with exit code 1",
+            "apple-helper: GPU process exited unexpectedly",
+            "apple-helper: bidi ?text? and control ?[0m",
+            "apple-helper: [filtered]",
+            "apple-helper: [filtered]",
+        ]
+    );
+    let all = lines.join("\n");
+    assert!(!all.contains("aaaaaaaa") && !all.contains("zzzzzzzz"));
+    handle.shutdown();
+}
+
+#[test]
+fn a_planned_shutdown_leaves_no_diagnostics() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    assert!(handle.diagnostics().is_empty());
+    handle.shutdown();
 }
 
 #[test]

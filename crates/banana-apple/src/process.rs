@@ -10,7 +10,9 @@
 //! * stdin is written by one thread through a bounded queue, so a stuck helper cannot block the supervisor, and dropping the
 //!   queue closes stdin (the helper's shutdown signal);
 //! * stdout is read by one thread with the framing cap and a rate limit; stderr is drained continuously and only a short tail
-//!   is kept.
+//!   is kept. The tail leaves this module only through [`HelperProcess::stderr_tail`]: control and bidirectional characters
+//!   replaced, credential-shaped lines filtered, every line prefixed, for the local diagnostics buffer and nothing else;
+//! * [`HelperProcess::spawn`] is crate-private and refuses while [`crate::APPLE_HOST_ENABLED`] is `false`.
 
 use crate::framing::{Frame, LineReader, RateLimiter};
 use crate::protocol::{EncodedCommand, Received, parse_event};
@@ -19,14 +21,21 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Environment variables the helper may inherit. Matching ignores case, as Windows does.
 pub const ENV_ALLOWLIST: [&str; 5] = ["SystemRoot", "LOCALAPPDATA", "TEMP", "TMP", "PATH"];
 
 const STDERR_TAIL_BYTES: usize = 2048;
+/// Prefix of every diagnostic line, so a line from the helper cannot pass as a line of Banana's own log.
+pub const STDERR_PREFIX: &str = "apple-helper: ";
+const DIAGNOSTIC_LINES: usize = 20;
+const DIAGNOSTIC_LINE_CHARS: usize = 200;
+/// How long to wait for the stderr reader after the process has ended.
+const STDERR_SETTLE: Duration = Duration::from_millis(250);
 const WRITE_QUEUE: usize = 64;
 const EVENT_BURST: u32 = 200;
 const EVENT_PER_SECOND: u32 = 100;
@@ -43,6 +52,8 @@ pub struct SpawnSpec {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
+    #[error("the Apple Music helper is not enabled in this build")]
+    Disabled,
     #[error("a helper path is not absolute or contains `..`")]
     BadPath,
     #[error("the helper executable is missing")]
@@ -129,11 +140,33 @@ pub struct HelperProcess {
     child: Child,
     job: Option<KillOnCloseJob>,
     writer: Option<SyncSender<EncodedCommand>>,
-    stderr_tail: Arc<Mutex<Vec<u8>>>,
+    stderr_tail: Arc<StderrTail>,
+}
+
+/// The last bytes of the helper's stderr and whether the reader has seen the end of the stream.
+#[derive(Debug, Default)]
+struct StderrTail {
+    /// The kept bytes and whether older bytes were dropped (so the first line may be a fragment).
+    bytes: Mutex<(Vec<u8>, bool)>,
+    done: AtomicBool,
 }
 
 impl HelperProcess {
-    pub fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
+    /// Starts the helper. Crate-private, and a no-op error while the Apple host is not enabled.
+    pub(crate) fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
+        if !crate::APPLE_HOST_ENABLED {
+            return Err(SpawnError::Disabled);
+        }
+        Self::start_process(spec, sink)
+    }
+
+    /// Test builds only: start the helper while the gate is closed, as the supervisor tests do through `start_unchecked`.
+    #[cfg(test)]
+    pub(crate) fn spawn_ungated(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
+        Self::start_process(spec, sink)
+    }
+
+    fn start_process(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
         spec.validate()?;
         let job = KillOnCloseJob::new().map_err(SpawnError::Job)?;
         let mut command = Command::new(&spec.electron_exe);
@@ -145,6 +178,9 @@ impl HelperProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(SpawnError::Start)?;
+        // Known gap, accepted for this dormant slice (availability only): the child runs for a moment before it joins the job.
+        // The planned fix for the wiring slice is to create it inside the job from the start, with
+        // PROC_THREAD_ATTRIBUTE_JOB_LIST on CreateProcessW; std does not expose the primary thread for CREATE_SUSPENDED.
         if let Err(e) = job.assign(&child) {
             let _ = child.kill();
             let _ = child.wait();
@@ -158,7 +194,7 @@ impl HelperProcess {
             return Err(SpawnError::Start(io::Error::other("helper pipes missing")));
         };
 
-        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let stderr_tail = Arc::new(StderrTail::default());
         spawn_thread("apple-stderr", {
             let tail = Arc::clone(&stderr_tail);
             move || drain_stderr(stderr, &tail)
@@ -206,18 +242,107 @@ impl HelperProcess {
         let _ = self.child.wait();
     }
 
-    /// The last bytes the helper wrote to stderr, for diagnostics. Control characters are replaced.
-    pub fn stderr_tail(&self) -> String {
-        let tail = self
+    /// The last lines the helper wrote to stderr, safe for a local log: see [`diagnostic_lines`]. Local diagnostics only; this
+    /// text never goes into a notice, an event or anything that leaves the machine.
+    pub fn stderr_tail(&self) -> Vec<String> {
+        let (bytes, cut) = self
             .stderr_tail
+            .bytes
             .lock()
             .map(|t| t.clone())
             .unwrap_or_default();
-        String::from_utf8_lossy(&tail)
-            .chars()
-            .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
-            .collect()
+        diagnostic_lines(&bytes, cut)
     }
+
+    /// Like [`Self::stderr_tail`] for a process that has just ended: waits a moment for the reader to finish.
+    pub fn stderr_tail_after_exit(&self) -> Vec<String> {
+        let end = Instant::now() + STDERR_SETTLE;
+        while !self.stderr_tail.done.load(Ordering::Acquire) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.stderr_tail()
+    }
+}
+
+/// Characters that could hide or reorder text in a log: controls, line and paragraph separators, zero-width characters, and
+/// the bidirectional marks and overrides.
+fn is_log_unsafe(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+fn is_blob_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+}
+
+fn is_b64url(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+/// The scrub the helper applies to its own output (`looksSecret` in `apps/apple-player/lib/protocol.js`): a JWT start
+/// (`eyJ` + 8 or more base64url characters, a dot, 8 or more more, a dot) or any run of 200 or more base64-ish characters.
+pub fn looks_secret(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let run =
+        |from: usize, ok: fn(u8) -> bool| bytes[from..].iter().take_while(|b| ok(**b)).count();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("eyJ") {
+        let start = from + at + 3;
+        let first = run(start, is_b64url);
+        if first >= 8 && bytes.get(start + first) == Some(&b'.') {
+            let second_start = start + first + 1;
+            let second = run(second_start, is_b64url);
+            if second >= 8 && bytes.get(second_start + second) == Some(&b'.') {
+                return true;
+            }
+        }
+        from = start;
+    }
+    let mut longest = 0usize;
+    for b in bytes {
+        longest = if is_blob_char(*b) { longest + 1 } else { 0 };
+        if longest >= 200 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Turns raw stderr bytes into log lines: the last few lines only, a line that looks like a credential replaced by
+/// `[filtered]`, control and bidi characters replaced by `?`, each line capped and prefixed with [`STDERR_PREFIX`].
+/// `cut` says older bytes were dropped, so the first line is a fragment and is skipped.
+pub fn diagnostic_lines(bytes: &[u8], cut: bool) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.split('\n');
+    if cut {
+        lines.next();
+    }
+    let kept: Vec<String> = lines
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty())
+        .map(|raw| {
+            let clean: String = raw
+                .chars()
+                .map(|c| if is_log_unsafe(c) { '?' } else { c })
+                .collect();
+            let body = if looks_secret(raw) || looks_secret(&clean) {
+                "[filtered]".to_owned()
+            } else {
+                clean.chars().take(DIAGNOSTIC_LINE_CHARS).collect()
+            };
+            format!("{STDERR_PREFIX}{body}")
+        })
+        .collect();
+    let skip = kept.len().saturating_sub(DIAGNOSTIC_LINES);
+    kept.into_iter().skip(skip).collect()
 }
 
 impl Drop for HelperProcess {
@@ -233,22 +358,26 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()>
         .map(|_| ())
 }
 
-fn drain_stderr(mut stderr: impl Read, tail: &Mutex<Vec<u8>>) {
+fn drain_stderr(mut stderr: impl Read, tail: &StderrTail) {
     let mut chunk = [0u8; 4096];
     loop {
         match stderr.read(&mut chunk) {
-            Ok(0) => return,
+            Ok(0) => break,
             Ok(n) => {
-                if let Ok(mut t) = tail.lock() {
-                    t.extend_from_slice(&chunk[..n]);
-                    let excess = t.len().saturating_sub(STDERR_TAIL_BYTES);
-                    t.drain(..excess);
+                if let Ok(mut t) = tail.bytes.lock() {
+                    t.0.extend_from_slice(&chunk[..n]);
+                    let excess = t.0.len().saturating_sub(STDERR_TAIL_BYTES);
+                    if excess > 0 {
+                        t.0.drain(..excess);
+                        t.1 = true;
+                    }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(_) => break,
         }
     }
+    tail.done.store(true, Ordering::Release);
 }
 
 fn read_stdout(stdout: impl Read, sink: &Sink) {
@@ -376,9 +505,88 @@ mod tests {
 
     #[test]
     fn stderr_tail_is_bounded() {
-        let tail = Mutex::new(Vec::new());
+        let tail = StderrTail::default();
         drain_stderr(io::Cursor::new(vec![b'e'; 100_000]), &tail);
-        assert_eq!(tail.lock().expect("lock").len(), STDERR_TAIL_BYTES);
+        let (bytes, cut) = tail.bytes.lock().expect("lock").clone();
+        assert_eq!(bytes.len(), STDERR_TAIL_BYTES);
+        assert!(cut, "dropped bytes are remembered");
+        assert!(tail.done.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn spawn_refuses_while_the_gate_is_closed() {
+        let tmp = std::env::temp_dir();
+        let spec = SpawnSpec {
+            electron_exe: std::env::current_exe().expect("test exe"),
+            app_dir: tmp.clone(),
+            data_dir: tmp,
+        };
+        let sink: Sink = Arc::new(|_| {});
+        assert!(spec.validate().is_ok(), "a spec that would otherwise start");
+        assert!(matches!(
+            HelperProcess::spawn(&spec, sink),
+            Err(SpawnError::Disabled)
+        ));
+    }
+
+    fn jwt_text() -> String {
+        format!(
+            "eyJ{}.{}.{}",
+            "a".repeat(20),
+            "b".repeat(40),
+            "c".repeat(30)
+        )
+    }
+
+    #[test]
+    fn the_secret_scrub_matches_the_helpers() {
+        assert!(looks_secret(&jwt_text()));
+        assert!(looks_secret(&format!("token {} end", jwt_text())));
+        assert!(looks_secret(&"x".repeat(200)));
+        assert!(looks_secret(&format!("a+b/c={}", "Q".repeat(200))));
+        assert!(!looks_secret(&"x".repeat(199)));
+        assert!(!looks_secret("eyJshort.also.short"));
+        assert!(!looks_secret("eyJabcdefgh.abcdefgh no second dot"));
+        assert!(!looks_secret(
+            "GPU process exited unexpectedly: exit_code=-1073741819"
+        ));
+    }
+
+    #[test]
+    fn diagnostic_lines_are_prefixed_clean_and_scrubbed() {
+        let raw = format!(
+            "plain line\r\nbidi \u{202E}evil\u{2066}x\u{200B} ctl \u{1b}[31m\nsecret {}\n\n   \nblob {}\n",
+            jwt_text(),
+            "z".repeat(250)
+        );
+        let lines = diagnostic_lines(raw.as_bytes(), false);
+        assert_eq!(
+            lines,
+            [
+                "apple-helper: plain line",
+                "apple-helper: bidi ?evil?x? ctl ?[31m",
+                "apple-helper: [filtered]",
+                "apple-helper: [filtered]",
+            ]
+        );
+        for line in &lines {
+            assert!(line.starts_with(STDERR_PREFIX));
+            assert!(!line.chars().any(is_log_unsafe));
+        }
+    }
+
+    #[test]
+    fn diagnostic_lines_skip_a_cut_fragment_and_cap_length_and_count() {
+        let lines = diagnostic_lines(b"half a line\nwhole\n", true);
+        assert_eq!(lines, ["apple-helper: whole"]);
+        let long = format!("{}\n", "w ".repeat(400));
+        let lines = diagnostic_lines(long.as_bytes(), false);
+        assert_eq!(lines[0].chars().count(), STDERR_PREFIX.len() + 200);
+        let many: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        let lines = diagnostic_lines(many.as_bytes(), false);
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines[19], "apple-helper: line 49");
+        assert_eq!(lines[0], "apple-helper: line 30");
     }
 
     #[test]
