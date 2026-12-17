@@ -943,6 +943,12 @@ impl AppleEngine {
                 })));
                 if reason == UnavailableReason::AuthorizationExpired {
                     out.push(EngineOut::Event(AppleEvent::Account(AppleAccount::Expired)));
+                    // The card offers Sign in again. This is not a sign-out: the queue stays suspended with its
+                    // evidence, and a later signed out report from the helper is no change, so nothing is wiped.
+                    if self.signed_in == Some(true) {
+                        self.signed_in = Some(false);
+                        out.push(EngineOut::Event(self.status_event()));
+                    }
                 }
             }
             ErrorCode::Busy => out.push(EngineOut::Log("apple helper busy")),
@@ -1908,6 +1914,36 @@ mod tests {
             }),
             reply_to: Some(reply_to),
         })
+    }
+
+    /// Sol (98ec8ea) finding 3: an expired playback authorization suspends the queue and shows the card signed out, so the
+    /// user can sign in again; it is not a sign-out, so a later signed out report from the helper does not wipe.
+    #[test]
+    fn an_expired_authorization_offers_sign_in_without_a_sign_out() {
+        let (mut engine, mut helper) = playing(0);
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        let out = engine.notice(
+            ms(1_000),
+            failed("AUTHORIZATION_ERROR: not authorized"),
+            &mut helper,
+        );
+        assert!(out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::Expired
+        ))));
+        assert!(!out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::SignedOut
+        ))));
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+        // MusicKit noticing the expiry is not a sign-out by the user.
+        let out = engine.notice(ms(1_100), auth_status(AuthState::SignedOut), &mut helper);
+        assert!(!out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::SignedOut
+        ))));
+        // Signing in again shows the card connected.
+        engine.sign_in(ms(2_000), &mut helper);
+        let out = engine.notice(ms(2_100), auth_status(AuthState::SignedIn), &mut helper);
+        assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
     }
 
     /// Sol (98ec8ea) finding 2: an authorize that MusicKit never settles ends at a deadline with a fresh status, and a

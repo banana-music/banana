@@ -422,6 +422,41 @@ fn a_sign_in_reads_the_storefront_as_account_evidence() {
     assert!(events(&out).contains(&&AppleEvent::Account(AppleAccount::SignedIn(None))));
 }
 
+/// Sol (98ec8ea) finding 3: after an expired playback authorization, signing in again reads the account evidence again, so
+/// the router can confirm the same account and resume the suspended queue.
+#[test]
+fn a_sign_in_after_an_expired_authorization_reads_the_evidence_again() {
+    let mut rig = new_rig(&[]);
+    rig.send(auth(AuthState::SignedIn));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Account(_)))
+    });
+    rig.send(load(Some(slot(1, "a1")), [None, None]));
+    let out = rig.send(notice(Event::Error(HelperError {
+        code: ErrorCode::PlaybackFailed,
+        message: "AUTHORIZATION_ERROR: not authorized".into(),
+    })));
+    assert!(events(&out).contains(&&AppleEvent::Account(AppleAccount::Expired)));
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::Account(AppleAccount::SignedIn(_))))
+    });
+    assert!(!events(&out).is_empty());
+    assert_eq!(
+        rig.sent(),
+        [
+            "/v1/me/storefront",
+            "/v1/me/library/songs",
+            "/v1/me/storefront",
+            "/v1/me/library/songs"
+        ]
+    );
+}
+
 #[test]
 fn sign_in_and_sign_out_reach_the_helper() {
     let mut rig = new_rig(&[]);

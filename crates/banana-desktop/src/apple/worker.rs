@@ -333,7 +333,14 @@ impl<P: HelperPort> Worker<P> {
     fn engine_out(&mut self, engine_out: Vec<EngineOut>, out: &mut Vec<WorkerOut>) {
         for item in engine_out {
             match item {
-                EngineOut::Event(event) => out.push(WorkerOut::Event(event)),
+                EngineOut::Event(event) => {
+                    // After an expired authorization the next sign-in reads the evidence again, so the router can
+                    // confirm the same account and resume.
+                    if event == AppleEvent::Account(AppleAccount::Expired) {
+                        self.signed_in = false;
+                    }
+                    out.push(WorkerOut::Event(event));
+                }
                 EngineOut::Log(line) => out.push(WorkerOut::Log(line.into())),
                 EngineOut::Lookup { rev, items } => {
                     self.with_storefront(AfterStorefront::Lookup(rev, items), out);
