@@ -135,6 +135,56 @@ test('the final authStatus of an authorize names the command it answers', async 
   assert.deepEqual(failed.sent.map((e) => [e.payload.state || e.payload.code, e.replyTo]), [['authorizing', undefined], ['failed', 8], ['auth-failed', 8]]);
 });
 
+test('a second authorize while one is open joins it instead of opening another window', async () => {
+  // Sol and Security (55a294c): after the host's deadline the card offers Sign in again while MusicKit's window may still be
+  // open. The new authorize waits for that window, and each command gets its own final answer.
+  let settle;
+  const t = setup({
+    authorize() {
+      t.calls.push(['authorize']);
+      return new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    },
+  });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  const first = t.ctl.handleCommand({ id: 7, op: 'authorize', payload: {} });
+  t.tick(6 * 60 * 1000);
+  const second = t.ctl.handleCommand({ id: 8, op: 'authorize', payload: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.calls.filter((c) => c[0] === 'authorize').length, 1, 'one window');
+  t.music.isAuthorized = true;
+  settle.resolve('SECRET-USER-TOKEN-MUST-NOT-APPEAR');
+  await Promise.all([first, second]);
+  const finals = t.sent.filter((e) => e.op === 'authStatus' && e.replyTo !== undefined).map((e) => [e.payload.state, e.replyTo]);
+  assert.deepEqual(finals.sort((a, b) => a[1] - b[1]), [['signedIn', 7], ['signedIn', 8]]);
+  // Settled: the next authorize asks MusicKit again.
+  const third = t.ctl.handleCommand({ id: 9, op: 'authorize', payload: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.calls.filter((c) => c[0] === 'authorize').length, 2);
+  settle.reject(new Error('closed'));
+  await third;
+  assert.deepEqual(t.sent.filter((e) => e.replyTo === 9).map((e) => e.payload.state || e.payload.code), ['failed', 'auth-failed']);
+});
+
+test('an authorize that never settles is given up after a bound, so sign in is not blocked for good', async () => {
+  const t = setup({
+    authorize() {
+      t.calls.push(['authorize']);
+      return new Promise(() => {});
+    },
+  });
+  await configure(t.ctl);
+  t.ctl.handleCommand({ id: 7, op: 'authorize', payload: {} });
+  t.tick(10 * 60 * 1000 - 1);
+  t.ctl.handleCommand({ id: 8, op: 'authorize', payload: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.calls.filter((c) => c[0] === 'authorize').length, 1);
+  t.tick(1);
+  t.ctl.handleCommand({ id: 9, op: 'authorize', payload: {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.calls.filter((c) => c[0] === 'authorize').length, 2);
+});
+
 test('authorize failure becomes authStatus failed plus an error', async () => {
   const t = setup({ async authorize() { throw new Error('user closed the popup'); } });
   await configure(t.ctl);
