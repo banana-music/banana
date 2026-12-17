@@ -1129,9 +1129,9 @@ test('Apple items have no song menu, no like key and no library action in the pa
 // ---------- the contract module and the strings ----------
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
-  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt' });
-  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url' });
+  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists' });
+  assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);
   assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);

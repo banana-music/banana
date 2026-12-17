@@ -1,3 +1,4 @@
+import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {live, send} from './host.js';
 import {artUrl, cleanSearchArt, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
@@ -53,10 +54,13 @@ export function onAppleStatus(p) {
  if (!st) return;
  AP.status = st;
  clearWait();
- if (st.state !== 'connected') dropSearches();
+ if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); }
+ if (st.state === 'signedOut') forgetArtistLinks();
  repaintCard();
- // A search page already open asks for its query when the account connects (renderView does it), so it does not stay empty.
+ // A search page or an artist page already open asks for its content when the account connects (renderView does it), so it
+ // does not stay empty.
  repaintSearch();
+ if (route.name === 'appleArtist') renderView({keepFocus: true});
 }
 
 export function appleCardHtml() {
@@ -151,7 +155,7 @@ export function ensureAppleSearch(q, navigated) {
 
 /* A catalog track from the host becomes a transient page song marked as Apple. The mark keeps it out of every library
    action: no like, no song menu, no playlist. Queueing it sends the same track metadata back, which the host checks. */
-function appleTrackId(meta) {
+export function appleTrackId(meta) {
  const id = songFromMeta(meta), s = Lib.songs.get(id);
  if (s && s.transient) s.apple = true;
  return id;
@@ -174,6 +178,13 @@ export function onAppleResults(p) {
    the song has one, else the newest thumbnail: a repeat search can bring a new path for the same song (the host issues a
    new one when it had to download an evicted cover again), and the old path must not stay on screen. A result with no cover
    keeps the page's own placeholder. */
+/* The song keeps a new thumbnail apart from its queue art; true when the thumbnail changed. */
+export function setThumb(s, art) {
+ if (s.thumb === art) return false;
+ s.thumb = art;
+ s.art = s.queueArt || s.thumb;
+ return true;
+}
 export function onAppleSearchArt(p) {
  const a = cleanSearchArt(p);
  if (!a || !appleConnected()) return;
@@ -181,9 +192,7 @@ export function onAppleSearchArt(p) {
  for (const e of AP.cache.values()) if (e.id === a.queryId) { entry = e; break; }
  if (!entry || entry.state !== 'done') return;
  const s = entry.ids.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
- if (!s || s.thumb === a.art) return;
- s.thumb = a.art;
- s.art = s.queueArt || s.thumb;
+ if (!s || !setThumb(s, a.art)) return;
  if (!AP.artTimer) AP.artTimer = setTimeout(() => { AP.artTimer = 0; repaintSearch(); }, ART_REPAINT_MS);
 }
 /* The host says one search failed. Only that search changes; a code it does not know still ends it, as unavailable. */
@@ -259,4 +268,4 @@ export function endQueueArt() {
  QA.arts.clear();
  return QA.changed;
 }
-export const refreshSearchArt = () => repaintSearch();
+export const refreshSearchArt = () => { repaintSearch(); if (route.name === 'appleArtist') renderView({keepFocus: true}); };

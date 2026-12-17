@@ -2156,3 +2156,209 @@ fn browse_next_cursors_validate_echoed_filters_and_the_offset_boundary() {
         assert_eq!(page.songs.len(), 1, "{next}");
     }
 }
+
+// ---------- artist references and the artist page ----------
+
+fn with_artist(id: &str, artist: Value) -> Value {
+    let mut item = song(id, "Name");
+    item["relationships"] = json!({"artists": {"href": "x", "data": [artist]}});
+    item
+}
+
+#[test]
+fn a_song_names_its_first_artist_when_the_response_has_the_relationship() {
+    let list = only(vec![
+        with_artist(
+            "1",
+            json!({"id": "5765", "type": "artists", "href": "/v1/catalog/us/artists/5765"}),
+        ),
+        song("2", "No relationship"),
+        with_artist("3", json!({"id": "7", "type": "albums"})),
+        with_artist("4", json!({"id": "../x", "type": "artists"})),
+        with_artist("5", json!({"id": 7, "type": "artists"})),
+    ]);
+    let artists: Vec<_> = list
+        .songs
+        .iter()
+        .map(|s| s.artist.as_ref().map(|a| a.as_str().to_owned()))
+        .collect();
+    assert_eq!(artists, [Some("5765".to_owned()), None, None, None, None]);
+    assert_eq!(
+        list.songs.len(),
+        5,
+        "a bad artist reference never costs the song"
+    );
+    // Search results carry no relationship at all.
+    let found = parse_search_songs(&search(vec![song("9", "x")])).expect("parses");
+    assert_eq!(found.songs[0].artist, None);
+}
+
+fn album_item(id: &str, name: &str, date: &str) -> Value {
+    json!({
+        "id": id, "type": "albums",
+        "attributes": {"name": name, "artistName": "Test Artist", "releaseDate": date, "trackCount": 12,
+            "artwork": {"url": ART, "width": 1000, "height": 1000}}
+    })
+}
+
+fn artist_page(top: Value, albums: Value) -> Value {
+    json!({"data": [{
+        "id": "5765", "type": "artists", "href": "/v1/catalog/us/artists/5765",
+        "attributes": {"name": "Test Artist", "url": "https://music.apple.com/us/artist/x/5765",
+            "artwork": {"url": ART, "width": 1500, "height": 1500, "bgColor": "000000"}},
+        "views": {
+            "top-songs": {"href": "x", "attributes": {"title": "Top Songs"}, "data": top},
+            "full-albums": {"href": "y", "attributes": {"title": "Albums"}, "data": albums}
+        }
+    }]})
+}
+
+#[test]
+fn an_artist_page_gives_the_name_art_top_songs_and_albums() {
+    let page = parse_artist_page(&artist_page(
+        json!([song("1001", "First"), song("1002", "Second")]),
+        json!([
+            album_item("2001", "Album One", "2019-05-03"),
+            album_item("2002", "Album Two", "1999")
+        ]),
+    ))
+    .expect("parses");
+    assert_eq!(page.id.as_str(), "5765");
+    assert_eq!(page.name.as_str(), "Test Artist");
+    assert_eq!(page.artwork.expect("art").as_template(), ART);
+    assert_eq!(page.songs.len(), 2);
+    assert!(
+        page.songs
+            .iter()
+            .all(|s| s.artist.as_ref().map(CatalogId::as_str) == Some("5765")),
+        "a song of this page belongs to this artist"
+    );
+    let albums: Vec<_> = page
+        .albums
+        .iter()
+        .map(|a| {
+            (
+                a.id.as_str().to_owned(),
+                a.name.as_str().to_owned(),
+                a.year,
+                a.track_count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        albums,
+        [
+            (
+                "2001".to_owned(),
+                "Album One".to_owned(),
+                Some(2019),
+                Some(12)
+            ),
+            (
+                "2002".to_owned(),
+                "Album Two".to_owned(),
+                Some(1999),
+                Some(12)
+            ),
+        ]
+    );
+    assert!(page.albums[0].artwork.is_some());
+}
+
+#[test]
+fn an_artist_song_keeps_the_artist_the_response_names() {
+    let mut item = song("1001", "Guest");
+    item["relationships"] = json!({"artists": {"data": [{"id": "999", "type": "artists"}]}});
+    let page = parse_artist_page(&artist_page(json!([item]), json!([]))).expect("parses");
+    assert_eq!(
+        page.songs[0].artist.as_ref().map(CatalogId::as_str),
+        Some("999")
+    );
+}
+
+#[test]
+fn missing_or_unusable_views_give_empty_lists_not_an_error() {
+    let bare = json!({"data": [{"id": "5", "type": "artists", "attributes": {"name": "Solo"}}]});
+    let page = parse_artist_page(&bare).expect("parses");
+    assert!(page.songs.is_empty() && page.albums.is_empty() && page.artwork.is_none());
+    for views in [
+        json!({"top-songs": 7, "full-albums": "x"}),
+        json!({"top-songs": {"data": "no"}, "full-albums": {"data": {"a": 1}}}),
+        json!([]),
+        json!(null),
+    ] {
+        let mut value = bare.clone();
+        value["data"][0]["views"] = views;
+        let page = parse_artist_page(&value).expect("parses");
+        assert!(page.songs.is_empty() && page.albums.is_empty());
+    }
+    // One bad item costs only itself.
+    let page = parse_artist_page(&artist_page(
+        json!([song("1", "Good"), {"id": "2", "type": "songs"}, 7]),
+        json!([album_item("3", "Good", "2020-01-01"), {"id": "4", "type": "songs"}, album_item("../5", "Bad id", "2020"), json!(null)]),
+    ))
+    .expect("parses");
+    assert_eq!((page.songs.len(), page.albums.len()), (1, 1));
+}
+
+#[test]
+fn an_artist_page_for_something_else_is_refused() {
+    for value in [
+        json!(7),
+        json!([]),
+        json!({}),
+        json!({"data": []}),
+        json!({"data": "x"}),
+        json!({"data": [7]}),
+        json!({"data": [{"id": "1", "type": "albums", "attributes": {"name": "x"}}]}),
+        json!({"data": [{"id": "../1", "type": "artists", "attributes": {"name": "x"}}]}),
+        json!({"data": [{"id": "1", "type": "artists"}]}),
+        json!({"data": [{"id": "1", "type": "artists", "attributes": {}}]}),
+        json!({"data": [{"id": "1", "type": "artists", "attributes": {"name": ""}}]}),
+        json!({"data": [{"id": "1", "type": "artists", "attributes": {"name": 7}}]}),
+        json!({"data": [{"id": "1", "type": "artists", "attributes": {"name": "x".repeat(MAX_TEXT_INPUT_BYTES + 1)}}]}),
+    ] {
+        assert!(parse_artist_page(&value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn an_artist_page_is_capped_and_its_text_is_cleaned() {
+    let many_songs: Vec<Value> = (0..40)
+        .map(|n| song(&format!("{}", 100 + n), "S"))
+        .collect();
+    let many_albums: Vec<Value> = (0..60)
+        .map(|n| album_item(&format!("{}", 500 + n), "A", "2020-01-01"))
+        .collect();
+    let page =
+        parse_artist_page(&artist_page(json!(many_songs), json!(many_albums))).expect("parses");
+    assert_eq!(page.songs.len(), MAX_ARTIST_SONGS);
+    assert_eq!(page.albums.len(), MAX_ARTIST_ALBUMS);
+    assert_eq!(page.songs[0].track.title.as_str(), "S");
+    // Hostile text: spoofing marks and control characters are removed, remote art is dropped.
+    let mut value = artist_page(
+        json!([]),
+        json!([album_item("9", "Evil\u{202E}name\u{0007}", "20x0")]),
+    );
+    value["data"][0]["attributes"]["name"] = json!("Ar\u{202E}tist\u{0000}");
+    value["data"][0]["attributes"]["artwork"] = json!({"url": "https://evil.example/a.jpg"});
+    let page = parse_artist_page(&value).expect("parses");
+    assert_eq!(page.name.as_str(), "Artist");
+    assert!(page.artwork.is_none());
+    assert_eq!(page.albums[0].name.as_str(), "Evilname");
+    assert_eq!(
+        page.albums[0].year, None,
+        "a date that is not a year gives no year"
+    );
+}
+
+#[test]
+fn an_artist_page_round_trips_through_the_str_entry_point_and_obeys_the_size_limit() {
+    let text = artist_page(json!([song("1", "x")]), json!([])).to_string();
+    assert_eq!(parse_artist_page_str(&text).expect("parses").songs.len(), 1);
+    assert_eq!(
+        parse_artist_page_str(&format!("{text}{}", " ".repeat(MAX_RESPONSE_BYTES))),
+        Err(AppleJsonError::TooLarge)
+    );
+    assert_eq!(parse_artist_page_str("{"), Err(AppleJsonError::Json));
+}

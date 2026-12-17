@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch",
+            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -662,6 +662,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleSignOut,
         OpName::AppleRetry,
         OpName::AppleSearch,
+        OpName::AppleArtist,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -675,7 +676,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 34);
+    assert_eq!(actual.len(), 35);
     assert_eq!(
         actual
             .into_iter()
@@ -956,11 +957,16 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         decode(&request("ui", "appleSearch", json!({"query": "song"})), Sender::Ui),
         Ok((7, Inbound::AppleSearch { query })) if query == "song"
     ));
+    assert!(matches!(
+        decode(&request("ui", "appleArtist", json!({"artist": "5765.a_b-c"})), Sender::Ui),
+        Ok((7, Inbound::AppleArtist { artist })) if artist.as_str() == "5765.a_b-c"
+    ));
     for (op, payload) in [
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
         ("appleRetry", json!({})),
         ("appleSearch", json!({"query": "song"})),
+        ("appleArtist", json!({"artist": "5765"})),
     ] {
         for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
             assert_eq!(
@@ -995,6 +1001,45 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             decode(&request("ui", op, payload.clone()), Sender::Ui).unwrap_err(),
             IpcError::Schema,
             "{op} {payload}"
+        );
+    }
+    // An artist id that is not a plain id is refused before it can name a path.
+    for bad in [
+        "",
+        "..",
+        "a/b",
+        "a?b",
+        "../x",
+        "a b",
+        "-",
+        ".",
+        "1..2",
+        "a..",
+        "x\u{0}",
+        &"9".repeat(MAX_APPLE_ID_BYTES + 1),
+    ] {
+        assert_eq!(
+            decode(
+                &request("ui", "appleArtist", json!({"artist": bad})),
+                Sender::Ui
+            )
+            .unwrap_err(),
+            IpcError::Bounds,
+            "{bad:?}"
+        );
+    }
+    for payload in [
+        json!({}),
+        json!({"artist": 5}),
+        json!({"artist": null}),
+        json!({"artist": "5", "extra": 1}),
+        json!({"id": "5"}),
+        json!([]),
+    ] {
+        assert_eq!(
+            decode(&request("ui", "appleArtist", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
         );
     }
     // The search text never reaches a debug line.
@@ -1084,6 +1129,69 @@ fn apple_outbound_messages_have_exact_json() {
     assert_eq!(
         serde_json::to_value(&art).unwrap(),
         json!({"op": "appleSearchArt", "payload": {"query_id": 3, "id": "697195462", "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
+    );
+    // The artist page, its pictures, its failure and the artist references.
+    let page = Outbound::AppleArtistPage {
+        request: 5,
+        artist: banana_core::ids::CatalogId::new("5765").unwrap(),
+        name: banana_core::track::PlainText::sanitize("Band"),
+        songs: Vec::new(),
+        albums: vec![
+            AppleAlbum {
+                id: banana_core::ids::CatalogId::new("2001").unwrap(),
+                name: banana_core::track::PlainText::sanitize("First"),
+                year: Some(2019),
+                track_count: Some(12),
+            },
+            AppleAlbum {
+                id: banana_core::ids::CatalogId::new("2002").unwrap(),
+                name: banana_core::track::PlainText::sanitize("Second"),
+                year: None,
+                track_count: None,
+            },
+        ],
+    };
+    assert_eq!(
+        serde_json::to_value(&page).unwrap(),
+        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [],
+            "albums": [{"id": "2001", "name": "First", "year": 2019, "trackCount": 12}, {"id": "2002", "name": "Second"}]}})
+    );
+    for (kind, wire) in [
+        (ArtistArtKind::Artist, "artist"),
+        (ArtistArtKind::Album, "album"),
+        (ArtistArtKind::Song, "song"),
+    ] {
+        let art = Outbound::AppleArtistArt {
+            request: 5,
+            kind,
+            id: banana_core::ids::CatalogId::new("2001").unwrap(),
+            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&art).unwrap(),
+            json!({"op": "appleArtistArt", "payload": {"request": 5, "kind": wire, "id": "2001",
+                "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
+        );
+    }
+    for (code, wire) in [
+        (AppleArtistFailure::AppleUnavailable, "appleUnavailable"),
+        (AppleArtistFailure::AppleBusy, "appleBusy"),
+        (AppleArtistFailure::NotFound, "notFound"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleArtistFailed { request: 6, code }).unwrap(),
+            json!({"op": "appleArtistFailed", "payload": {"request": 6, "code": wire}})
+        );
+    }
+    let artists = Outbound::AppleTrackArtists {
+        tracks: vec![AppleTrackArtist {
+            id: banana_core::ids::CatalogId::new("100").unwrap(),
+            artist: banana_core::ids::CatalogId::new("5765").unwrap(),
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&artists).unwrap(),
+        json!({"op": "appleTrackArtists", "payload": {"tracks": [{"id": "100", "artist": "5765"}]}})
     );
     // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
     for (code, wire) in [

@@ -5,6 +5,7 @@ import {S, albumTitle, artistName, curSong, position, seekDrag, store} from '../
 import {artHtml, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
+import {artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
@@ -20,7 +21,7 @@ export function buildBar() {
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
@@ -43,7 +44,7 @@ export function nowHtml(s) {
  const reason = un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : '';
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
- const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s));
+ const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
  const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + by + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
  if (!un) return '<div class="now" id="barNow">' + art + text + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the

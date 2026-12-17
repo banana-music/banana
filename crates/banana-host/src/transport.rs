@@ -74,6 +74,10 @@ pub(super) fn write_message(
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchArt { .. }
         | Outbound::AppleSearchFailed { .. }
+        | Outbound::AppleArtistPage { .. }
+        | Outbound::AppleArtistArt { .. }
+        | Outbound::AppleArtistFailed { .. }
+        | Outbound::AppleTrackArtists { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

@@ -16,6 +16,7 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 use banana_core::track::{PlainText, TrackMeta};
+use banana_ipc::{AppleArtistFailure, ArtistArtKind};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,6 +61,15 @@ struct Answers {
     search_ids: Vec<String>,
     /// What artwork those songs carry.
     search_art: Art,
+    /// The results of a search already name their artist.
+    search_artists: bool,
+    /// The status a lookup that asks for artists answers with, when it is not a success.
+    refs_status: Option<u16>,
+    /// The artist page: its status when not a success, and the songs and albums it lists.
+    artist_status: Option<u16>,
+    artist_songs: Vec<String>,
+    artist_albums: Vec<String>,
+    artist_art: Art,
 }
 
 /// Artwork of the songs a search returns.
@@ -99,6 +109,11 @@ struct Link(Arc<Mutex<Answers>>);
 fn song(id: &str) -> Value {
     json!({"id": id, "type": "songs", "attributes": {
         "name": format!("Song {id}"), "artistName": "Artist", "playParams": {"id": id, "kind": "song"}}})
+}
+
+/// The relationship that names the artist of song `id`: artist `a<id>`.
+fn artist_of(id: &str) -> Value {
+    json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists"}]}})
 }
 
 fn answer(id: u32, status: Option<u16>, data: Value) -> Notice {
@@ -156,6 +171,9 @@ impl HelperLink for Link {
                         item["attributes"]["artwork"] =
                             json!({"url": url, "width": 3000, "height": 3000});
                     }
+                    if a.search_artists {
+                        item["relationships"] = artist_of(id);
+                    }
                     item
                 })
                 .collect();
@@ -164,6 +182,52 @@ impl HelperLink for Link {
                 a.search_status,
                 json!({"results": {"songs": {"data": items}}}),
             )
+        } else if let Some(artist) = path.strip_prefix("/v1/catalog/us/artists/") {
+            let songs: Vec<Value> = a
+                .artist_songs
+                .iter()
+                .map(|id| {
+                    let mut item = song(id);
+                    if let Some(url) = template(&format!("song-{id}"), a.artist_art) {
+                        item["attributes"]["artwork"] = json!({"url": url});
+                    }
+                    item
+                })
+                .collect();
+            let albums: Vec<Value> = a
+                .artist_albums
+                .iter()
+                .map(|id| {
+                    let mut attributes = json!({"name": format!("Album {id}"), "releaseDate": "2021-02-03", "trackCount": 9});
+                    if let Some(url) = template(&format!("album-{id}"), a.artist_art) {
+                        attributes["artwork"] = json!({"url": url});
+                    }
+                    json!({"id": id, "type": "albums", "attributes": attributes})
+                })
+                .collect();
+            let mut attributes = json!({"name": "Test Artist"});
+            if let Some(url) = template(&format!("artist-{artist}"), a.artist_art) {
+                attributes["artwork"] = json!({"url": url});
+            }
+            answer(
+                id,
+                a.artist_status,
+                json!({"data": [{"id": artist, "type": "artists", "attributes": attributes,
+                    "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums}}}]}),
+            )
+        } else if params.contains_key("include") {
+            let Some(ParamValue::Text(ids)) = params.get("ids") else {
+                panic!("a lookup names its ids");
+            };
+            let items: Vec<Value> = ids
+                .split(',')
+                .map(|id| {
+                    let mut item = song(id);
+                    item["relationships"] = artist_of(id);
+                    item
+                })
+                .collect();
+            answer(id, a.refs_status, json!({"data": items}))
         } else {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
@@ -400,12 +464,17 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
     assert_eq!(ids, ["101", "102"]);
     rig.send(search(8));
     rig.until(|seen| !events(seen).is_empty());
+    rig.until(|seen| !pairs(seen).is_empty());
+    rig.drain(Duration::from_millis(100));
+    // One storefront read, two searches, and after each search one lookup for the artists of its results.
     assert_eq!(
         rig.sent(),
         [
             "/v1/me/storefront",
             "/v1/catalog/us/search",
-            "/v1/catalog/us/search"
+            "/v1/catalog/us/songs",
+            "/v1/catalog/us/search",
+            "/v1/catalog/us/songs",
         ]
     );
 }
@@ -625,6 +694,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
         .map(|id| AppleSong {
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
+            artist: None,
         })
         .collect()
 }
@@ -1142,6 +1212,278 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
         "never more than {THUMB_THREADS} downloads at once"
     );
     assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+}
+
+// ---------- artists of results, and artist pages ----------
+
+/// The `(song, artist)` pairs in some output, in order.
+fn pairs(out: &[WorkerOut]) -> Vec<(String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::TrackArtists(pairs) => Some(pairs.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|(song, artist)| (song.as_str().to_owned(), artist.as_str().to_owned()))
+        .collect()
+}
+
+fn artist_request(request: u32, artist: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::Artist {
+        request,
+        artist: CatalogId::new(artist).unwrap(),
+    }])
+}
+
+/// The pictures of an artist page in some output: request, kind, id and path, in order.
+fn pictures(out: &[WorkerOut]) -> Vec<(u32, ArtistArtKind, String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::ArtistArt {
+                request,
+                kind,
+                id,
+                path,
+            } => Some((*request, *kind, id.as_str().to_owned(), path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn after_a_search_each_result_gets_its_artist_in_a_message_of_its_own() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&first)[..],
+            [AppleEvent::SearchResults { query_id: 7, .. }]
+        ),
+        "the results are first, with no artists yet: {first:?}"
+    );
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(
+        pairs(&out),
+        [
+            ("101".to_owned(), "a101".to_owned()),
+            ("102".to_owned(), "a102".to_owned())
+        ]
+    );
+    assert_eq!(
+        rig.sent(),
+        [
+            "/v1/me/storefront",
+            "/v1/catalog/us/search",
+            "/v1/catalog/us/songs"
+        ]
+    );
+}
+
+#[test]
+fn results_that_come_with_their_artist_need_no_lookup() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().search_artists = true;
+    rig.send(search(7));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(
+        pairs(&out),
+        [
+            ("101".to_owned(), "a101".to_owned()),
+            ("102".to_owned(), "a102".to_owned())
+        ]
+    );
+    rig.drain(Duration::from_millis(150));
+    assert_eq!(rig.sent(), ["/v1/me/storefront", "/v1/catalog/us/search"]);
+}
+
+#[test]
+fn twenty_five_results_ask_for_their_artists_in_two_lookups() {
+    let mut rig = new_rig(&[]);
+    let ids = numbered("7", 25);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::None);
+    rig.send(search(7));
+    let out = rig.until(|seen| pairs(seen).len() == 25);
+    assert_eq!(pairs(&out).len(), 25);
+    let lookups = rig.sent().iter().filter(|p| p.ends_with("/songs")).count();
+    assert_eq!(lookups, 2, "20 ids at most in one lookup");
+}
+
+#[test]
+fn a_lookup_for_artists_that_fails_changes_nothing_but_the_log() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    rig.send(search(7));
+    let out = rig.until(|seen| {
+        logs(seen)
+            .iter()
+            .any(|l| l.contains("artist references failed"))
+    });
+    assert!(pairs(&out).is_empty());
+    assert!(
+        matches!(events(&out)[..], [AppleEvent::SearchResults { .. }]),
+        "the results stand: {out:?}"
+    );
+}
+
+#[test]
+fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_picture() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into(), "302".into(), "303".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        request,
+        artist,
+        name,
+        songs,
+        albums,
+    } = events(&first)[0]
+    else {
+        panic!("the page is first: {first:?}");
+    };
+    assert_eq!(
+        (*request, artist.as_str(), name.as_str()),
+        (9, "5765", "Test Artist")
+    );
+    assert_eq!(songs.len(), 2);
+    let album_ids: Vec<_> = albums
+        .iter()
+        .map(|a| (a.id.as_str(), a.year, a.track_count))
+        .collect();
+    assert_eq!(
+        album_ids,
+        [
+            ("301", Some(2021), Some(9)),
+            ("302", Some(2021), Some(9)),
+            ("303", Some(2021), Some(9))
+        ]
+    );
+    assert_eq!(
+        pairs(&first),
+        [
+            ("201".to_owned(), "5765".to_owned()),
+            ("202".to_owned(), "5765".to_owned())
+        ]
+    );
+    // 1 artist, 3 albums and 2 songs: six images.
+    let out = rig.until(|seen| pictures(seen).len() == 6);
+    let mut got: Vec<_> = pictures(&out)
+        .into_iter()
+        .map(|(r, k, id, _)| (r, format!("{k:?}"), id))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (9, "Album".to_owned(), "301".to_owned()),
+            (9, "Album".to_owned(), "302".to_owned()),
+            (9, "Album".to_owned(), "303".to_owned()),
+            (9, "Artist".to_owned(), "5765".to_owned()),
+            (9, "Song".to_owned(), "201".to_owned()),
+            (9, "Song".to_owned(), "202".to_owned()),
+        ]
+    );
+    assert!(
+        pictures(&out)
+            .iter()
+            .all(|(.., path)| path.starts_with("/art/") && path.ends_with(".png"))
+    );
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 6);
+    assert_eq!(
+        rig.sent(),
+        ["/v1/me/storefront", "/v1/catalog/us/artists/5765"]
+    );
+}
+
+#[test]
+fn an_image_two_items_of_a_page_share_is_fetched_once_and_each_gets_its_picture() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_art = Art::Shared;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 4);
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "one image for all four"
+    );
+    let paths: HashSet<_> = pictures(&out).into_iter().map(|(.., path)| path).collect();
+    assert_eq!(paths.len(), 1);
+    // A second visit to the same page finds the image held and reports every picture at once, with no download.
+    rig.send(artist_request(10, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 4);
+    assert!(pictures(&out).iter().all(|(request, ..)| *request == 10));
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_full_artist_page_stays_inside_the_download_caps() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = numbered("2", 20);
+        a.artist_albums = numbered("4", 24);
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| pictures(seen).len() == 1 + 24 + 20);
+    assert_eq!(pictures(&out).len(), 45);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 45);
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS);
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+}
+
+#[test]
+fn an_artist_page_that_cannot_be_read_is_a_calm_failure_that_says_why() {
+    for (status, want) in [
+        (404, AppleArtistFailure::NotFound),
+        (429, AppleArtistFailure::AppleBusy),
+        (500, AppleArtistFailure::AppleUnavailable),
+        (401, AppleArtistFailure::AppleUnavailable),
+    ] {
+        let mut rig = new_rig(&[]);
+        rig.link.0.lock().unwrap().artist_status = Some(status);
+        rig.send(artist_request(9, "5765"));
+        let out = rig.until(|seen| !events(seen).is_empty());
+        assert!(
+            matches!(events(&out)[..], [AppleEvent::ArtistFailed { request: 9, failure }] if *failure == want),
+            "{status}: {out:?}"
+        );
+        assert!(
+            logs(&out).iter().any(|l| l.contains("artist failed")),
+            "{status}"
+        );
+    }
+    // The storefront read fails: still a failure that names the request.
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().storefront_status = Some(500);
+    rig.send(artist_request(4, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out)[..],
+            [AppleEvent::ArtistFailed {
+                request: 4,
+                failure: AppleArtistFailure::AppleUnavailable
+            }]
+        ),
+        "{out:?}"
+    );
+    // After the storefront read failed, the artist itself was never asked for.
+    assert!(rig.sent().iter().all(|p| !p.contains("artists")));
 }
 
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.

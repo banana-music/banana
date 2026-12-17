@@ -4,6 +4,7 @@ import {S, albumTitle, artistName, isLocal, song, store, totalMs} from '../state
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {BARS, icon} from '../ui/icons.js';
+import {artistLinkHtml} from '../ui/links.js';
 
 /* ---------- Rendering: shared pieces ---------- */
 export function heartBtn(id, extra = '') { const on = store.likes.has(id); const s = song(id); return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '" aria-pressed="' + on + '" aria-label="' + (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '') + '">' + icon('heart') + '</button>'; }
@@ -12,7 +13,7 @@ export function trackTable(ids, ctx, opts = {}) {
  const rows = ids.map((id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = S.cur && S.cur.song === id;
-  const sub = s.artistId ? '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>' : esc(artistName(s));
+  const sub = artistLinkHtml(s);
   return '<tr tabindex="0" data-song="' + esc(id) + '" data-i="' + i + '"' + (playingRow ? ' class="playing"' : '') + '>' +
    '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +

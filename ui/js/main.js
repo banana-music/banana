@@ -1,5 +1,6 @@
 import {newPlaylist, songMenu, toggleLike} from './actions.js';
 import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
+import {retryAppleArtist} from './appleArtist.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -90,6 +91,7 @@ document.addEventListener('click', e => {
   case 'appleSignIn': appleSignIn(e.isTrusted); break;
   case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
+  case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'appleSettings': setSettingsTab('library'); openSettings(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
  }

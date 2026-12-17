@@ -159,6 +159,37 @@ pub struct AppleSong {
     /// Always `TrackIdentity::Catalog`, with the same id the helper accepts in `setQueue`.
     pub track: TrackMeta,
     pub artwork: Option<ArtworkTemplate>,
+    /// The catalog id of the song's first artist, when the response named one (`relationships.artists`). Search results
+    /// do not; a songs lookup does.
+    pub artist: Option<CatalogId>,
+}
+
+/// Most songs an artist page keeps from the artist's top songs.
+pub const MAX_ARTIST_SONGS: usize = 20;
+/// Most albums an artist page keeps.
+pub const MAX_ARTIST_ALBUMS: usize = 24;
+
+/// One album of an artist, as the artist page lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleAlbum {
+    pub id: CatalogId,
+    pub name: PlainText,
+    /// The release year, from `releaseDate`.
+    pub year: Option<u16>,
+    pub track_count: Option<u16>,
+    pub artwork: Option<ArtworkTemplate>,
+}
+
+/// An artist with the content of the artist page: top songs and full albums.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleArtist {
+    pub id: CatalogId,
+    pub name: PlainText,
+    pub artwork: Option<ArtworkTemplate>,
+    /// At most [`MAX_ARTIST_SONGS`], in Apple's order. Their `artist` is this artist when the response named none.
+    pub songs: Vec<AppleSong>,
+    /// At most [`MAX_ARTIST_ALBUMS`], in Apple's order.
+    pub albums: Vec<AppleAlbum>,
 }
 
 /// The songs of one response, in Apple's order.
@@ -200,6 +231,73 @@ pub fn parse_search_songs(value: &Value) -> Result<SongList, AppleJsonError> {
 pub fn parse_songs(value: &Value) -> Result<SongList, AppleJsonError> {
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     song_list(root)
+}
+
+/// `GET /v1/catalog/{storefront}/artists/{id}?views=top-songs,full-albums`: the artist and the two views. A view that is
+/// missing or has an unusable shape gives an empty list, never an error: the page then says the artist has nothing to show
+/// there. The artist itself must be an `artists` resource with a plain id and a name.
+pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let first = root
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|data| data.first())
+        .and_then(Value::as_object)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if first.get("type").and_then(Value::as_str) != Some("artists") {
+        return Err(AppleJsonError::WrongShape);
+    }
+    let id = first
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_catalog_song_id(s))
+        .and_then(|s| CatalogId::new(s).ok())
+        .ok_or(AppleJsonError::WrongShape)?;
+    let attrs = first
+        .get("attributes")
+        .and_then(Value::as_object)
+        .ok_or(AppleJsonError::WrongShape)?;
+    let name = match text_field(attrs, "name") {
+        Field::Value(s) => clean_text(s),
+        _ => return Err(AppleJsonError::WrongShape),
+    };
+    if name.as_str().is_empty() {
+        return Err(AppleJsonError::WrongShape);
+    }
+    let views = first.get("views").and_then(Value::as_object);
+    let view = |key: &str| views.and_then(|v| v.get(key)).and_then(Value::as_object);
+    let mut songs = view("top-songs")
+        .and_then(|v| song_list(v).ok())
+        .map(|list| list.songs)
+        .unwrap_or_default();
+    songs.truncate(MAX_ARTIST_SONGS);
+    for song in &mut songs {
+        if song.artist.is_none() {
+            song.artist = Some(id.clone());
+        }
+    }
+    let albums = view("full-albums")
+        .and_then(|v| v.get("data"))
+        .and_then(Value::as_array)
+        .map(|data| {
+            data.iter()
+                .filter_map(album)
+                .take(MAX_ARTIST_ALBUMS)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(AppleArtist {
+        id,
+        name,
+        artwork: artwork_of(attrs),
+        songs,
+        albums,
+    })
+}
+
+/// [`parse_artist_page`] for raw text, with the size limit applied first.
+pub fn parse_artist_page_str(text: &str) -> Result<AppleArtist, AppleJsonError> {
+    parse_artist_page(&decode(text)?)
 }
 
 /// `GET /v1/me/storefront`: the account's storefront, a two letter lowercase code.
@@ -464,12 +562,21 @@ fn song(item: &Value) -> Item {
         return Item::Malformed;
     };
     // Art is cosmetic: a missing or unusable one never costs the song.
-    let artwork = attrs
-        .get("artwork")
+    let artwork = artwork_of(attrs);
+    let artist_id = obj
+        .get("relationships")
         .and_then(Value::as_object)
-        .and_then(|a| a.get("url"))
+        .and_then(|r| r.get("artists"))
+        .and_then(Value::as_object)
+        .and_then(|a| a.get("data"))
+        .and_then(Value::as_array)
+        .and_then(|data| data.first())
+        .and_then(Value::as_object)
+        .filter(|a| a.get("type").and_then(Value::as_str) == Some("artists"))
+        .and_then(|a| a.get("id"))
         .and_then(Value::as_str)
-        .and_then(ArtworkTemplate::parse);
+        .filter(|s| is_catalog_song_id(s))
+        .and_then(|s| CatalogId::new(s).ok());
     Item::Playable(AppleSong {
         track: TrackMeta {
             identity,
@@ -480,6 +587,48 @@ fn song(item: &Value) -> Item {
             duration_ms,
         },
         artwork,
+        artist: artist_id,
+    })
+}
+
+/// One album of an artist's `full-albums` view. A wrong type, a bad id or a missing name drops the item.
+fn album(item: &Value) -> Option<AppleAlbum> {
+    let obj = item.as_object()?;
+    if obj.get("type").and_then(Value::as_str) != Some("albums") {
+        return None;
+    }
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_catalog_song_id(s))
+        .and_then(|s| CatalogId::new(s).ok())?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let name = match text_field(attrs, "name") {
+        Field::Value(s) => clean_text(s),
+        _ => return None,
+    };
+    if name.as_str().is_empty() {
+        return None;
+    }
+    // `releaseDate` is `YYYY-MM-DD`, or only `YYYY` for some old records.
+    let year = match text_field(attrs, "releaseDate") {
+        Field::Value(date) => date
+            .get(..4)
+            .filter(|y| y.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|y| y.parse::<u16>().ok())
+            .filter(|y| (1000..=2999).contains(y)),
+        _ => None,
+    };
+    let track_count = attrs
+        .get("trackCount")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok());
+    Some(AppleAlbum {
+        id,
+        name,
+        year,
+        track_count,
+        artwork: artwork_of(attrs),
     })
 }
 

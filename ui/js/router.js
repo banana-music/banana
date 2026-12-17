@@ -1,3 +1,4 @@
+import {APPLE_ID} from './logic/clean.js';
 import {Lib, album, artist} from './state.js';
 import {$} from './ui/dom.js';
 import {renderView} from './views/index.js';
@@ -20,6 +21,8 @@ export function routeValid(r) {
  if (r.name === 'album') return !!album(r.id);
  if (r.name === 'artist') return !!artist(r.id);
  if (r.name === 'playlist') return Lib.playlists.has(r.id);
+ // An Apple Music artist is the host's to answer for: the page keeps the route and draws what that artist's entry has.
+ if (r.name === 'appleArtist') return typeof r.id === 'string' && APPLE_ID.test(r.id);
  return true;
 }
 export function setRoute(r) { route = r; }

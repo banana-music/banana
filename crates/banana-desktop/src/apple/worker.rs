@@ -13,13 +13,18 @@
 //!   fetched, at most [`THUMB_THREADS`] at a time and never more than [`THUMB_QUEUE_CAP`] waiting, and each one is
 //!   reported on its own as a `SearchArt` event that names the query and the track. A thumbnail has the size of the now
 //!   playing art, so the song that plays from a result reuses it without a second download.
+//! * An artist page (`Artist` request) is one catalog read of the artist with its top songs and full albums. The page goes
+//!   out at once, without pictures; then the artist's picture, each album's cover and each song's cover are fetched with the
+//!   same bounded thumbnail downloads and reported one by one as `ArtistArt` events that name the request, the kind and the
+//!   id. After a search, one or two songs lookups that ask Apple for the artists give each result its artist, reported as
+//!   `TrackArtists`.
 //! * W9: after `Recovering` or `Unavailable` the supervisor's new diagnostics lines go to the local log, never to an event.
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
 
-use super::catalog::{Catalog, CatalogError, MAX_SEARCH_LIMIT, Pending};
+use super::catalog::{Catalog, CatalogError, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending};
 use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, Held, MemoryArt};
-use banana_api::apple_json::{AppleSong, SongList};
+use banana_api::apple_json::{AppleArtist, AppleSong, ArtworkTemplate, SongList};
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
@@ -27,7 +32,9 @@ use banana_apple::supervisor::Notice;
 use banana_core::account::AccountEvidence;
 use banana_core::ids::{CatalogId, EntryId, StorefrontId, TrackIdentity};
 use banana_core::player::WindowRev;
+use banana_core::track::TrackMeta;
 use banana_host::{AppleAccount, AppleEvent, AppleRequest};
+use banana_ipc::{AppleAlbum, AppleArtistFailure, ArtistArtKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -112,10 +119,37 @@ impl ArtPipe {
     }
 }
 
+/// Who is waiting for a downloaded image: a search result row or an item of an artist page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ThumbFor {
+    /// The cover of one result of the search with this id.
+    Search(u32, CatalogId),
+    /// The picture of the artist, one album or one song on the page of this request.
+    Artist(u32, ArtistArtKind, CatalogId),
+}
+
+impl ThumbFor {
+    fn event(self, path: String) -> AppleEvent {
+        match self {
+            Self::Search(query_id, id) => AppleEvent::SearchArt { query_id, id, path },
+            Self::Artist(request, kind, id) => AppleEvent::ArtistArt {
+                request,
+                kind,
+                id,
+                path,
+            },
+        }
+    }
+}
+
 /// A catalog request waiting for its answer.
 enum Waiting {
     Storefront(Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
+    /// The page of an artist, for the `Artist` request with this id.
+    Artist(u32, Pending<AppleArtist>),
+    /// Songs asked for with their artists, to name the artist of search results.
+    Artists(Pending<SongList>),
     Lookup(WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
     /// The library read for the evidence of a sign-in in this storefront.
     Library(StorefrontId, Pending<Option<String>>),
@@ -125,6 +159,7 @@ enum Waiting {
 enum AfterStorefront {
     Account,
     Search(u32, String),
+    Artist(u32, CatalogId),
     Lookup(WindowRev, Vec<(EntryId, String)>),
 }
 
@@ -141,7 +176,7 @@ pub(crate) struct Worker<P: HelperPort> {
     thumb_queue: VecDeque<ArtworkUrl>,
     /// Who wants each thumbnail source that is queued, downloading, or being downloaded for the playing song: a source
     /// is downloaded once, however many tracks name it.
-    thumb_waiters: HashMap<String, Vec<(u32, CatalogId)>>,
+    thumb_waiters: HashMap<String, Vec<ThumbFor>>,
     /// The thumbnail sources downloading now.
     thumb_running: HashSet<String>,
     /// The playing item that asked for a source whose thumbnail download is already running: it takes that download's
@@ -197,6 +232,24 @@ fn is_busy(error: &CatalogError) -> bool {
         error,
         CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited
     )
+}
+
+/// The thumbnail address of an artwork template, when there is one Banana may fetch.
+fn thumb_source(template: Option<&ArtworkTemplate>) -> Option<ArtworkUrl> {
+    template
+        .and_then(|template| template.resolve(THUMB_EDGE))
+        .and_then(|url| ArtworkUrl::parse(&url))
+}
+
+/// The first artist of each song that names one, as `(song, artist)`.
+fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, CatalogId)> {
+    songs
+        .iter()
+        .filter_map(|song| match (&song.track.identity, &song.artist) {
+            (TrackIdentity::Catalog(id), Some(artist)) => Some((id.clone(), artist.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 impl<P: HelperPort> Worker<P> {
@@ -329,6 +382,9 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::Search { query_id, query } => {
                 self.with_storefront(AfterStorefront::Search(query_id, query), out);
             }
+            AppleRequest::Artist { request, artist } => {
+                self.with_storefront(AfterStorefront::Artist(request, artist), out);
+            }
         }
     }
 
@@ -401,13 +457,11 @@ impl<P: HelperPort> Worker<P> {
         let Held::Path(path) = self.art.store.held_within(source, THUMB_MAX_BYTES as usize) else {
             return;
         };
-        out.extend(waiters.into_iter().map(|(query_id, id)| {
-            WorkerOut::Event(AppleEvent::SearchArt {
-                query_id,
-                id,
-                path: path.clone(),
-            })
-        }));
+        out.extend(
+            waiters
+                .into_iter()
+                .map(|waiter| WorkerOut::Event(waiter.event(path.clone()))),
+        );
     }
 
     /// The playing item `entry` was waiting for a thumbnail download of `source`. With the thumbnail it takes a copy of
@@ -436,49 +490,81 @@ impl<P: HelperPort> Worker<P> {
             let TrackIdentity::Catalog(id) = &song.track.identity else {
                 continue;
             };
-            let Some(url) = song
-                .artwork
-                .as_ref()
-                .and_then(|template| template.resolve(THUMB_EDGE))
-                .and_then(|url| ArtworkUrl::parse(&url))
-            else {
-                continue;
-            };
-            let source = url.as_str().to_owned();
-            match self
-                .art
-                .store
-                .held_within(&source, THUMB_MAX_BYTES as usize)
-            {
-                Held::Path(path) => {
-                    out.push(WorkerOut::Event(AppleEvent::SearchArt {
-                        query_id,
-                        id: id.clone(),
-                        path,
-                    }));
-                    continue;
-                }
-                // Held, but too big for a thumbnail: not downloaded again either.
-                Held::TooBig => continue,
-                Held::Missing => {}
-            }
-            // The image is queued only when nothing else is getting it: not a queued or running thumbnail download (a
-            // download can outlive its waiters, after a sign out) and not the playing song's own fetch. The one that is
-            // getting it serves these tracks when it finishes.
-            let wanted = self.thumb_waiters.contains_key(&source)
-                || self.thumb_running.contains(&source)
-                || self.art_in_flight.contains(&source);
-            if !wanted {
-                self.thumb_queue.push_back(url);
-            }
-            let waiters = self.thumb_waiters.entry(source).or_default();
-            if !waiters
-                .iter()
-                .any(|(q, known)| *q == query_id && known == id)
-            {
-                waiters.push((query_id, id.clone()));
+            if let Some(url) = thumb_source(song.artwork.as_ref()) {
+                self.want_thumb(url, ThumbFor::Search(query_id, id.clone()), out);
             }
         }
+        self.finish_thumb_queue(out);
+    }
+
+    /// Asks for the pictures of an artist page: the artist's, each album's and each song's. At most one per item, and the
+    /// page itself is capped, so the request stays inside the thumbnail queue cap.
+    fn queue_artist_thumbs(&mut self, request: u32, page: &AppleArtist, out: &mut Vec<WorkerOut>) {
+        if let Some(url) = thumb_source(page.artwork.as_ref()) {
+            self.want_thumb(
+                url,
+                ThumbFor::Artist(request, ArtistArtKind::Artist, page.id.clone()),
+                out,
+            );
+        }
+        for album in &page.albums {
+            if let Some(url) = thumb_source(album.artwork.as_ref()) {
+                self.want_thumb(
+                    url,
+                    ThumbFor::Artist(request, ArtistArtKind::Album, album.id.clone()),
+                    out,
+                );
+            }
+        }
+        for song in &page.songs {
+            let TrackIdentity::Catalog(id) = &song.track.identity else {
+                continue;
+            };
+            if let Some(url) = thumb_source(song.artwork.as_ref()) {
+                self.want_thumb(
+                    url,
+                    ThumbFor::Artist(request, ArtistArtKind::Song, id.clone()),
+                    out,
+                );
+            }
+        }
+        self.finish_thumb_queue(out);
+    }
+
+    /// One image for one waiter: reported now when it is held, nothing when it is held but too big for a thumbnail, else
+    /// queued (once, whoever else wants it) with the waiter noted.
+    fn want_thumb(&mut self, url: ArtworkUrl, waiter: ThumbFor, out: &mut Vec<WorkerOut>) {
+        let source = url.as_str().to_owned();
+        match self
+            .art
+            .store
+            .held_within(&source, THUMB_MAX_BYTES as usize)
+        {
+            Held::Path(path) => {
+                out.push(WorkerOut::Event(waiter.event(path)));
+                return;
+            }
+            // Held, but too big for a thumbnail: not downloaded again either.
+            Held::TooBig => return,
+            Held::Missing => {}
+        }
+        // The image is queued only when nothing else is getting it: not a queued or running thumbnail download (a
+        // download can outlive its waiters, after a sign out) and not the playing song's own fetch. The one that is
+        // getting it serves these waiters when it finishes.
+        let wanted = self.thumb_waiters.contains_key(&source)
+            || self.thumb_running.contains(&source)
+            || self.art_in_flight.contains(&source);
+        if !wanted {
+            self.thumb_queue.push_back(url);
+        }
+        let waiters = self.thumb_waiters.entry(source).or_default();
+        if !waiters.contains(&waiter) {
+            waiters.push(waiter);
+        }
+    }
+
+    /// Keeps the queue inside its cap, the oldest waiting image going first, then starts what can start.
+    fn finish_thumb_queue(&mut self, out: &mut Vec<WorkerOut>) {
         while self.thumb_queue.len() > THUMB_QUEUE_CAP {
             if let Some(dropped) = self.thumb_queue.pop_front() {
                 self.thumb_waiters.remove(dropped.as_str());
@@ -616,6 +702,12 @@ impl<P: HelperPort> Worker<P> {
                     Err(error) => out.push(Self::search_failed(query_id, &error)),
                 }
             }
+            AfterStorefront::Artist(request, artist) => {
+                match self.catalog.artist(storefront, &artist) {
+                    Ok(pending) => self.waiting.push(Waiting::Artist(request, pending)),
+                    Err(error) => out.push(Self::artist_failed(request, &error)),
+                }
+            }
             AfterStorefront::Lookup(rev, items) => {
                 let ids: Vec<CatalogId> = items
                     .iter()
@@ -657,6 +749,7 @@ impl<P: HelperPort> Worker<P> {
                 )));
             }
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
+            AfterStorefront::Artist(request, _) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Lookup(_, items) => self.lookup_failed(&items),
         }
     }
@@ -690,6 +783,39 @@ impl<P: HelperPort> Worker<P> {
         )));
     }
 
+    fn artist_failed(request: u32, error: &CatalogError) -> WorkerOut {
+        WorkerOut::Event(AppleEvent::ArtistFailed {
+            request,
+            failure: match error {
+                _ if is_busy(error) => AppleArtistFailure::AppleBusy,
+                CatalogError::NotFound => AppleArtistFailure::NotFound,
+                _ => AppleArtistFailure::AppleUnavailable,
+            },
+        })
+    }
+
+    /// Asks Apple for the artists of the results that did not come with one. Only a lookup that fits the catalog's limits
+    /// is sent; one that cannot be sent (too many requests waiting) is simply not made, the links just stay off.
+    fn request_artist_refs(&mut self, songs: &[AppleSong]) {
+        let Some(storefront) = self.storefront.clone() else {
+            return;
+        };
+        let ids: Vec<CatalogId> = songs
+            .iter()
+            .filter(|song| song.artist.is_none())
+            .filter_map(|song| match &song.track.identity {
+                TrackIdentity::Catalog(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for chunk in ids.chunks(MAX_LOOKUP_IDS) {
+            match self.catalog.songs_with_artists(&storefront, chunk) {
+                Ok(pending) => self.waiting.push(Waiting::Artists(pending)),
+                Err(_) => break,
+            }
+        }
+    }
+
     fn search_failed(query_id: u32, error: &CatalogError) -> WorkerOut {
         WorkerOut::Event(AppleEvent::SearchFailed {
             query_id,
@@ -721,6 +847,11 @@ impl<P: HelperPort> Worker<P> {
                         tracks: list.songs.iter().map(|song| song.track.clone()).collect(),
                     }));
                     self.queue_thumbs(query_id, &list.songs, out);
+                    let pairs = artist_pairs(&list.songs);
+                    if !pairs.is_empty() {
+                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                    }
+                    self.request_artist_refs(&list.songs);
                 }
                 Some(Err(error)) => {
                     out.push(WorkerOut::Log(format!(
@@ -729,6 +860,55 @@ impl<P: HelperPort> Worker<P> {
                     )));
                     out.push(Self::search_failed(query_id, &error));
                 }
+            },
+            Waiting::Artist(request, pending) => match pending.try_result() {
+                None => self.waiting.push(Waiting::Artist(request, pending)),
+                Some(Ok(page)) => {
+                    let songs: Vec<TrackMeta> =
+                        page.songs.iter().map(|song| song.track.clone()).collect();
+                    let albums: Vec<AppleAlbum> = page
+                        .albums
+                        .iter()
+                        .map(|album| AppleAlbum {
+                            id: album.id.clone(),
+                            name: album.name.clone(),
+                            year: album.year,
+                            track_count: album.track_count,
+                        })
+                        .collect();
+                    out.push(WorkerOut::Event(AppleEvent::ArtistPage {
+                        request,
+                        artist: page.id.clone(),
+                        name: page.name.clone(),
+                        songs,
+                        albums,
+                    }));
+                    let pairs = artist_pairs(&page.songs);
+                    if !pairs.is_empty() {
+                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                    }
+                    self.queue_artist_thumbs(request, &page, out);
+                }
+                Some(Err(error)) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple artist failed: {}",
+                        error_name(&error)
+                    )));
+                    out.push(Self::artist_failed(request, &error));
+                }
+            },
+            Waiting::Artists(pending) => match pending.try_result() {
+                None => self.waiting.push(Waiting::Artists(pending)),
+                Some(Ok(list)) => {
+                    let pairs = artist_pairs(&list.songs);
+                    if !pairs.is_empty() {
+                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                    }
+                }
+                Some(Err(error)) => out.push(WorkerOut::Log(format!(
+                    "apple artist references failed: {}",
+                    error_name(&error)
+                ))),
             },
             Waiting::Lookup(rev, items, pending) => match pending.try_result() {
                 None => self.waiting.push(Waiting::Lookup(rev, items, pending)),
@@ -744,9 +924,13 @@ impl<P: HelperPort> Worker<P> {
                         })
                         .collect();
                     // The playable ones may be queued from the page as well: the router learns them first.
+                    let pairs = artist_pairs(&list.songs);
                     out.push(WorkerOut::Event(AppleEvent::Tracks(
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
+                    if !pairs.is_empty() {
+                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                    }
                     for (entry, id) in items {
                         let engine_out = self.engine.confirmed(rev, entry, playable.contains(&id));
                         self.engine_out(engine_out, out);

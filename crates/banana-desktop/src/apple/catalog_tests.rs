@@ -348,6 +348,82 @@ fn song_and_songs_use_the_songs_paths() {
 }
 
 #[test]
+fn songs_with_artists_asks_for_the_artists_and_artist_uses_the_artist_path() {
+    let (catalog, link, _) = plain();
+    let many = catalog
+        .songs_with_artists(&us(), &[catalog_id("1"), catalog_id("2")])
+        .expect("sent");
+    let artist = catalog.artist(&us(), &catalog_id("5765")).expect("sent");
+    sent_at_least(&link, 2);
+    {
+        let s = link.script();
+        assert_eq!(s.sent[0].1, "/v1/catalog/us/songs");
+        assert_eq!(
+            s.sent[0].2.get("ids"),
+            Some(&ParamValue::Text("1,2".into()))
+        );
+        assert_eq!(
+            s.sent[0].2.get("include"),
+            Some(&ParamValue::Text("artists".into()))
+        );
+        assert_eq!(s.sent[1].1, "/v1/catalog/us/artists/5765");
+        assert_eq!(
+            s.sent[1].2.get("views"),
+            Some(&ParamValue::Text("top-songs,full-albums".into()))
+        );
+        assert_eq!(s.sent[1].2.len(), 1, "no other parameter");
+    }
+    // The plain lookup stays as it was: no include.
+    let plain_songs = catalog.songs(&us(), &[catalog_id("3")]).expect("sent");
+    sent_at_least(&link, 3);
+    assert!(!link.script().sent[2].2.contains_key("include"));
+    let mut with_artist = song("1", "A");
+    with_artist["relationships"] =
+        json!({"artists": {"data": [{"id": "5765", "type": "artists"}]}});
+    link.push(answer_ok(link.id_of(0), json!({"data": [with_artist]})));
+    link.push(answer_ok(
+        link.id_of(1),
+        json!({"data": [{"id": "5765", "type": "artists", "attributes": {"name": "Band"}}]}),
+    ));
+    link.push(answer_ok(link.id_of(2), json!({"data": [song("3", "C")]})));
+    let list = settle(many).expect("many");
+    assert_eq!(
+        list.songs[0].artist.as_ref().map(CatalogId::as_str),
+        Some("5765")
+    );
+    assert_eq!(settle(artist).expect("artist").name.as_str(), "Band");
+    assert_eq!(settle(plain_songs).expect("songs").songs.len(), 1);
+}
+
+#[test]
+fn an_artist_answer_the_parser_rejects_is_a_decode_error_and_bad_ids_are_never_sent() {
+    let (catalog, link, _) = plain();
+    let pending = catalog.artist(&us(), &catalog_id("7")).expect("sent");
+    sent_at_least(&link, 1);
+    link.push(answer_ok(
+        link.id_of(0),
+        json!({"data": [{"id": "7", "type": "songs"}]}),
+    ));
+    assert_eq!(settle(pending).map(drop), Err(CatalogError::Decode));
+    let invalid =
+        |r: Result<Pending<_>, CatalogError>| matches!(r, Err(CatalogError::InvalidRequest));
+    for bad in ["..", "a/b", "a?b", "../x", "a,b", ".", "-"] {
+        assert!(invalid(catalog.artist(&us(), &catalog_id(bad))), "{bad}");
+    }
+    let sf = StorefrontId::new("us/..").expect("accepted by the id type");
+    assert!(invalid(catalog.artist(&sf, &catalog_id("7"))));
+    assert!(matches!(
+        catalog.songs_with_artists(&us(), &[]),
+        Err(CatalogError::InvalidRequest)
+    ));
+    assert_eq!(
+        link.sent_count(),
+        1,
+        "only the good request reached the link"
+    );
+}
+
+#[test]
 fn only_read_paths_the_helper_allows_are_ever_built() {
     let (catalog, link, _) = plain();
     let pending = [
