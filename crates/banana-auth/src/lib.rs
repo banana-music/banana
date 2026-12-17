@@ -1,5 +1,7 @@
 //! banana-auth: developer and user token separation, BYO validation, credential store. Lane: Orca.
 
+#[cfg(test)]
+mod helper_tests;
 mod session;
 mod store;
 #[cfg(test)]
@@ -9,8 +11,9 @@ mod token;
 pub use session::{AuthSession, AuthStatus};
 pub use store::{CredentialKey, CredentialKind, CredentialStore, MemoryCredentialStore, StoreKind};
 pub use token::{
-    CLOCK_SKEW_S, DeveloperToken, DeveloperTokenClaims, MAX_DEV_TOKEN_LIFETIME_S, MusicUserToken,
-    validate_byo_developer_token,
+    CLOCK_SKEW_S, DeveloperToken, DeveloperTokenClaims, MAX_DEV_TOKEN_LIFETIME_S,
+    MAX_HELPER_TOKEN_BYTES, MusicUserToken, validate_byo_developer_token,
+    validate_helper_developer_token,
 };
 
 /// Failures from token handling and the credential store. Display strings never

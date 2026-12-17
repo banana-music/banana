@@ -4,9 +4,9 @@ compile_error!("the cdp-test feature is only allowed in debug builds");
 #[cfg(all(feature = "apple-dev", not(debug_assertions)))]
 compile_error!("the apple-dev feature is only allowed in debug builds");
 
-// Setup stays dormant until the Apple route is wired.
+// Setup stays dormant until the Apple route is wired. Only the token store is public, for its importer binary.
 #[allow(dead_code)]
-mod apple;
+pub mod apple;
 
 pub mod art;
 pub mod bridge;

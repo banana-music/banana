@@ -5,10 +5,17 @@ edition.workspace = true
 rust-version = "1.92"
 license.workspace = true
 publish.workspace = true
+# `cargo run -p banana-desktop` starts the app; the token importer is run with `--bin banana-musickit-token`.
+default-run = "banana"
 
 [[bin]]
 name = "banana"
 path = "src/main.rs"
+
+# Stores the Apple Music developer token in Windows Credential Manager (stdin only).
+[[bin]]
+name = "banana-musickit-token"
+path = "src/bin/musickit_token.rs"
 
 [lints]
 workspace = true
@@ -30,6 +37,11 @@ banana-os.workspace = true
 banana-host.workspace = true
 banana-store.workspace = true
 banana-ipc.workspace = true
+banana-auth.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 banana-win32.workspace = true

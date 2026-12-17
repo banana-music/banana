@@ -6,12 +6,14 @@ publish = false
 
 [dependencies]
 banana-os.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
