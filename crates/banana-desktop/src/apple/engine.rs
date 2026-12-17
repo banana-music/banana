@@ -292,6 +292,13 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
     ) -> Vec<EngineOut> {
         let mut out = Vec::new();
+        // One attempt at a time: a second Sign in while one is under way opens no second sign-in window, and still gets a
+        // fresh status. One past its deadline is over, even before the tick has ended it.
+        if self.signing_in.is_some_and(|(_, deadline)| now < deadline) {
+            out.push(EngineOut::Log("apple sign in already under way"));
+            out.push(EngineOut::Event(self.status_event()));
+            return out;
+        }
         match helper.send(&HelperCommand::Authorize) {
             Ok(id) => self.signing_in = Some((id, now + AUTHORIZE_DEADLINE)),
             Err(_) => {
@@ -758,26 +765,26 @@ impl AppleEngine {
 
     /// The helper's sign-in state. `reply_to` names the authorize a final state answers, when it answers one.
     fn on_auth(&mut self, auth: &AuthStatus, reply_to: Option<u32>, out: &mut Vec<EngineOut>) {
+        // MusicKit's authorization state. `Failed` is the outcome of one authorize, not a state: a late one, after a newer
+        // sign-in worked, must never sign the account out and wipe the queue (Sol 55a294c).
         let signed_in = match auth.state {
             AuthState::SignedIn => Some(true),
-            AuthState::SignedOut | AuthState::Failed => Some(false),
-            AuthState::Authorizing => None,
+            AuthState::SignedOut => Some(false),
+            AuthState::Failed => None,
+            AuthState::Authorizing => return,
         };
-        let Some(signed_in) = signed_in else {
-            return;
-        };
-        // A final state ends the sign-in attempt under way, also when nothing changed (a cancelled sign-in stays signed
-        // out). An answer to an older authorize, one that already ended at its deadline, is only a state report.
-        let attempt = match (self.signing_in, reply_to) {
-            (Some((id, _)), Some(answered)) => id == answered,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
+        // Only the helper's answer to the authorize under way ends the attempt, also when nothing changed (a cancelled
+        // sign-in stays signed out). Anything else, an answer to an authorize that already ended at its deadline or a
+        // report without a reply id, is only a state report.
+        let attempt = matches!(
+            (self.signing_in, reply_to),
+            (Some((id, _)), Some(answered)) if id == answered
+        );
         if attempt {
             self.signing_in = None;
         }
-        let changed = self.signed_in != Some(signed_in);
-        if changed {
+        let changed = signed_in.is_some_and(|signed_in| self.signed_in != Some(signed_in));
+        if let Some(signed_in) = signed_in.filter(|_| changed) {
             self.signed_in = Some(signed_in);
             if !signed_in {
                 out.push(EngineOut::Event(AppleEvent::Account(
@@ -1867,7 +1874,11 @@ mod tests {
                 .is_empty()
             );
             assert_eq!(
-                status_events(&engine.notice(ms(0), auth_with(state, reason), &mut helper)),
+                status_events(&engine.notice(
+                    ms(0),
+                    auth_reply(state, reason, helper.last_id),
+                    &mut helper
+                )),
                 [(AppleState::SignedOut, expected)],
                 "{state:?} {reason:?}"
             );
@@ -1900,7 +1911,11 @@ mod tests {
         );
         // A sign-in that works sends one status.
         engine.sign_in(ms(0), &mut helper);
-        let out = engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        let out = engine.notice(
+            ms(0),
+            auth_reply(AuthState::SignedIn, None, helper.last_id),
+            &mut helper,
+        );
         assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
         // The helper restarting ends the attempt with its own status; a later report is not an answer to it.
         engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
@@ -2048,6 +2063,116 @@ mod tests {
             )),
             [(AppleState::Connected, None)]
         );
+    }
+
+    fn signed_out_account(out: &[EngineOut]) -> bool {
+        out.contains(&EngineOut::Event(AppleEvent::Account(
+            AppleAccount::SignedOut,
+        )))
+    }
+
+    /// Sol (55a294c) High: attempt A times out, B signs in, then A's authorize rejects. A failed attempt is not an
+    /// authorization state, so it never signs the account out (which would wipe the queue and its evidence); the card
+    /// stays connected.
+    #[test]
+    fn a_late_failure_of_a_timed_out_sign_in_never_signs_the_account_out() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        engine.sign_in(ms(0), &mut helper);
+        let a = helper.last_id;
+        engine.tick(AUTHORIZE_DEADLINE, &mut helper);
+        engine.sign_in(AUTHORIZE_DEADLINE, &mut helper);
+        let b = helper.last_id;
+        assert_ne!(a, b);
+        let out = engine.notice(
+            AUTHORIZE_DEADLINE,
+            auth_reply(AuthState::SignedIn, None, b),
+            &mut helper,
+        );
+        assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
+        for late in [
+            auth_reply(AuthState::Failed, Some(AuthReason::Unknown), a),
+            auth_with(AuthState::Failed, Some(AuthReason::Unknown)),
+        ] {
+            let out = engine.notice(AUTHORIZE_DEADLINE + ms(1), late, &mut helper);
+            assert!(!signed_out_account(&out), "{out:?}");
+            assert!(status_events(&out).is_empty(), "{out:?}");
+        }
+        assert!(matches!(
+            engine.status_event(),
+            AppleEvent::Status {
+                state: AppleState::Connected,
+                ..
+            }
+        ));
+        // MusicKit's own signed out state still signs out.
+        assert!(signed_out_account(&engine.notice(
+            AUTHORIZE_DEADLINE + ms(2),
+            auth_status(AuthState::SignedOut),
+            &mut helper
+        )));
+    }
+
+    /// Sol (55a294c): only the helper's answer to the authorize under way ends that attempt; a report without a reply id
+    /// (MusicKit's own state change, or a stale notice) is only a state report.
+    #[test]
+    fn only_the_answer_to_the_authorize_under_way_ends_the_attempt() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        engine.sign_in(ms(0), &mut helper);
+        let id = helper.last_id;
+        assert!(
+            status_events(&engine.notice(
+                ms(1),
+                auth_with(AuthState::SignedOut, Some(AuthReason::Cancelled)),
+                &mut helper
+            ))
+            .is_empty(),
+            "uncorrelated"
+        );
+        assert_eq!(
+            status_events(&engine.notice(
+                ms(2),
+                auth_reply(AuthState::SignedOut, Some(AuthReason::Cancelled), id),
+                &mut helper
+            )),
+            [(AppleState::SignedOut, Some(AppleReason::SignInCancelled))]
+        );
+    }
+
+    /// Security (55a294c): a second Sign in while an attempt is under way opens no second authorize, and still answers
+    /// with a fresh status so the button never stays stuck. After the deadline a new attempt may start.
+    #[test]
+    fn a_second_sign_in_during_an_attempt_sends_no_second_authorize() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        helper.take();
+        engine.sign_in(ms(0), &mut helper);
+        assert_eq!(helper.take(), ["other"]);
+        let first = helper.last_id;
+        let out = engine.sign_in(ms(10), &mut helper);
+        assert!(helper.take().is_empty(), "no second authorize");
+        assert_eq!(status_events(&out), [(AppleState::SignedOut, None)]);
+        // The first attempt is still the one under way.
+        assert_eq!(
+            status_events(&engine.notice(
+                ms(20),
+                auth_reply(AuthState::SignedOut, Some(AuthReason::Denied), first),
+                &mut helper
+            )),
+            [(AppleState::SignedOut, Some(AppleReason::SignInDenied))]
+        );
+        // Past the deadline, before the tick has ended it, a new Sign in starts a new attempt.
+        engine.sign_in(ms(100), &mut helper);
+        helper.take();
+        engine.sign_in(ms(100) + AUTHORIZE_DEADLINE, &mut helper);
+        assert_eq!(helper.take(), ["other"]);
     }
 
     /// S5 contract: days before the developer token runs out, `connected` and `signedOut` carry `tokenExpiring`, once the
