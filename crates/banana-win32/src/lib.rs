@@ -1,13 +1,20 @@
 //! banana-win32: the native Windows message box, the single-instance guard,
 //! the activation message helpers used by the Banana desktop shell, and the
-//! kill-on-close job object that keeps a helper process from outliving Banana, and the spawn that puts the helper in that job
-//! from its first instruction.
+//! kill-on-close job object that keeps a helper process from outliving Banana, the spawn that puts the helper in that job
+//! from its first instruction, and one generic Credential Manager entry per name for local secrets.
 //!
 //! This crate is the only workspace member allowed to call Win32 functions
 //! directly. Every `unsafe` block sits behind a function-level
 //! `#[allow(unsafe_code)]` and a `// SAFETY:` comment naming its invariant.
 
 mod activation;
+#[cfg(windows)]
+mod credential;
+#[cfg(not(windows))]
+#[path = "credential_stub.rs"]
+mod credential;
+#[cfg(all(test, windows))]
+mod credential_tests;
 #[cfg(windows)]
 mod instance;
 #[cfg(not(windows))]
@@ -35,6 +42,10 @@ mod tests;
 #[cfg(windows)]
 pub use activation::is_message_ref;
 pub use activation::{activate_message_id, install_activation_hook, is_message, is_message_id};
+pub use credential::{
+    MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, read_generic_credential,
+    write_generic_credential,
+};
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::message_box;

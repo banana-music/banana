@@ -295,6 +295,7 @@ dependencies = [
  "banana-os",
  "tao",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
