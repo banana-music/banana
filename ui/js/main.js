@@ -6,6 +6,7 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {back, fwd, go, route} from './router.js';
+import {initSlingshot} from './slingshot.js';
 import {Lib, S, album, curSong, flushSave, isLocal, loadLibrary, save, seekDrag, setSeekDrag, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -155,6 +156,7 @@ $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stu
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
 initMotion();
+initSlingshot();
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
