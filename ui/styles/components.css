@@ -122,7 +122,8 @@
 .card .t{display:block;margin-top:9px;font-weight:500;font-size:15px;line-height:20px}
 .card .s{display:block;font-size:13px;line-height:18px;color:var(--text2)}
 .card .t,.card .s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.card .t:hover,.card .s button:hover{text-decoration:underline}
+/* Only a title that is a button looks like a link: a card that only shows has no underline on hover */
+.card button.t:hover,.card .s button:hover{text-decoration:underline}
 .hoverplay{position:absolute;right:12px;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--on-accent);box-shadow:0 8px 20px rgba(0,0,0,.4);opacity:0;transform:translateY(8px);transition:opacity var(--t),transform var(--t) var(--ease)}
 .hoverplay svg{width:20px;height:20px}
 .card .hoverplay{top:calc(var(--cardw,190px) - 60px)}
@@ -266,11 +267,13 @@ button.byline:hover{background:var(--hover)}
 .latest .open,.latest .cv{display:block;border-radius:10px}
 .latest .d{margin-top:12px;font-size:13px;color:var(--text2)}
 .latest .t{display:block;font-size:17px;font-weight:500;line-height:22px;margin-top:1px}
-.latest .t:hover{text-decoration:underline}
+.latest button.t:hover{text-decoration:underline}
 .latest .s{font-size:14px;color:var(--text2)}
 .artgrid.solo{grid-template-columns:minmax(0,1fr)}
 .artgrid+.sec{margin-top:39px}
 .card .cv{display:block}
+/* A long album title may take two lines before it is cut; the full name is also its title and the card's label */
+.card .t.two{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere}
 .latest .t{overflow-wrap:anywhere}
 .arthead+.artgrid{margin-top:47px}
 .topsongs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 24px}

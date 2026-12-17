@@ -367,3 +367,20 @@ test('the artist page at narrow widths: the latest release stacks above one colu
   // Albums and Fans also like are grids of whole columns, set from the width of the main area.
   assert.equal(find('.shelf', 'grid-template-columns'), 'repeat(var(--cols,6),minmax(0,1fr))');
 });
+
+test('Latest release is never hidden, and only a card that is a button looks like a link', () => {
+  // No rule in any media or container query takes the latest release off the page.
+  for (const [media, sels, body] of all) {
+    if (sels.some(sel => /(^|[\s,>])\.latest(\s|$|[.:#\[])/.test(sel))) assert.doesNotMatch(body, /display\s*:\s*none/, `${media} ${sels.join()}`);
+  }
+  // It stays a compact row at the widest narrow breakpoint, and stacks above the songs.
+  assert.equal(find('.latest', 'display', 'main:1000'), 'grid');
+  assert.equal(find('.artgrid', 'grid-template-columns', 'main:1000'), 'minmax(0,1fr)');
+  // A static card has no underline on hover and no hover play: only a title that is a button, and only .card with a .hoverplay.
+  assert.equal(find('.card .t:hover', 'text-decoration'), null);
+  assert.equal(find('.card button.t:hover', 'text-decoration'), 'underline');
+  assert.equal(find('.latest .t:hover', 'text-decoration'), null);
+  // A long album title takes two lines before it is cut.
+  assert.equal(find('.card .t.two', 'white-space'), 'normal');
+  assert.equal(find('.card .t.two', '-webkit-line-clamp'), '2');
+});

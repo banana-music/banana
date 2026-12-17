@@ -88,7 +88,8 @@ export function viewAppleArtist(id) {
  // Songs and the latest release are the main block; a page of similar artists alone goes straight to them.
  if (ids.length || latest || e.albums.length) html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
  if (e.albums.length) {
-  const cards = e.albums.map(a => '<div class="card"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc([e.name, a.year].filter(Boolean).join(' · ')) + '</span></div>').join('');
+  // A card only shows: no button, no hover play and no link look. Its full name is its tooltip and the label of the group.
+  const cards = e.albums.map(a => { const sub = [e.name, a.year].filter(Boolean).join(' · '); return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>'; }).join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div></section>';
  }
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.

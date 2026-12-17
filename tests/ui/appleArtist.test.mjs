@@ -186,7 +186,7 @@ test('the page of an artist: name, top songs, albums, Play and Shuffle, all draw
   assert.match(html, /<h2>Albums<\/h2>/);
   assert.equal((html.match(/<button class="bigrow/g) || []).length, 3, 'each top song is one big row');
   assert.match(html, /<span class="s">&quot;&gt;&lt;img src=x onerror=alert\(1\)&gt; · 2019<\/span>/, 'an album card says the artist and the year');
-  assert.equal((html.match(/<div class="card">/g) || []).length, 2);
+  assert.equal((html.match(/<div class="card" role="group"/g) || []).length, 2);
   assert.doesNotMatch(html, /data-act="go" data-route="album"|data-act="playAlbum"/, 'albums only show: no album page exists for Apple Music');
   assert.doesNotMatch(html, /Album pages/, 'a card that is not a button says nothing about being one');
   assert.match(html, /data-act="playCtx" data-ctx="appleArtist:5765"/);
@@ -560,8 +560,8 @@ test('Albums are cards with the artist and the year, and Fans also like are roun
   openDesigned();
   const html = view();
   const albums = /<section class="sec" aria-label="Albums">([^]*?)<\/section>/.exec(html)[1];
-  assert.equal(count(albums, /<div class="card">/g), 2);
-  assert.match(albums, /<span class="t" title="Be the Cowboy">Be the Cowboy<\/span><span class="s">Mitski · 2018<\/span>/);
+  assert.equal(count(albums, /<div class="card" role="group"/g), 2);
+  assert.match(albums, /<span class="t two" title="Be the Cowboy">Be the Cowboy<\/span><span class="s">Mitski · 2018<\/span>/);
   assert.match(albums, /<span class="s">Mitski · 2016<\/span>/);
   assert.doesNotMatch(albums, /<button|data-act|hoverplay/, 'no album page or album queue exists, so no card claims to play one');
   const fans = /<section class="sec" aria-label="Fans also like">([^]*?)<\/section>/.exec(html)[1];
@@ -574,6 +574,19 @@ test('Albums are cards with the artist and the year, and Fans also like are roun
   env.take();
   withTimers(() => go({ name: 'appleArtist', id: '8002' }));
   assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '8002' }]]);
+});
+
+test('a long album title is whole in its tooltip and in the label of its card, and a card that only shows says so', () => {
+  const long = 'Retired from Sad, New Career in Business and Other Long Titles';
+  openDesigned({ albums: [{ id: '903', name: long, year: 2013 }, { id: '904', name: BAD, year: 2020 }] });
+  const html = view();
+  assert.ok(html.includes('<div class="card" role="group" aria-label="' + long + ', Mitski · 2013"><span class="cv">'), 'the group is named by the whole title, artist and year');
+  assert.ok(html.includes('<span class="t two" title="' + long + '">' + long + '</span>'), 'the tooltip and the text are the whole title');
+  assert.ok(html.includes('aria-label="' + ESCAPED + ', Mitski · 2020"'), 'a hostile title is text in the label too');
+  assert.ok(!html.includes(BAD));
+  // Nothing on an album card or the latest release acts, so nothing on them looks like it does.
+  const cards = /<section class="sec" aria-label="Albums">[^]*?<\/section>/.exec(html)[0] + /<section class="latest"[^]*?<\/section>/.exec(html)[0];
+  assert.doesNotMatch(cards, /<button|<a |data-act|hoverplay|tabindex|role="button"|class="open"/);
 });
 
 test('Fans also like draws one row, and only what the host named', () => {
