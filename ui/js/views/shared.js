@@ -37,17 +37,20 @@ export function yearOf(a) { return String(a.released || '').slice(0, 4); }
 /* Shelves show exactly one row, sized to the main area */
 export function colsFor(min, gap = 20) { const w = $('#view').clientWidth - 2 * parseFloat(getComputedStyle($('#view')).paddingLeft || 40); return Math.max(2, Math.floor((w + gap) / (min + gap))); }
 export let shelfCols = 6, circleCols = 7;
-export function measureCols() { shelfCols = colsFor(176); circleCols = colsFor(150); }
+// At most the HANDOFF's 6 cards and 7 artists a row: with the panel off, wide windows grow the cards
+// instead of opening columns that a short shelf would leave empty.
+export const SHELF_MAX = 6, CIRCLE_MAX = 7;
+export function measureCols() { shelfCols = Math.min(SHELF_MAX, colsFor(176)); circleCols = Math.min(CIRCLE_MAX, colsFor(150)); }
 
 /* ---------- Views ---------- */
 export function setTint(color, mode) {
  const t = $('#tint'), rgb = parseColor(color);
  if (!rgb) { t.style.background = 'none'; return; }
  const light = document.documentElement.classList.contains('light');
- const a = light ? .32 : .55;
- t.style.background = mode === 'glow'
-  ? 'radial-gradient(60% 75% at 50% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, 0) + ' 100%)'
-  : 'radial-gradient(85% 95% at 18% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, a * .35) + ' 45%,' + rgba(rgb, 0) + ' 100%)';
+ // Fitted to the HANDOFF stills: one soft glow from the top left, about 285px deep, fading out
+ // linearly. Artist pages use the same shape, softer, from the avatar colour.
+ const a = (light ? .26 : .45) * (mode === 'glow' ? .7 : 1);
+ t.style.background = 'radial-gradient(54% 46% at 21% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, 0) + ' 100%)';
 }
 export function listPage(title, ids, ctxKey, src, emptyText) {
  setTint(null);

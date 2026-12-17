@@ -13,7 +13,10 @@ const { viewAlbum } = await import('../../ui/js/views/album.js');
 const { viewPlaylist } = await import('../../ui/js/views/playlist.js');
 const { viewArtist } = await import('../../ui/js/views/artist.js');
 const { viewSearch } = await import('../../ui/js/views/search.js');
-const { renderPlaylists } = await import('../../ui/js/views/sidebar.js');
+const { renderNav, renderPlaylists } = await import('../../ui/js/views/sidebar.js');
+const shared = await import('../../ui/js/views/shared.js');
+const measureCols = () => shared.measureCols();
+const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml } = await import('../../ui/js/views/settings.js');
@@ -93,4 +96,31 @@ test('settings say what Banana really does', () => {
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
   assert.equal(H.settings.mode, 'local');
+});
+
+// R2 content views (HANDOFF stills 01-09).
+test('an album ends with its release date, song count and length', () => {
+  loadLibrary(DEMO);
+  const html = viewAlbum('al.shoreline');
+  // Shoreline: released 2019-04-12, 7 songs, 1,533 s.
+  assert.match(html, /<\/table><div class="albfoot">12 April 2019 · 7 songs, 26 min<\/div>$/);
+});
+
+test('the Liked songs nav icon is drawn at the smaller HANDOFF size', () => {
+  renderNav();
+  const nav = env.el('#nav').innerHTML;
+  assert.equal((nav.match(/class="ic-sm"/g) || []).length, 1);
+  assert.match(nav, /<svg class="ic-sm"[^>]*>[^]*?<\/svg><span>Liked songs<\/span>/);
+});
+
+test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is off', () => {
+  const view = env.el('#view');
+  view.clientWidth = 1340; measureCols();
+  assert.deepEqual(cols(), [6, 7]);
+  // Panel off at 1920: the main area could fit 8 cards, but a 6-song shelf would leave two empty.
+  view.clientWidth = 1680; measureCols();
+  assert.deepEqual(cols(), [6, 7]);
+  // Narrow windows still drop columns (this stub keeps the 40px page padding).
+  view.clientWidth = 826; measureCols();
+  assert.deepEqual(cols(), [3, 4]);
 });

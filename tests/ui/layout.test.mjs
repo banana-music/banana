@@ -153,7 +153,28 @@ test('each shell region takes its HANDOFF surface from a token, set in one place
   assert.equal(find('.bar', 'background'), 'var(--bar-bg)');
   assert.equal(find('.bar', 'border-top'), '1px solid var(--bar-line)');
   // The frames are drawn by layout.css only, so restyling a region's contents cannot repaint the frame.
-  for (const [f, src] of Object.entries(css)) if (f !== 'layout.css') for (const [, sels, b] of rules(src)) for (const s of ['.side', '.np', '.bar']) if (sels.includes(s)) assert.equal(decl(b, 'background'), null, s + ' background in ' + f);
+  // Any background-* property on any selector that ends at a frame (".side", ".app .np", "#app .bar"...).
+  for (const [f, src] of Object.entries(css)) if (f !== 'layout.css') for (const [m, sels, b] of rules(src)) for (const s of sels) if (/(^|[\s>+~])\.(side|np|bar)$/.test(s)) assert.ok(!/(^|;)\s*background[\w-]*\s*:/.test(b), s + ' sets a background in ' + f + (m === null ? '' : ' at ' + m));
+});
+
+test('content views take their HANDOFF surfaces and text from tokens with light values', () => {
+  for (const k of ['--text-soft', '--ghost-bg', '--ghost-line', '--chip-bg', '--chip-line']) { assert.ok(dark[k], k + ' in :root'); assert.ok(light[k], k + ' in :root.light'); }
+  // Measured on the stills: outlined buttons are a 4% light fill with a 25% edge; chips 8% and 16%.
+  assert.equal(dark['--ghost-bg'], 'rgba(245,241,230,.04)');
+  assert.equal(dark['--ghost-line'], 'rgba(245,241,230,.25)');
+  assert.equal(find('.btn.ghost', 'background'), 'var(--ghost-bg)');
+  assert.equal(find('.chip', 'background'), 'var(--chip-bg)');
+  assert.equal(find('.chip', 'height'), '28px');
+});
+
+test('content titles use the HANDOFF medium weight', () => {
+  // Card, playlist, song and top-song titles are Inter 500 in the stills; section headings stay bold.
+  for (const s of ['.card .t', '.plrow .t', '.plcard .t', '.tt .ti .tl', '.bigrow .tl', '.latest .t', '.byline']) assert.equal(find(s, 'font-weight'), '500', s);
+  assert.equal(find('.sechead h2', 'font-weight'), '700');
+  assert.equal(find('.pagehead h1', 'font-size'), '40px');
+  // Buttons with a leading icon: a 14px icon and a tighter left edge.
+  assert.equal(find('.btn svg', 'width'), '14px');
+  assert.equal(find('.btn:has(>svg)', 'padding-left'), '18px');
 });
 
 test('every shell token has a light value', () => {
@@ -163,11 +184,13 @@ test('every shell token has a light value', () => {
 });
 
 test('the search placeholder keeps 4.5:1 contrast on its field', () => {
-  const hex = v => { const m = /^#([0-9A-F]{6})$/i.exec(v); return m ? [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  const plain = v => { const m = /^#([0-9A-F]{6})$/i.exec(v); return m ? [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  // A see-through field is measured where it sits: blended over the page background.
+  const hex = (v, t = dark) => { const m = /^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/.exec(v); if (!m) return plain(v); const under = plain(res(t, '--bg')), a = +m[4]; return [1, 2, 3].map((i, k) => Math.round(+m[i] * a + under[k] * (1 - a))); };
   const res = (t, v) => { let x = t[v]; for (let i = 0; i < 4 && x && x.startsWith('var('); i++) x = t[x.slice(4, -1)] ?? dark[x.slice(4, -1)]; return x; };
   const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   for (const [name, t] of [['dark', dark], ['light', { ...dark, ...light }]]) {
-    const fg = hex(res(t, '--placeholder')), bg = hex(res(t, '--field'));
+    const fg = hex(res(t, '--placeholder'), t), bg = hex(res(t, '--field'), t);
     assert.ok(fg && bg, name + ' placeholder and field are plain colours');
     const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
     assert.ok((hi + 0.05) / (lo + 0.05) >= 4.5, name + ' placeholder contrast ' + ((hi + 0.05) / (lo + 0.05)).toFixed(2));

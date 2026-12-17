@@ -9,7 +9,7 @@ export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data &
 /* ---------- Rendering: sidebar ---------- */
 export function renderNav() {
  const items = [['home', 'Home', 'home'], ['library', 'Library', 'library'], ['liked', 'Liked songs', 'heart']];
- $('#nav').innerHTML = items.map(([r, label, ic]) => '<button class="navitem" data-act="go" data-route="' + r + '"' + (route.name === r ? ' aria-current="page"' : '') + '>' + icon(ic) + '<span>' + label + '</span></button>').join('');
+ $('#nav').innerHTML = items.map(([r, label, ic]) => '<button class="navitem" data-act="go" data-route="' + r + '"' + (route.name === r ? ' aria-current="page"' : '') + '>' + (ic === 'heart' ? icon(ic).replace('<svg', '<svg class="ic-sm"') : icon(ic)) + '<span>' + label + '</span></button>').join('');
 }
 export const PLS = {filter: '', open: false};
 export function sortedPlaylists() {
