@@ -81,11 +81,15 @@ function buildLibrary() {
    const id = copy(service, track.key);
    songs.push({
     id, title: track.title, artistId: track.artistId, albumId: track.albumId, durationMs: track.sec * 1000,
-    identity: {catalog: id}, service, serviceId: service + ':' + track.key
+    identity: service === 'apple' ? {catalog: id} : {[service]: id}, service, serviceId: service + ':' + track.key
    });
   }
  }
- const playlists = PLAYLISTS.map(p => ({...p, cover: p.cover.slice(), songIds: p.songIds.slice()}));
+ const syncedAt = new Date().toISOString();
+ const playlists = PLAYLISTS.map(p => ({
+  ...p, cover: p.cover.slice(), songIds: p.songIds.slice(),
+  ...(p.source === 'banana' ? {} : {syncedAt})
+ }));
  const played = {};
  ORDER.forEach((id, i) => { played[id] = 1000 - i; });
  const recent = ['ivy', 'lovers-rock', 'heaven', 'nobody', 'two-slow-dancers', '15-step'].map(k => copy('apple', k));
@@ -94,9 +98,9 @@ function buildLibrary() {
 
 function allAccounts() {
  return {
-  apple: {status: 'connected', account: 'nate', likedIds: ['fx.a.ivy', 'fx.a.lovers-rock', 'fx.a.heaven']},
-  spotify: {status: 'connected', account: 'nate', likedIds: ['fx.p.two-slow-dancers', 'fx.p.15-step']},
-  soundcloud: {status: 'connected', account: 'insxnsive', likedIds: ['fx.s.elite', 'fx.s.futura-free']}
+  apple: {status: 'connected', account: 'alex', likedIds: ['fx.a.ivy', 'fx.a.lovers-rock', 'fx.a.heaven']},
+  spotify: {status: 'connected', account: 'alex', likedIds: ['fx.p.two-slow-dancers', 'fx.p.15-step']},
+  soundcloud: {status: 'connected', account: 'sam', likedIds: ['fx.s.elite', 'fx.s.futura-free']}
  };
 }
 const cloneAccounts = accounts => Object.fromEntries(Object.entries(accounts).map(([id, a]) => [id, {...a, likedIds: (a.likedIds || []).slice()}]));
@@ -114,12 +118,16 @@ export function fixtureByName(name) {
  else if (name === 'filtered') prefs = {plService: 'spotify'};
  else if (name === 'spotify-failed' || name === 'spotify-failed-grouped') {
   accounts.spotify.status = 'syncFailed';
+  const stale = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
+  for (const p of base.library.playlists) if (p.source === 'spotify') p.syncedAt = stale;
   if (name === 'spotify-failed-grouped') prefs = {plGroup: true};
  } else if (name === 'nothing') {
   for (const id of SERVICES) accounts[id].status = 'disconnected';
  } else if (name === 'single') {
   accounts.spotify.status = 'disconnected';
   accounts.soundcloud.status = 'disconnected';
+  const byId = new Map(base.library.songs.map(s => [s.id, s]));
+  base.library.playlists = base.library.playlists.filter(p => p.source === 'apple' || (p.source === 'banana' && p.songIds.some(id => byId.get(id) && byId.get(id).service === 'apple')));
  }
  return {name, accounts, prefs, ...base};
 }

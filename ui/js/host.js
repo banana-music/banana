@@ -12,7 +12,7 @@ import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
-import {applyProviderAccounts} from './providers.js';
+import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {WIRE} from './logic/appleWire.js';
@@ -66,13 +66,18 @@ export function played(id) {
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
-  ids = ids.filter(id => song(id)); if (!ids.length) return;
+  const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
+  const present = ids.filter(id => !!song(id));
+  ids = present.filter(id => isSongPlayable(contextPlaylist, song(id)));
+  if (!ids.length) return;
+  const trimmed = ids.length !== present.length;
+  if (at >= ids.length) at = Math.max(0, ids.length - 1);
   if (shuffle) at = Math.floor(Math.random() * ids.length);
   if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   const pl = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
-  if (pl && !pl.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
+  if (pl && !pl.local && !trimmed) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
   // Albums the host library marks as collections start on the host, which fills the tracks itself.
   const al = src && src.kind === 'album' ? album(src.id) : null;
   if (al && al.collection === true) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
@@ -94,7 +99,13 @@ export const A = {
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
   for (let i = rest.length - 1; i >= 0; i--) { const r = metaOf(rest[i]); if (r) send('playNext', {track: r}); }
  },
- playSong(id, ctx) { if (ctx && ctx.ids) { const i = ctx.ids.indexOf(id); if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true); } if (!live) return Sim.now(id); const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'}); },
+ playSong(id, ctx) {
+  const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
+  if (!isSongPlayable(playlist, song(id))) return;
+  if (ctx && ctx.ids) { const i = ctx.ids.indexOf(id); if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true); }
+  if (!live) return Sim.now(id);
+  const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'});
+ },
  queueNext(ids) { ids = ids.filter(id => song(id)); if (!ids.length) return; if (!live) { Sim.next(ids); toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next'); return; } if (ids.length > 1) quiet(Math.min(ids.length, 60), 'added', Math.min(ids.length, 60) + ' songs will play next'); for (let i = Math.min(ids.length, 60) - 1; i >= 0; i--) { const m = metaOf(ids[i]); if (m) send('playNext', {track: m}); } },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
  next() { if (live) send('next'); else Sim.skip(false); },
@@ -274,7 +285,28 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
-   case 'providerAccounts': if (applyProviderAccounts(m.payload)) { renderPlaylists(); if (route.name === 'playlist') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); } break;
+   // Future host contract (no host advertises this op yet):
+   // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
+   //   account?: display name only, never an email or token (max 64 characters),
+   //   likedIds?: [song id string, max 128 characters, at most 500]}]}
+   // Bound the envelope here before cleaning: plain object with at most 8 service entries.
+   case 'providerAccounts': {
+    const payload = m.payload;
+    const services = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.services : null;
+    if (!Array.isArray(services) || services.length > PROVIDER_ACCOUNTS_LIMITS.services) break;
+    const bound = s => s && typeof s === 'object' && !Array.isArray(s)
+     && typeof s.id === 'string' && s.id.length <= PROVIDER_ACCOUNTS_LIMITS.serviceIdChars
+     && (s.account === undefined || (typeof s.account === 'string' && s.account.length <= PROVIDER_ACCOUNTS_LIMITS.accountChars))
+     && (s.likedIds === undefined || (Array.isArray(s.likedIds) && s.likedIds.length <= PROVIDER_ACCOUNTS_LIMITS.likedIds && s.likedIds.every(x => typeof x === 'string' && x.length <= PROVIDER_ACCOUNTS_LIMITS.likedIdChars)));
+    if (!services.every(bound)) break;
+    if (applyProviderAccounts({services})) {
+     P.remoteActions = hasOp('providerAction');
+     renderPlaylists();
+     if (route.name === 'playlist' || route.name === 'liked') renderView({keepFocus: true});
+     if ($('#settings').open) refreshSettings();
+    }
+    break;
+   }
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.

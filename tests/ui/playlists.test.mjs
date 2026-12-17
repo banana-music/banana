@@ -6,23 +6,28 @@ import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
 const env = installEnv();
-const { P, SYNC_RETRY_MS, applyProviderAccounts, applyProviderAction, applyProviderFixture, cleanProviderAccounts, connectedServices, failedServices, multiService, providerLikedIds, resetProviderState, servicePlaylistCount } = await import('../../ui/js/providers.js');
-const { Lib, store, save, flushSave, KEY, DEFAULT_SETTINGS, loadLibrary } = await import('../../ui/js/state.js');
+const { P, PROVIDER_ACCOUNTS_LIMITS, SYNC_RETRY_MS, applyProviderAccounts, applyProviderAction, applyProviderFixture, beginProviderAction, cleanProviderAccounts, connectedServices, failedServices, multiService, pauseSyncRetries, playlistRows, providerActionsAvailable, providerLikedIds, resetProviderState, resumeSyncRetries, scheduleSyncRetries, servicePlaylistCount } = await import('../../ui/js/providers.js');
+const { Lib, store, save, flushSave, KEY, DEFAULT_SETTINGS, loadLibrary, metaOf } = await import('../../ui/js/state.js');
 const model = await import('../../ui/js/logic/playlists.js');
-const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
+const { cleanIdentity, cleanLibrary, identKey } = await import('../../ui/js/logic/clean.js');
 const { DEMO } = await import('../../ui/js/demo.js');
+const { A, onBridge } = await import('../../ui/js/host.js');
+const { setRoute } = await import('../../ui/js/router.js');
 const { viewPlaylist } = await import('../../ui/js/views/playlist.js');
 const { viewLiked } = await import('../../ui/js/views/library.js');
+const { renderView } = await import('../../ui/js/views/index.js');
 const sidebar = await import('../../ui/js/views/sidebar.js');
 const { renderPlaylists, renderPlSearch, playlistMenuItems, applyPlaylistMenuChoice, playlistSortIsActive, PLS, effectiveServiceFilter } = sidebar;
 const { sectionHtml, setSetting, SECTIONS, sectionHtml: section, setSettingsTab } = await import('../../ui/js/views/settings.js');
+const { ctxs } = await import('../../ui/js/views/shared.js');
 const { serviceIcon, serviceStack, SERVICE_PATHS } = await import('../../ui/js/ui/icons.js');
 const { openMenu, closeMenu } = await import('../../ui/js/ui/menu.js');
 
+const DOT = String.fromCharCode(0xb7);
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 const fixture = name => { PLS.open = false; PLS.filter = ''; store.plSort = 'recent'; return applyProviderFixture(name); };
 const listHtml = () => { renderPlaylists(); return env.el('#pllist').innerHTML; };
-const rowIds = html => [...html.matchAll(/class="plrow"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
+const rowIds = html => [...html.matchAll(/class="plrow[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
 const groupIds = html => [...html.matchAll(/class="plgroup"[^>]*aria-label="([^"]+)"/g)].map(m => m[1]);
 
 function withTimers(fn) {
@@ -38,6 +43,8 @@ test('the playlist model orders services and keeps mixed playlists in Banana', (
  assert.equal(model.playlistSource({source: 'spotify'}), 'spotify');
  assert.equal(model.playlistSource({source: 'bogus'}), 'banana');
  assert.equal(model.playlistSource({local: true}), 'banana');
+ assert.equal(model.MIDDLE_DOT, DOT);
+ assert.equal(DOT.codePointAt(0), 0xb7);
  const songs = {
   's.apple': {service: 'apple', serviceId: 'a1'},
   's.spot': {service: 'spotify', serviceId: 'p2'},
@@ -50,13 +57,28 @@ test('the playlist model orders services and keeps mixed playlists in Banana', (
  assert.deepEqual(model.playlistServices(mixed, lookup), ['apple', 'spotify', 'soundcloud']);
  assert.equal(model.isMixedPlaylist(mixed, lookup), true);
  assert.equal(model.playlistTag(mixed, lookup), 'Mixed');
- assert.equal(model.playlistFooter(mixed, lookup), 'Made in Banana · songs from Apple Music, Spotify and SoundCloud');
+ assert.equal(model.playlistFooter(mixed, lookup), 'Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud');
+ assert.ok([...model.playlistFooter(mixed, lookup)].every(ch => ch.codePointAt(0) <= 0x7f || ch === DOT), 'only the real middle dot is non-ASCII');
  // A streaming playlist can only ever carry that service, even if a stray field says otherwise.
  const spotify = {id: 'pl.sp', title: 'Road', source: 'spotify', services: ['apple', 'soundcloud'], songIds: ['s.apple']};
  assert.deepEqual(model.playlistServices(spotify, lookup), ['spotify']);
  assert.equal(model.isMixedPlaylist(spotify, lookup), false);
  assert.equal(model.playlistTag(spotify, lookup), 'Spotify');
- assert.equal(model.playlistFooter(spotify, lookup), 'From your Spotify library · synced today');
+ assert.equal(model.playlistFooter(spotify, lookup), 'From your Spotify library', 'no sync evidence means no synced today claim');
+ assert.equal(model.playlistFooter({...spotify, syncedAt: new Date().toISOString()}, lookup), 'From your Spotify library ' + DOT + ' synced today');
+ assert.equal(model.playlistFooter({...spotify, syncedAt: '2020-01-02T12:00:00Z'}, lookup), 'From your Spotify library ' + DOT + ' synced 2 January 2020');
+ // Banana-owned playlists derive services from their songs, never from a declared array, and never
+ // pretend to be a synced library playlist.
+ const singleBanana = {id: 'pl.b', title: 'Mine', source: 'banana', services: ['soundcloud', 'apple'], songIds: ['s.spot']};
+ assert.deepEqual(model.playlistServices(singleBanana, lookup), ['spotify']);
+ assert.equal(model.isMixedPlaylist(singleBanana, lookup), false);
+ assert.equal(model.playlistFooter(singleBanana, lookup), 'Made in Banana ' + DOT + ' songs from Spotify');
+ const emptyBanana = {id: 'pl.e', title: 'Empty', source: 'banana', services: ['spotify', 'soundcloud'], songIds: []};
+ assert.deepEqual(model.playlistServices(emptyBanana, lookup), []);
+ assert.equal(model.isMixedPlaylist(emptyBanana, lookup), false);
+ assert.equal(model.playlistTag(emptyBanana, lookup), null);
+ assert.equal(model.playlistFooter(emptyBanana, lookup), null);
+ assert.deepEqual(model.groupPlaylists([emptyBanana, singleBanana, spotify], {connected: ['apple', 'spotify', 'soundcloud'], lookup}).map(g => [g.id, g.playlists.map(p => p.id)]), [['spotify', ['pl.b', 'pl.sp']], ['banana', ['pl.e']]]);
  // Each song in a Banana playlist carries its own service and service id.
  fixture('all');
  const everything = Lib.playlists.get('pl.everything-i-love');
@@ -83,28 +105,106 @@ test('filtering by a service includes mixed playlists that contain it', () => {
  ]);
 });
 
-test('host library cleaning preserves typed playlist sources and per-song service ids', () => {
+test('host library cleaning preserves provider-qualified ids without Apple and Spotify collisions', () => {
+ const now = new Date().toISOString();
  const raw = {
+  albums: [{id: 'al.one', title: 'Album', songIds: ['same', 'spotify:same', 'sp-only']}],
   songs: [
-   {id: 'fx.one', title: 'One', identity: {catalog: 'fx.one'}, service: 'spotify', serviceId: 'spotify:track:1'},
+   {id: 'same', title: 'Apple Same', identity: {catalog: 'same'}, service: 'apple', serviceId: 'apple-same'},
+   {id: 'same', title: 'Spotify Same', identity: {spotify: 'sp-same'}, service: 'spotify', serviceId: 'sp-same'},
    {id: 'fx.two', title: 'Two', identity: {catalog: 'fx.two'}, service: 'bogus', serviceId: 'bad id'},
-   {id: 'fx.three', title: 'Three', identity: {catalog: 'fx.three'}, service: 'apple', serviceId: 'a3'}
+   {id: 'fx.three', title: 'Three', identity: {catalog: 'fx.three'}, service: 'apple', serviceId: 'a3'},
+   {id: 'sp-only', title: 'Spotify Only', identity: {spotify: 'sp-only-id'}},
+   {id: 'sc-only', title: 'Cloud Only', identity: {soundcloud: 'sc-only-id'}},
+   {id: 'conflict', title: 'Mismatch', identity: {spotify: 'sp-conflict'}, service: 'apple'},
+   {id: 'spotify:bad', title: 'Wrong prefix', identity: {catalog: 'wrong'}, service: 'apple'}
   ],
   playlists: [
-   {id: 'pl.mix', title: 'Mix', source: 'banana', services: ['soundcloud', 'apple'], songIds: ['fx.one', 'fx.two', 'fx.three']},
-   {id: 'pl.sp', title: 'SP', source: 'spotify', songIds: ['fx.one']}
+   {id: 'pl.same', title: 'Apple list', source: 'apple', songIds: ['same', 'fx.three'], services: ['spotify'], syncedAt: now},
+   {id: 'pl.same', title: 'Spotify list', source: 'spotify', songIds: ['same', 'sp-only'], syncedAt: now},
+   {id: 'pl.mix', title: 'Mix', source: 'banana', services: ['soundcloud', 'apple'], songIds: ['same', 'sp-only', 'sc-only']},
+   {id: 'bad:id', title: 'Bad base', source: 'spotify', songIds: ['same']}
   ]
  };
+ assert.deepEqual(cleanIdentity({spotify: 'sp-1'}), {spotify: 'sp-1'});
+ assert.deepEqual(cleanIdentity({soundcloud: 'sc-1'}), {soundcloud: 'sc-1'});
+ assert.deepEqual(cleanIdentity({soundCloud: 'sc-2'}), {soundcloud: 'sc-2'});
+ assert.equal(cleanIdentity({spotify: 'bad id'}), null);
+ assert.equal(cleanIdentity({soundcloud: ''}), null);
+ assert.equal(identKey({spotify: 'sp-1'}), 'sp:sp-1');
+ assert.equal(identKey({soundcloud: 'sc-1'}), 'sc:sc-1');
  const lib = cleanLibrary(raw);
- const one = lib.songs.find(s => s.id === 'fx.one'), two = lib.songs.find(s => s.id === 'fx.two');
- assert.equal(one.service, 'spotify');
- assert.equal(one.serviceId, 'spotify:track:1');
+ assert.deepEqual(lib.songs.map(s => s.id).sort(), ['fx.three', 'fx.two', 'same', 'soundcloud:sc-only', 'spotify:same', 'spotify:sp-only']);
+ const appleSame = lib.songs.find(s => s.id === 'same'), spotifySame = lib.songs.find(s => s.id === 'spotify:same');
+ assert.equal(appleSame.title, 'Apple Same');
+ assert.deepEqual(appleSame.identity, {catalog: 'same'});
+ assert.equal(spotifySame.title, 'Spotify Same');
+ assert.deepEqual(spotifySame.identity, {spotify: 'sp-same'});
+ assert.equal(spotifySame.service, 'spotify');
+ assert.equal(spotifySame.serviceId, 'sp-same');
+ const only = lib.songs.find(s => s.id === 'spotify:sp-only');
+ assert.equal(only.service, 'spotify');
+ assert.equal(only.serviceId, 'sp-only-id');
+ const cloud = lib.songs.find(s => s.id === 'soundcloud:sc-only');
+ assert.equal(cloud.service, 'soundcloud');
+ assert.equal(cloud.serviceId, 'sc-only-id');
+ const two = lib.songs.find(s => s.id === 'fx.two');
  assert.equal(two.service, undefined);
  assert.equal(two.serviceId, undefined);
+ assert.equal(lib.songs.find(s => s.title === 'Mismatch'), undefined);
+ assert.equal(lib.songs.find(s => s.title === 'Wrong prefix'), undefined);
+ assert.deepEqual(lib.albums[0].songIds, ['same', 'spotify:same', 'spotify:sp-only']);
+ const appleList = lib.playlists.find(p => p.id === 'pl.same');
+ assert.equal(appleList.title, 'Apple list');
+ assert.equal(appleList.source, 'apple');
+ assert.deepEqual(appleList.songIds, ['same', 'fx.three']);
+ assert.deepEqual(appleList.services, ['apple'], 'declared services are ignored in favour of the songs');
+ assert.equal(appleList.syncedAt, now);
+ const spotifyList = lib.playlists.find(p => p.id === 'spotify:pl.same');
+ assert.equal(spotifyList.title, 'Spotify list');
+ assert.equal(spotifyList.source, 'spotify');
+ assert.deepEqual(spotifyList.songIds, ['spotify:same', 'spotify:sp-only']);
+ assert.deepEqual(spotifyList.services, ['spotify']);
  const mix = lib.playlists.find(p => p.id === 'pl.mix');
  assert.equal(mix.source, 'banana');
- assert.deepEqual(mix.services, ['apple', 'soundcloud']);
- assert.equal(lib.playlists.find(p => p.id === 'pl.sp').source, 'spotify');
+ assert.deepEqual(mix.songIds, ['same', 'spotify:sp-only', 'soundcloud:sc-only']);
+ assert.deepEqual(mix.services, ['apple', 'spotify', 'soundcloud']);
+ assert.equal(lib.playlists.find(p => p.id === 'bad:id'), undefined);
+ assert.equal(lib.playlists.find(p => p.id === 'spotify:bad:id'), undefined);
+});
+
+test('provider playback identity uses the service id and qualified ids keep routes, likes and recents apart', () => {
+ const now = new Date().toISOString();
+ const lib = cleanLibrary({
+  songs: [
+   {id: 'same', title: 'Apple Same', identity: {catalog: 'same'}, service: 'apple'},
+   {id: 'same', title: 'Spotify Same', identity: {spotify: 'sp-same'}, service: 'spotify', serviceId: 'sp-same'}
+  ],
+  playlists: [
+   {id: 'pl.same', title: 'Apple list', source: 'apple', songIds: ['same']},
+   {id: 'pl.same', title: 'Spotify list', source: 'spotify', songIds: ['same'], syncedAt: now}
+  ]
+ });
+ loadLibrary(lib);
+ assert.ok(Lib.playlists.has('pl.same') && Lib.playlists.has('spotify:pl.same'));
+ assert.equal(Lib.playlists.get('pl.same').title, 'Apple list');
+ assert.equal(Lib.playlists.get('spotify:pl.same').title, 'Spotify list');
+ assert.equal(metaOf('same').identity.catalog, 'same');
+ assert.equal(metaOf('spotify:same').identity.spotify, 'sp-same', 'playback uses serviceId instead of the old identity key');
+ store.recent = ['same', 'spotify:same'];
+ store.likes = new Set(['same', 'spotify:same']);
+ assert.equal(store.recent.length, 2);
+ assert.ok(store.likes.has('same') && store.likes.has('spotify:same'));
+ // Host commands carry the qualified collection id and the provider identity with its service id.
+ env.take();
+ A.playList(['spotify:same'], 0, {kind: 'playlist', id: 'spotify:pl.same', title: 'Spotify list'});
+ assert.deepEqual(env.take(), [['startCollection', {source: {kind: 'playlist', id: 'spotify:pl.same', title: 'Spotify list'}, startAt: 0}]]);
+ env.take();
+ A.playSong('spotify:same');
+ const command = env.take();
+ assert.equal(command[0][0], 'playNow');
+ assert.deepEqual(command[0][1].track.identity, {spotify: 'sp-same'});
+ resetProviderState(); fixture('all');
 });
 
 test('all connected services show one merged list sorted by Recently played with screen reader labels', () => {
@@ -179,8 +279,23 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.plrow:hover \.svc-stack \.svc-dot\{background:linear-gradient\(var\(--hover\),var\(--hover\)\),var\(--side-bg\)\}/);
  assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--s5\)\}/);
  assert.match(css, /\.svc-stack\.lg \.svc-dot \.svc-logo\{width:14px;height:14px;color:#A39C8A\}/);
- // The playlist list scrolls inside the fixed sidebar so lower rows and a short-window sync card stay reachable.
- assert.match(css, /\.pllist\{[^}]*overflow-y:auto[^}]*scrollbar-width:none/);
+ // The playlist list scrolls inside the fixed sidebar with a visible 4px cue so lower rows and a
+ // short-window sync card stay reachable above the player.
+ assert.match(css, /\.pllist\{[^}]*overflow-y:auto[^}]*scrollbar-gutter:stable/);
+ assert.match(css, /\.pllist\{[^}]*margin-right:-4px/);
+ assert.match(css, /\.pllist\{[^}]*padding-bottom:6px/);
+ assert.match(css, /\.pllist::-webkit-scrollbar\{width:4px\}/);
+ assert.match(css, /\.pllist::-webkit-scrollbar-thumb\{background:var\(--b3\);border-radius:4px\}/);
+ assert.match(css, /@supports not selector\(::-webkit-scrollbar\)\{\.pllist\{scrollbar-width:thin;scrollbar-color:var\(--b3\) transparent\}\}/);
+ // Short windows compact the fixed sidebar chrome so the card and rows keep their scroll area above the player.
+ const responsive = read('ui/styles/responsive.css');
+ assert.match(responsive, /@media \(max-height:640px\)\{[^]*?\.side\{padding-top:12px;padding-bottom:12px\}[^]*?\.pllist\{margin-top:4px\}/);
+ // At <=760px of main width the hero stacks copy above art and its actions wrap before the cover.
+ assert.match(responsive, /@container main \(max-width:760px\)\{[^]*?\.hero\{grid-template-columns:minmax\(0,1fr\);height:auto\}/);
+ assert.match(responsive, /\.hero \.acts\{flex-wrap:wrap\}/);
+ assert.match(responsive, /\.hero \.art\{height:auto;aspect-ratio:16\/9\}/);
+ // Wider layouts keep their two-column hero.
+ assert.match(css, /\.hero\{display:grid;grid-template-columns:minmax\(0,554fr\) minmax\(0,706fr\);height:240px/);
  // Existing theme tokens stay exactly as shipped.
  const tokens = read('ui/styles/tokens.css');
  assert.match(tokens, /:root\{[^]*?--bg:#0E0D0B/);
@@ -225,11 +340,12 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
  openMenu(button, items, {align: 'side', onPick() {}});
  const menu = env.el('#menu').innerHTML;
- assert.match(menu, /<div class="mh mh-sub" role="presentation">Sort by<\/div>/);
+ assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
  assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:recent">/);
- assert.match(menu, /<div class="mh mh-sub" role="presentation">Show<\/div>/);
+ assert.match(menu, /<\/div><div class="sep" role="separator"><\/div><div role="group" aria-labelledby="menu-g-show"><div class="mh mh-sub" id="menu-g-show">Show<\/div>/);
  assert.match(menu, /data-mi="show:spotify">[^]*?<span class="mi-ic"><svg class="svc-logo lg muted"/);
  assert.match(menu, /<button role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-mi="group:service">/);
+ assert.equal((menu.match(/role="group"/g) || []).length, 2, 'Sort and Show are named radio groups');
  closeMenu();
  assert.equal(playlistSortIsActive(), false);
  // Choosing a sort marks the control active.
@@ -263,6 +379,26 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  applyPlaylistMenuChoice('group:service');
  assert.equal(store.plGroup, false);
  assert.equal(applyPlaylistMenuChoice('unknown'), false);
+ // Stored choices are checked against explicit allowlists before they reach the store.
+ assert.equal(applyPlaylistMenuChoice('sort:bogus'), false);
+ assert.equal(store.plSort, 'recent');
+ assert.equal(applyPlaylistMenuChoice('sort:name '), false);
+ assert.equal(applyPlaylistMenuChoice('show:bogus'), false);
+ assert.equal(applyPlaylistMenuChoice('show:spotify:extra'), false);
+ assert.equal(store.plService, 'all');
+ applyPlaylistMenuChoice('show:apple');
+ assert.equal(store.plService, 'apple');
+ assert.equal(applyProviderAction('soundcloud', 'disconnect'), true);
+ assert.equal(applyPlaylistMenuChoice('show:soundcloud'), false, 'a disconnected service is not a valid stored filter');
+ assert.equal(store.plService, 'apple');
+ assert.equal(applyPlaylistMenuChoice('show:spotify'), true);
+ assert.equal(store.plService, 'spotify');
+ applyPlaylistMenuChoice('show:all');
+ store.plService = 'all';
+ // Clearing the pill returns focus to the filter control after the list redraws.
+ assert.match(read('ui/js/main.js'), /case 'plClearService':[\s\S]*?const back = \$\('#plSortBtn'\); if \(back\) back\.focus\(\);/);
+ // No inline listitem role overrides the button's native role.
+ assert.doesNotMatch(listHtml(), /role="listitem"/);
 });
 
 test('grouped mode shows one section per service, drops service logos inside service groups and remembers collapsed groups', () => {
@@ -275,6 +411,7 @@ test('grouped mode shows one section per service, drops service logos inside ser
  const sections = [...html.matchAll(/<section class="plgroup"[^]*?<\/section>/g)].map(m => m[0]);
  const apple = sections[0], spotify = sections[1], soundcloud = sections[2], mixed = sections[3];
  assert.match(apple, /aria-expanded="true"[^]*?aria-controls="plgroup-apple"/);
+ assert.match(apple, /<div class="plgroup-rows" id="plgroup-apple" role="group" aria-label="Apple Music">/);
  assert.match(apple, /<svg class="svc-logo lg muted"/);
  assert.doesNotMatch(apple, /class="svc-stack/);
  assert.ok(!/plrow"[\s\S]*?svc-logo/.test(apple), 'single service group rows drop the logo');
@@ -295,6 +432,8 @@ test('grouped mode shows one section per service, drops service logos inside ser
  html = listHtml();
  const collapsedApple = [...html.matchAll(/<section class="plgroup"[^]*?<\/section>/g)].map(m => m[0])[0];
  assert.match(collapsedApple, /aria-expanded="false"/);
+ assert.doesNotMatch(collapsedApple, /aria-controls=/, 'collapsed header does not point at a node removed from the DOM');
+ assert.doesNotMatch(collapsedApple, /id="plgroup-apple"/);
  assert.doesNotMatch(collapsedApple, /class="plrow"/);
  assert.match(collapsedApple, /class="plgroup-count">4</);
  // The grouped-collapsed fixture remembers Apple and Spotify folded, leaving SoundCloud and Mixed open.
@@ -372,9 +511,40 @@ test('a service that fails to sync keeps its last playlists and shows a retry ca
   timers[0][0]();
   assert.deepEqual(failedServices(), []);
  });
+ // A failed initial sync with zero cached rows still shows the recovery card in merged and grouped views.
+ resetProviderState();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ assert.equal(applyProviderAccounts({services: [{id: 'apple', status: 'connected', account: 'alex'}, {id: 'spotify', status: 'syncFailed', account: 'alex'}]}), true);
+ store.plGroup = false;
+ let empty = listHtml();
+ assert.equal(rowIds(empty).length, 0);
+ assert.match(empty, /Spotify didn&#39;t sync/);
+ assert.equal(empty.indexOf('class="plsync"') >= 0, true);
+ store.plGroup = true;
+ empty = listHtml();
+ assert.deepEqual(groupIds(empty), ['Spotify']);
+ assert.match(empty, /class="plgroup-count">0</);
+ assert.match(empty, /Spotify didn&#39;t sync/);
+ assert.match(empty, /data-act="accountRetry" data-service="spotify"/);
+ store.plGroup = false;
+ // The recovery card stays visible while grouped search hides its rows, and while its group is collapsed.
+ fixture('spotify-failed-grouped');
+ PLS.filter = 'nothing-matches-this';
+ let filtered = listHtml();
+ assert.deepEqual(groupIds(filtered), ['Spotify']);
+ assert.match(filtered, /Spotify didn&#39;t sync/);
+ assert.match(filtered, /class="plgroup-count">0</);
+ PLS.filter = '';
+ store.plCollapsed = {spotify: true};
+ const folded = listHtml();
+ const spFolded = /<section class="plgroup" aria-label="Spotify"[^]*?<\/section>/.exec(folded)[0];
+ assert.match(spFolded, /Spotify didn&#39;t sync/);
+ assert.doesNotMatch(spFolded, /class="plrow"/);
+ assert.doesNotMatch(spFolded, /aria-controls=/);
+ store.plCollapsed = {};
 });
 
-test('nothing connected shows the Bring your playlists in card that opens Settings at Accounts', () => {
+test('nothing connected shows the connect card above Banana playlists that stay available to open', () => {
  fixture('nothing');
  assert.deepEqual(connectedServices(), []);
  const html = listHtml();
@@ -382,7 +552,23 @@ test('nothing connected shows the Bring your playlists in card that opens Settin
  assert.match(html, /<h3>Bring your playlists in<\/h3>/);
  assert.match(html, /Connect Apple Music, Spotify or SoundCloud and your playlists show up here\./);
  assert.match(html, /<button class="plconnectbtn" data-act="plConnect">Connect a service<\/button>/);
- assert.ok(!html.includes('class="plrow"'));
+ // Streaming playlists are hidden, but Banana-owned mixed playlists remain with reconnect hints below the card.
+ assert.deepEqual(rowIds(html), ['pl.late-night-mix', 'pl.everything-i-love']);
+ assert.ok(html.indexOf('class="plconnectcard"') < html.indexOf('pl.late-night-mix'));
+ const late = /<button class="plrow off"[^>]*data-id="pl\.late-night-mix"[^]*?<\/button>/.exec(html)[0];
+ assert.ok(late);
+ assert.match(late, /Reconnect Spotify and SoundCloud to play/);
+ const everything = /data-id="pl\.everything-i-love"[^]*?<\/button>/.exec(html)[0];
+ assert.match(everything, /Reconnect Apple Music, Spotify and SoundCloud to play/);
+ assert.doesNotMatch(html, /svc-stack|svc-logo/);
+ // A local Banana playlist stays visible alongside the card too.
+ store.playlists = [{id: 'local.pl.mine', title: 'My local playlist', source: 'banana', cover: ['orb', '#111111', '#222222', '#333333'], songIds: []}];
+ loadLibrary(Lib.data);
+ const withLocal = listHtml();
+ assert.ok(rowIds(withLocal).includes('local.pl.mine'));
+ assert.ok(withLocal.indexOf('class="plconnectcard"') < withLocal.indexOf('local.pl.mine'));
+ assert.doesNotMatch(withLocal, /No playlists yet\./);
+ store.playlists = []; loadLibrary(Lib.data);
  const main = read('ui/js/main.js');
  assert.match(main, /case 'plConnect': setSettingsTab\('accounts'\); openSettings\(\); break;/);
  // The fixture switch never appears in the shipped sidebar or page chrome.
@@ -390,30 +576,53 @@ test('nothing connected shows the Bring your playlists in card that opens Settin
  assert.doesNotMatch(read('ui/index.html'), /Demo:|data-fixture|fixture-switch|fixture-select/i);
 });
 
-test('single-service and mixed playlist pages show the right chips, songs, footer and action', () => {
+test('single-service and mixed playlist pages show the right chips, songs, footer and honest action', () => {
  fixture('all');
  let html = viewPlaylist('pl.golden-hour');
  assert.match(html, /<div class="chips"><span class="chip">Apple Music<\/span><span class="chip">9 songs<\/span><span class="chip">36 min<\/span><\/div>/);
- assert.match(html, /<div class="albfoot plfoot">From your Apple Music library · synced today<\/div>$/);
+ assert.match(html, /<div class="albfoot plfoot">From your Apple Music library \u00b7 synced today<\/div>$/);
+ assert.ok(html.endsWith('<div class="albfoot plfoot">From your Apple Music library ' + DOT + ' synced today</div>'));
+ const footerText = /<div class="albfoot plfoot">([^<]+)<\/div>$/.exec(html)[1];
+ assert.ok([...footerText].every(ch => ch.codePointAt(0) <= 0x7f || ch === DOT), 'footer uses only the real middle dot');
  assert.match(html, /data-act="libToggle"[^>]*>[\s\S]*?Add to library<\/button>/);
  assert.doesNotMatch(html, /class="tr-svc"/);
  assert.doesNotMatch(html, /data-act="addSongs"/);
 
  html = viewPlaylist('pl.everything-i-love');
  assert.match(html, /<div class="chips"><span class="chip">Mixed<\/span><span class="chip">8 songs<\/span><span class="chip">37 min<\/span><\/div>/);
- assert.match(html, /<div class="albfoot plfoot">Made in Banana · songs from Apple Music, Spotify and SoundCloud<\/div>$/);
- assert.match(html, /<button class="btn ghost" data-act="addSongs" data-id="pl\.everything-i-love">[\s\S]*?Add songs<\/button>/);
+ assert.ok(html.endsWith('<div class="albfoot plfoot">Made in Banana ' + DOT + ' songs from Apple Music, Spotify and SoundCloud</div>'));
+ const add = /<button class="btn ghost" data-act="addSongs"[^>]*>[\s\S]*?<\/button><span class="sr" id="addSongsNote">([^<]+)<\/span>/.exec(html);
+ assert.ok(add, 'Add songs is present with an explanation');
+ assert.match(add[0], /^<button class="btn ghost" data-act="addSongs" data-id="pl\.everything-i-love" disabled aria-disabled="true" aria-describedby="addSongsNote" title="Adding songs is coming in a later update">/);
+ assert.match(add[1], /Adding songs to a Banana playlist is coming in a later update\./);
  assert.doesNotMatch(html, /libToggle|Add to library/);
  assert.equal((html.match(/class="tr-svc"/g) || []).length, 8);
  const rows = [...html.matchAll(/<tr tabindex="0" data-song="([^"]+)"[^]*?<\/tr>/g)];
  assert.equal(rows.length, 8);
  const services = rows.map(m => /class="svc-logo sm"/.exec(m[0]) && true);
  assert.ok(services.every(Boolean), 'every mixed song row has its 12px service mark before the artist');
+ assert.ok(services.every((_, i) => /class="tr-svc"><svg [^>]*aria-hidden="true">[^]*?<\/svg><span class="sr">(Apple Music|Spotify|SoundCloud)<\/span><\/span>/.test(rows[i][0])), 'mixed row marks carry an accessible service name');
  assert.doesNotMatch(html, /class="off"|Reconnect /);
  // A Spotify single-service page in the same fixture uses Spotify in its chip and footer.
  html = viewPlaylist('pl.car-singalongs');
  assert.match(html, /<div class="chips"><span class="chip">Spotify<\/span><span class="chip">22 songs<\/span>/);
- assert.match(html, /From your Spotify library · synced today/);
+ assert.ok(html.includes('From your Spotify library ' + DOT + ' synced today'));
+ // Without real sync evidence, a provider footer does not claim synced today.
+ delete Lib.playlists.get('pl.car-singalongs').syncedAt;
+ const noEvidence = viewPlaylist('pl.car-singalongs');
+ assert.ok(noEvidence.endsWith('<div class="albfoot plfoot">From your Spotify library</div>'));
+ assert.ok(!noEvidence.includes('synced today'));
+ assert.doesNotMatch(read('ui/js/main.js'), /case 'addSongs'/);
+ // A Banana playlist with Spotify-only songs is made in Banana, not a synced Spotify library.
+ fixture('all');
+ const libPl = Lib.playlists.get('pl.everything-i-love');
+ const mixedSongs = libPl.songIds.map(id => Lib.songs.get(id));
+ libPl.songIds = mixedSongs.filter(s => s.service === 'spotify').map(s => s.id);
+ const bananaOne = viewPlaylist('pl.everything-i-love');
+ assert.match(bananaOne, /<span class="chip">Spotify<\/span>/);
+ assert.ok(bananaOne.includes('Made in Banana ' + DOT + ' songs from Spotify'));
+ assert.ok(!bananaOne.includes('From your Spotify library'));
+ assert.ok(!bananaOne.includes('synced today'));
 });
 
 test('service liked songs feed Banana\'s Liked songs page and are not playlists', () => {
@@ -432,12 +641,12 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  fixture('all');
  let html = section('accounts');
  assert.match(html, /<section class="sgroup" aria-label="Music services"><h3>Music services<\/h3>/);
- assert.match(html, /<div class="lt">Apple Music<\/div><div class="ld">Connected as nate · 4 playlists<\/div><\/div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="apple">Disconnect<\/button>/);
- assert.match(html, /<div class="lt">Spotify<\/div><div class="ld">Connected as nate · 6 playlists<\/div><\/div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="spotify">Disconnect<\/button>/);
- assert.match(html, /<div class="lt">SoundCloud<\/div><div class="ld">Connected as insxnsive · 3 playlists<\/div><\/div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect<\/button>/);
+ assert.ok(html.includes('<div class="lt">Apple Music</div><div class="ld">Connected as alex ' + DOT + ' 4 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="apple">Disconnect</button>'));
+ assert.ok(html.includes('<div class="lt">Spotify</div><div class="ld">Connected as alex ' + DOT + ' 6 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="spotify">Disconnect</button>'));
+ assert.ok(html.includes('<div class="lt">SoundCloud</div><div class="ld">Connected as sam ' + DOT + ' 3 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect</button>'));
  assert.equal((html.match(/data-act="accountDisconnect"/g) || []).length, 3);
  assert.match(html, /<section class="sgroup" aria-label="Playlists"><h3>Playlists<\/h3>/);
- assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana go back to the service they came from\.<\/div>/);
+ assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana will go back to the service they came from\. Syncing arrives in a later update\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
  assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="true"/);
  assert.match(html, /id="lbl-showService">Show which service each playlist is from<\/div><div class="ld" id="dsc-showService">Only appears when two or more services are connected\.<\/div>/);
@@ -472,7 +681,16 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.equal(applyProviderAction('apple', 'disconnect'), true);
  assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
  assert.equal(applyProviderAction('apple', 'connect'), true);
- assert.match(section('accounts'), /Connected as nate · 4 playlists/);
+ assert.ok(section('accounts').includes('Connected as alex ' + DOT + ' 4 playlists'));
+ // Production without a provider host gates unfinished service actions honestly.
+ resetProviderState();
+ const bridge = globalThis.window.banana;
+ bridge.providerAction = undefined;
+ const prod = section('accounts');
+ delete bridge.providerAction;
+ assert.match(prod, /Connecting this service is coming in a later update\./);
+ assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
+ resetProviderState(); loadLibrary(DEMO);
  store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'recent';
 });
 
@@ -481,19 +699,19 @@ test('provider account messages clean host input and keep future adapters feedab
  assert.equal(cleanProviderAccounts({services: 'no'}), null);
  assert.equal(cleanProviderAccounts([{id: 'bogus', status: 'connected'}]), null);
  const cleaned = cleanProviderAccounts({services: [
-  {id: 'apple', status: 'connected', account: 'nate', extra: '<img>'},
+  {id: 'apple', status: 'connected', account: 'alex', extra: '<img>'},
   {id: 'spotify', state: 'syncFailed'},
   {id: 'bogus', state: 'connected'},
   {id: 'soundcloud', state: 'somethingElse'}
  ]});
  assert.deepEqual(Object.keys(cleaned).sort(), ['apple', 'soundcloud', 'spotify']);
  assert.equal(cleaned.apple.status, 'connected');
- assert.equal(cleaned.apple.account, 'nate');
+ assert.equal(cleaned.apple.account, 'alex');
  assert.deepEqual(cleaned.apple.likedIds, []);
  assert.equal(cleaned.spotify.status, 'syncFailed');
  assert.equal(cleaned.soundcloud.status, 'disconnected');
  resetProviderState();
- assert.equal(applyProviderAccounts({services: [{id: 'apple', status: 'connected', account: 'nate'}, {id: 'spotify', status: 'connected', account: 'alex'}]}), true);
+ assert.equal(applyProviderAccounts({services: [{id: 'apple', status: 'connected', account: 'alex'}, {id: 'spotify', status: 'connected', account: 'jordan'}]}), true);
  assert.deepEqual(connectedServices(), ['apple', 'spotify']);
  assert.equal(P.fixture, null);
  // With two accounts and legacy playlists, the page enters multi-service layout even without fixtures.
@@ -502,6 +720,153 @@ test('provider account messages clean host input and keep future adapters feedab
  assert.equal(servicePlaylistCount('apple'), 0);
  resetProviderState();
  loadLibrary(DEMO);
+});
+
+test('the bridge bounds providerAccounts and leaves open Liked songs fresh after account changes', () => {
+ fixture('all');
+ store.likes = new Set();
+ PLS.open = false; PLS.filter = '';
+ setRoute({name: 'liked'});
+ renderView({keepFocus: true});
+ assert.ok(env.el('#view').innerHTML.includes('Ivy'));
+ assert.ok(env.el('#view').innerHTML.includes('Lovers Rock'));
+ // An open Liked songs view refreshes when an account snapshot changes its liked ids.
+ const bridge = globalThis.window.banana;
+ bridge.providerAction = undefined;
+ onBridge({op: 'providerAccounts', payload: {services: [{id: 'apple', status: 'connected', account: 'alex', likedIds: ['fx.a.heaven']}]}});
+ delete bridge.providerAction;
+ assert.equal(P.active, true);
+ assert.equal(P.remoteActions, false, 'no host advertises providerAction in this build');
+ assert.deepEqual(providerLikedIds(), ['fx.a.heaven']);
+ assert.ok(env.el('#view').innerHTML.includes('Heaven or Las Vegas'));
+ assert.ok(!env.el('#view').innerHTML.includes('Lovers Rock'));
+ setRoute({name: 'home'});
+ resetProviderState();
+ const tooMany = Array.from({length: PROVIDER_ACCOUNTS_LIMITS.services + 1}, () => ({id: 'apple', status: 'connected'}));
+ onBridge({op: 'providerAccounts', payload: {services: tooMany}});
+ assert.equal(P.active, false, 'too many service entries are dropped at the bridge');
+ onBridge({op: 'providerAccounts', payload: {services: [{id: 'apple', status: 'connected', account: 'x'.repeat(PROVIDER_ACCOUNTS_LIMITS.accountChars + 1)}]}});
+ assert.equal(P.active, false, 'oversize account display names are dropped at the bridge');
+ onBridge({op: 'providerAccounts', payload: {services: [{id: 'apple', status: 'connected', likedIds: Array.from({length: PROVIDER_ACCOUNTS_LIMITS.likedIds + 1}, () => 'fx.a.ivy')}]}});
+ assert.equal(P.active, false, 'oversize liked id lists are dropped at the bridge');
+ onBridge({op: 'providerAccounts', payload: [{id: 'apple', status: 'connected'}]});
+ assert.equal(P.active, false, 'the bridge requires the services envelope');
+ // A real host snapshot without providerAction disables recovery controls instead of leaving dead buttons.
+ resetProviderState();
+ PLS.open = false; PLS.filter = ''; store.plService = 'all'; store.plGroup = false; store.plCollapsed = {};
+ bridge.providerAction = undefined;
+ onBridge({op: 'providerAccounts', payload: {services: [{id: 'apple', status: 'connected', account: 'alex'}, {id: 'spotify', status: 'syncFailed', account: 'alex'}]}});
+ delete bridge.providerAction;
+ assert.equal(P.remoteActions, false);
+ assert.match(listHtml(), /data-act="accountRetry" data-service="spotify" disabled title="Service recovery is not available in this build yet">Retry/);
+ resetProviderState();
+ onBridge({op: 'providerAccounts', payload: {services: [{id: 'apple', status: 'connected', account: 'alex'}, {id: 'spotify', status: 'connected', account: 'jordan'}]}});
+ assert.equal(P.active, true);
+ assert.deepEqual(connectedServices(), ['apple', 'spotify']);
+ resetProviderState();
+ loadLibrary(DEMO);
+});
+
+test('quiet retry deadlines survive identical snapshots, manual retry cancels and dedupes, and pause resumes', () => {
+ resetProviderState();
+ const accounts = {services: [{id: 'apple', status: 'connected', account: 'alex'}, {id: 'spotify', status: 'syncFailed', account: 'alex'}]};
+ withTimers(timers => {
+  assert.equal(applyProviderAccounts(accounts), true);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0][1], SYNC_RETRY_MS);
+  const due = P.retryDue.get('spotify');
+  assert.ok(due > 0);
+  assert.equal(applyProviderAccounts(accounts), true, 'identical snapshot is accepted');
+  assert.equal(timers.length, 1, 'identical snapshot does not arm a second timer');
+  assert.equal(P.retryDue.get('spotify'), due, 'identical snapshot keeps the original deadline');
+  // Manual retry cancels the timer and overlapping retries are deduplicated.
+  let hooks = 0;
+  P.retryHook = () => { hooks++; };
+  assert.equal(beginProviderAction('spotify', 'retry'), true);
+  assert.equal(P.retryTimers.has('spotify'), false);
+  assert.equal(P.retryDue.has('spotify'), false);
+  assert.equal(beginProviderAction('spotify', 'retry'), false, 'a second retry while one is in flight is ignored');
+  // A new failure arms a fresh timer; pausing clears the handle and resuming uses the remaining deadline.
+  resetProviderState();
+  applyProviderAccounts(accounts);
+  const resumeDue = P.retryDue.get('spotify');
+  const countBefore = timers.length;
+  pauseSyncRetries();
+  assert.equal(P.retryTimers.size, 0);
+  assert.equal(P.retryDue.get('spotify'), resumeDue, 'paused deadline is kept for resume');
+  resumeSyncRetries();
+  assert.equal(P.retryTimers.size, 1);
+  assert.equal(timers.length, countBefore + 1);
+  assert.ok(timers.at(-1)[1] <= SYNC_RETRY_MS && timers.at(-1)[1] > 0);
+  assert.equal(P.retryDue.get('spotify'), resumeDue);
+  // The quiet retry uses the hook once and arms the next minute while in flight.
+  resetProviderState();
+  P.retryHook = () => { hooks++; };
+  applyProviderAccounts(accounts);
+  const quiet = timers.at(-1);
+  const beforeQuiet = timers.length;
+  quiet[0]();
+  assert.equal(hooks, 1);
+  assert.equal(P.retryDue.has('spotify'), true);
+  assert.equal(timers.length, beforeQuiet + 1);
+  assert.equal(beginProviderAction('spotify', 'retry'), false, 'manual retry is ignored while the quiet retry is in flight');
+  assert.equal(hooks, 1);
+ });
+ P.retryHook = null;
+ resetProviderState();
+ loadLibrary(DEMO);
+ // Leaving or hiding the page clears timer handles and resumes from the preserved deadline.
+ const main = read('ui/js/main.js');
+ assert.match(main, /addEventListener\('pagehide', flushSave\);/);
+ assert.match(main, /addEventListener\('pagehide', pauseSyncRetries\);/);
+ assert.match(main, /addEventListener\('pageshow', resumeSyncRetries\);/);
+ assert.match(main, /if \(document\.visibilityState === 'hidden'\) \{ flushSave\(\); pauseSyncRetries\(\); \} else resumeSyncRetries\(\);/);
+});
+
+test('disconnected rows are disabled in mixed and single-provider playlists and never issue play commands', () => {
+ fixture('all');
+ assert.equal(applyProviderAction('soundcloud', 'disconnect'), true);
+ env.el('#view').innerHTML = viewPlaylist('pl.everything-i-love');
+ const mixedPage = env.el('#view').innerHTML;
+ const mixedCtx = ctxs.get('playlist:pl.everything-i-love');
+ const mixed = Lib.playlists.get('pl.everything-i-love');
+ assert.deepEqual(mixedCtx.ids, ['fx.a.ivy', 'fx.a.korea', 'fx.a.lovers-rock', 'fx.p.two-slow-dancers', 'fx.a.heaven', 'fx.p.15-step']);
+ assert.ok(!mixedCtx.ids.includes('fx.s.elite') && !mixedCtx.ids.includes('fx.s.futura-free'));
+ assert.equal((mixedPage.match(/<tr tabindex="-1"[^>]*data-unavailable="true"[^>]*class="off">/g) || []).length, 2);
+ assert.equal((mixedPage.match(/class="rowplay" data-act="playRow"[^>]*disabled/g) || []).length, 2);
+ assert.match(mixedPage, /data-act="playCtx" data-ctx="playlist:pl\.everything-i-love">/);
+ assert.match(mixedPage, /data-act="shuffleCtx" data-ctx="playlist:pl\.everything-i-love">/);
+ // Playing or shuffling the mixed playlist queues only the playable rows, never a full host collection.
+ env.take();
+ A.playList(mixed.songIds, 0, {kind: 'playlist', id: mixed.id, title: mixed.title});
+ const calls = env.take();
+ assert.ok(calls.length > 0);
+ assert.ok(!calls.some(([op]) => op === 'startCollection'), 'trimmed playlist does not start a full host collection');
+ const identities = calls.flatMap(([op, payload]) => op === 'playNow' ? [payload.track.identity] : op === 'playNext' ? [payload.track.identity] : []);
+ assert.ok(identities.length > 0);
+ assert.ok(identities.every(id => id && !id.soundcloud), 'no disconnected SoundCloud identity is sent');
+ assert.ok(identities.some(id => id.spotify || id.catalog));
+ // Direct row activation on unavailable songs does nothing too.
+ env.take();
+ A.playSong('fx.s.elite', mixedCtx);
+ assert.deepEqual(env.take(), []);
+ A.playSong('fx.s.elite');
+ assert.deepEqual(env.take(), []);
+ // A single-provider playlist whose service is disconnected is greyed too, not only mixed rows.
+ assert.equal(applyProviderAction('spotify', 'disconnect'), true);
+ env.el('#view').innerHTML = viewPlaylist('pl.car-singalongs');
+ const single = env.el('#view').innerHTML;
+ assert.match(single, /data-act="playCtx" data-ctx="playlist:pl\.car-singalongs" disabled>/);
+ assert.match(single, /data-act="shuffleCtx" data-ctx="playlist:pl\.car-singalongs" disabled>/);
+ assert.equal((single.match(/data-unavailable="true"/g) || []).length, 22);
+ assert.equal((single.match(/Reconnect Spotify to play/g) || []).length, 22);
+ assert.equal((single.match(/class="rowplay" data-act="playRow"[^>]*disabled/g) || []).length, 22);
+ assert.equal(ctxs.get('playlist:pl.car-singalongs').ids.length, 0);
+ env.take();
+ A.playList(Lib.playlists.get('pl.car-singalongs').songIds, 0, {kind: 'playlist', id: 'pl.car-singalongs', title: 'Car singalongs'});
+ assert.deepEqual(env.take(), [], 'a fully unavailable playlist sends no playback command');
+ assert.match(read('ui/js/main.js'), /tr\.dataset\.unavailable === 'true'/);
+ assert.match(read('ui/js/main.js'), /t\.dataset\.unavailable === 'true'/);
 });
 
 test('the multi-service UI files keep the page rules: no inline styles, no direct bridge, no extra assets', () => {

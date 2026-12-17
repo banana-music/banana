@@ -8,7 +8,7 @@ import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
-import {P, applyProviderAction} from './providers.js';
+import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, isSc, looksLikeSoundCloud} from './soundcloud.js';
@@ -24,17 +24,18 @@ import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
-P.onChange = () => { renderPlaylists(); if (route.name === 'playlist') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
+P.onChange = () => { renderPlaylists(); if (route.name === 'playlist' || route.name === 'liked') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
 P.retryHook = service => { if (hasOp('providerAction')) send('providerAction', {service, action: 'retry', quiet: true}); };
 function providerAccountAction(service, action, trusted) {
- if (P.active && P.fixture) { applyProviderAction(service, action); return; }
+ if (P.active && P.fixture) { beginProviderAction(service, action); return; }
  if (service === 'apple') {
   if (action === 'disconnect') { appleSignOut(); return; }
   if (action === 'signIn' || action === 'connect') { appleSignIn(trusted); return; }
   if (action === 'retry') { appleRetry(); return; }
  }
- if (hasOp('providerAction')) { send('providerAction', {service, action}); return; }
- toast((serviceName(service) || 'That service') + ' isn\'t available yet.');
+ if (!hasOp('providerAction')) { toast((serviceName(service) || 'That service') + ' actions are coming in a later update.'); return; }
+ if (!beginProviderAction(service, action)) return;
+ send('providerAction', {service, action});
 }
 /* ---------- Events ---------- */
 document.addEventListener('click', e => {
@@ -82,11 +83,10 @@ document.addEventListener('click', e => {
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
   case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;
-  case 'plClearService': store.plService = 'all'; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); break;
-  case 'plToggleGroup': { const group = b.dataset.group; if (!['apple', 'spotify', 'soundcloud', 'mixed'].includes(group)) break; store.plCollapsed = {...store.plCollapsed, [group]: !store.plCollapsed[group]}; save(); renderPlaylists(); const again = $('#pllist [data-act="plToggleGroup"][data-group="' + group + '"]'); if (again) again.focus(); break; }
+  case 'plClearService': store.plService = 'all'; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); { const back = $('#plSortBtn'); if (back) back.focus(); } break;
+  case 'plToggleGroup': { const group = b.dataset.group; if (!['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(group)) break; store.plCollapsed = {...store.plCollapsed, [group]: !store.plCollapsed[group]}; save(); renderPlaylists(); const again = $('#pllist [data-act="plToggleGroup"][data-group="' + group + '"]'); if (again) again.focus(); break; }
   case 'plConnect': setSettingsTab('accounts'); openSettings(); break;
   case 'plNew': newPlaylist(); break;
-  case 'addSongs': toast('Search for a song to add it to this playlist.'); break;
   case 'accountDisconnect': providerAccountAction(service, 'disconnect', e.isTrusted); break;
   case 'accountSignIn': providerAccountAction(service, 'signIn', e.isTrusted); break;
   case 'accountRetry': providerAccountAction(service, 'retry', e.isTrusted); break;
@@ -120,7 +120,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('click', e => { if (e.target.closest('[data-set]') && !e.target.closest('[data-act]')) settingControl(e.target.closest('[data-set]')); });
 document.addEventListener('dblclick', e => {
- const tr = e.target.closest('.tt tbody tr'); if (!tr || e.target.closest('button')) return;
+ const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
  A.playSong(tr.dataset.song, ctxFromEl(tr));
 });
 document.addEventListener('contextmenu', e => {
@@ -170,7 +170,7 @@ document.addEventListener('keydown', e => {
  }
  if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open) return;
- if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t)); return; }
+ if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t)); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && !isApple(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }
@@ -193,7 +193,9 @@ initMotion();
 initSlingshot();
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+addEventListener('pagehide', pauseSyncRetries);
+addEventListener('pageshow', resumeSyncRetries);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
 /* ---------- Start ---------- */
 try {

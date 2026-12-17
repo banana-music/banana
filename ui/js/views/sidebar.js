@@ -1,6 +1,6 @@
 import {plural} from '../logic/util.js';
-import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, playlistServices, playlistSource, playlistSongCount, rowSrLabel, searchPlaylists, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {connectedServices, failedServices, isServiceConnected, multiService, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
+import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, playlistSongCount, rowSrLabel, searchPlaylists, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
+import {connectedServices, failedServices, isServiceConnected, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -31,23 +31,31 @@ export function playlistSortIsActive() {
 }
 export function playlistMenuItems() {
  const items = [
-  {heading: 'Sort by'},
-  {id: 'sort:recent', label: 'Recently played', checked: store.plSort === 'recent'},
-  {id: 'sort:name', label: 'Name', checked: store.plSort === 'name'},
-  {id: 'sort:songs', label: 'Most songs', checked: store.plSort === 'songs'}
+  {heading: 'Sort by', group: 'sort'},
+  {id: 'sort:recent', label: 'Recently played', checked: store.plSort === 'recent', group: 'sort'},
+  {id: 'sort:name', label: 'Name', checked: store.plSort === 'name', group: 'sort'},
+  {id: 'sort:songs', label: 'Most songs', checked: store.plSort === 'songs', group: 'sort'}
  ];
  if (!multiService()) return items;
  const chosen = effectiveServiceFilter();
- items.push('-', {heading: 'Show'}, {id: 'show:all', label: 'All services', checked: chosen === 'all', blankIcon: true});
- for (const id of connectedServices()) items.push({id: 'show:' + id, label: SERVICE_NAMES[id], checked: chosen === id, icon: serviceIcon(id, 'lg muted')});
+ items.push('-', {heading: 'Show', group: 'show'}, {id: 'show:all', label: 'All services', checked: chosen === 'all', blankIcon: true, group: 'show'});
+ for (const id of connectedServices()) items.push({id: 'show:' + id, label: SERVICE_NAMES[id], checked: chosen === id, icon: serviceIcon(id, 'lg muted'), group: 'show'});
  items.push('-', {id: 'group:service', label: 'Group by service', checked: store.plGroup === true, checkbox: true});
  return items;
 }
+const PLAYLIST_SORTS = ['recent', 'name', 'songs'];
 export function applyPlaylistMenuChoice(pick) {
- if (pick.startsWith('sort:')) store.plSort = pick.slice(5);
- else if (pick === 'show:all') store.plService = 'all';
- else if (pick.startsWith('show:')) store.plService = pick.slice(5);
- else if (pick === 'group:service') store.plGroup = !store.plGroup;
+ if (typeof pick !== 'string') return false;
+ if (pick.startsWith('sort:')) {
+  const sort = pick.slice(5);
+  if (!PLAYLIST_SORTS.includes(sort)) return false;
+  store.plSort = sort;
+ } else if (pick === 'show:all') store.plService = 'all';
+ else if (pick.startsWith('show:')) {
+  const service = pick.slice(5);
+  if (!SERVICES.includes(service) || !connectedServices().includes(service)) return false;
+  store.plService = service;
+ } else if (pick === 'group:service') store.plGroup = !store.plGroup;
  else return false;
  save();
  renderPlaylists();
@@ -55,33 +63,43 @@ export function applyPlaylistMenuChoice(pick) {
 }
 
 function providerVisible(p) {
- if (!providerActive()) return true;
- const connected = connectedServices();
- if (!connected.length) return false;
  const source = playlistSource(p);
- const services = playlistServices(p, lookup);
+ if (source === 'banana') return true;
+ if (!providerActive()) return true;
  if (SERVICES.includes(source)) return isServiceConnected(source);
- if (services.length) return services.some(s => isServiceConnected(s));
  return true;
 }
 
 function playlistRow(p, opts) {
  const count = plural(playlistSongCount(p), 'song', 'songs');
- const sr = opts.multi && opts.showService && opts.showLogo ? rowSrLabel(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : '';
- const services = opts.showLogo && opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
+ const fullServices = playlistServices(p, lookup);
+ const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
+ const activeServices = fullServices.filter(s => opts.connected.includes(s));
+ const unavailable = providerActive() && fullServices.length > 0 && activeServices.length === 0 && !SERVICES.includes(playlistSource(p));
+ const sr = opts.multi && opts.showService && opts.showLogo && !unavailable ? rowSrLabel(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : '';
+ const services = opts.showLogo && opts.multi && opts.showService ? visible : [];
  let mark = '';
  if (services.length === 1) mark = serviceIcon(services[0], 'sm');
  else if (services.length > 1) mark = serviceStack(services, 'sm');
- const countHtml = sr
-  ? '<span class="cnt"><span class="sr">' + esc(sr) + '</span><span aria-hidden="true">' + esc(count) + '</span></span>'
-  : '<span class="cnt">' + esc(count) + '</span>';
+ let body;
+ if (unavailable) {
+  const hint = 'Reconnect ' + joinWords(fullServices.map(s => SERVICE_NAMES[s])) + ' to play';
+  body = '<span class="s plsub"><span class="reconnect">' + esc(hint) + '</span><span class="sr">' + esc(count) + '</span></span>';
+ } else {
+  const countHtml = sr
+   ? '<span class="cnt"><span class="sr">' + esc(sr) + '</span><span aria-hidden="true">' + esc(count) + '</span></span>'
+   : '<span class="cnt">' + esc(count) + '</span>';
+  body = '<span class="s plsub">' + mark + countHtml + '</span>';
+ }
  const current = route.name === 'playlist' && route.id === p.id;
- return '<button class="plrow" role="listitem" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span><span class="s plsub">' + mark + countHtml + '</span></span></button>';
+ return '<button class="plrow' + (unavailable ? ' off' : '') + '" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
 }
 
 function syncFailedCard(service) {
  const name = SERVICE_NAMES[service];
- return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon(service, 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc('Showing your ' + name + ' playlists from the last sync. Banana retries in a minute.') + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="accountRetry" data-service="' + service + '">Retry</button><button class="plsyncbtn" data-act="accountSignIn" data-service="' + service + '">Sign in again</button></div></div>';
+ const canAct = providerActionsAvailable();
+ const off = canAct ? '' : ' disabled title="Service recovery is not available in this build yet"';
+ return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon(service, 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc('Showing your ' + name + ' playlists from the last sync. Banana retries in a minute.') + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="accountRetry" data-service="' + service + '"' + off + '>Retry</button><button class="plsyncbtn" data-act="accountSignIn" data-service="' + service + '"' + off + '>Sign in again</button></div></div>';
 }
 
 function emptyConnectCard() {
@@ -103,25 +121,30 @@ export function renderPlaylists() {
  list = filterByService(list, chosen, lookup);
  list = searchPlaylists(list, PLS.filter);
  const hasQuery = !!PLS.filter.trim();
+ const nothingConnected = providerActive() && connected.length === 0;
  let html = '';
- if (providerActive() && connected.length === 0) {
-  html = emptyConnectCard();
- } else if (grouped) {
+ if (nothingConnected) html += emptyConnectCard();
+ if (grouped) {
   const sections = groupPlaylists(list, {connected, lookup});
-  html = sections.length ? sections.map(g => {
-   const collapsed = store.plCollapsed[g.id] === true;
-   const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : serviceIcon(g.id, 'lg muted');
-   let inner = '';
-   if (!collapsed) {
-    if (g.id !== 'mixed' && failed.includes(g.id)) inner += syncFailedCard(g.id);
-    inner += g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('');
+  const order = ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'];
+  for (const service of failed) {
+   if (connected.includes(service) && !sections.some(g => g.id === service)) {
+    sections.push({id: service, label: SERVICE_NAMES[service], services: [service], playlists: []});
    }
-   return '<section class="plgroup" aria-label="' + esc(g.label) + '"><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" aria-expanded="' + (!collapsed) + '" aria-controls="plgroup-' + g.id + '">' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + g.playlists.length + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="list">' + inner + '</div>') + '</section>';
+  }
+  sections.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  html += sections.length ? sections.map(g => {
+   const collapsed = store.plCollapsed[g.id] === true;
+   const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : g.id === 'banana' ? '<span class="plgroup-ic">' + icon('library') + '</span>' : serviceIcon(g.id, 'lg muted');
+   const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
+   const card = fail ? syncFailedCard(g.id) : '';
+   const rows = g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('');
+   return '<section class="plgroup" aria-label="' + esc(g.label) + '"><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + g.playlists.length + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
   }).join('') : '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  } else {
   if (failed.length) html += failed.map(syncFailedCard).join('');
   if (list.length) html += list.map(p => playlistRow(p, {multi, showService, showLogo: true, connected})).join('');
-  else if (!failed.length || hasQuery) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
+  else if (hasQuery || (!nothingConnected && !failed.length)) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  }
  $('#pllist').innerHTML = html;
  filterPill(multi, chosen);

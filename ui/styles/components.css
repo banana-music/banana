@@ -24,8 +24,12 @@
 .plsearch input{flex:1;min-width:0;background:none;border:0;outline:0;font-size:14px}
 .plsearch input::placeholder{color:var(--faint)}
 .plsearch .iconbtn{width:22px;height:22px}
-.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;display:flex;flex-direction:column;gap:4px;margin-top:7px}
-.pllist::-webkit-scrollbar{display:none}
+.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:4px;margin-top:7px;margin-right:-4px;padding-bottom:6px}
+.pllist::-webkit-scrollbar{width:4px}
+.pllist::-webkit-scrollbar-track{background:transparent}
+.pllist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.pllist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
+@supports not selector(::-webkit-scrollbar){.pllist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
 .plrow{flex:none;display:flex;align-items:center;gap:12px;height:52px;padding:0 8px;border-radius:10px;transition:background var(--t-fast)}
 .plrow:hover{background:var(--hover)}
 .plrow[aria-current="page"]{background:var(--s5)}
@@ -334,7 +338,12 @@ button.byline:hover{background:var(--hover)}
 .plgroup-head>.svc-logo,.plgroup-head>.svc-stack{flex:none}
 .plgroup-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plgroup-count{font-size:12px;font-weight:500;color:#A39C8A;font-variant-numeric:tabular-nums}
+.plgroup-ic{display:grid;place-items:center;width:14px;height:14px;color:#A39C8A;flex:none}
+.plgroup-ic svg{width:14px;height:14px}
 .plgroup-head>svg:last-child{width:14px;height:14px;color:#A39C8A;flex:none}
+.plrow.off .t{color:var(--faint)}
+.plrow.off .art{opacity:.55;filter:grayscale(1)}
+.plrow .plsub .reconnect{font-size:11px;line-height:16px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .plgroup-rows{display:flex;flex-direction:column;gap:4px}
 .menu .mh-sub{margin-top:4px;padding-top:8px}
 .menu .mh-sub:first-child{margin-top:0;padding-top:4px}

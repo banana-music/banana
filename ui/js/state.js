@@ -29,14 +29,23 @@ export function songFromMeta(tr) {
  const k = identKey(tr.identity);
  if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
  const id = 'x' + (++Lib.extra);
- const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: tr.identity, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
+ const ident = tr.identity;
+ const service = ident && typeof ident === 'object' && typeof ident.spotify === 'string' ? 'spotify' : ident && typeof ident === 'object' && typeof ident.soundcloud === 'string' ? 'soundcloud' : null;
+ const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: ident, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
+ if (service) { s.service = service; s.serviceId = ident[service]; }
  Lib.songs.set(id, s); Lib.byIdent.set(k, id);
  return id;
 }
 export function metaOf(id) {
  // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
  const s = song(id); if (!s || s.sc) return null;
- const m = {identity: s.identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
+ // Provider songs play by their own service id; the qualified library id never becomes the playback identity.
+ let identity = s.identity;
+ if (s.service === 'spotify' || s.service === 'soundcloud') {
+  const serviceId = s.serviceId || (identity && identity[s.service]);
+  if (typeof serviceId === 'string') identity = {[s.service]: serviceId};
+ }
+ const m = {identity, title: s.title, artist: artistName(s), album: albumTitle(s) || null, durationMs: s.durationMs || null};
  if (s.libraryId != null) m.libraryId = s.libraryId;
  return m;
 }
@@ -73,7 +82,7 @@ export const store = (() => {
   plService: ['all', ...SERVICES].includes(s.plService) ? s.plService : 'all',
   plGroup: s.plGroup === true,
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
-   ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
+   ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   resume: s.resume || null
  };
 })();
