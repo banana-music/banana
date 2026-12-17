@@ -165,9 +165,11 @@ export function closeSettings() { const d = $('#settings'); if (d.open) d.close(
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
+ const panelFocused = inside && a === inside;
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
  renderSettings();
- if (sel) { const n = $('#settings .sbody ' + sel); if (n && !n.disabled) n.focus({preventScroll: true}); }
+ const target = panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ if (target && !target.disabled) target.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {

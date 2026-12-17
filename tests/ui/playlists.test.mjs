@@ -18,7 +18,7 @@ const { viewLiked } = await import('../../ui/js/views/library.js');
 const { renderView } = await import('../../ui/js/views/index.js');
 const sidebar = await import('../../ui/js/views/sidebar.js');
 const { renderPlaylists, renderPlSearch, playlistMenuItems, applyPlaylistMenuChoice, playlistSortIsActive, PLS, effectiveServiceFilter } = sidebar;
-const { sectionHtml, setSetting, SECTIONS, sectionHtml: section, setSettingsTab, renderSettings } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, setSetting, SECTIONS, sectionHtml: section, setSettingsTab, renderSettings, refreshSettings } = await import('../../ui/js/views/settings.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { serviceIcon, serviceStack, SERVICE_PATHS } = await import('../../ui/js/ui/icons.js');
 const { openMenu, closeMenu } = await import('../../ui/js/ui/menu.js');
@@ -691,6 +691,52 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
  resetProviderState(); loadLibrary(DEMO);
  store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'recent';
+});
+
+test('refreshing Settings restores panel or control focus without scrolling or stealing focus', t => {
+ const outside = {};
+ let panel, control;
+ const focusable = (dataset, closest) => ({
+  dataset, closest, scrollTop: 0,
+  focus(options) { this.focusOptions = options; document.activeElement = this; }
+ });
+ const dialog = {
+  querySelector: selector => selector === '.sbody' ? panel : null,
+  set innerHTML(html) {
+   assert.match(html, /id="setPanel" role="tabpanel" tabindex="0"/);
+   assert.match(html, /data-set="showService"/);
+   document.activeElement = outside;
+   panel = focusable({}, () => panel);
+   control = focusable({set: 'showService'}, () => panel);
+  }
+ };
+ const querySelector = document.querySelector;
+ t.mock.method(document, 'querySelector', selector => {
+  if (selector === '#settings') return dialog;
+  if (selector === '#setPanel') return panel;
+  if (selector === '#settings .sbody [data-set="showService"]') return control;
+  return querySelector(selector);
+ });
+ const oldFocus = document.activeElement;
+ try {
+  setSettingsTab('accounts');
+  renderSettings();
+  for (const focused of [() => panel, () => control]) {
+   const previous = focused();
+   previous.focus();
+   panel.scrollTop = 37;
+   refreshSettings();
+   assert.notEqual(focused(), previous);
+   assert.equal(document.activeElement, focused());
+   assert.deepEqual(focused().focusOptions, {preventScroll: true});
+   assert.equal(panel.scrollTop, 37);
+  }
+  document.activeElement = outside;
+  refreshSettings();
+  assert.equal(document.activeElement, outside);
+ } finally {
+  document.activeElement = oldFocus;
+ }
 });
 
 test('provider account messages clean host input and keep future adapters feedable', () => {
