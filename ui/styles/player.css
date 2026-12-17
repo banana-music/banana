@@ -48,26 +48,55 @@
 .bar{grid-area:bar;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 640px minmax(0,1fr);align-items:center;padding:0 24px}
 .now{display:flex;align-items:center;gap:14px;min-width:0}
 .now .art{width:56px;height:56px;border-radius:6px}
+.now .barcover{position:relative;flex:none;width:56px;height:56px}
+.now .barcover .open{display:block;width:56px;height:56px;border-radius:6px}
 .now .tl{font-size:15px;font-weight:500;line-height:20px}
 .now .ar{font-size:13px;color:var(--text2);line-height:18px}
 .now .starting{color:var(--accent-text);font-weight:600}
 .now .open{border-radius:6px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
-   windows and just past the 960px and 1180px steps), title and reason stack beside the art with Skip and
-   Retry under them; under 170px the art leaves too. Sized by .now itself, so every bar tier is covered. */
+   windows and just past the 960px and 1180px steps), title and reason stack beside the cover with Skip
+   and Retry under them; under 170px the cover leaves too. Sized by .now itself, so every bar tier is
+   covered. With the cover in the sidebar there is no cover cell: title and buttons take the full row. */
 .now.un{container:barnow/inline-size}
 .nowin{display:flex;align-items:center;gap:14px;flex:1 1 auto;min-width:0}
 .nowfix{display:contents}
 @container barnow (max-width:299px){
  .nowin{display:grid;grid-template-columns:56px minmax(0,1fr);grid-template-areas:"art tx" "art fix";column-gap:12px;row-gap:4px}
- .nowin>.open,.nowin>.art{grid-area:art}
+ .nowin.no-cover{grid-template-columns:minmax(0,1fr);grid-template-areas:"tx" "fix"}
+ .nowin>.barcover{grid-area:art}
  .nowin>.ellipsis{grid-area:tx}
  .nowin>.nowfix{grid-area:fix;display:flex;gap:6px;min-width:0}
 }
 @container barnow (max-width:169px){
  .nowin{grid-template-columns:minmax(0,1fr);grid-template-areas:"tx" "fix"}
- .nowin>.open,.nowin>.art{display:none}
+ .nowin>.barcover{display:none}
 }
+
+/* Player-bar cover arrow, big sidebar cover and the flying layer between them */
+.coverarrow{position:absolute;display:grid;place-items:center;border-radius:50%;background:rgba(14,13,11,.78);box-shadow:0 2px 8px rgba(0,0,0,.4);color:#F5F1E6;opacity:0;pointer-events:none;transition:opacity var(--t-fast)}
+.barcover .coverarrow{top:4px;right:4px;width:24px;height:24px}
+.barcover .coverarrow svg{width:14px;height:14px}
+.barcover:hover>.coverarrow,.barcover:focus-within>.coverarrow,.sidecover:hover>.coverarrow,.sidecover:focus-within>.coverarrow{opacity:1;pointer-events:auto}
+/* 208px (the sidebar's content width) when there is room. On short windows the cover shrinks so the
+   playlist list above keeps its room instead of being squeezed to nothing: list room is about 200px
+   at the height where the cover starts to shrink. */
+.sidecover{--cover-side:clamp(88px,calc(100vh - var(--bar) - 568px),208px);position:relative;flex:none;width:var(--cover-side);height:var(--cover-side);margin-top:12px}
+.sidecover[hidden]{display:none}
+.sidecover .open{display:block;width:100%;height:100%;border-radius:12px}
+.sidecover .art{width:100%;height:100%;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.sidecover .coverarrow{top:8px;right:8px;width:30px;height:30px}
+.sidecover .coverarrow svg{width:16px;height:16px}
+.cover-arriving{opacity:0!important}
+.coverfly{position:fixed;z-index:45;overflow:hidden;border-radius:12px;background:var(--s4);pointer-events:none;transform-origin:top left}
+.coverfly .art,.coverfly svg,.coverfly img{display:block;width:100%;height:100%}
+/* The song title and artist slide into the room the small cover left behind, and back. */
+.app.cover-left #barNow>.ellipsis,.app.cover-left #barNow .nowin>.ellipsis{animation:barTextLeft .25s var(--ease)}
+.app.cover-right #barNow>.ellipsis,.app.cover-right #barNow .nowin>.ellipsis{animation:barTextRight .25s var(--ease)}
+@keyframes barTextLeft{from{transform:translateX(70px)}to{transform:none}}
+@keyframes barTextRight{from{transform:translateX(-70px)}to{transform:none}}
+/* With the big cover in the sidebar the Now playing view drops its own cover and moves its text to the top */
+.np.cover-side .nptitle{margin-top:0}
 .center{display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:2px}
 .ctrls{display:flex;align-items:center;gap:19px}
 .ctl{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;color:var(--text);transition:color var(--t-fast),background var(--t-fast)}

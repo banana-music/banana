@@ -86,7 +86,7 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   const hidden640 = all.filter(([m, , b]) => m === 640 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   assert.ok(hidden640.includes('#npBtn') && hidden640.includes('.right .vol'), 'panel button and volume slider leave below 640px');
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
-  for (const s of ['#shufBtn', '#repBtn', '.now>.open', '.now>.art']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
+  for (const s of ['#shufBtn', '#repBtn', '.now>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // The duration and play controls are never hidden at any width.
   for (const [m, sels, b] of all) if (m !== null && decl(b, 'display') === 'none') for (const s of ['#tDur', '#tPos', '#playBtn', '#prevBtn', '#nextBtn', '#muteBtn', '.prog', '#seek']) assert.ok(!sels.includes(s), s + ' hidden at ' + m);
 });
@@ -104,16 +104,18 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   assert.equal(find('.nowin>.ellipsis', 'grid-area', stack), 'tx');
   assert.equal(find('.nowin>.nowfix', 'grid-area', stack), 'fix');
   assert.equal(find('.nowin>.nowfix', 'display', stack), 'flex');
-  assert.equal(find('.nowin>.art', 'grid-area', stack), 'art');
-  // Under 170px the art leaves so Skip and Retry (about 98px together) never overrun the centre.
-  assert.equal(find('.nowin>.art', 'display', bare), 'none');
-  assert.equal(find('.nowin>.open', 'display', bare), 'none');
+  assert.equal(find('.nowin>.barcover', 'grid-area', stack), 'art');
+  // With the big cover in the sidebar the small cover leaves the bar, so the text takes the full row.
+  assert.equal(find('.nowin.no-cover', 'grid-template-areas', stack), '"tx" "fix"');
+  assert.equal(find('.nowin.no-cover', 'grid-template-columns', stack), 'minmax(0,1fr)');
+  // Under 170px the cover leaves so Skip and Retry (about 98px together) never overrun the centre.
+  assert.equal(find('.nowin>.barcover', 'display', bare), 'none');
   assert.equal(find('.nowin', 'grid-template-areas', bare), '"tx" "fix"');
-  // The small-window tier reaches the unavailable art too, which now sits one level deeper.
+  // The small-window tier reaches the unavailable cover too.
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
-  for (const s of ['.nowin>.open', '.nowin>.art']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
+  for (const s of ['.nowin>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // Nothing in these tiers touches the available bar or the centre and right controls.
-  for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(>|$)/, s + ' in ' + m);
+  for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(?:[.>]|$)/, s + ' in ' + m);
 });
 
 test('the desktop window minimum leaves the main area usable beside the fixed sidebar', () => {

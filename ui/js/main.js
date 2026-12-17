@@ -7,7 +7,8 @@ import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requ
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
-import {onPlayerChange} from './player/nowplaying.js';
+import {keyboardFocus} from './player/cover.js';
+import {onPlayerChange, toggleCoverInSidebar} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {initSlingshot} from './slingshot.js';
@@ -19,7 +20,7 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
@@ -51,6 +52,8 @@ document.addEventListener('click', e => {
   case 'back': back(); break;
   case 'fwd': fwd(); break;
   case 'settings': openSettings(); break;
+  case 'showCover': toggleCoverInSidebar(true, {focus: keyboardFocus()}); break;
+  case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'like': toggleLike(id); break;
@@ -168,7 +171,7 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); const dir = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
   const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + dir + items.length) % items.length; items[n].focus(); items[n].click(); return;
  }
- if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
+ if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
@@ -200,7 +203,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 /* ---------- Start ---------- */
 try {
 $('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = icon('sort'); $('#plNewBtn').innerHTML = icon('plus');
-$('#settingsBtn').innerHTML = icon('settings') + '<span>Settings</span>';
+$('#settingsBtn').innerHTML = icon('settings', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
 $('#searchIcon').outerHTML = icon('search');
 loadLibrary(DEMO);

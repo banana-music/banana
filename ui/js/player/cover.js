@@ -1,0 +1,120 @@
+import {motionReduced} from '../motion.js';
+import {albumTitle, curSong, flushSave, save, store} from '../state.js';
+import {artHtml, songCover} from '../ui/art.js';
+import {$, esc} from '../ui/dom.js';
+import {icon} from '../ui/icons.js';
+
+/* Bigger cover: there is one big cover on screen at a time. By default it sits at the top of the right
+   panel's Now playing view; the up arrow on the small player-bar cover moves it to the bottom of the
+   sidebar, and the down arrow on it moves it back. The choice is remembered between launches. */
+
+export const COVER_DURATION = 250;
+export const COVER_EASE = 'cubic-bezier(.2,.7,.2,1)';
+
+/* The cover lives in the sidebar only while a song is playing. With nothing playing the sidebar slot
+   is empty and the up arrow is not drawn, so Now playing keeps its blank cover. */
+export const coverInSidebar = () => store.coverInSidebar === true && !!curSong();
+
+export function rememberCover(open) { store.coverInSidebar = !!open; save(); flushSave(); }
+
+/* The current song's artwork box, the same cover the Now playing view shows. */
+export const coverArt = s => artHtml(songCover(s.id));
+
+function coverOpen(s) {
+ const art = coverArt(s);
+ return s.albumId
+  ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + art + '</button>'
+  : art;
+}
+
+/* The small 56px cover in the player bar with its up arrow (shown on hover or keyboard focus). */
+export function barCoverHtml(s) {
+ return '<div class="barcover">' + coverOpen(s) + '<button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover" title="Show bigger cover">' + icon('up', 2.4) + '</button></div>';
+}
+
+/* The big cover at the bottom of the sidebar: the cover opens the song's album, the down arrow brings it back. */
+export function sideCoverHtml(s) {
+ return coverOpen(s) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
+}
+
+/* Paints the sidebar slot from the current song and state. When nothing is playing an open cover
+   closes for good, so the next song starts with the big cover back in the Now playing view. */
+export function renderSideCover() {
+ const el = $('#sideCover'); if (!el) return;
+ const s = curSong();
+ if (!s && store.coverInSidebar) rememberCover(false);
+ const on = !!(s && store.coverInSidebar);
+ const html = on ? sideCoverHtml(s) : '';
+ if (el._coverHtml !== html) { el.innerHTML = html; el._coverHtml = html; }
+ el.hidden = !on;
+ const app = $('#app'); if (app && app.classList) app.classList.toggle('cover-side', on);
+}
+
+/* The up and down arrows stay in the tab order while invisible (opacity only), so keyboard users reach
+   them. After a move started from the keyboard, focus follows the arrow that reverses it; a mouse click
+   leaves focus off the arrow so the stills match. */
+export function keyboardFocus() {
+ const a = document.activeElement;
+ try { return !!(a && typeof a.matches === 'function' && a.matches(':focus-visible')); } catch { return false; }
+}
+
+export function rectOf(el) {
+ if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+ const r = el.getBoundingClientRect();
+ return r && r.width > 0 && r.height > 0 ? {left: r.left, top: r.top, width: r.width, height: r.height} : null;
+}
+
+/* Slides the song title and artist left into the room the small cover left behind, and back. */
+let slideTimer = 0;
+export function slideBar(dir) {
+ const app = $('#app'); if (!app || !app.classList) return;
+ app.classList.remove('cover-left', 'cover-right');
+ clearTimeout(slideTimer);
+ if (motionReduced()) return;
+ app.classList.add(dir > 0 ? 'cover-left' : 'cover-right');
+ slideTimer = setTimeout(() => app.classList.remove('cover-left', 'cover-right'), COVER_DURATION + 70);
+ if (slideTimer && typeof slideTimer.unref === 'function') slideTimer.unref();
+}
+
+/* The cover grows from the player bar into the sidebar and shrinks back the same way: a throwaway
+   fixed layer flies between the two boxes while the destination waits (cover-arriving). With Reduce
+   animations on nothing flies and the swap is instant. */
+let flying = null;
+export function flyCover(from, s, to, reveal, growing) {
+ const app = $('#app');
+ const done = () => { if (reveal) reveal(); };
+ // A quick second toggle cuts the first flight short instead of stacking two layers.
+ if (flying) flying.cancel();
+ if (motionReduced() || !from || !to || !app || typeof app.append !== 'function') { done(); return false; }
+ const fly = document.createElement('div');
+ fly.className = 'coverfly';
+ fly.setAttribute('aria-hidden', 'true');
+ fly.innerHTML = coverArt(s);
+ fly.style.setProperty('left', from.left + 'px');
+ fly.style.setProperty('top', from.top + 'px');
+ fly.style.setProperty('width', from.width + 'px');
+ fly.style.setProperty('height', from.height + 'px');
+ if (typeof fly.animate !== 'function') { done(); return false; }
+ const dx = to.left - from.left, dy = to.top - from.top, sc = to.width / from.width;
+ // The corner radius is read in the layer's own scaled pixels, so it interpolates from the small
+ // cover's 6px to the big cover's 12px, and the other way round, without a visible jump at the end.
+ const radius = growing ? ['6px', (12 / sc) + 'px'] : ['12px', (6 / sc) + 'px'];
+ const anim = fly.animate([
+  {transform: 'none', borderRadius: radius[0]},
+  {transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + sc + ')', borderRadius: radius[1]}
+ ], {duration: COVER_DURATION, easing: COVER_EASE});
+ app.append(fly);
+ let ended = false, fallback = 0, handle = null;
+ const end = () => {
+  if (ended) return; ended = true;
+  clearTimeout(fallback); fly.remove();
+  if (flying === handle) flying = null;
+  done();
+ };
+ handle = {cancel: end};
+ flying = handle;
+ fallback = setTimeout(end, COVER_DURATION + 150);
+ if (fallback && typeof fallback.unref === 'function') fallback.unref();
+ anim.onfinish = end; anim.oncancel = end;
+ return true;
+}

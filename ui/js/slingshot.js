@@ -2,7 +2,7 @@ import {motionReduced} from './motion.js';
 import {$} from './ui/dom.js';
 
 // Sidebar hover slingshot. One overlay (.sling) follows the pointer between the sidebar rows (Home, Library,
-// Liked songs, playlists, Settings). Moving from one row to the next, the overlay's leading edge is thrown ahead
+// Liked songs, playlists). Moving from one row to the next, the overlay's leading edge is thrown ahead
 // with a little overshoot while its trailing edge stays behind (motion.css), so the highlight is pulled out toward
 // where the pointer came from and then flung into the new row, up or down. Geometry goes through CSS custom
 // properties (CSSOM), never through style attributes, and every move is computed from the rows' current boxes, so

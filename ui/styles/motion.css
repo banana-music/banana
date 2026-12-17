@@ -39,6 +39,9 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 .reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
 .reduce-motion .hoverplay{transform:none}
 .reduce-motion .ctl.big:active:not(:disabled){transform:none}
+/* The bigger cover swaps places with no flying layer and no text slide when motion is reduced. */
+.reduce-motion .coverfly{display:none!important}
+.reduce-motion .cover-arriving{opacity:1!important}
 @media (prefers-reduced-motion:reduce){
  /* Before motion.js has run, or if it never does */
  *,*::before,*::after{animation:none!important;transition:none!important}
