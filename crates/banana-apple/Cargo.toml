@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+banana-api.workspace = true
 banana-core.workspace = true
 banana-win32.workspace = true
 serde.workspace = true

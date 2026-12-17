@@ -214,6 +214,11 @@ fn main() {
                     json!({"configured": true, "state": "signedOut"}),
                     id,
                 );
+                if mode == "stall-once" && runs == 1 {
+                    // The first run stops reading its stdin, so the host's write queue fills up, then it fails.
+                    std::thread::sleep(std::time::Duration::from_millis(3000));
+                    exit(1);
+                }
                 if mode.starts_with("page-crash") && configures == 1 {
                     emit(
                         &mut out,
@@ -279,6 +284,18 @@ fn main() {
             "seek" if mode == "crash-on-seek" && !crashed_on_seek => {
                 crashed_on_seek = true;
                 log(&dir, &format!("seek {}", payload["s"]));
+                emit(
+                    &mut out,
+                    "error",
+                    json!({"code": "player-crashed", "message": "renderer gone"}),
+                    None,
+                );
+                ready(&mut out, "ready", "loaded");
+            }
+            "getState" if mode == "crash-on-get-state" && !crashed_on_seek => {
+                // A command outside the in-flight limit, so a test can crash the page while that limit is full.
+                crashed_on_seek = true;
+                log(&dir, "getState");
                 emit(
                     &mut out,
                     "error",

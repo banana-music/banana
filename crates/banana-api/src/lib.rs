@@ -6,6 +6,24 @@ mod mock;
 mod storefront;
 
 pub mod apple_json;
+
+/// How many library songs, in API order, the account fingerprint covers.
+pub const FINGERPRINT_SONGS: usize = 25;
+
+/// The account fingerprint of a library: a digest of its first [`FINGERPRINT_SONGS`] song keys in API order, as lowercase
+/// hex. Stable only within one process (queue state never outlives the process). `None` for an empty library.
+pub fn library_fingerprint_of<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut any = false;
+    for key in keys.into_iter().take(FINGERPRINT_SONGS) {
+        any = true;
+        for byte in key.bytes().chain(std::iter::once(b'\n')) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    any.then(|| format!("{hash:016x}"))
+}
 #[cfg(test)]
 mod apple_json_tests;
 pub mod soundcloud;

@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache",
+            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -658,6 +658,10 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RemoveFolder,
         OpName::Rescan,
         OpName::ClearArtCache,
+        OpName::AppleSignIn,
+        OpName::AppleSignOut,
+        OpName::AppleRetry,
+        OpName::AppleSearch,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -671,7 +675,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 30);
+    assert_eq!(actual.len(), 34);
     assert_eq!(
         actual
             .into_iter()
@@ -926,6 +930,168 @@ fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
         assert_eq!(
             decode(&request("ui", invalid), Sender::Ui).unwrap_err(),
             IpcError::Schema
+        );
+    }
+}
+
+#[test]
+fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
+    let request = |sender, op, payload| input(&envelope(sender, op, payload));
+    assert!(matches!(
+        decode(
+            &request("ui", "appleSignIn", json!({"click": 42})),
+            Sender::Ui
+        ),
+        Ok((7, Inbound::AppleSignIn { click: 42 }))
+    ));
+    assert!(matches!(
+        decode(&request("ui", "appleSignOut", json!({})), Sender::Ui),
+        Ok((7, Inbound::AppleSignOut))
+    ));
+    assert!(matches!(
+        decode(&request("ui", "appleRetry", json!({})), Sender::Ui),
+        Ok((7, Inbound::AppleRetry))
+    ));
+    assert!(matches!(
+        decode(&request("ui", "appleSearch", json!({"query": "song"})), Sender::Ui),
+        Ok((7, Inbound::AppleSearch { query })) if query == "song"
+    ));
+    for (op, payload) in [
+        ("appleSignIn", json!({"click": 1})),
+        ("appleSignOut", json!({})),
+        ("appleRetry", json!({})),
+        ("appleSearch", json!({"query": "song"})),
+    ] {
+        for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+            assert_eq!(
+                decode(&request(name, op, payload.clone()), sender).unwrap_err(),
+                IpcError::NotAllowed,
+                "{op} from {name}"
+            );
+        }
+    }
+    let too_long = "x".repeat(MAX_QUERY_BYTES + 1);
+    assert_eq!(
+        decode(
+            &request("ui", "appleSearch", json!({"query": too_long})),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    for (op, payload) in [
+        ("appleSignIn", json!({})),
+        ("appleSignIn", json!({"click": -1})),
+        ("appleSignIn", json!({"click": 4_294_967_296_u64})),
+        ("appleSignIn", json!({"click": "1"})),
+        ("appleSignIn", json!({"click": 1, "token": "x"})),
+        ("appleSignOut", json!({"now": true})),
+        ("appleSignOut", Value::Null),
+        ("appleRetry", json!({"force": true})),
+        ("appleSearch", json!({"query": "song", "storefront": "us"})),
+        ("appleSearch", json!({})),
+    ] {
+        assert_eq!(
+            decode(&request("ui", op, payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{op} {payload}"
+        );
+    }
+    // The search text never reaches a debug line.
+    let (_, message) = decode(
+        &request("ui", "appleSearch", json!({"query": "private words"})),
+        Sender::Ui,
+    )
+    .unwrap();
+    assert!(!format!("{message:?}").contains("private"));
+}
+
+#[test]
+fn apple_outbound_messages_have_exact_json() {
+    let status = Outbound::AppleStatus {
+        state: AppleState::SignedOut,
+        reason: None,
+        click: Some(9),
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        json!({"op": "appleStatus", "payload": {"state": "signedOut", "click": 9}})
+    );
+    let status = Outbound::AppleStatus {
+        state: AppleState::Unavailable,
+        reason: Some(AppleReason::HelperFailing),
+        click: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        json!({"op": "appleStatus", "payload": {"state": "unavailable", "reason": "helperFailing"}})
+    );
+    // Every reason, with the wire names of the page's list (ui/js/logic/appleWire.js REASONS in S5).
+    for (reason, wire) in [
+        (AppleReason::DataDirUnusable, "dataDirUnusable"),
+        (AppleReason::AnotherInstance, "anotherInstance"),
+        (AppleReason::ConfigureFailed, "configureFailed"),
+        (AppleReason::TokenInvalid, "tokenInvalid"),
+        (AppleReason::TokenExpired, "tokenExpired"),
+        (AppleReason::TokenExpiring, "tokenExpiring"),
+        (AppleReason::HelperFailing, "helperFailing"),
+        (AppleReason::NoComponents, "noComponents"),
+        (AppleReason::CdmTimeout, "cdmTimeout"),
+        (AppleReason::CdmRejected, "cdmRejected"),
+        (AppleReason::SignInCancelled, "signInCancelled"),
+        (AppleReason::SignInDenied, "signInDenied"),
+        (AppleReason::SignInUnsupported, "signInUnsupported"),
+        (AppleReason::SignInFailed, "signInFailed"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), json!(wire));
+    }
+    let status = Outbound::AppleStatus {
+        state: AppleState::Connected,
+        reason: Some(AppleReason::TokenExpiring),
+        click: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        json!({"op": "appleStatus", "payload": {"state": "connected", "reason": "tokenExpiring"}})
+    );
+    for (state, wire) in [
+        (AppleState::NotSetUp, "notSetUp"),
+        (AppleState::NotInstalled, "notInstalled"),
+        (AppleState::Starting, "starting"),
+        (AppleState::Recovering, "recovering"),
+        (AppleState::CdmUnavailable, "cdmUnavailable"),
+        (AppleState::Unavailable, "unavailable"),
+        (AppleState::SignedOut, "signedOut"),
+        (AppleState::Connected, "connected"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), json!(wire));
+    }
+    let results = Outbound::AppleSearchResults {
+        query_id: 3,
+        tracks: Vec::new(),
+    };
+    assert_eq!(
+        serde_json::to_value(&results).unwrap(),
+        // The same field names as `searchResults`.
+        json!({"op": "appleSearchResults", "payload": {"query_id": 3, "tracks": []}})
+    );
+    // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
+    for (code, wire) in [
+        (AppleSearchFailure::AppleUnavailable, "appleUnavailable"),
+        (AppleSearchFailure::AppleBusy, "appleBusy"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleSearchFailed { query_id: 4, code }).unwrap(),
+            json!({"op": "appleSearchFailed", "payload": {"query_id": 4, "code": wire}})
+        );
+    }
+    for (code, wire) in [
+        (IpcError::AppleUnavailable, "appleUnavailable"),
+        (IpcError::AppleBusy, "appleBusy"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::Error { code }).unwrap(),
+            json!({"op": "error", "payload": {"code": wire}})
         );
     }
 }

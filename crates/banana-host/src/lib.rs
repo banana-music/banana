@@ -17,9 +17,11 @@ use banana_store::Preferences;
 
 use std::collections::HashSet;
 
+mod apple;
 mod demo_library;
 mod local;
 mod soundcloud;
+pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 
@@ -70,6 +72,7 @@ pub struct Router {
     prefs: Preferences,
     prefs_dirty: bool,
     soundcloud: soundcloud::SoundCloud,
+    apple: apple::Apple,
 }
 
 impl std::fmt::Debug for Router {
@@ -165,6 +168,7 @@ impl Router {
             prefs: Preferences::default(),
             prefs_dirty: false,
             soundcloud: soundcloud::SoundCloud::default(),
+            apple: apple::Apple::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -238,7 +242,10 @@ impl Router {
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
         self.roots = roots;
         self.roots.truncate(16);
-        let switched = if self.roots.is_empty() {
+        // With Apple Music on, the mode was decided at startup and stays Local.
+        let switched = if self.apple.enabled {
+            Vec::new()
+        } else if self.roots.is_empty() {
             self.enter_demo()
         } else {
             self.enter_local()
@@ -360,6 +367,9 @@ impl Router {
     }
 
     fn route(&mut self, id: u32, message: Inbound) -> Vec<Outbound> {
+        if let Some(outbound) = self.apple_inbound(id, &message) {
+            return outbound;
+        }
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         let (input, needs_snapshot) = match message {
             Inbound::Command(command) => match self.prepare(command) {
@@ -399,7 +409,9 @@ impl Router {
                 }];
             }
             Inbound::RequestSettings => {
-                return vec![Outbound::Settings(self.settings_snapshot())];
+                let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
+                outbound.extend(self.apple_status());
+                return outbound;
             }
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
@@ -438,7 +450,11 @@ impl Router {
             | Inbound::Authorized { .. }
             | Inbound::AuthFailed { .. }
             | Inbound::RequestDiagnostics
-            | Inbound::TrayAction(_) => {
+            | Inbound::TrayAction(_)
+            | Inbound::AppleSignIn { .. }
+            | Inbound::AppleSignOut
+            | Inbound::AppleRetry
+            | Inbound::AppleSearch { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];
@@ -534,6 +550,18 @@ impl Router {
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
+        if self.apple.enabled
+            && matches!(
+                track.identity,
+                TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_)
+            )
+        {
+            // Never the page's metadata: only what Apple search or lookup results gave the router.
+            return self
+                .allowed_apple_track(&track.identity)
+                .cloned()
+                .ok_or(IpcError::NotAllowed);
+        }
         match (&track.identity, self.mode) {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
@@ -633,7 +661,8 @@ impl Router {
         Ok(tracks)
     }
 
-    fn snapshot_message(&self, snapshot: QueueSnapshot) -> Outbound {
+    fn snapshot_message(&self, mut snapshot: QueueSnapshot) -> Outbound {
+        self.apple_art(&mut snapshot);
         if self.mode == HostMode::Local || self.soundcloud.enabled {
             local::snapshot(snapshot)
         } else {
@@ -710,11 +739,43 @@ impl Router {
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
         if !self.soundcloud.enabled {
+            return self.apply_apple_then_base(command, None);
+        }
+        let routed = self
+            .soundcloud
+            .route(command, self.session.current_unavailable());
+        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud item that
+        // the SoundCloud route keeps from the base engine.
+        let lookahead = match command {
+            PlayerCommand::LoadWindow(window) => Some(&window.next),
+            _ => None,
+        };
+        match routed {
+            Some(routed) => self.apply_apple_then_base(&routed, lookahead),
+            None => {
+                if self.apple.enabled
+                    && let PlayerCommand::LoadWindow(window) = command
+                {
+                    self.apple.lookahead_only(window);
+                }
+                true
+            }
+        }
+    }
+
+    /// The Apple route runs after the SoundCloud route, on what that route left for the base engine. `lookahead` is the
+    /// window's own next two slots, for the Apple engine.
+    fn apply_apple_then_base(
+        &mut self,
+        command: &PlayerCommand,
+        lookahead: Option<&[Option<banana_core::player::WindowSlot>; 2]>,
+    ) -> bool {
+        if !self.apple.enabled {
             return self.apply_base_command(command);
         }
         let command = self
-            .soundcloud
-            .route(command, self.session.current_unavailable());
+            .apple
+            .route(command, self.session.current_unavailable(), lookahead);
         command
             .as_ref()
             .is_none_or(|command| self.apply_base_command(command))
@@ -751,11 +812,13 @@ impl Router {
                     .active_engine()
                     .expect("embedded engine")
                     .drain_reports();
-                Some(if router.soundcloud.active.is_some() {
-                    Vec::new()
-                } else {
-                    reports
-                })
+                Some(
+                    if router.soundcloud.active.is_some() || router.apple.active.is_some() {
+                        Vec::new()
+                    } else {
+                        reports
+                    },
+                )
             },
             |router, reports, commands| {
                 for report in reports {

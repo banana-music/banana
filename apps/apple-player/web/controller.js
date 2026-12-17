@@ -71,11 +71,12 @@
       if (reason) p.reason = reason;
       return p;
     }
-    function sendAuth(state, reason) {
+    // replyTo names the authorize a final state answers, so the host can tell a late answer to an attempt it already ended.
+    function sendAuth(state, reason, replyTo) {
       var p = authState();
       if (state) p.state = state;
       if (reason) p.reason = reason;
-      send('authStatus', p);
+      send('authStatus', p, replyTo);
     }
     function currentIndex() {
       return music && typeof music.nowPlayingItemIndex === 'number' && music.nowPlayingItemIndex >= 0 ? music.nowPlayingItemIndex : -1;
@@ -141,6 +142,31 @@
       on('mediaPlaybackError', function (e) {
         send('error', { code: 'playback-failed', message: safeMessage(e) });
       });
+    }
+
+    // One MusicKit sign-in window at a time. An authorize that comes while one is open waits for that window instead of
+    // opening another; each command still gets its own final authStatus. One open longer than authorizeStaleMs counts as
+    // abandoned (MusicKit never settled it), so a new authorize asks MusicKit again and sign in is never blocked for good.
+    var authorizeStaleMs = typeof deps.authorizeStaleMs === 'number' ? deps.authorizeStaleMs : 10 * 60 * 1000;
+    var openSignIn = null; // { promise, startedAt }
+    function openAuthorize() {
+      if (openSignIn && now() - openSignIn.startedAt < authorizeStaleMs) return openSignIn.promise;
+      var entry = { promise: null, startedAt: now() };
+      var clear = function () {
+        if (openSignIn === entry) openSignIn = null;
+      };
+      // The returned user token is intentionally not bound to anything.
+      entry.promise = Promise.resolve(music.authorize()).then(
+        function () {
+          clear();
+        },
+        function (e) {
+          clear();
+          throw e;
+        }
+      );
+      openSignIn = entry;
+      return entry.promise;
     }
 
     function needMusic(id) {
@@ -220,10 +246,10 @@
             if (!needMusic(id)) return;
             sendAuth('authorizing');
             try {
-              await music.authorize(); // the returned user token is intentionally not bound to anything
-              sendAuth();
+              await openAuthorize();
+              sendAuth(undefined, undefined, id);
             } catch (e) {
-              sendAuth('failed', 'unknown');
+              sendAuth('failed', 'unknown', id);
               send('error', { code: 'auth-failed', message: safeMessage(e) }, id);
             }
             return;

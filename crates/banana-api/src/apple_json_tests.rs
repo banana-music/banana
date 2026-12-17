@@ -793,3 +793,53 @@ fn a_mixed_page_keeps_order_and_counts_what_it_drops() {
     assert_eq!(titles, ["One", "Three", "Five"]);
     assert_eq!((list.unplayable, list.malformed), (1, 1));
 }
+
+fn library(items: &[Value]) -> Value {
+    json!({"data": items, "meta": {"total": items.len()}})
+}
+
+fn library_song(id: &str) -> Value {
+    json!({"id": id, "type": "library-songs", "attributes": {"name": "Mine"}})
+}
+
+#[test]
+fn the_library_fingerprint_follows_the_first_library_ids_in_order() {
+    let ab =
+        parse_library_fingerprint(&library(&[library_song("i.a1"), library_song("i.b2")])).unwrap();
+    assert_eq!(ab, crate::library_fingerprint_of(["i.a1", "i.b2"]));
+    assert!(
+        ab.as_deref()
+            .is_some_and(|f| f.len() == 16 && f.bytes().all(|b| b.is_ascii_hexdigit()))
+    );
+    let ba =
+        parse_library_fingerprint(&library(&[library_song("i.b2"), library_song("i.a1")])).unwrap();
+    assert_ne!(ab, ba, "API order counts");
+    assert_eq!(parse_library_fingerprint(&library(&[])).unwrap(), None);
+    // Only the first songs count.
+    let many: Vec<Value> = (0..40).map(|n| library_song(&format!("i.{n}"))).collect();
+    let first: Vec<Value> = many[..crate::FINGERPRINT_SONGS].to_vec();
+    assert_eq!(
+        parse_library_fingerprint(&library(&many)).unwrap(),
+        parse_library_fingerprint(&library(&first)).unwrap()
+    );
+}
+
+#[test]
+fn a_library_answer_with_anything_but_plain_library_songs_is_refused() {
+    for bad in [
+        json!({"id": "i.a1", "type": "songs"}),
+        json!({"id": "i/../a", "type": "library-songs"}),
+        json!({"id": 7, "type": "library-songs"}),
+        json!("i.a1"),
+    ] {
+        assert!(
+            parse_library_fingerprint(&library(&[library_song("i.ok"), bad.clone()])).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(parse_library_fingerprint(&json!({"results": {}})).is_err());
+    let too_many: Vec<Value> = (0..=MAX_ITEMS)
+        .map(|n| library_song(&format!("i.{n}")))
+        .collect();
+    assert!(parse_library_fingerprint(&library(&too_many)).is_err());
+}

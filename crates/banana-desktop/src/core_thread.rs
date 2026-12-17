@@ -1,6 +1,8 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_host::{HostMode, LinkRequest, ResolvedLink, Router, resolve_link};
+use banana_host::{
+    AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, resolve_link,
+};
 use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
@@ -35,6 +37,23 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
     SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
 }
 
+/// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
+/// together with the helper gate in the Apple helper crate, in one commit; the Apple module's tests pair the two.
+pub(crate) const APPLE_ROUTE_READY: bool = false;
+
+/// The Apple side as the core thread sees it: the worker that plays Apple items and reads the catalog. The desktop's Apple
+/// module builds it; nothing does while [`APPLE_ROUTE_READY`] is off.
+pub trait AppleSide: Send {
+    /// The helper starts this run, so the app starts in Local mode even with no folders. Otherwise the route only shows
+    /// the Apple status, and only in Local mode.
+    fn wants_local(&self) -> bool;
+    /// Work the router queued for the Apple worker, in order.
+    fn send(&mut self, requests: Vec<AppleRequest>);
+}
+
+/// Builds the Apple side, given the way back into the core thread's queue for its events and log lines.
+pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide> + Send>;
+
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
@@ -53,6 +72,10 @@ pub enum CoreMsg {
     PickerClosed,
     /// From the scan worker.
     Scan(WorkerEvent),
+    /// From the Apple worker.
+    Apple(AppleEvent),
+    /// A line for the local log from the Apple worker. It never reaches the page.
+    AppleLog(String),
     Stop,
 }
 
@@ -135,7 +158,35 @@ impl CoreHandle {
         sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
         on_tick: impl FnMut(u64) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::spawn_desktop_with_apple(
+            mode,
+            prefs,
+            store,
+            library,
+            soundcloud_art,
+            None,
+            sink,
+            on_tick,
+        )
+    }
+
+    /// Like [`CoreHandle::spawn_desktop`], with the Apple side (see [`AppleSide`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the startup parts, each optional"
+    )]
+    pub fn spawn_desktop_with_apple(
+        mode: HostMode,
+        prefs: Preferences,
+        store: Box<dyn PrefsBackend + Send>,
+        library: Option<LibrarySetup>,
+        soundcloud_art: Option<Arc<MemoryArt>>,
+        apple: Option<AppleStart>,
+        sink: impl FnMut(CoreEvent) -> bool + Send + 'static,
+        on_tick: impl FnMut(u64) + Send + 'static,
+    ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
+        let apple = apple.map(|start| (start, tx.clone()));
         let scan_tx = library.is_some().then(|| tx.clone());
         let soundcloud = soundcloud_art
             .filter(|_| soundcloud_route(library.is_some(), true))
@@ -150,6 +201,7 @@ impl CoreHandle {
                     library,
                     scan_tx,
                     soundcloud,
+                    apple,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -208,8 +260,13 @@ pub fn drop_shell_errors(sender: Sender, messages: &mut Vec<Outbound>) {
 /// Writes the router log lines to stderr. Lines carry error names only.
 fn drain_log(router: &mut Router) {
     for line in router.drain_log() {
-        let _ = writeln!(io::stderr().lock(), "core {line}");
+        log_line(&line);
     }
+}
+
+/// One line for the local log (stderr), never for the page.
+fn log_line(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "core {line}");
 }
 
 /// Hands a changed preference document to the main thread, then writes it.
@@ -292,6 +349,8 @@ struct Startup {
     /// Present only when [`soundcloud_route`] allows links: the art store and
     /// the way back into this thread's queue.
     soundcloud: Option<(Arc<MemoryArt>, mpsc::Sender<CoreMsg>)>,
+    /// The Apple side's builder and the way back into this thread's queue.
+    apple: Option<(AppleStart, mpsc::Sender<CoreMsg>)>,
 }
 
 /// Resolves one link on its own worker: oEmbed metadata, then the artwork into
@@ -416,6 +475,7 @@ fn run(
         library,
         scan_tx,
         soundcloud,
+        apple,
     } = start;
     // live slice: take_wiped
     let mut library = match (library, scan_tx) {
@@ -443,6 +503,15 @@ fn run(
     router.set_preferences(prefs);
     if soundcloud.is_some() {
         router.enable_soundcloud();
+    }
+    // Decided once, here: the mode never follows the helper's status later.
+    let mut apple = apple.map(|(start, tx)| start(tx));
+    if let Some(side) = &apple {
+        if side.wants_local() {
+            router.start_apple_route();
+        } else {
+            router.enable_apple();
+        }
     }
     let mut gate = RequestGate::default();
     let clock = Instant::now();
@@ -513,6 +582,14 @@ fn run(
                 }
             }
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
+            Ok(CoreMsg::Apple(event)) => {
+                let messages = router.apple_event(event);
+                drain_log(&mut router);
+                if !deliver(&mut sink, messages) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::AppleLog(line)) => log_line(&line),
             Ok(CoreMsg::Scan(event)) => {
                 if let Some(runtime) = library.as_mut()
                     && !on_scan_event(event, &mut router, runtime, &mut sink)
@@ -546,6 +623,12 @@ fn run(
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
+        }
+        let requests = router.take_apple_requests();
+        if let Some(side) = apple.as_mut()
+            && !requests.is_empty()
+        {
+            side.send(requests);
         }
     }
 }

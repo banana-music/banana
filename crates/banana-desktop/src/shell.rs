@@ -243,6 +243,7 @@ mod tests {
                     origin: Origin::Pick,
                 },
                 availability: Availability::Confirmed,
+                art_url: None,
             }),
             playing,
             position_ms,

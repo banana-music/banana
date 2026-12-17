@@ -8,6 +8,7 @@
 //! Every inbound structure rejects unknown fields and out-of-range values. The helper's text is untrusted: titles, artists
 //! and messages are sanitised, never trusted to be clean, and the UI must still escape them.
 
+use banana_api::apple_json::clean_text;
 use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
 use serde_json::Value;
@@ -669,12 +670,14 @@ fn parse<T: for<'de> Deserialize<'de>>(payload: Value) -> Result<T, ProtocolErro
     serde_json::from_value(payload).map_err(|_| ProtocolError::Schema)
 }
 
+/// Helper text for display: the same cleaning as catalog text (control characters, and the bidirectional marks, overrides
+/// and isolates that `PlainText::sanitize` keeps), then at most `max_chars` characters.
 fn text_of(s: &str, max_chars: usize) -> PlainText {
-    let clean = PlainText::sanitize(s);
+    let clean = clean_text(s);
     if clean.as_str().chars().count() <= max_chars {
         clean
     } else {
-        PlainText::sanitize(&clean.as_str().chars().take(max_chars).collect::<String>())
+        clean_text(&clean.as_str().chars().take(max_chars).collect::<String>())
     }
 }
 

@@ -107,13 +107,69 @@ enum Msg {
 }
 
 pub struct Handle {
-    tx: Sender<Msg>,
+    commander: Commander,
     notices: Receiver<Notice>,
-    status: Arc<Mutex<Status>>,
     spawned: Arc<AtomicU32>,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
-    next_id: AtomicU32,
     thread: Option<JoinHandle<()>>,
+}
+
+/// The send-only part of a [`Handle`]: commands, the restore target and retry, from any thread. Cloning it is cheap. The
+/// notices stay with the `Handle`, so one thread can drain them while others send. Every command still goes through the
+/// one supervisor thread, so the in-flight accounting sees them all in order.
+#[derive(Clone)]
+pub struct Commander {
+    tx: Sender<Msg>,
+    status: Arc<Mutex<Status>>,
+    next_id: Arc<AtomicU32>,
+}
+
+impl std::fmt::Debug for Commander {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Commander")
+            .field("status", &self.status())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Commander {
+    pub fn status(&self) -> Status {
+        self.status.lock().map_or(Status::Stopped, |s| *s)
+    }
+
+    /// Validates a command and queues it. Returns the id the helper echoes as `replyTo`. Delivery is decided on the supervisor
+    /// thread: a command that cannot be delivered comes back as [`Notice::Dropped`].
+    pub fn send(&self, command: &Command) -> Result<u32, CommandError> {
+        if matches!(command, Command::Configure { .. }) {
+            return Err(CommandError::Reserved);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) % INTERNAL_ID_BASE;
+        let encoded = command.encode(id)?;
+        self.tx
+            .send(Msg::User {
+                id,
+                command: encoded,
+                transport: UserTransport::of(command),
+                serial: command.is_serial(),
+            })
+            .map_err(|_| CommandError::Stopped)?;
+        Ok(id)
+    }
+
+    /// See [`Handle::set_restore_target`].
+    pub fn set_restore_target(&self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
+        if let Some(t) = &target {
+            t.validate()?;
+        }
+        self.tx
+            .send(Msg::RestoreTarget(target))
+            .map_err(|_| CommandError::Stopped)
+    }
+
+    /// Leave `Unavailable` (restart the helper) or ask the helper to re-check Widevine.
+    pub fn retry(&self) {
+        let _ = self.tx.send(Msg::Retry);
+    }
 }
 
 impl std::fmt::Debug for Handle {
@@ -126,7 +182,12 @@ impl std::fmt::Debug for Handle {
 
 impl Handle {
     pub fn status(&self) -> Status {
-        self.status.lock().map_or(Status::Stopped, |s| *s)
+        self.commander.status()
+    }
+
+    /// A send-only part for other threads. See [`Commander`].
+    pub fn sender(&self) -> Commander {
+        self.commander.clone()
     }
 
     pub fn notices(&self) -> &Receiver<Notice> {
@@ -151,20 +212,7 @@ impl Handle {
     /// Validates a command and queues it. Returns the id the helper echoes as `replyTo`. Delivery is decided on the supervisor
     /// thread: a command that cannot be delivered comes back as [`Notice::Dropped`].
     pub fn send(&self, command: &Command) -> Result<u32, CommandError> {
-        if matches!(command, Command::Configure { .. }) {
-            return Err(CommandError::Reserved);
-        }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) % INTERNAL_ID_BASE;
-        let encoded = command.encode(id)?;
-        self.tx
-            .send(Msg::User {
-                id,
-                command: encoded,
-                transport: UserTransport::of(command),
-                serial: command.is_serial(),
-            })
-            .map_err(|_| CommandError::Stopped)?;
-        Ok(id)
+        self.commander.send(command)
     }
 
     /// Tells the supervisor where the queue owner says the music is. After a helper restart or a page crash the music is
@@ -176,22 +224,18 @@ impl Handle {
     /// the ready helper's `time` reports while it plays the target's track. Set a new target when the track changes, and
     /// whenever the owner's own state changes in a way the helper does not report.
     pub fn set_restore_target(&self, target: Option<RestoreTarget>) -> Result<(), CommandError> {
-        if let Some(t) = &target {
-            t.validate()?;
-        }
-        self.tx
-            .send(Msg::RestoreTarget(target))
-            .map_err(|_| CommandError::Stopped)
+        self.commander.set_restore_target(target)
     }
 
     /// Leave `Unavailable` (restart the helper) or ask the helper to re-check Widevine.
     pub fn retry(&self) {
-        let _ = self.tx.send(Msg::Retry);
+        self.commander.retry();
     }
 
-    /// Closes the helper's stdin, waits a short grace, kills it and waits for the supervisor thread to end.
+    /// Closes the helper's stdin, waits a short grace, kills it and waits for the supervisor thread to end. A [`Commander`]
+    /// that outlives the `Handle` then gets [`CommandError::Stopped`].
     pub fn shutdown(mut self) {
-        let _ = self.tx.send(Msg::Shutdown);
+        let _ = self.commander.tx.send(Msg::Shutdown);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -200,7 +244,7 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Shutdown);
+        let _ = self.commander.tx.send(Msg::Shutdown);
     }
 }
 
@@ -248,12 +292,14 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         ungated: false,
     };
     let handle = Handle {
-        tx,
+        commander: Commander {
+            tx,
+            status,
+            next_id: Arc::new(AtomicU32::new(1)),
+        },
         notices,
-        status,
         spawned,
         diagnostics,
-        next_id: AtomicU32::new(1),
         thread: None,
     };
     (core, handle)
