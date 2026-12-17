@@ -2726,6 +2726,49 @@ fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
 }
 
 #[test]
+fn commands_from_two_threads_share_one_in_flight_count() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let senders: Vec<_> = (0..2)
+        .map(|_| {
+            let commander = handle.sender();
+            std::thread::spawn(move || {
+                for _ in 0..4 {
+                    commander.send(&Command::Play).expect("sent");
+                }
+            })
+        })
+        .collect();
+    for sender in senders {
+        sender.join().expect("sender thread");
+    }
+    let plays = || handle_log(&sb).iter().filter(|l| *l == "play").count();
+    eventually(|| plays() >= 8);
+    // Eight from two threads fill the one limit: the ninth, from a third sender, is held back.
+    let ninth = handle
+        .sender()
+        .send(&Command::Play)
+        .expect("accepted by the sender");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id, reason: DropReason::Busy }) if *id == ninth),
+        "{seen:?}"
+    );
+    // Ids stay unique across senders.
+    let a = handle.sender().send(&Command::GetState).expect("sent");
+    let b = handle.send(&Command::GetState).expect("sent");
+    assert_ne!(a, b);
+    let late = handle.sender();
+    handle.shutdown();
+    assert_eq!(
+        late.send(&Command::Play).unwrap_err(),
+        CommandError::Stopped
+    );
+    assert_eq!(late.status(), Status::Stopped);
+}
+
+#[test]
 fn pause_is_never_held_back_by_the_in_flight_limit() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
