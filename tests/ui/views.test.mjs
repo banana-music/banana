@@ -1,6 +1,7 @@
 // What the page renders: host text is always escaped, and the Wave 5 copy and controls stay as shipped.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
@@ -241,4 +242,34 @@ test('Now playing shows the song, its heart and the real queue', () => {
   renderNP();
   assert.match(env.el('#np').innerHTML, /<div class="upempty">Nothing queued\. Songs you play next show up here\.<\/div>/);
   assert.doesNotMatch(env.el('#np').innerHTML, /clearQ/);
+});
+
+// Settings persistence: one writer, and nothing lost to the save delay.
+test('the range handler goes through the single settings writer, so a locked key is never written', async () => {
+  const { rangeSetting, setSetting: write } = await import('../../ui/js/views/settings.js');
+  const range = (k, v) => ({ dataset: { set: k }, value: String(v), min: '1', max: '12', disabled: false, style: { setProperty() {} } });
+  const before = store.settings.crossfadeSec;
+  rangeSetting(range('crossfadeSec', 11));
+  assert.equal(store.settings.crossfadeSec, before, 'crossfade length is locked');
+  rangeSetting(range('testRange', 5));
+  assert.equal(store.settings.testRange, 5, 'an unlocked range still saves');
+  delete store.settings.testRange; write('theme', store.settings.theme);
+  const main = readFileSync(new URL('../../ui/js/main.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(main, /store\.settings\[[^\]]+\]\s*=(?!=)/, 'main.js writes no setting directly');
+});
+
+test('a setting is stored at once, and a pending save is written before the page goes away', async () => {
+  const { setSetting: write } = await import('../../ui/js/views/settings.js');
+  const { KEY, flushSave, save } = await import('../../ui/js/state.js');
+  const stored = () => JSON.parse(localStorage.getItem(KEY) || 'null');
+  const was = store.settings.theme, next = was === 'light' ? 'dark' : 'light';
+  write('theme', next);
+  assert.equal(stored().settings.theme, next, 'no reload window loses a settings change');
+  store.plSort = store.plSort === 'name' ? 'songs' : 'name'; save();
+  assert.notEqual(stored().plSort, store.plSort, 'other saves still wait');
+  flushSave();
+  assert.equal(stored().plSort, store.plSort, 'flushSave writes the pending save now');
+  const main = readFileSync(new URL('../../ui/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /addEventListener\('pagehide', flushSave\)/, 'main.js flushes on pagehide');
+  write('theme', was);
 });

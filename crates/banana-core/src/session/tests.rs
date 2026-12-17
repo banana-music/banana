@@ -975,3 +975,87 @@ fn tick_advances_the_planned_entry_if_the_player_does_not_handoff() {
     let effects = s.handle(Input::Tick { now_ms: 10_000 });
     assert_eq!(window(&effects).current.as_ref().unwrap().entry, b);
 }
+
+#[test]
+fn a_late_started_for_a_song_the_listener_already_left_does_not_take_over() {
+    // Pause, then Next within about 100 ms: the device still plays out the audio it was handed before
+    // the pause, so the engine reports Started for the old song after the core has moved on.
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D"], 0);
+    command(&mut s, Command::Next);
+    let b = s.queue.current.as_ref().unwrap().id;
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::Next);
+    let effects = s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "C");
+    assert!(s.playing);
+    assert_eq!(titles(&s.queue.lane), ["D"]);
+}
+
+#[test]
+fn a_played_song_queued_again_by_previous_still_hands_off() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    let c = s.queue.current.as_ref().unwrap().id;
+    command(&mut s, Command::Previous);
+    let b = s.queue.current.as_ref().unwrap().id;
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["C"],
+        "Previous puts C back in front"
+    );
+    s.handle(Input::Player(PlayerReport::Ended { entry: b }));
+    s.handle(Input::Player(PlayerReport::Started { entry: c }));
+    assert_eq!(s.queue.current.as_ref().unwrap().id, c);
+    assert!(s.queue.lane.is_empty());
+}
+
+#[test]
+fn a_shuffled_collection_queues_every_other_song_from_any_start() {
+    let names = ["A", "B", "C", "D", "E"];
+    for start_at in 0..names.len() {
+        let mut s = session();
+        command(&mut s, Command::SetShuffle { on: true });
+        start(&mut s, "list", &names, start_at as u32);
+        let first = s
+            .queue
+            .current
+            .as_ref()
+            .unwrap()
+            .track
+            .title
+            .as_str()
+            .to_owned();
+        assert_eq!(first, names[start_at]);
+        let mut rest: Vec<_> = titles(&s.queue.lane)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        rest.sort();
+        let expected: Vec<_> = names
+            .iter()
+            .filter(|n| **n != names[start_at])
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(rest, expected, "start_at {start_at}");
+        // Shuffle off plays on from the start in source order, then wraps round to the songs before it.
+        command(&mut s, Command::SetShuffle { on: false });
+        let wrapped: Vec<_> = names[start_at + 1..]
+            .iter()
+            .chain(&names[..start_at])
+            .copied()
+            .collect();
+        assert_eq!(titles(&s.queue.lane), wrapped, "start_at {start_at}");
+    }
+}
+
+#[test]
+fn an_unshuffled_collection_still_runs_forward_from_the_start() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D", "E"], 2);
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "C");
+    assert_eq!(titles(&s.queue.lane), ["D", "E"]);
+}

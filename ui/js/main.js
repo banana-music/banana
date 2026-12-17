@@ -6,14 +6,14 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {back, fwd, go, route} from './router.js';
-import {Lib, S, album, curSong, isLocal, loadLibrary, save, seekDrag, setSeekDrag, song, store} from './state.js';
+import {Lib, S, album, curSong, flushSave, isLocal, loadLibrary, save, seekDrag, setSeekDrag, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, openSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
@@ -100,7 +100,7 @@ document.addEventListener('input', e => {
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
  if (t.id === 'vol') { A.volume(+t.value, false); return; }
  if (t.id === 'seek') { setSeekDrag(true); tickProgress(); A.seekPreview(+t.value * 1000); return; }
- if (t.matches('input[type=range][data-set]')) { const v = +t.value; t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%'); $('#xfOut').textContent = v + ' s'; store.settings[t.dataset.set] = v; save(); return; }
+ if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
 });
 document.addEventListener('change', e => {
  const t = e.target;
@@ -155,6 +155,9 @@ $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stu
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
 initMotion();
+// A reload or close inside the 150 ms save window would drop the last change: write it first.
+addEventListener('pagehide', flushSave);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 
 /* ---------- Start ---------- */
 try {
