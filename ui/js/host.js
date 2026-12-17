@@ -5,7 +5,7 @@ import {clamp, field, plural, shuffleArr} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, Lib, S, album, artist, isLocal, loadLibrary, metaOf, position, save, seekDrag, song, songFromMeta, songPlays, store} from './state.js';
+import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, song, songFromMeta, songPlays, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -130,6 +130,9 @@ export function entryOf(v) {
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
+ const prevSong = curSong();
+ const prevPlaying = S.playing, prevPending = S.playPending;
+ const heldPos = position();
  S.locked = !open;
  beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
@@ -137,7 +140,28 @@ export function applySnapshot(p) {
  const artChanged = endQueueArt();
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
- if (!seekDrag) { S.posMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0; S.at = performance.now(); }
+ S.playPending = open && !!field(p, 'playPending', 'play_pending');
+ const now = performance.now();
+ if (!seekDrag) {
+  const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
+  const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
+  if (!open) { S.posMs = 0; S.at = now; }
+  else if (sameApple && S.playing && !S.playPending) {
+   if (prevPlaying && !prevPending) {
+    // Metadata-only snapshots repeat the core's last position: never rewind an already-running Apple clock.
+    if (snapMs > heldPos) { S.posMs = snapMs; S.at = now; }
+   } else {
+    // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
+    S.posMs = Math.max(snapMs, heldPos); S.at = now;
+   }
+  } else if (sameApple && S.playPending) {
+   // Hold the position while Apple Music starts; the clock does not rise before confirmation, and a new occurrence
+   // of the same item may start again from zero.
+   S.posMs = snapMs; S.at = now;
+  } else {
+   S.posMs = snapMs; S.at = now;
+  }
+ }
  S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
  S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
  S.undo = open ? p.undo || null : null;

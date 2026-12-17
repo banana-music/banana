@@ -819,8 +819,17 @@ fn suspended_restart_rechecks_next_slots_and_notifies_on_reauthorization() {
 fn confirmed_reauthorization_does_not_interrupt_active_playback() {
     let mut s = session();
     start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry: current }));
     let before = s.snapshot();
-    assert!(matches!(before, QueueSnapshot::Open { playing: true, .. }));
+    assert!(matches!(
+        before,
+        QueueSnapshot::Open {
+            playing: true,
+            play_pending: false,
+            ..
+        }
+    ));
     assert!(
         s.handle(Input::Account(AccountEvent::Reauthorized {
             result: AccountMatch::Confirmed,
@@ -828,6 +837,203 @@ fn confirmed_reauthorization_does_not_interrupt_active_playback() {
         .is_empty()
     );
     assert_eq!(s.snapshot(), before);
+}
+
+#[test]
+fn apple_play_intent_is_pending_until_a_matching_started_confirms_it() {
+    let mut s = session();
+    let effects = start(&mut s, "list", &["A", "B"], 0);
+    let entry = s.queue.current.as_ref().unwrap().id;
+    // The window keeps the play intent, while the page sees a pending start, not confirmed playback.
+    assert!(window(&effects).playing);
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            position_ms: 0,
+            ..
+        }
+    ));
+    // Acceptance metadata alone does not confirm playback or move the position.
+    let accepted = s.handle(Input::Player(PlayerReport::Accepted {
+        rev: window(&effects).rev,
+        entry,
+    }));
+    assert!(matches!(
+        accepted.as_slice(),
+        [Effect::State(QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            position_ms: 0,
+            ..
+        })]
+    ));
+    // A Started for an unrelated occurrence does not confirm this one.
+    let other = crate::ids::EntryId::from_raw(999);
+    assert!(
+        s.handle(Input::Player(PlayerReport::Started { entry: other }))
+            .is_empty()
+    );
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            ..
+        }
+    ));
+    // The matching Started confirms it exactly once.
+    let confirmed = s.handle(Input::Player(PlayerReport::Started { entry }));
+    assert!(matches!(
+        confirmed.as_slice(),
+        [Effect::State(QueueSnapshot::Open {
+            playing: true,
+            play_pending: false,
+            ..
+        })]
+    ));
+    assert!(
+        s.handle(Input::Player(PlayerReport::Started { entry }))
+            .is_empty(),
+        "a repeated confirmation changes nothing"
+    );
+    // A later metadata snapshot stays confirmed; a pause report returns to a genuine paused state.
+    let paused = s.handle(Input::Player(PlayerReport::Paused {
+        entry,
+        position_ms: 1200,
+    }));
+    assert!(matches!(
+        paused.as_slice(),
+        [Effect::State(QueueSnapshot::Open {
+            playing: false,
+            play_pending: false,
+            position_ms: 1200,
+            ..
+        })]
+    ));
+    // Starting again is pending until the next Started; a pause before that clears the intent without a pending flag.
+    command(&mut s, Command::TogglePlay);
+    assert!(
+        s.playing,
+        "the window intent stays on while the start is pending"
+    );
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            ..
+        }
+    ));
+    command(&mut s, Command::TogglePlay);
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn apple_confirmation_clears_on_new_occurrence_end_failure_and_restart() {
+    // New occurrence: switching tracks starts unconfirmed and a stale Started for the old one is ignored.
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry: a }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open { playing: true, .. }
+    ));
+    command(&mut s, Command::Next);
+    let b = s.queue.current.as_ref().unwrap().id;
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            ..
+        }
+    ));
+    s.handle(Input::Player(PlayerReport::Started { entry: a }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            ..
+        }
+    ));
+    s.handle(Input::Player(PlayerReport::Started { entry: b }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: true,
+            play_pending: false,
+            ..
+        }
+    ));
+    // End clears confirmation and pending intent (the item is over, not starting).
+    let remaining = s.queue.lane[0].id;
+    command(&mut s, Command::Remove { entry: remaining });
+    s.handle(Input::Player(PlayerReport::Ended { entry: b }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: false,
+            ..
+        }
+    ));
+
+    // Failure clears both.
+    let mut s = session();
+    start(&mut s, "fail", &["A"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry: a }));
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry: a,
+        reason: UnavailableReason::Connection,
+    }));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: false,
+            ..
+        }
+    ));
+
+    // Engine restart clears both; a fresh start waits for confirmation again.
+    let mut s = session();
+    start(&mut s, "restart", &["A"], 0);
+    let a = s.queue.current.as_ref().unwrap().id;
+    s.handle(Input::Player(PlayerReport::Started { entry: a }));
+    s.handle(Input::Player(PlayerReport::EngineRestarted));
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: false,
+            ..
+        }
+    ));
+    command(&mut s, Command::TogglePlay);
+    assert!(
+        s.playing,
+        "the window intent stays on while the start is pending"
+    );
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            play_pending: true,
+            ..
+        }
+    ));
 }
 
 #[test]

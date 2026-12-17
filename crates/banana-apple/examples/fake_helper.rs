@@ -192,6 +192,12 @@ fn main() {
 
     let mut configures = 0u32;
     let mut crashed_on_seek = false;
+    // Mode `busy-volume N`: refuse the first N volume commands with `busy`.
+    let mut volume_refusals = if mode == "busy-volume" {
+        number.max(1)
+    } else {
+        0
+    };
     // Mode `api-apple`: answers kept back until `release`.
     let mut held: Vec<(Option<u64>, Value)> = Vec::new();
     let stdin = std::io::stdin();
@@ -208,12 +214,19 @@ fn main() {
                 configures += 1;
                 let token_len = payload["developerToken"].as_str().map_or(0, str::len);
                 log(&dir, &format!("configure tokenlen={token_len}"));
+                if mode == "slow-configure" {
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(number.max(1))));
+                }
                 emit(
                     &mut out,
                     "authStatus",
                     json!({"configured": true, "state": "signedOut"}),
                     id,
                 );
+                if mode == "restart-once" && runs <= number {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    exit(1);
+                }
                 if mode == "stall-once" && runs == 1 {
                     // The first run stops reading its stdin, so the host's write queue fills up, then it fails.
                     std::thread::sleep(std::time::Duration::from_millis(3000));
@@ -314,6 +327,34 @@ fn main() {
                 );
             }
             "seek" => log(&dir, &format!("seek {}", payload["s"])),
+            "volume" => {
+                let level = payload["level"].as_f64().unwrap_or(0.0);
+                let verbose = matches!(
+                    mode.as_str(),
+                    "slow-configure" | "busy-volume" | "volume-state" | "restart-once"
+                );
+                if verbose {
+                    log(&dir, &format!("volume {level}"));
+                } else {
+                    log(&dir, "volume");
+                }
+                if volume_refusals > 0 {
+                    volume_refusals -= 1;
+                    emit(
+                        &mut out,
+                        "error",
+                        json!({"code": "busy", "message": "too many player commands are waiting"}),
+                        id,
+                    );
+                } else if matches!(mode.as_str(), "busy-volume" | "volume-state") {
+                    emit(
+                        &mut out,
+                        "state",
+                        json!({"playback": "idle", "volume": level, "index": -1}),
+                        None,
+                    );
+                }
+            }
             "apiRequest" if mode == "api-apple" => {
                 let path = payload["path"].as_str().unwrap_or("");
                 let term = payload["params"]["term"].as_str().unwrap_or("");

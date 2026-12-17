@@ -220,6 +220,10 @@ pub struct Machine {
     carry_seek: Option<f64>,
     /// Since when playback has been idle (see `settled_idle`), if it is.
     idle_since: Option<Duration>,
+    /// Latest helper volume (0..=1) requested by the player, kept even while the helper is unavailable.
+    volume: Option<f64>,
+    /// Increments once per successful configure, so the supervisor scopes volume confirmation to the current page.
+    config_generation: u64,
     restore: Option<Restore>,
     /// Id of the track the player last reported, to see a track boundary.
     current_track: Option<String>,
@@ -266,6 +270,8 @@ impl Machine {
             resume_since: None,
             carry_seek: None,
             idle_since: None,
+            volume: None,
+            config_generation: 0,
             restore: None,
             current_track: None,
             target: None,
@@ -305,6 +311,21 @@ impl Machine {
 
     pub fn restarts(&self) -> u32 {
         self.restarts
+    }
+
+    /// Remembers the latest helper volume (0..=1) the player asked for. It is clipped and re-sent first on every
+    /// successful configure, before any restore or play, and survives helper restarts and page recreation.
+    pub fn set_volume(&mut self, level: f64) {
+        self.volume = Some(level.clamp(0.0, 1.0));
+    }
+
+    pub fn volume(&self) -> Option<f64> {
+        self.volume
+    }
+
+    /// How many times the helper has been configured successfully; a new value is a fresh page.
+    pub fn config_generation(&self) -> u64 {
+        self.config_generation
     }
 
     /// The next moment `Input::Tick` matters, so the supervisor can sleep until then.
@@ -816,7 +837,12 @@ impl Machine {
     fn finish_recovery(&mut self, now: Duration) {
         let restore = self.configured_once;
         self.configured_once = true;
+        self.config_generation = self.config_generation.wrapping_add(1);
         self.fold_restore();
+        // A new page starts at MusicKit's own volume: sync the desired level before any restore or play reaches it.
+        if let Some(level) = self.volume {
+            self.out.push(Action::Send(Command::Volume { level }));
+        }
         // A seek sent to the previous page is no guide to this one's reports.
         self.seek_settle = None;
         self.idle_since = settled_idle(self.playback).then_some(now);

@@ -705,6 +705,7 @@ fn sent(actions: &[Action]) -> Vec<String> {
             }
             Action::Send(Command::Seek { seconds }) => Some(format!("seek {seconds}")),
             Action::Send(Command::Play) => Some("play".to_owned()),
+            Action::Send(Command::Volume { level }) => Some(format!("volume {level}")),
             Action::Send(_) => Some("other".to_owned()),
             _ => None,
         })
@@ -758,6 +759,42 @@ fn ready_machine(ttl: Duration) -> Machine {
     );
     assert!(m.accepts_commands());
     m
+}
+
+#[test]
+fn the_first_configure_sends_the_desired_volume_and_counts_a_page() {
+    let mut m = Machine::new(Policy::default());
+    m.set_volume(0.25);
+    assert!(spawns(&m.step(T0, Input::Start)));
+    m.step(T0, Input::Spawned);
+    assert!(configures(&m.step(secs(2), Input::Event(good_ready()))));
+    m.step(
+        secs(2),
+        Input::TokenIssued {
+            expires_in: secs(86_400),
+        },
+    );
+    let a = m.step(secs(3), Input::Event(configured()));
+    assert_eq!(sent(&a), ["volume 0.25"]);
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Ready))));
+    assert_eq!(m.config_generation(), 1);
+}
+
+#[test]
+fn each_configure_sends_the_latest_volume_before_restore_or_play() {
+    let mut m = ready_machine(secs(86_400));
+    m.set_volume(0.25);
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    // An edit during recovery keeps only the newest level; it goes out ahead of setQueue, seek and play.
+    m.set_volume(0.4);
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    assert_eq!(sent(&a), ["volume 0.4", "setQueue b None"]);
+    assert_eq!(m.config_generation(), 2);
+    let a = m.step(secs(17), Input::Event(track("b")));
+    assert_eq!(sent(&a), ["seek 30.5", "play"]);
 }
 
 #[test]
@@ -3214,6 +3251,161 @@ fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
         "never retried"
     );
     assert_eq!(handle.status(), Status::Ready, "busy is not a failure");
+    handle.shutdown();
+}
+
+#[test]
+fn saved_volume_and_mute_are_sent_before_the_first_play() {
+    for (name, level, expected) in [("unmuted", 0.25, "volume 0.25"), ("muted", 0.0, "volume 0")] {
+        let sb = Sandbox::new("volume-state");
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        // The saved level arrives before the helper is ready, so the command is dropped but the level is kept.
+        let dropped = handle
+            .send(&Command::Volume { level })
+            .expect("accepted by the handle");
+        let seen = wait_for(
+            &handle,
+            |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+        );
+        assert!(seen.iter().any(
+            |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped)
+        ));
+        wait_status(&handle, Status::Ready);
+        handle.send(&Command::Play).expect("sent");
+        eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+        assert_eq!(
+            handle_log(&sb),
+            ["configure", expected, "play"],
+            "{name}: the saved level is applied before the first play"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn volume_edits_apply_in_order_and_unmuting_restores_the_previous_level() {
+    let sb = Sandbox::new("volume-state");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    for level in [0.25, 0.0, 0.25] {
+        handle
+            .send(&Command::Volume { level })
+            .expect("accepted by the handle");
+        let seen = wait_for(
+            &handle,
+            |n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - level).abs() < 0.001)),
+        );
+        assert!(seen.iter().any(|n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - level).abs() < 0.001))));
+    }
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.25", "volume 0", "volume 0.25"],
+        "each edit reaches the helper in order; unmuting goes back to the saved level"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn volume_edits_during_configure_keep_the_newest_level() {
+    let sb = Sandbox::new("slow-configure 500");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "configure"));
+    // Configure is in flight: both edits are dropped as NotReady, but the supervisor keeps the latest level.
+    handle.send(&Command::Volume { level: 0.1 }).expect("sent");
+    handle.send(&Command::Volume { level: 0.8 }).expect("sent");
+    wait_status(&handle, Status::Ready);
+    eventually(|| handle_log(&sb).iter().any(|l| l == "volume 0.8"));
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.8", "play"],
+        "only the newest level is sent after configure, before play"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn page_recreation_resyncs_volume_before_the_restore_runs() {
+    let sb = Sandbox::new("page-crash-playing-slow");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    handle.send(&Command::Volume { level: 0.25 }).expect("sent");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "volume",
+            "configure",
+            "volume",
+            "setQueue a,b start=1",
+            "seek 30.5",
+            "play"
+        ],
+        "the new page gets the level before setQueue, seek and play"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_restarted_helper_process_resumes_and_resyncs_volume_first() {
+    let sb = Sandbox::new("restart-once 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    handle
+        .set_restore_target(Some(target("z", 12.0, true)))
+        .expect("target");
+    handle.send(&Command::Volume { level: 0.25 }).expect("sent");
+    wait_status(&handle, Status::Ready);
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("setQueue z"));
+    eventually(|| sb.read("received.log").contains("\nplay\n"));
+    assert_eq!(sb.runs(), 2, "the helper process was replaced");
+    let log = handle_log(&sb);
+    let restore = log
+        .iter()
+        .position(|l| l.starts_with("setQueue z"))
+        .expect("restore");
+    assert_eq!(
+        &log[restore - 1..],
+        ["volume 0.25", "setQueue z start=null", "seek 12.0", "play"],
+        "{log:?}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_busy_volume_write_is_retried_with_the_latest_level_until_applied() {
+    let sb = Sandbox::new("busy-volume 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    let id = handle
+        .send(&Command::Volume { level: 0.3 })
+        .expect("accepted by the handle");
+    let seen = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id: got, reason: DropReason::Busy } if *got == id),
+    );
+    assert!(
+        seen.iter().any(
+            |n| matches!(n, Notice::Dropped { id: got, reason: DropReason::Busy } if *got == id)
+        )
+    );
+    // The retry with the still-desired level is applied and reported back.
+    let applied = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - 0.3).abs() < 0.001)),
+    );
+    assert!(applied.iter().any(|n| matches!(n, Notice::Event(r) if matches!(&r.event, Event::State(state) if (state.volume - 0.3).abs() < 0.001))));
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        handle_log(&sb),
+        ["configure", "volume 0.3", "volume 0.3"],
+        "the busy refusal was retried once and not counted as applied"
+    );
     handle.shutdown();
 }
 

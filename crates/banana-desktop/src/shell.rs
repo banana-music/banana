@@ -246,6 +246,7 @@ mod tests {
                 art_url: None,
             }),
             playing,
+            play_pending: false,
             position_ms,
             picks: Vec::new(),
             lane: Vec::new(),

@@ -241,6 +241,19 @@ impl Router {
         self.apple.enabled
     }
 
+    /// Queues the saved volume and mute for the Apple engine once the route is on, so the first Apple play uses the
+    /// same level the local engine already has. The base engine keeps its own copy of both preferences.
+    pub fn sync_apple_volume(&mut self) {
+        if self.apple.enabled {
+            self.apple
+                .requests
+                .push(AppleRequest::Player(PlayerCommand::SetVolume {
+                    percent: self.prefs.volume,
+                    muted: self.prefs.muted,
+                }));
+        }
+    }
+
     /// Work for the Apple worker since the last call, in order.
     pub fn take_apple_requests(&mut self) -> Vec<AppleRequest> {
         std::mem::take(&mut self.apple.requests)
@@ -1156,6 +1169,50 @@ mod tests {
         ));
         assert!(router.take_apple_requests().is_empty());
         assert!(router.apple_status().is_none());
+    }
+
+    #[test]
+    fn saving_a_level_before_the_route_is_on_is_seeded_once_apple_starts() {
+        use banana_store::Preferences;
+        let engine = Recorder::default();
+        let mut router = Router::with_local(Box::new(engine.clone()), library());
+        router.set_preferences(Preferences {
+            volume: 25,
+            muted: true,
+            ..Preferences::default()
+        });
+        // The route is off, so only the local engine gets the saved gain.
+        let local: Vec<_> = engine
+            .take()
+            .into_iter()
+            .filter(|command| matches!(command, PlayerCommand::SetVolume { .. }))
+            .collect();
+        assert_eq!(
+            local.last(),
+            Some(&PlayerCommand::SetVolume {
+                percent: 25,
+                muted: true
+            })
+        );
+        assert!(router.enable_apple());
+        assert!(apple_players(&mut router).is_empty());
+        router.sync_apple_volume();
+        assert_eq!(
+            apple_players(&mut router),
+            [PlayerCommand::SetVolume {
+                percent: 25,
+                muted: true
+            }]
+        );
+        // Apple's seed does not rewrite the saved settings or apply the local gain a second time.
+        assert_eq!(router.settings_snapshot().volume, 25);
+        assert!(router.settings_snapshot().muted);
+        assert!(
+            engine
+                .take()
+                .iter()
+                .all(|command| !matches!(command, PlayerCommand::SetVolume { .. }))
+        );
     }
 
     #[test]

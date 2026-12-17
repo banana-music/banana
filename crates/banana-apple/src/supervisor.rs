@@ -30,6 +30,10 @@ const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
+/// Reported and requested volumes within this distance are the same settled value.
+const VOLUME_EPSILON: f64 = 0.005;
+/// How long to wait before retrying a volume write that was refused as busy or could not be written.
+const VOLUME_RETRY: Duration = Duration::from_millis(100);
 
 /// A fresh Apple Music developer token and how long it stays valid.
 #[derive(Debug)]
@@ -99,6 +103,8 @@ enum Msg {
         transport: Option<UserTransport>,
         /// A command the helper runs in its ordered queue: it counts towards the in-flight limit.
         serial: bool,
+        /// The requested helper level when this is a `volume` command; that level is kept and synced on every page.
+        volume: Option<f64>,
     },
     RestoreTarget(Option<RestoreTarget>),
     Retry,
@@ -145,12 +151,17 @@ impl Commander {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) % INTERNAL_ID_BASE;
         let encoded = command.encode(id)?;
+        let volume = match command {
+            Command::Volume { level } => Some(*level),
+            _ => None,
+        };
         self.tx
             .send(Msg::User {
                 id,
                 command: encoded,
                 transport: UserTransport::of(command),
                 serial: command.is_serial(),
+                volume,
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
@@ -288,6 +299,10 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         internal_id: INTERNAL_ID_BASE,
         started: Instant::now(),
         in_flight: VecDeque::new(),
+        reported_volume: None,
+        volume_in_flight: None,
+        volume_retry_at: None,
+        volume_generation: 0,
         #[cfg(test)]
         ungated: false,
     };
@@ -330,6 +345,14 @@ struct Core<T: TokenSource> {
     started: Instant,
     /// Serial commands sent to this helper run that have shown no effect yet, oldest first.
     in_flight: VecDeque<(u32, Instant)>,
+    /// Volume the current configured page last reported in a state event.
+    reported_volume: Option<f64>,
+    /// Volume command written to the current page and not yet confirmed by that page's state report.
+    volume_in_flight: Option<(u32, f64)>,
+    /// Earliest time a pending volume write may be tried again after a busy or failed attempt.
+    volume_retry_at: Option<Instant>,
+    /// Configure generation the volume fields above describe; a new page resets them.
+    volume_generation: u64,
     /// Test builds only: start the helper even though the gate is closed.
     #[cfg(test)]
     ungated: bool,
@@ -366,6 +389,7 @@ impl<T: TokenSource> Core<T> {
                 self.drive(Input::Exited(code));
             }
             self.drive(Input::Tick);
+            self.pump_volume();
             if self.machine.status() == Status::Stopped {
                 break;
             }
@@ -380,8 +404,15 @@ impl<T: TokenSource> Core<T> {
                 command,
                 transport,
                 serial,
+                volume,
             } => {
                 self.expire_in_flight();
+                if let Some(level) = volume {
+                    // Keep the newest level even while the helper is unavailable: configure sends it on the next page.
+                    self.machine.set_volume(level);
+                    self.volume_in_flight = None;
+                    self.volume_retry_at = None;
+                }
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)
                 } else if serial
@@ -401,6 +432,9 @@ impl<T: TokenSource> Core<T> {
                             if serial {
                                 self.in_flight.push_back((id, Instant::now()));
                             }
+                            if let Some(level) = volume {
+                                self.volume_in_flight = Some((id, level));
+                            }
                             None
                         }
                         Some(Err(SendError::Closed | SendError::Busy)) | None => {
@@ -409,6 +443,9 @@ impl<T: TokenSource> Core<T> {
                     }
                 };
                 if let Some(reason) = reason {
+                    if volume.is_some() {
+                        self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+                    }
                     // A command that never reached the helper still says what the user wants for the next restore. A busy
                     // refusal leaves the music as it is, so it changes nothing.
                     if let (Some(kind), DropReason::NotReady | DropReason::Unwritable) =
@@ -424,19 +461,42 @@ impl<T: TokenSource> Core<T> {
             Msg::Shutdown => self.drive(Input::Shutdown),
             Msg::Helper(generation, wire) if generation == self.generation => match wire {
                 Wire::Event(received) => {
+                    let busy_reply = match (&received.event, received.reply_to) {
+                        (Event::Error(e), Some(id)) if e.code == ErrorCode::Busy => Some(id),
+                        _ => None,
+                    };
                     // A user command the helper refused as busy becomes a dropped command, and is never sent again.
-                    if let (Event::Error(e), Some(id)) = (&received.event, received.reply_to)
-                        && e.code == ErrorCode::Busy
-                        && id < INTERNAL_ID_BASE
-                    {
+                    if let Some(id) = busy_reply.filter(|id| *id < INTERNAL_ID_BASE) {
                         self.in_flight.retain(|(f, _)| *f != id);
+                        if self
+                            .volume_in_flight
+                            .is_some_and(|(volume_id, _)| volume_id == id)
+                        {
+                            self.volume_in_flight = None;
+                            self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+                        }
                         self.notify(Notice::Dropped {
                             id,
                             reason: DropReason::Busy,
                         });
                     } else {
+                        if let Some(id) = busy_reply
+                            && self
+                                .volume_in_flight
+                                .is_some_and(|(volume_id, _)| volume_id == id)
+                        {
+                            self.volume_in_flight = None;
+                            self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+                        }
                         self.settle_in_flight(&received);
                         self.notify(Notice::Event(received.clone()));
+                    }
+                    let state_volume = match &received.event {
+                        Event::State(state) => Some(state.volume),
+                        _ => None,
+                    };
+                    if let Some(volume) = state_volume {
+                        self.observe_volume(volume);
                     }
                     self.drive(Input::Event(received.event));
                 }
@@ -512,12 +572,68 @@ impl<T: TokenSource> Core<T> {
         id
     }
 
+    /// The helper reported its current volume. A state equal to the page's in-flight volume confirms that write; the
+    /// report belongs to the current configured page only.
+    fn observe_volume(&mut self, volume: f64) {
+        self.reported_volume = Some(volume);
+        if self
+            .volume_in_flight
+            .is_some_and(|(_, level)| (level - volume).abs() < VOLUME_EPSILON)
+        {
+            self.volume_in_flight = None;
+        }
+    }
+
+    /// A fresh configure is a fresh page with MusicKit's own starting volume: forget the previous page's report.
+    fn sync_volume_page(&mut self) {
+        let generation = self.machine.config_generation();
+        if generation != self.volume_generation {
+            self.volume_generation = generation;
+            self.reported_volume = None;
+            self.volume_in_flight = None;
+            self.volume_retry_at = None;
+        }
+    }
+
+    /// Retries a pending volume write after a busy or failed attempt, keeping the latest desired level until the page
+    /// confirms it. A successfully written command stays pending (in flight) until a matching state report arrives.
+    fn pump_volume(&mut self) {
+        if self.machine.status() != Status::Ready || self.volume_in_flight.is_some() {
+            return;
+        }
+        let Some(level) = self.machine.volume() else {
+            return;
+        };
+        if self
+            .reported_volume
+            .is_some_and(|reported| (reported - level).abs() < VOLUME_EPSILON)
+        {
+            return;
+        }
+        if self.volume_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let id = self.internal_id();
+        let command = Command::Volume { level };
+        if let (Ok(encoded), Some(process)) = (command.encode(id), self.process.as_ref())
+            && process.send(encoded).is_ok()
+        {
+            self.in_flight.push_back((id, Instant::now()));
+            self.volume_in_flight = Some((id, level));
+            self.volume_retry_at = None;
+        } else {
+            self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+        }
+    }
+
     /// Feeds one input to the machine and runs what it asks for, including the inputs those actions produce.
     fn drive(&mut self, first: Input) {
         let mut queue = VecDeque::from([first]);
         while let Some(input) = queue.pop_front() {
             let now = self.now();
-            for action in self.machine.step(now, input) {
+            let actions = self.machine.step(now, input);
+            self.sync_volume_page();
+            for action in actions {
                 match action {
                     Action::Spawn => queue.push_back(self.spawn()),
                     Action::ConfigureWithFreshToken => queue.push_back(self.configure()),
@@ -605,8 +721,17 @@ impl<T: TokenSource> Core<T> {
 
     fn send_internal(&mut self, command: &Command) {
         let id = self.internal_id();
-        if let (Ok(encoded), Some(p)) = (command.encode(id), self.process.as_ref()) {
-            let _ = p.send(encoded);
+        let sent = match (command.encode(id), self.process.as_ref()) {
+            (Ok(encoded), Some(p)) => p.send(encoded).is_ok(),
+            _ => false,
+        };
+        if let Command::Volume { level } = command {
+            if sent {
+                self.volume_in_flight = Some((id, *level));
+                self.volume_retry_at = None;
+            } else {
+                self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+            }
         }
     }
 }

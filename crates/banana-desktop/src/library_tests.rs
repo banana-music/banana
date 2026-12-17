@@ -1043,6 +1043,19 @@ fn start_core_with_apple(
     mpsc::Receiver<CoreEvent>,
     mpsc::Receiver<Vec<banana_host::AppleRequest>>,
 ) {
+    start_core_with_apple_prefs(scratch, local, Preferences::default())
+}
+
+fn start_core_with_apple_prefs(
+    scratch: &Scratch,
+    local: bool,
+    prefs: Preferences,
+) -> (
+    CoreHandle,
+    thread::JoinHandle<()>,
+    mpsc::Receiver<CoreEvent>,
+    mpsc::Receiver<Vec<banana_host::AppleRequest>>,
+) {
     let out = real_scan(&scratch.art_dir());
     let (scanner, _started) = FakeScanner::new(vec![], out);
     let (library, _) = setup(scratch, &[], ScanCache::default(), scanner);
@@ -1061,7 +1074,7 @@ fn start_core_with_apple(
     });
     let (core, worker) = CoreHandle::spawn_desktop_with_apple(
         HostMode::Demo,
-        Preferences::default(),
+        prefs,
         Box::new(MemoryPrefsBackend::default()),
         Some(library),
         None,
@@ -1071,6 +1084,31 @@ fn start_core_with_apple(
     )
     .unwrap();
     (core, worker, events, requests)
+}
+
+#[test]
+fn startup_seeds_the_apple_worker_with_the_saved_volume_and_mute() {
+    use banana_core::player::PlayerCommand;
+    let scratch = Scratch::new("apple-volume");
+    let prefs = Preferences {
+        volume: 25,
+        muted: true,
+        ..Preferences::default()
+    };
+    let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
+    let sent = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        sent.first(),
+        Some(&banana_host::AppleRequest::Player(
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: true
+            }
+        )),
+        "the saved level is seeded before any play request: {sent:?}"
+    );
+    core.shutdown().unwrap();
+    worker.join().unwrap();
 }
 
 /// Every page message delivered within `window`.
@@ -1135,6 +1173,18 @@ fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_
     );
     // The local log line never reaches the page.
     assert!(!format!("{messages:?}").contains("a local line"));
+    // The Apple route starts by seeding the saved volume and mute, before any playback request reaches the worker.
+    let saved = Preferences::default();
+    let seeded = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        seeded,
+        [banana_host::AppleRequest::Player(
+            banana_core::player::PlayerCommand::SetVolume {
+                percent: saved.volume,
+                muted: saved.muted
+            }
+        )]
+    );
     core.send(ui_frame("appleRetry", json!({}))).unwrap();
     let sent = requests.recv_timeout(WAIT).unwrap();
     assert_eq!(sent, [banana_host::AppleRequest::Retry]);
