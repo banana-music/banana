@@ -35,6 +35,10 @@ use std::time::Duration;
 pub(crate) const SEEK_SPACING: Duration = Duration::from_millis(250);
 /// A reported state this soon after a transport command may still be the old one.
 pub(crate) const SETTLE: Duration = Duration::from_millis(1_500);
+/// After a seek, `time` reports further than [`SEEK_LANDED_MS`] from it are older than the seek, for at most this long.
+pub(crate) const SEEK_SETTLE: Duration = Duration::from_secs(10);
+/// A `time` report this close to the seek position shows the seek landed.
+pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 
 /// The helper as the engine sees it.
 pub(crate) trait HelperPort {
@@ -94,6 +98,8 @@ pub(crate) struct AppleEngine {
     /// W15 scrub coalescing: when the last seek went out and the latest one still waiting.
     last_seek: Option<Duration>,
     pending_seek: Option<u32>,
+    /// The newest seek (position, until when): older `time` reports must not move the position back.
+    seek_settle: Option<(u32, Duration)>,
     /// Upcoming entries already looked up for the current window revision.
     looked_up: Vec<EntryId>,
     status: Option<Status>,
@@ -161,6 +167,7 @@ impl AppleEngine {
                 if let Some(current) = &mut self.current {
                     current.position_ms = position_ms;
                     current.ended = false;
+                    self.seek_settle = Some((position_ms, now + SEEK_SETTLE));
                     if self
                         .last_seek
                         .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
@@ -325,6 +332,8 @@ impl AppleEngine {
         }
         self.want_playing = window.playing;
         self.pending_seek = None;
+        self.seek_settle =
+            (window.position_ms > 0).then_some((window.position_ms, now + SEEK_SETTLE));
         self.current = Some(Current {
             entry: slot.entry,
             id: id.clone(),
@@ -548,6 +557,13 @@ impl AppleEngine {
                 {
                     // Bounded: the helper's seconds are finite and at most a day.
                     let position_ms = (time.seconds.clamp(0.0, 86_400.0) * 1_000.0) as u32;
+                    if let Some((at, until)) = self.seek_settle {
+                        // A report from before the newest seek: neither the core nor the target goes back to it.
+                        if now < until && position_ms.abs_diff(at) > SEEK_LANDED_MS {
+                            return;
+                        }
+                        self.seek_settle = None;
+                    }
                     current.position_ms = position_ms;
                     out.push(EngineOut::Event(AppleEvent::Report(
                         PlayerReport::Position {
@@ -1000,6 +1016,55 @@ mod tests {
             helper.take(),
             ["target a1 179.5 stopped"],
             "a local item or nothing comes next"
+        );
+    }
+
+    /// Sol finding 1: a time report from before a seek must not move the core or the restore target back.
+    #[test]
+    fn a_report_from_before_the_newest_seek_does_not_undo_it() {
+        let (mut engine, mut helper) = playing(0);
+        engine.player(
+            ms(5_000),
+            PlayerCommand::Seek {
+                position_ms: 42_000,
+            },
+            &mut helper,
+        );
+        let out = engine.notice(ms(5_100), time(2.0), &mut helper);
+        assert!(
+            reports(&out).is_empty(),
+            "the old position is not reported: {out:?}"
+        );
+        engine.player(ms(5_200), PlayerCommand::Pause, &mut helper);
+        assert_eq!(
+            helper.take(),
+            ["seek 42", "pause", "target a1 42 stopped"],
+            "the target keeps the seek position"
+        );
+        // A report near the seek shows it landed; reports are followed again from then on.
+        let out = engine.notice(ms(5_300), time(42.5), &mut helper);
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Position {
+                entry: entry(1),
+                position_ms: 42_500
+            }]
+        );
+        let out = engine.notice(ms(5_400), time(3.0), &mut helper);
+        assert_eq!(reports(&out).len(), 1);
+        // A seek that never shows up stops holding reports back after the settle window.
+        let (mut engine, mut helper) = playing(0);
+        engine.player(
+            ms(5_000),
+            PlayerCommand::Seek {
+                position_ms: 42_000,
+            },
+            &mut helper,
+        );
+        let late = ms(5_000) + SEEK_SETTLE;
+        assert_eq!(
+            reports(&engine.notice(late, time(2.0), &mut helper)).len(),
+            1
         );
     }
 

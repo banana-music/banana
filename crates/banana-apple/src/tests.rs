@@ -3106,6 +3106,35 @@ fn a_pause_that_cannot_be_written_stops_the_next_restore_from_playing() {
     handle.shutdown();
 }
 
+/// Sol (S4 finding 1): a seek then a pause before the page crashes restores the seek position, paused.
+#[test]
+fn a_seek_then_a_pause_before_a_crash_restores_the_seek_position_paused() {
+    let sb = Sandbox::new("crash-on-get-state");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("z", 12.0, true)))
+        .expect("target");
+    handle.send(&Command::Seek { seconds: 42.0 }).expect("sent");
+    handle.send(&Command::Pause).expect("sent");
+    eventually(|| handle_log(&sb).iter().any(|l| l == "pause"));
+    handle.send(&Command::GetState).expect("sent");
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("setQueue z"));
+    std::thread::sleep(Duration::from_millis(500));
+    let log = handle_log(&sb);
+    assert_eq!(
+        log[log
+            .iter()
+            .position(|l| l.starts_with("setQueue"))
+            .expect("restore")..],
+        ["setQueue z start=null", "seek 42.0"],
+        "{log:?}"
+    );
+    handle.shutdown();
+}
+
 /// A command the host refuses as busy changes nothing for the next restore: the music is as it was.
 #[test]
 fn a_busy_drop_leaves_the_restore_target_untouched() {
