@@ -320,6 +320,22 @@ pub enum Outbound {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
     },
+    /// An `appleSearch` that got no results: `query_id` is always the id of the `appleSearch` message it answers. Bounds
+    /// and permission refusals stay on the normal `error` path.
+    AppleSearchFailed {
+        query_id: u32,
+        code: AppleSearchFailure,
+    },
+}
+
+/// Why an Apple Music search failed. A closed subset of [`IpcError`], with the same wire names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppleSearchFailure {
+    /// Apple Music is not connected, or the helper could not take the search now.
+    AppleUnavailable,
+    /// The helper has too many requests waiting. The page may ask again.
+    AppleBusy,
 }
 
 /// The most tracks one `appleSearchResults` message carries.

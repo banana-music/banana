@@ -72,6 +72,7 @@ pub(super) fn write_message(
         | Outbound::SettingsSaveFailed
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
+        | Outbound::AppleSearchFailed { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

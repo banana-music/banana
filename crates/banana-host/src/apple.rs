@@ -14,7 +14,10 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot};
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::TrackMeta;
-use banana_ipc::{AppleReason, AppleState, IpcError, MAX_APPLE_RESULTS, MAX_QUERY_BYTES, Outbound};
+use banana_ipc::{
+    AppleReason, AppleSearchFailure, AppleState, IpcError, MAX_APPLE_RESULTS, MAX_QUERY_BYTES,
+    Outbound,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 
@@ -200,11 +203,12 @@ impl Router {
                 self.allow_apple_tracks(tracks.iter().cloned());
                 vec![Outbound::AppleSearchResults { query_id, tracks }]
             }
-            AppleEvent::SearchFailed { busy, .. } => vec![Outbound::Error {
+            AppleEvent::SearchFailed { query_id, busy } => vec![Outbound::AppleSearchFailed {
+                query_id,
                 code: if busy {
-                    IpcError::AppleBusy
+                    AppleSearchFailure::AppleBusy
                 } else {
-                    IpcError::AppleUnavailable
+                    AppleSearchFailure::AppleUnavailable
                 },
             }],
             AppleEvent::Tracks(tracks) => {
@@ -392,8 +396,9 @@ impl Router {
                     }]);
                 }
                 if !matches!(self.apple.state, Some((AppleState::Connected, _))) {
-                    return Some(vec![Outbound::Error {
-                        code: IpcError::AppleUnavailable,
+                    return Some(vec![Outbound::AppleSearchFailed {
+                        query_id: id,
+                        code: AppleSearchFailure::AppleUnavailable,
                     }]);
                 }
                 self.apple.requests.push(AppleRequest::Search {
@@ -1118,29 +1123,64 @@ mod tests {
                 .allowed_apple_track(&apple("0", "t").identity)
                 .is_some()
         );
-        assert!(refused(
-            &router.apple_event(AppleEvent::SearchFailed {
-                query_id: 5,
-                busy: true
-            }),
-            IpcError::AppleBusy
-        ));
-        assert!(refused(
-            &router.apple_event(AppleEvent::SearchFailed {
-                query_id: 6,
-                busy: false
-            }),
-            IpcError::AppleUnavailable
-        ));
+        // S5 contract: a failed search answers with `appleSearchFailed` and the id of the search it answers.
+        let out = router.apple_event(AppleEvent::SearchFailed {
+            query_id: 5,
+            busy: true,
+        });
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleSearchFailed {
+                    query_id: 5,
+                    code: AppleSearchFailure::AppleBusy
+                }]
+            ),
+            "{out:?}"
+        );
+        let out = router.apple_event(AppleEvent::SearchFailed {
+            query_id: 6,
+            busy: false,
+        });
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleSearchFailed {
+                    query_id: 6,
+                    code: AppleSearchFailure::AppleUnavailable
+                }]
+            ),
+            "{out:?}"
+        );
         router.apple_event(AppleEvent::Status {
             state: AppleState::Recovering,
             reason: None,
         });
+        let out = router.relay_with_id(
+            7,
+            Inbound::AppleSearch {
+                query: "song".into(),
+            },
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleSearchFailed {
+                    query_id: 7,
+                    code: AppleSearchFailure::AppleUnavailable
+                }]
+            ),
+            "{out:?}"
+        );
+        // A query over the bound stays a plain error.
         assert!(refused(
-            &router.relay(Inbound::AppleSearch {
-                query: "song".into()
-            }),
-            IpcError::AppleUnavailable
+            &router.relay_with_id(
+                8,
+                Inbound::AppleSearch {
+                    query: "x".repeat(MAX_QUERY_BYTES + 1)
+                }
+            ),
+            IpcError::Bounds
         ));
         assert!(router.take_apple_requests().is_empty());
     }

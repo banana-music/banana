@@ -1047,6 +1047,16 @@ fn apple_outbound_messages_have_exact_json() {
         // The same field names as `searchResults`.
         json!({"op": "appleSearchResults", "payload": {"query_id": 3, "tracks": []}})
     );
+    // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
+    for (code, wire) in [
+        (AppleSearchFailure::AppleUnavailable, "appleUnavailable"),
+        (AppleSearchFailure::AppleBusy, "appleBusy"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleSearchFailed { query_id: 4, code }).unwrap(),
+            json!({"op": "appleSearchFailed", "payload": {"query_id": 4, "code": wire}})
+        );
+    }
     for (code, wire) in [
         (IpcError::AppleUnavailable, "appleUnavailable"),
         (IpcError::AppleBusy, "appleBusy"),
