@@ -13,7 +13,9 @@ import {setTint, shelfCols} from './shared.js';
 /* ---------- Apple Music on Home and its list pages ----------
    Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(); artwork is Banana's own
    deterministic cover, so no remote image ever loads. Controls carry data-ai (the registry token the click resolves) and
-   data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). */
+   data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). On a list
+   page item i is keyed "i<i>": a track row and a song card that can't play carry it as is, other cards add ":o", ":p" or ":m"
+   for their open, Play and More controls. */
 
 const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover(it.title + '\u0000' + (it.subtitle || ''))};
 const subOf = it => it.kind === 'song' ? it.track.artist : it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
@@ -28,7 +30,8 @@ export function appleCard(it, entry, fk) {
  const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
  if (it.kind === 'song' && it.availability !== 'playable') {
   const id = 'acn' + (++noteN);
-  return '<div class="card acard off"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button><span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
+  // It has no working control, so the card itself carries the focus key (out of the tab order): Load more can still land here.
+  return '<div class="card acard off" tabindex="-1" role="group" aria-label="' + t + '" data-fk="' + fk + '"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button><span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
  }
  if (it.kind === 'song') {
   return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';

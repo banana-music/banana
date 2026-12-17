@@ -9,7 +9,7 @@ import { installEnv } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
-const { onBridge } = await import('../../ui/js/host.js');
+const { onBridge, A, QUEUE_CAP } = await import('../../ui/js/host.js');
 const { S, Lib, song, loadLibrary } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 loadLibrary(DEMO);
@@ -54,6 +54,26 @@ const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const tok = (act, label) => { const m = new RegExp('data-act="' + act + '" data-ai="(a\\d+)"[^>]*aria-label="' + escRe(label) + '"').exec(view()); assert.ok(m, act + ' ' + label + ' is drawn'); return m[1]; };
 const el = (ai, expanded = 'false') => ({ dataset: { ai }, getAttribute: () => expanded, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), setAttribute() {}, focus() {} });
 const act = (name, label) => browseAct(name, el(tok(name, label)));
+const loadMore = () => browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+/* Runs f with the view answering [data-fk="k"] and [data-fk^="k"] from the markup it has actually drawn at that moment, in
+   document order (any other selector finds nothing), and with the page heading recordable. Returns what took focus, as
+   [tag, data-fk] or ['h1']. The page body is the active element throughout, as after a redraw drops the focused button. */
+function withDrawnFocus(f) {
+  const v = env.el('#view'), h1 = env.el('#view h1'), focused = [], real = v.querySelector;
+  v.querySelector = sel => {
+    const m = /^\[data-fk(\^?)="([^"]*)"\]$/.exec(sel);
+    if (!m) return null;
+    for (const t of v.innerHTML.matchAll(/<(\w+)\b([^>]*)>/g)) {
+      const fk = /\bdata-fk="([^"]*)"/.exec(t[2]);
+      if (fk && (m[1] ? fk[1].startsWith(m[2]) : fk[1] === m[2])) return { tag: t[1], focus: () => focused.push([t[1], fk[1]]) };
+    }
+    return null;
+  };
+  h1.focus = () => focused.push(['h1']);
+  document.activeElement = document.body;
+  try { f(); } finally { v.querySelector = real; h1.focus = () => {}; document.activeElement = null; }
+  return focused;
+}
 
 /* A fresh connected Home: a new generation, both feeds asked once. */
 function connect() {
@@ -296,17 +316,47 @@ test('Load more asks once, adds only new rows, says how many and moves focus to 
   browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
   assert.equal(browses().length, 1, 'no double request');
   // Focus moves to the first new row once it is drawn.
-  const v = env.el('#view');
-  const focused = [];
-  const realQS = v.querySelector;
-  v.querySelector = sel => ({ focus: () => focused.push(sel) });
-  page(lastId('recent'), 'recent', [row(2), row(3), row(2)], { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 0 } });
-  v.querySelector = realQS;
-  assert.deepEqual(focused, ['[data-fk="i2"]']);
+  const focused = withDrawnFocus(() => page(lastId('recent'), 'recent', [row(2), row(3), row(2)], { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 0 } }));
+  assert.deepEqual(focused, [['tr', 'i2']]);
   assert.equal(env.el('#announce').textContent, '1 item added');
   const html = view();
   assert.equal((html.match(/data-act="applePlayRow"/g) || []).length, 3, 'a repeated recording is not added twice');
   assert.doesNotMatch(html, /appleLoadMore/, 'no further page was verified');
+});
+
+test('Load more on a card grid focuses the first new card through its drawn control, to the end of the cursor', () => {
+  const { recent } = connect();
+  const col = { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 0 } };
+  page(recent, 'recent', [card('ga1', 'Grid one'), row(31)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  assert.match(view(), /<div class="shelf agrid" data-cols="6">/, 'a list with cards is a grid');
+  assert.doesNotMatch(view(), /data-fk="i\d+"[ >]/, 'no grid card control has the bare item key');
+  // A playlist card first: focus goes to its open button, the first control drawn for that item.
+  loadMore();
+  let focused = withDrawnFocus(() => page(lastId('recent'), 'recent', [plCard('gp2', 'Grid two'), row(32)], { ...col, next_cursor: 'k3' }));
+  assert.deepEqual(focused, [['button', 'i2:o']]);
+  assert.equal(env.el('#announce').textContent, '2 items added');
+  // The last page ends the cursor and Load more goes away; its first new item is a song that can't play, which has no
+  // working control, so the card itself takes focus. Focus never falls to the page.
+  loadMore();
+  focused = withDrawnFocus(() => page(lastId('recent'), 'recent', [row(33, { availability: 'unavailable' }), card('ga4', 'Grid four')], col));
+  assert.deepEqual(focused, [['div', 'i4']]);
+  const html = view();
+  assert.doesNotMatch(html, /appleLoadMore/, 'the cursor ended');
+  assert.match(html, /<div class="card acard off" tabindex="-1" role="group" aria-label="Song 33" data-fk="i4">/);
+  assert.match(html, /<button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i5:o" aria-label="Open Grid four">/);
+});
+
+test('a Load more page that adds nothing moves focus to the last item, not the page body', () => {
+  const { recent } = connect();
+  const col = { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 0 } };
+  page(recent, 'recent', [card('gb1', 'Only one'), row(41)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  loadMore();
+  const focused = withDrawnFocus(() => page(lastId('recent'), 'recent', [card('gb1', 'Only one')], { ...col, next_cursor: 'k3' }));
+  assert.equal(env.el('#announce').textContent, 'No more items');
+  assert.doesNotMatch(view(), /appleLoadMore/);
+  assert.deepEqual(focused, [['button', 'i1:o']], 'the last card, where the button was');
 });
 
 test('a failed Load more keeps the rows and leaves focus on Retry', () => {
@@ -346,7 +396,7 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.match(html, /<button class="open" data-act="applePlay" data-ai="a\d+" data-fk="rp:sc:c1:o" aria-label="Play Song 1"><span class="art[^"]*">[^]*?<\/span><span class="hoverplay" aria-hidden="true">/);
   assert.match(html, /aria-label="More options for Song 1"/);
   // An upload keeps its card, with Play turned off and the reason beside it.
-  assert.match(html, /<div class="card acard off"><span class="open">[^]*?<button class="hoverplay" disabled aria-label="Play Song 7" aria-describedby="(acn\d+)">[^]*?<span class="s note" id="\1">Can&#39;t play in Banana<\/span>/);
+  assert.match(html, /<div class="card acard off" tabindex="-1" role="group" aria-label="Song 7" data-fk="rp:[^"]+"><span class="open">[^]*?<button class="hoverplay" disabled aria-label="Play Song 7" aria-describedby="(acn\d+)">[^]*?<span class="s note" id="\1">Can&#39;t play in Banana<\/span>/);
   assert.doesNotMatch(html, /data-act="applePlay"[^>]*aria-label="Play Song 7"/, 'no fake Play for an upload');
   // Album card: open, a separate Play and More.
   assert.match(html, /data-act="appleOpen"[^>]*aria-label="Open First album"/);
@@ -393,6 +443,77 @@ test('a row plays from its own occurrence, so a repeated song starts at the row 
   const calls = env.take();
   assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c1'], ['playNext', 'c3']], 'starts at the third row, not the first Song 1');
   back();
+});
+
+test('a partial or long list names how many songs really go to the queue', () => {
+  const { rec } = connect();
+  const pref = ref('playlist', 'p70', 'library');
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [plCard('p70', 'Long list')])]);
+  act('appleOpen', 'Open Long list');
+  const first = lastId('playlistTracks');
+  const col = { detail: pref, collection: { provider: 'appleMusic', key: 'k' + first, revision: 0 } };
+  const rows = from => Array.from({ length: 25 }, (_, n) => row(500 + from + n, { position: from + n }));
+  page(first, 'playlistTracks', rows(0), { ...col, next_cursor: 'k2' });
+  loadMore(); page(lastId('playlistTracks'), 'playlistTracks', rows(25), { ...col, next_cursor: 'k3' });
+  loadMore(); page(lastId('playlistTracks'), 'playlistTracks', rows(50), { ...col, next_cursor: 'k4' });
+  assert.match(view(), /<div class="meta">Made for you · 75 songs shown<\/div>/);
+  const titles = [];
+  const real = A.playList;
+  A.playList = (ids, at, src, ...rest) => { titles.push(src.title); return real.call(A, ids, at, src, ...rest); };
+  try {
+    env.take();
+    browseAct('appleListPlay', el(/data-act="appleListPlay" data-ai="(a\d+)"/.exec(view())[1]));
+    const sent = env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext');
+    assert.equal(sent.length, QUEUE_CAP + 1, 'the pick and at most QUEUE_CAP more');
+    // A row near the end sends only the rows after it.
+    const rowsAi = [...view().matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)].map(m => m[1]);
+    browseRowPlay({ dataset: { ai: rowsAi[70] } });
+    assert.equal(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').length, 5);
+  } finally { A.playList = real; }
+  assert.deepEqual(titles, ['Long list (first 61 songs)', 'Long list (5 songs)']);
+  back();
+});
+
+test('a list that leaves Apple Music\'s eight loaded lists drops its rows unless another list still has them', () => {
+  connect();
+  const rows = (...ns) => ns.map((n, i) => row(n, { position: i }));
+  const open = (id, ns) => {
+    const r = ref('album', id);
+    browse.ensureCol('albumTracks', r);
+    page(lastId('albumTracks'), 'albumTracks', rows(...ns), { detail: r });
+    return browse.colOf('albumTracks', r);
+  };
+  const e1 = open('ev1', [601, 602]);
+  open('ev2', [602, 603]);
+  const [only, shared] = e1.items.map(i => i.sid);
+  assert.ok(Lib.songs.has(only) && Lib.songs.has(shared));
+  renderView({ keepFocus: true });
+  // Home keeps its two feeds; five more lists push the first album out.
+  for (const id of ['ev3', 'ev4', 'ev5', 'ev6', 'ev7']) browse.ensureCol('albumTracks', ref('album', id));
+  assert.equal(AB.cols.size, browse.COL_LIMIT);
+  assert.equal(browse.colOf('albumTracks', ref('album', 'ev1')), null);
+  assert.equal(Lib.songs.has(only), false, 'its own row is gone');
+  assert.equal(AB.songs.has(only), false);
+  assert.ok(Lib.songs.has(shared), 'a row the second album still lists stays');
+  assert.ok(AB.songs.has(shared), 'and is still dropped at sign-out');
+});
+
+test('Play and Add to queue on a card that is still loading both run once, in the order asked', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('aq1', 'Waiting album')])]);
+  env.take();
+  act('applePlay', 'Play Waiting album');
+  act('applePlay', 'Play Waiting album');
+  act('appleMore', 'More options for Waiting album');
+  env.el('#menu')._onPick('queue');
+  act('appleMore', 'More options for Waiting album');
+  env.el('#menu')._onPick('queue');
+  assert.equal(env.take().filter(c => c[0] === 'appleBrowse').length, 1, 'one read for the collection');
+  assert.equal(browse.colOf('albumTracks', ref('album', 'aq1')).after.length, 2, 'a repeat of the same action is not kept twice');
+  page(lastId('albumTracks'), 'albumTracks', [row(711, { position: 0 }), row(712, { position: 1 })], { detail: ref('album', 'aq1') });
+  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').map(c => [c[0], c[1].track.identity.catalog]),
+    [['playNow', 'c711'], ['playNext', 'c712'], ['playNext', 'c712'], ['playNext', 'c711']], 'Play, then Add to queue');
+  assert.deepEqual(browse.colOf('albumTracks', ref('album', 'aq1')).after, []);
 });
 
 // ---------- account lifecycle ----------

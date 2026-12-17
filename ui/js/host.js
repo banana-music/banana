@@ -64,6 +64,9 @@ export function played(id) {
  save();
 }
 
+/* The most songs one action queues after the one it starts, or adds to Up next. */
+export const QUEUE_CAP = 60;
+
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
@@ -102,7 +105,7 @@ export const A = {
    if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
   }
   // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
-  const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, 60);
+  const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, QUEUE_CAP);
   quiet(rest.length, 'added', src ? 'Playing ' + src.title : '');
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
   for (let i = rest.length - 1; i >= 0; i--) { const r = metaOf(rest[i]); if (r) send('playNext', {track: r}); }
@@ -125,7 +128,7 @@ export const A = {
    toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next');
    return;
   }
-  const count = Math.min(ids.length, 60);
+  const count = Math.min(ids.length, QUEUE_CAP);
   if (count > 1) quiet(count, 'added', count + ' songs will play next');
   for (let i = count - 1; i >= 0; i--) {
    const track = metaOf(ids[i]);

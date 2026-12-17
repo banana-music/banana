@@ -1,10 +1,10 @@
 import {AP, appleConnected, appleTrackId} from './apple.js';
 import {AA} from './appleArtist.js';
-import {A, hasOp, live, send} from './host.js';
+import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
 import {identKey} from './logic/clean.js';
-import {backStack, fwdStack, go, route, setRoute} from './router.js';
+import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
 import {Lib, S} from './state.js';
 import {$} from './ui/dom.js';
 import {closeMenu, openMenu} from './ui/menu.js';
@@ -63,13 +63,16 @@ function retire(entry) {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: null};
+ const entry = {key, view, detail, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
- // Least recently used first: Home feeds are touched on every Home draw, so they stay.
+ // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
+ // dropped with it, unless something still shows or plays them, so the page songs stay bounded with the lists.
  while (AB.cols.size > COL_LIMIT) {
   const [oldest] = AB.cols.keys();
-  retire(AB.cols.get(oldest)); AB.cols.delete(oldest);
+  const gone = AB.cols.get(oldest);
+  retire(gone); AB.cols.delete(oldest);
+  purgeSongs(gone.songs);
  }
  return entry;
 }
@@ -95,11 +98,11 @@ export function request(entry, mode = 'first') {
 }
 function fail(entry, mode, code) {
  retire(entry);
- const after = mode === 'more' ? null : entry.after;
- if (mode === 'more') { entry.more = 'failed'; entry.moreError = code; } else { entry.state = 'failed'; entry.error = code; entry.after = null; }
+ const after = mode === 'more' ? [] : entry.after;
+ if (mode === 'more') { entry.more = 'failed'; entry.moreError = code; } else { entry.state = 'failed'; entry.error = code; entry.after = []; }
  repaintFor(entry);
- // A Play or Add to queue from a card was waiting for this list: it says why nothing happened.
- if (after) toast(BROWSE_LINES.listFailed(after.title || 'this collection'));
+ // A Play or Add to queue from a card was waiting for this list: it says once why nothing happened.
+ if (after.length) toast(BROWSE_LINES.listFailed(after[0].title || 'this collection'));
 }
 
 /* The entry for a collection, asked for when it has none yet. A failed entry is asked again only by Retry. */
@@ -136,9 +139,9 @@ export function itemKey(it, ordered) {
  if (it.kind === 'song') return ordered ? 'p' + it.position : 's' + songKey(it.track);
  return 'r' + refKey(it.ref);
 }
-function adopt(it) {
- if (it.kind === 'song') { it.sid = appleTrackId(it.track); AB.songs.add(it.sid); }
- else if (it.kind === 'shelf') for (const x of it.items) adopt(x);
+function adopt(it, entry) {
+ if (it.kind === 'song') { it.sid = appleTrackId(it.track); AB.songs.add(it.sid); entry.songs.add(it.sid); }
+ else if (it.kind === 'shelf') for (const x of it.items) adopt(x, entry);
  return it;
 }
 const pendingOf = id => AB.pending.has(id) ? AB.pending.get(id) : null;
@@ -156,7 +159,7 @@ export function onAppleBrowsePage(p) {
  const ordered = ORDERED.includes(entry.view);
  const seen = new Set(mode === 'more' ? entry.items.map(it => itemKey(it, ordered)) : []);
  const fresh = [];
- for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it)); }
+ for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
  if (mode === 'more') {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
@@ -171,10 +174,10 @@ export function onAppleBrowsePage(p) {
   entry.cursor = page.cursor;
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1;
  }
- const after = entry.after; entry.after = null;
+ const after = entry.after; entry.after = [];
  repaintFor(entry);
- if (mode === 'more' && entry.focusFrom >= 0) focusRow(entry);
- if (after) after(entry);
+ if (mode === 'more') focusRow(entry);
+ for (const run of after) run(entry);
 }
 export function onAppleBrowseFailed(p) {
  const f = cleanBrowseFailed(p);
@@ -201,20 +204,22 @@ export function dropBrowse() {
  clearReg();
  purgeSongs();
 }
-/* Browse rows become page songs so the existing queue path can play them. They go with the account, unless the queue, a search
-   or an artist page still shows the same recording. */
-function purgeSongs() {
+/* Browse rows become page songs so the existing queue path can play them. They go with the account, or with the list that
+   was evicted, unless the queue, a search, an artist page or another loaded list still shows the same recording. */
+function purgeSongs(ids = null) {
  const keep = new Set();
  if (S.cur) keep.add(S.cur.song);
  for (const e of S.up) keep.add(e.song);
  for (const e of AP.cache.values()) for (const id of e.ids || []) keep.add(id);
  for (const e of AA.cache.values()) for (const id of e.songs || []) keep.add(id);
- for (const id of AB.songs) {
+ for (const e of AB.cols.values()) for (const id of e.songs) keep.add(id);
+ for (const id of ids ? [...ids] : [...AB.songs]) {
   if (keep.has(id)) continue;
+  AB.songs.delete(id);
   const s = Lib.songs.get(id);
   if (s && s.apple && s.transient) { Lib.songs.delete(id); if (Lib.byIdent.get(identKey(s.identity)) === id) Lib.byIdent.delete(identKey(s.identity)); }
  }
- AB.songs.clear();
+ if (!ids) AB.songs.clear();
 }
 /* Called when the account stops being connected (apple.js). Nothing is read again until the host confirms the account with
    a new appleBrowseState, which it sends after every authorization. */
@@ -237,13 +242,25 @@ const repaintFor = entry => {
  if (route.name === 'home' && HOME_FEEDS.includes(entry.key)) { if (entry.state !== 'loading') AB.announced.delete('home'); renderView({keepFocus: true}); }
  else if (route.name === 'appleList' && route.id === entry.key) { if (entry.state !== 'loading') AB.announced.delete(entry.key); renderView({keepFocus: true}); }
 };
-/* After Load more, the first new item takes focus. */
+/* The focus target of item i on a list page: a track row has the key itself, and so does a song card that can't play; any
+   other card is reached by its first control (the open button), whose key is the item key plus a suffix. */
+function itemTarget(v, i) {
+ return v.querySelector('[data-fk="i' + i + '"]') || v.querySelector('[data-fk^="i' + i + ':"]');
+}
+/* After Load more, the first new item takes focus. When nothing was added the button is gone, so focus goes to the last
+   item, or to the page heading: never to the page body. */
 function focusRow(entry) {
+ const from = entry.focusFrom;
+ entry.focusFrom = -1;
  if (route.name !== 'appleList' || route.id !== entry.key) return;
  const v = $('#view'); if (!v || typeof v.querySelector !== 'function') return;
- const el = v.querySelector('[data-fk="i' + entry.focusFrom + '"]');
- if (el && typeof el.focus === 'function') el.focus({preventScroll: false});
- entry.focusFrom = -1;
+ let el = from >= 0 ? itemTarget(v, from) : null;
+ if (!el) {
+  const a = document.activeElement;
+  if (a && a !== document.body) return;
+  el = entry.items.length ? itemTarget(v, entry.items.length - 1) : null;
+ }
+ if (el && typeof el.focus === 'function') el.focus({preventScroll: false}); else focusView();
 }
 
 /* ---------- Routes ---------- */
@@ -265,8 +282,12 @@ export function playLoaded(entry, title, {queue = false, shuffle = false, at = 0
  const ids = playableIds(entry);
  if (!ids.length) { toast(BROWSE_LINES.nothingPlayable(title)); return false; }
  if (queue) { A.queueNext(ids); return true; }
- const partial = entry.cursor !== null;
- A.playList(ids, Math.min(Math.max(0, at), ids.length - 1), {kind: 'apple', id: entry.key, title: partial ? title + ' (first ' + ids.length + ' songs)' : title}, shuffle, !!at);
+ const start = Math.min(Math.max(0, at), ids.length - 1);
+ // The queue path sends the picked song and at most QUEUE_CAP more, so the label names what is really sent.
+ const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);
+ const cut = entry.cursor !== null || sent < ids.length;
+ const label = !cut ? title : title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
+ A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
  return true;
 }
 /* Play or queue an album or playlist from its card: its first page is read (or reused) and then queued through the existing
@@ -278,9 +299,13 @@ export function actCollection(ref, title, opts) {
  if (existing && existing.state === 'done') { touch(existing); playLoaded(existing, title, opts); return; }
  const entry = existing || newEntry(view, ref);
  const gen = AB.gen;
+ // Each different action waits its turn and runs in the order it was asked (Play, then Add to queue, does both); the same
+ // action asked again while the list loads is the same request, so it runs once.
+ const kind = (opts && opts.queue ? 'q' : 'p') + (opts && opts.shuffle ? 's' : '');
+ if (entry.after.some(r => r.kind === kind)) { if (entry.reqId === null) request(entry, 'first'); return; }
  const run = e => { if (AB.gen === gen && appleConnected()) playLoaded(e, title, opts); };
- run.title = title;
- entry.after = run;
+ run.title = title; run.kind = kind;
+ entry.after.push(run);
  if (entry.reqId === null) request(entry, 'first');
 }
 
