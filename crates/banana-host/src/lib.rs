@@ -739,24 +739,43 @@ impl Router {
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
         if !self.soundcloud.enabled {
-            return self.apply_apple_then_base(command);
+            return self.apply_apple_then_base(command, None);
         }
-        let command = self
+        let routed = self
             .soundcloud
             .route(command, self.session.current_unavailable());
-        command
-            .as_ref()
-            .is_none_or(|command| self.apply_apple_then_base(command))
+        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud item that
+        // the SoundCloud route keeps from the base engine.
+        let lookahead = match command {
+            PlayerCommand::LoadWindow(window) => Some(&window.next),
+            _ => None,
+        };
+        match routed {
+            Some(routed) => self.apply_apple_then_base(&routed, lookahead),
+            None => {
+                if self.apple.enabled
+                    && let PlayerCommand::LoadWindow(window) = command
+                {
+                    self.apple.lookahead_only(window);
+                }
+                true
+            }
+        }
     }
 
-    /// The Apple route runs after the SoundCloud route, on what that route left for the base engine.
-    fn apply_apple_then_base(&mut self, command: &PlayerCommand) -> bool {
+    /// The Apple route runs after the SoundCloud route, on what that route left for the base engine. `lookahead` is the
+    /// window's own next two slots, for the Apple engine.
+    fn apply_apple_then_base(
+        &mut self,
+        command: &PlayerCommand,
+        lookahead: Option<&[Option<banana_core::player::WindowSlot>; 2]>,
+    ) -> bool {
         if !self.apple.enabled {
             return self.apply_base_command(command);
         }
         let command = self
             .apple
-            .route(command, self.session.current_unavailable());
+            .route(command, self.session.current_unavailable(), lookahead);
         command
             .as_ref()
             .is_none_or(|command| self.apply_base_command(command))

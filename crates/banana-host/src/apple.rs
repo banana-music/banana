@@ -408,11 +408,29 @@ impl Router {
 }
 
 impl Apple {
+    /// The SoundCloud route owns this window and keeps it from the base engine. The Apple engine still gets the Apple
+    /// items coming up, with nothing current, so they are checked before they are promoted.
+    pub(super) fn lookahead_only(&mut self, window: &PlayerWindow) {
+        self.active = None;
+        self.art = None;
+        let next = window.next.clone().map(|slot| slot.filter(is_apple));
+        self.handed = next.iter().flatten().map(|slot| slot.entry).collect();
+        self.requests
+            .push(AppleRequest::Player(PlayerCommand::LoadWindow(
+                PlayerWindow {
+                    current: None,
+                    next,
+                    ..window.clone()
+                },
+            )));
+    }
+
     /// Splits one engine command between the Apple engine (queued) and the base engine (returned).
     pub(super) fn route(
         &mut self,
         command: &PlayerCommand,
         unavailable: bool,
+        lookahead: Option<&[Option<WindowSlot>; 2]>,
     ) -> Option<PlayerCommand> {
         match command {
             PlayerCommand::LoadWindow(window) => {
@@ -421,7 +439,10 @@ impl Apple {
                 if self.active != previous {
                     self.art = None;
                 }
-                let apple_next = window.next.clone().map(|slot| slot.filter(is_apple));
+                let apple_next = lookahead
+                    .unwrap_or(&window.next)
+                    .clone()
+                    .map(|slot| slot.filter(is_apple));
                 self.handed = current
                     .into_iter()
                     .chain(apple_next.iter().flatten())
@@ -1231,6 +1252,54 @@ mod tests {
             &play_now(&mut router, apple("1", "One")),
             IpcError::NotAllowed
         ));
+    }
+
+    #[test]
+    fn an_apple_item_right_after_a_playing_soundcloud_item_is_checked_before_it_plays() {
+        let (mut router, _) = router();
+        router.enable_soundcloud();
+        found(&mut router, &[apple("1", "One")]);
+        router.apply(Input::Command(Command::QueueSoundCloud {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    Permalink::parse("https://soundcloud.com/a/b").unwrap(),
+                ),
+                library_id: None,
+                title: PlainText::sanitize("Widget track"),
+                artist: PlainText::sanitize("Uploader"),
+                album: None,
+                duration_ms: None,
+            },
+            thumbnail_url: None,
+        }));
+        command(&mut router, Command::TogglePlay);
+        apple_players(&mut router);
+        command(
+            &mut router,
+            Command::PlayNext {
+                track: apple("1", "One"),
+            },
+        );
+        // The SoundCloud item stays current and owns transport; the Apple engine sees the Apple item coming up.
+        let window = apple_window(&mut router);
+        assert!(window.current.is_none(), "{window:?}");
+        let upcoming = window.next[0].clone().expect("the Apple item is next");
+        assert_eq!(upcoming.track.title.as_str(), "One");
+        // Its catalog answer counts.
+        router.apple_event(AppleEvent::Report(PlayerReport::Accepted {
+            rev: window.rev,
+            entry: upcoming.entry,
+        }));
+        let (_, _, picks) = open(&router);
+        let view = picks
+            .iter()
+            .find(|view| view.entry.id == upcoming.entry)
+            .expect("queued");
+        assert_eq!(view.availability, Availability::Confirmed);
+        router.take_soundcloud_commands();
+        command(&mut router, Command::TogglePlay);
+        assert_eq!(router.take_soundcloud_commands(), [PlayerCommand::Pause]);
+        assert!(apple_players(&mut router).is_empty());
     }
 
     #[test]
