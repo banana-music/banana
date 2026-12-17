@@ -1,0 +1,88 @@
+'use strict';
+// Exercises the wired navigation handlers with the event shape documented for Electron 45.5.0:
+// one `details` argument that is also the event, carrying { url, isSameDocument, isMainFrame, frame, ... } and preventDefault().
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { lockNavigation, NAVIGATION_EVENTS } = require('../lib/guard');
+
+function fakeContents() {
+  const handlers = new Map();
+  return {
+    on(name, fn) {
+      handlers.set(name, [...(handlers.get(name) || []), fn]);
+    },
+    // Fire an event the way Electron 45.5.0 does: a single details object.
+    emit(name, url, extra = {}) {
+      const details = { url, isSameDocument: false, isMainFrame: true, preventDefault() { this.defaultPrevented = true; }, defaultPrevented: false, ...extra };
+      for (const fn of handlers.get(name) || []) fn(details);
+      return details;
+    },
+    handlers,
+  };
+}
+
+test('the guard listens to all three navigation events and blocks webviews', () => {
+  const wc = fakeContents();
+  lockNavigation(wc, 'player');
+  assert.deepEqual([...wc.handlers.keys()].sort(), [...NAVIGATION_EVENTS, 'will-attach-webview'].sort());
+  assert.deepEqual(NAVIGATION_EVENTS, ['will-navigate', 'will-redirect', 'will-frame-navigate']);
+  let prevented = false;
+  wc.handlers.get('will-attach-webview')[0]({ preventDefault: () => (prevented = true) });
+  assert.equal(prevented, true);
+});
+
+for (const name of NAVIGATION_EVENTS) {
+  test(`popup, ${name}: an Apple sign-in URL passes, anything else is cancelled`, () => {
+    const wc = fakeContents();
+    const denied = [];
+    lockNavigation(wc, 'popup', { onDeny: (r) => denied.push(r) });
+    for (const url of [
+      'https://authorize.music.apple.com/woa?a=1',
+      'https://idmsa.apple.com/appleauth/auth/signin',
+      'https://appleid.apple.com/auth/authorize',
+    ]) {
+      assert.equal(wc.emit(name, url).defaultPrevented, false, url);
+    }
+    assert.deepEqual(denied, []);
+    for (const url of ['https://example.com/', 'http://authorize.music.apple.com/', 'banana-apple://player/index.html', 'javascript:alert(1)', 'https://authorize.music.apple.com.evil.example/']) {
+      assert.equal(wc.emit(name, url).defaultPrevented, true, url);
+    }
+    assert.equal(denied.length, 5);
+  });
+
+  test(`player, ${name}: only its own pages pass`, () => {
+    const wc = fakeContents();
+    lockNavigation(wc, 'player');
+    assert.equal(wc.emit(name, 'banana-apple://player/index.html').defaultPrevented, false);
+    for (const url of ['https://authorize.music.apple.com/woa', 'https://example.com/', 'banana-apple://player/other.html', 'banana-apple://evil/index.html']) {
+      assert.equal(wc.emit(name, url).defaultPrevented, true, url);
+    }
+  });
+}
+
+test('subframe navigations are judged by their url too', () => {
+  const wc = fakeContents();
+  lockNavigation(wc, 'popup');
+  assert.equal(wc.emit('will-frame-navigate', 'https://idmsa.apple.com/appleauth', { isMainFrame: false }).defaultPrevented, false);
+  assert.equal(wc.emit('will-frame-navigate', 'https://example.com/', { isMainFrame: false }).defaultPrevented, true);
+});
+
+test('a missing or non-string url fails closed, including the old positional-argument shape', () => {
+  const wc = fakeContents();
+  lockNavigation(wc, 'popup');
+  for (const name of NAVIGATION_EVENTS) {
+    for (const url of [undefined, null, 42, {}, '']) {
+      assert.equal(wc.emit(name, url).defaultPrevented, true, `${name} ${String(url)}`);
+    }
+  }
+  // Legacy shape: the event has no url, the destination is a second argument. That is not honoured.
+  const legacy = { preventDefault() { this.defaultPrevented = true; }, defaultPrevented: false };
+  for (const fn of wc.handlers.get('will-navigate')) fn(legacy, 'https://authorize.music.apple.com/woa');
+  assert.equal(legacy.defaultPrevented, true);
+});
+
+test('a throwing-free guard: a null details object does not crash', () => {
+  const wc = fakeContents();
+  lockNavigation(wc, 'player');
+  assert.doesNotThrow(() => wc.handlers.get('will-navigate')[0](null));
+});

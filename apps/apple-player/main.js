@@ -9,6 +9,7 @@ const { app, BrowserWindow, components, ipcMain, protocol, session } = require('
 
 const pkg = require('./package.json');
 const policy = require('./lib/allowlist');
+const guard = require('./lib/guard');
 const proto = require('./lib/protocol');
 const { LineSplitter } = require('./lib/ndjson');
 const { RateLimiter } = require('./lib/ratelimit');
@@ -152,16 +153,7 @@ function installSessionPolicy(s) {
 
 // ---------- windows ----------
 function lockNavigation(wc, role) {
-  const check = (event, url) => {
-    if (!policy.decideNavigation({ url, role }).allow) {
-      event.preventDefault();
-      slog('navigation denied', role);
-    }
-  };
-  wc.on('will-navigate', check);
-  wc.on('will-redirect', check);
-  wc.on('will-frame-navigate', check);
-  wc.on('will-attach-webview', (e) => e.preventDefault());
+  guard.lockNavigation(wc, role, { onDeny: (r) => slog('navigation denied', r) });
 }
 
 function openAuthPopup() {

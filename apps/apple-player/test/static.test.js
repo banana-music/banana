@@ -47,10 +47,14 @@ test('main window and popup keep the required web preferences', () => {
 test('main process wires every guard', () => {
   const main = read('main.js');
   for (const needle of [
-    'setWindowOpenHandler', 'will-navigate', 'will-redirect', 'setPermissionRequestHandler', 'setPermissionCheckHandler',
+    'setWindowOpenHandler', 'lockNavigation(wc, \'player\')', 'lockNavigation(cwc, \'popup\')', 'setPermissionRequestHandler', 'setPermissionCheckHandler',
     'onBeforeRequest', 'cancel: true', "'disable-breakpad'", 'senderIsPlayer', 'registerSchemesAsPrivileged', 'standard: true', 'secure: true',
     'requestSingleInstanceLock', 'waitForCdm',
   ]) assert.ok(main.includes(needle), needle);
+  // Navigation events are registered only through lib/guard.js, which reads details.url (Electron 45.5.0 event shape).
+  assert.ok(!/['"]will-(navigate|redirect|frame-navigate)['"]/.test(main), 'navigation events go through lib/guard.js');
+  const guardSrc = read('lib', 'guard.js').replace(/\/\/.*$/gm, '');
+  assert.ok(/details\.url/.test(guardSrc) && !/\(\s*\w+\s*,\s*url\s*\)/.test(guardSrc), 'url comes from details, not a positional argument');
   assert.ok(!/crashReporter/.test(main), 'crash reporter must not be started');
   assert.ok(!/shell\.openExternal|openExternal\(/.test(main));
   assert.ok(!/require\(['"]child_process['"]\)|require\(['"]node:child_process['"]\)/.test(main));
