@@ -374,7 +374,7 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::SignOut => {
                 self.storefront = None;
-                self.drop_artist_work();
+                self.drop_old_account_work();
                 // Nothing of the signed out account's searches is waiting for an image any more.
                 self.thumb_queue.clear();
                 self.thumb_waiters.clear();
@@ -394,14 +394,17 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Artist pages and artist lookups of an earlier account are not answered: the host forgot them with that account, and a
-    /// late answer must not name its artists or songs to the next one.
-    fn drop_artist_work(&mut self) {
+    /// Searches, artist pages and artist lookups of an earlier account are not answered: the host forgot them with that
+    /// account, and a late answer must not give its songs or artists to the next one. Work for the player (the engine's
+    /// lookups) and the account's own reads go on.
+    fn drop_old_account_work(&mut self) {
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
-                Waiting::Artist(..)
+                Waiting::Search(..)
+                    | Waiting::Artist(..)
                     | Waiting::Artists(_)
+                    | Waiting::Storefront(_, AfterStorefront::Search(..))
                     | Waiting::Storefront(_, AfterStorefront::Artist(..))
             )
         });
@@ -424,7 +427,7 @@ impl<P: HelperPort> Worker<P> {
                     if signed_in && !self.signed_in {
                         // A new sign-in may be another account: read its storefront for the evidence.
                         self.storefront = None;
-                        self.drop_artist_work();
+                        self.drop_old_account_work();
                         self.with_storefront(AfterStorefront::Account, out);
                     }
                     if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {

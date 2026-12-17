@@ -75,6 +75,7 @@ struct Answers {
     /// The answers to artist pages, and to lookups that ask for artists, wait here until a test lets them go.
     hold_artist: bool,
     hold_refs: bool,
+    hold_search: bool,
     held: Vec<Notice>,
 }
 
@@ -250,7 +251,8 @@ impl HelperLink for Link {
             answer(id, None, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))
-            || (a.hold_refs && params.contains_key("include"));
+            || (a.hold_refs && params.contains_key("include"))
+            || (a.hold_search && path.ends_with("/search"));
         if held {
             a.held.push(notice);
         } else {
@@ -1575,6 +1577,92 @@ fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
         let late = rig.drain(Duration::from_millis(300));
         assert_eq!(artist_traffic(&late), 0, "{late:?}");
     }
+}
+
+/// Everything a search says in some output: results, covers, failures and artists.
+fn search_traffic(out: &[WorkerOut]) -> usize {
+    events(out)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AppleEvent::SearchResults { .. }
+                    | AppleEvent::SearchFailed { .. }
+                    | AppleEvent::SearchArt { .. }
+                    | AppleEvent::TrackArtists(_)
+            )
+        })
+        .count()
+}
+
+#[test]
+fn a_search_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported_and_a_fresh_one_works() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_search = true;
+            a.search_art = Art::Own;
+        }
+        rig.send(search(7));
+        wait_for_request(&mut rig, "/search");
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Search(7, _))),
+            "the search is waiting"
+        );
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        assert!(
+            !rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::Search(..))),
+            "new_sign_in {new_sign_in}"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(search_traffic(&late), 0, "{late:?}");
+        assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0, "no cover");
+        // After the reconnect a new search works as usual, with its artists and covers.
+        rig.link.0.lock().unwrap().hold_search = false;
+        rig.send(search(8));
+        let out = rig.until(|seen| !pairs(seen).is_empty() && !covers(seen).is_empty());
+        assert!(
+            events(&out)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::SearchResults { query_id: 8, .. })),
+            "{out:?}"
+        );
+        assert!(
+            events(&out)
+                .iter()
+                .all(|e| !matches!(e, AppleEvent::SearchResults { query_id: 7, .. }))
+        );
+    }
+}
+
+#[test]
+fn a_search_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
+    let mut rig = new_rig(&[]);
+    rig.send(search(7));
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Storefront(_, AfterStorefront::Search(7, _))))
+    );
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let late = rig.drain(Duration::from_millis(300));
+    assert_eq!(search_traffic(&late), 0, "{late:?}");
+    assert!(rig.sent().iter().all(|p| !p.ends_with("/search")));
 }
 
 #[test]

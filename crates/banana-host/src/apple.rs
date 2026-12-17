@@ -35,6 +35,9 @@ pub const APPLE_ARTIST_CAP: usize = 512;
 /// Artist requests that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
 pub const APPLE_ARTIST_REQUESTS: usize = 16;
 
+/// Searches that may wait for an answer at once. The oldest is forgotten first, and its answer is then dropped.
+pub const APPLE_SEARCH_REQUESTS: usize = 16;
+
 /// How many of the latest artist pages may still receive pictures. The page keeps the same number of artists.
 pub const ARTIST_ART_PAGES: usize = 8;
 
@@ -153,6 +156,9 @@ pub(super) struct Apple {
     /// The artists the page may open, and the order to forget them in.
     artists: HashSet<CatalogId>,
     artist_order: VecDeque<CatalogId>,
+    /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
+    /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
+    search_requests: VecDeque<u32>,
     /// Artist requests the page made that no answer has settled yet, as (request id, artist asked for), oldest first. An
     /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
     artist_requests: VecDeque<(u32, CatalogId)>,
@@ -267,6 +273,10 @@ impl Router {
                 self.apple_status().into_iter().collect()
             }
             AppleEvent::SearchResults { query_id, tracks } => {
+                // Only the answer to a live search: a late one (after a sign out or an account change) changes nothing.
+                if !self.take_search_request(query_id) {
+                    return Vec::new();
+                }
                 let tracks: Vec<TrackMeta> = tracks
                     .into_iter()
                     .filter(|track| matches!(track.identity, TrackIdentity::Catalog(_)))
@@ -422,14 +432,19 @@ impl Router {
                     vec![Outbound::AppleTrackArtists { tracks }]
                 }
             }
-            AppleEvent::SearchFailed { query_id, busy } => vec![Outbound::AppleSearchFailed {
-                query_id,
-                code: if busy {
-                    AppleSearchFailure::AppleBusy
-                } else {
-                    AppleSearchFailure::AppleUnavailable
-                },
-            }],
+            AppleEvent::SearchFailed { query_id, busy } => {
+                if !self.take_search_request(query_id) {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleSearchFailed {
+                    query_id,
+                    code: if busy {
+                        AppleSearchFailure::AppleBusy
+                    } else {
+                        AppleSearchFailure::AppleUnavailable
+                    },
+                }]
+            }
             AppleEvent::Tracks(tracks) => {
                 self.allow_apple_tracks(tracks);
                 Vec::new()
@@ -483,6 +498,20 @@ impl Router {
                 }
             }
         }
+    }
+
+    /// Whether a live search has this id; the search is over.
+    fn take_search_request(&mut self, query_id: u32) -> bool {
+        let Some(at) = self
+            .apple
+            .search_requests
+            .iter()
+            .position(|known| *known == query_id)
+        else {
+            return false;
+        };
+        self.apple.search_requests.remove(at);
+        true
     }
 
     /// The artist a live request asked for, and the request is over.
@@ -585,7 +614,8 @@ impl Router {
     }
 
     /// Account data the route holds: the remembered tracks and artists. The evidence stays, to compare the next sign-in with.
-    /// The artist requests still waiting end with a calm failure each, so a page does not wait for an answer that is dropped.
+    /// The searches and artist requests still waiting end with a calm failure each, so a page does not wait for an answer that
+    /// is dropped.
     fn forget_apple_account(&mut self) -> Vec<Outbound> {
         self.apple.allowed.clear();
         self.apple.allowed_order.clear();
@@ -594,14 +624,23 @@ impl Router {
         self.apple.artists.clear();
         self.apple.artist_order.clear();
         self.apple.artist_art.clear();
-        self.apple
-            .artist_requests
-            .drain(..)
-            .map(|(request, _)| Outbound::AppleArtistFailed {
-                request,
-                code: AppleArtistFailure::AppleUnavailable,
-            })
-            .collect()
+        let searches =
+            self.apple
+                .search_requests
+                .drain(..)
+                .map(|query_id| Outbound::AppleSearchFailed {
+                    query_id,
+                    code: AppleSearchFailure::AppleUnavailable,
+                });
+        let artists =
+            self.apple
+                .artist_requests
+                .drain(..)
+                .map(|(request, _)| Outbound::AppleArtistFailed {
+                    request,
+                    code: AppleArtistFailure::AppleUnavailable,
+                });
+        searches.chain(artists).collect()
     }
 
     /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
@@ -677,6 +716,10 @@ impl Router {
                         query_id: id,
                         code: AppleSearchFailure::AppleUnavailable,
                     }]);
+                }
+                self.apple.search_requests.push_back(id);
+                while self.apple.search_requests.len() > APPLE_SEARCH_REQUESTS {
+                    self.apple.search_requests.pop_front();
                 }
                 self.apple.requests.push(AppleRequest::Search {
                     query_id: id,
@@ -953,11 +996,26 @@ mod tests {
         (router, engine)
     }
 
+    /// The page searches: the search is live until an answer settles it.
+    fn ask_search(router: &mut Router, query_id: u32) {
+        // Not asked while the route is off or not connected: the answer is then dropped, as it should be.
+        router.relay_with_id(
+            query_id,
+            Inbound::AppleSearch {
+                query: "song".into(),
+            },
+        );
+        router.take_apple_requests();
+    }
+
+    /// The results of a live search.
+    fn search_results(router: &mut Router, query_id: u32, tracks: Vec<TrackMeta>) -> Vec<Outbound> {
+        ask_search(router, query_id);
+        router.apple_event(AppleEvent::SearchResults { query_id, tracks })
+    }
+
     fn found(router: &mut Router, tracks: &[TrackMeta]) {
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 1,
-            tracks: tracks.to_vec(),
-        });
+        search_results(router, 1, tracks.to_vec());
     }
 
     fn command(router: &mut Router, command: Command) -> Vec<Outbound> {
@@ -1507,10 +1565,7 @@ mod tests {
         );
         let mut tracks: Vec<TrackMeta> = (0..30).map(|n| apple(&n.to_string(), "t")).collect();
         tracks.insert(0, local(1));
-        let results = router.apple_event(AppleEvent::SearchResults {
-            query_id: 4,
-            tracks,
-        });
+        let results = search_results(&mut router, 4, tracks);
         let [
             Outbound::AppleSearchResults {
                 query_id: 4,
@@ -1532,6 +1587,7 @@ mod tests {
                 .is_some()
         );
         // S5 contract: a failed search answers with `appleSearchFailed` and the id of the search it answers.
+        ask_search(&mut router, 5);
         let out = router.apple_event(AppleEvent::SearchFailed {
             query_id: 5,
             busy: true,
@@ -1546,6 +1602,7 @@ mod tests {
             ),
             "{out:?}"
         );
+        ask_search(&mut router, 6);
         let out = router.apple_event(AppleEvent::SearchFailed {
             query_id: 6,
             busy: false,
@@ -1608,10 +1665,7 @@ mod tests {
         let (mut router, _) = router();
         // Nothing is listed yet: a cover for a search nobody answered is dropped.
         assert!(cover(&mut router, 4, "10", COVER).is_empty());
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 4,
-            tracks: vec![apple("10", "t"), apple("11", "u")],
-        });
+        search_results(&mut router, 4, vec![apple("10", "t"), apple("11", "u")]);
         let out = cover(&mut router, 4, "10", COVER);
         assert!(
             matches!(
@@ -1637,10 +1691,7 @@ mod tests {
     #[test]
     fn a_cover_must_be_a_local_art_path_and_a_refused_one_does_not_use_up_the_track() {
         let (mut router, _) = router();
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 4,
-            tracks: vec![apple("10", "t")],
-        });
+        search_results(&mut router, 4, vec![apple("10", "t")]);
         for bad in [
             "https://is1-ssl.mzstatic.com/image/a.jpg",
             "//is1-ssl.mzstatic.com/image/a.jpg",
@@ -1675,17 +1726,11 @@ mod tests {
     fn covers_are_kept_for_the_latest_searches_only_and_a_new_answer_replaces_its_search() {
         let (mut router, _) = router();
         for query_id in 1..=SEARCH_ART_QUERIES as u32 {
-            router.apple_event(AppleEvent::SearchResults {
-                query_id,
-                tracks: vec![apple("10", "t")],
-            });
+            search_results(&mut router, query_id, vec![apple("10", "t")]);
         }
         // One more search pushes out the oldest one.
         let newest = SEARCH_ART_QUERIES as u32 + 1;
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: newest,
-            tracks: vec![apple("10", "t")],
-        });
+        search_results(&mut router, newest, vec![apple("10", "t")]);
         assert!(
             cover(&mut router, 1, "10", COVER).is_empty(),
             "the oldest search"
@@ -1694,10 +1739,7 @@ mod tests {
         assert_eq!(cover(&mut router, newest, "10", COVER).len(), 1);
         assert!(router.apple.search_art.len() <= SEARCH_ART_QUERIES);
         // An answer for a search id that is listed replaces it, so its covers are asked for again.
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 3,
-            tracks: vec![apple("20", "t")],
-        });
+        search_results(&mut router, 3, vec![apple("20", "t")]);
         assert!(
             cover(&mut router, 3, "10", COVER).is_empty(),
             "the old answer is gone"
@@ -1710,10 +1752,7 @@ mod tests {
         let (mut router, _) = router();
         let mut tracks: Vec<TrackMeta> = (0..40).map(|n| apple(&n.to_string(), "t")).collect();
         tracks.insert(0, local(1));
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 4,
-            tracks,
-        });
+        search_results(&mut router, 4, tracks);
         let waiting = router
             .apple
             .search_art
@@ -1729,10 +1768,7 @@ mod tests {
     #[test]
     fn covers_stop_when_the_route_is_off_and_after_a_sign_out_or_another_account() {
         let (mut router, _) = router();
-        router.apple_event(AppleEvent::SearchResults {
-            query_id: 4,
-            tracks: vec![apple("10", "t"), apple("11", "u")],
-        });
+        search_results(&mut router, 4, vec![apple("10", "t"), apple("11", "u")]);
         router.relay(Inbound::AppleSignOut);
         assert!(
             cover(&mut router, 4, "10", COVER).is_empty(),
@@ -2247,6 +2283,155 @@ mod tests {
         );
         assert!(picture(&mut router, 5, ArtistArtKind::Artist, "9999", COVER).is_empty());
         assert!(picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).is_empty());
+    }
+
+    #[test]
+    fn a_search_in_flight_at_sign_out_cannot_name_songs_or_artists_to_the_next_account() {
+        let (mut router, _) = router();
+        ask_search(&mut router, 5);
+        ask_search(&mut router, 6);
+        // The page signs out: each waiting search ends with a calm failure that names it.
+        let out = router.relay(Inbound::AppleSignOut);
+        let failed: Vec<u32> = out
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::AppleSearchFailed {
+                    query_id,
+                    code: AppleSearchFailure::AppleUnavailable,
+                } => Some(*query_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [5, 6]);
+        // The delayed results, their covers and their artist links arrive after the reconnect: nothing is accepted.
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Connected,
+            reason: None,
+        });
+        let out = router.apple_event(AppleEvent::SearchResults {
+            query_id: 5,
+            tracks: vec![apple("100", "Old song")],
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "Old song").identity)
+                .is_none()
+        );
+        assert!(
+            cover(&mut router, 5, "100", COVER).is_empty(),
+            "no cover for a dropped search"
+        );
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        assert!(out.is_empty(), "{out:?}");
+        assert!(not_listed(&open_artist(&mut router, 7, "5765"), 7));
+        assert!(
+            router
+                .apple_event(AppleEvent::SearchFailed {
+                    query_id: 6,
+                    busy: false
+                })
+                .is_empty()
+        );
+        // A search made after the reconnect works as usual, and only then is its artist openable.
+        let out = search_results(&mut router, 8, vec![apple("100", "Song")]);
+        assert!(matches!(
+            out.as_slice(),
+            [Outbound::AppleSearchResults { query_id: 8, .. }]
+        ));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        assert!(matches!(
+            out.as_slice(),
+            [Outbound::AppleTrackArtists { .. }]
+        ));
+        assert!(open_artist(&mut router, 9, "5765").is_empty());
+    }
+
+    #[test]
+    fn a_search_nobody_asked_for_or_answered_before_changes_nothing() {
+        let (mut router, _) = router();
+        let out = router.apple_event(AppleEvent::SearchResults {
+            query_id: 5,
+            tracks: vec![apple("100", "t")],
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            router
+                .allowed_apple_track(&apple("100", "t").identity)
+                .is_none()
+        );
+        assert!(
+            router
+                .apple_event(AppleEvent::SearchFailed {
+                    query_id: 5,
+                    busy: true
+                })
+                .is_empty()
+        );
+        // A search settles once: its answer is taken, and a second one for it is dropped.
+        assert_eq!(
+            search_results(&mut router, 6, vec![apple("100", "t")]).len(),
+            1
+        );
+        let out = router.apple_event(AppleEvent::SearchResults {
+            query_id: 6,
+            tracks: vec![apple("101", "u")],
+        });
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            router
+                .allowed_apple_track(&apple("101", "u").identity)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn another_account_ends_the_waiting_searches_too_and_their_number_is_capped() {
+        let (mut router, _) = router();
+        router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        ask_search(&mut router, 5);
+        let same = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "aa",
+        ))));
+        assert!(
+            !same
+                .iter()
+                .any(|m| matches!(m, Outbound::AppleSearchFailed { .. })),
+            "the same account keeps its search"
+        );
+        let other = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+            "us", "bb",
+        ))));
+        assert!(
+            other.iter().any(|m| matches!(
+                m,
+                Outbound::AppleSearchFailed {
+                    query_id: 5,
+                    code: AppleSearchFailure::AppleUnavailable
+                }
+            )),
+            "{other:?}"
+        );
+        let out = router.apple_event(AppleEvent::SearchResults {
+            query_id: 5,
+            tracks: vec![apple("100", "t")],
+        });
+        assert!(out.is_empty(), "{out:?}");
+        // The oldest of too many waiting searches is forgotten, and its answer is dropped.
+        for n in 0..=APPLE_SEARCH_REQUESTS as u32 {
+            ask_search(&mut router, 100 + n);
+        }
+        assert_eq!(router.apple.search_requests.len(), APPLE_SEARCH_REQUESTS);
+        let results = |router: &mut Router, query_id: u32| {
+            router.apple_event(AppleEvent::SearchResults {
+                query_id,
+                tracks: Vec::new(),
+            })
+        };
+        assert!(results(&mut router, 100).is_empty());
+        assert_eq!(results(&mut router, 101).len(), 1);
     }
 
     #[test]
