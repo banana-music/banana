@@ -544,6 +544,38 @@ test('a browseRequest answer over the size cap is a small refusal and an API fai
   assert.equal(P.encodeEvent('apiResult', failing.sent.at(-1).payload, 21).ok, true);
 });
 
+test('a deferred setQueue finishes before one play call is made', async () => {
+  const log = [];
+  let releaseQueue;
+  let releasePlay;
+  const t = setup({
+    async setQueue(o) {
+      log.push(['setQueue:start', o.songs]);
+      await new Promise((resolve) => { releaseQueue = resolve; });
+      log.push(['setQueue:end', o.songs]);
+    },
+    async play() {
+      log.push(['play:start']);
+      await new Promise((resolve) => { releasePlay = resolve; });
+      log.push(['play:end']);
+    },
+  });
+  await configure(t.ctl);
+  const queue = t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['a1'] } });
+  const play = t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(log, [['setQueue:start', ['a1']]], 'play waits for the deferred queue');
+  releaseQueue();
+  await queue;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(log, [['setQueue:start', ['a1']], ['setQueue:end', ['a1']], ['play:start']]);
+  releasePlay();
+  await play;
+  assert.deepEqual(log.map((entry) => entry[0]), ['setQueue:start', 'setQueue:end', 'play:start', 'play:end']);
+  assert.equal(log.filter((entry) => entry[0] === 'setQueue:start').length, 1, 'one queue for the first selection');
+  assert.equal(log.filter((entry) => entry[0] === 'play:start').length, 1, 'one play call for the first selection');
+});
+
 test('at most 32 player commands wait; the next one is answered busy and not run', async () => {
   const { t, log, gate } = slowSeek();
   await configure(t.ctl);

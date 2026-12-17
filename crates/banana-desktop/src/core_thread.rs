@@ -512,6 +512,8 @@ fn run(
         } else {
             router.enable_apple();
         }
+        // The saved level was applied before the route existed; seed Apple now that it can receive it.
+        router.sync_apple_volume();
     }
     let mut gate = RequestGate::default();
     let clock = Instant::now();

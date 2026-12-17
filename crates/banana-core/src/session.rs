@@ -142,7 +142,12 @@ pub enum QueueSnapshot {
     Open {
         rev: u64,
         current: Option<EntryView>,
+        /// Confirmed playback: Apple Music and SoundCloud items report true only after their engine confirms a start.
         playing: bool,
+        /// An Apple Music item has play intent but has not reported a matching Started yet. The page keeps Pause as
+        /// the action and shows a brief Starting state without letting the clock rise.
+        #[serde(default)]
+        play_pending: bool,
         position_ms: u32,
         picks: Vec<EntryView>,
         lane: Vec<EntryView>,
@@ -273,6 +278,8 @@ pub struct Session {
     ended: bool,
     awaiting_handoff: bool,
     soundcloud_started: bool,
+    /// The current Apple item reported Started since it became current and playing was requested.
+    apple_started: bool,
     replaying_current: bool,
     ever_advanced: bool,
     rev: u64,
@@ -396,7 +403,13 @@ impl Session {
         QueueSnapshot::Open {
             rev: self.rev,
             current: self.queue.current.as_ref().map(view),
-            playing: self.playing && (!self.current_is_soundcloud() || self.soundcloud_started),
+            playing: self.playing
+                && (!self.current_is_soundcloud() || self.soundcloud_started)
+                && (!self.current_is_apple() || self.apple_started),
+            play_pending: self.playing
+                && !self.ended
+                && self.current_is_apple()
+                && !self.apple_started,
             position_ms: self
                 .seek_preview
                 .as_ref()
@@ -873,6 +886,13 @@ impl Session {
             .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::SoundCloud(_)))
     }
 
+    fn current_is_apple(&self) -> bool {
+        self.queue
+            .current
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.track.identity, TrackIdentity::Catalog(_)))
+    }
+
     fn start(&mut self, entry: Entry, playing: bool, changes: &mut Changes) {
         let id = entry.id;
         self.log_for_repeat(&entry);
@@ -890,6 +910,7 @@ impl Session {
         self.replaying_current = false;
         self.playing = playing;
         self.soundcloud_started = false;
+        self.apple_started = false;
         self.ever_advanced = true;
         self.refill();
         changes.load();
@@ -936,6 +957,8 @@ impl Session {
             self.awaiting_handoff = false;
             self.replaying_current = false;
             self.playing = false;
+            self.soundcloud_started = false;
+            self.apple_started = false;
             changes.load();
             changes.say(NoticeKind::EndOfQueue, None);
         }
@@ -988,6 +1011,7 @@ impl Session {
         }
         self.playing = !self.playing;
         self.soundcloud_started = false;
+        self.apple_started = false;
         changes.state = true;
         changes.players.push(if self.playing {
             PlayerCommand::Play
@@ -1169,6 +1193,15 @@ impl Session {
                 self.soundcloud_started = self.playing;
                 changes.state = true;
             }
+            PlayerReport::Started { entry }
+                if self.current_is(entry) && self.current_is_apple() =>
+            {
+                let confirmed = self.playing && !self.apple_started;
+                self.apple_started = self.playing;
+                if confirmed {
+                    changes.state = true;
+                }
+            }
             PlayerReport::Duration { entry, duration_ms }
                 if self.current_is(entry) && self.current_is_soundcloud() =>
             {
@@ -1211,6 +1244,7 @@ impl Session {
                 self.position_ms = self.clamp_position(position_ms);
                 self.playing = false;
                 self.soundcloud_started = false;
+                self.apple_started = false;
                 changes.state = true;
             }
             PlayerReport::Ended { entry } if self.current_is(entry) => self.ended(changes),
@@ -1220,6 +1254,8 @@ impl Session {
 
     fn engine_restarted(&mut self, changes: &mut Changes) {
         self.playing = false;
+        self.soundcloud_started = false;
+        self.apple_started = false;
         self.seek_preview = None;
         self.awaiting_handoff = false;
         self.replaying_current = false;
@@ -1240,6 +1276,8 @@ impl Session {
             self.unavailable.insert(identity, reason);
             if self.current_is(id) {
                 self.playing = false;
+                self.soundcloud_started = false;
+                self.apple_started = false;
             }
             changes.state = true;
         }
@@ -1287,6 +1325,7 @@ impl Session {
 
     fn ended(&mut self, changes: &mut Changes) {
         self.soundcloud_started = false;
+        self.apple_started = false;
         self.ended = true;
         self.seek_preview = None;
         if let Some(duration) = self
@@ -1324,6 +1363,8 @@ impl Session {
             AccountEvent::Suspended if self.account == AccountState::Active => {
                 self.account = AccountState::Suspended;
                 self.playing = false;
+                self.soundcloud_started = false;
+                self.apple_started = false;
                 self.seek_preview = None;
                 self.awaiting_handoff = false;
                 self.replaying_current = false;
@@ -1339,6 +1380,8 @@ impl Session {
                 if self.account == AccountState::SignedOut || result == AccountMatch::Confirmed {
                     self.account = AccountState::Active;
                     self.playing = false;
+                    self.soundcloud_started = false;
+                    self.apple_started = false;
                     changes.load();
                     if std::mem::take(&mut self.pending_restart_notice) {
                         changes.say(NoticeKind::PlayerRestarted, None);

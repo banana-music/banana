@@ -24,12 +24,34 @@ const NOTICE_QUEUE: usize = 1024;
 const MAX_IN_FLIGHT: usize = 8;
 /// A serial command that has had no visible effect for this long no longer counts as in flight: the helper gives up on a
 /// command after 15 seconds, and so does the host.
+#[cfg(not(test))]
 const IN_FLIGHT_EXPIRY: Duration = Duration::from_secs(15);
+/// How many failed or unconfirmed tries a volume level gets on one page before playback stops waiting for it.
+const VOLUME_ATTEMPTS: u32 = 3;
+/// How long one volume write may stay unconfirmed before it is retried or counted as failed. The real renderer answers a
+/// volume change with a state report right away, so this is well below the generic serial command expiry; together with
+/// the failed-try limit, it keeps a held first or restored play well inside the engine's start deadline.
+const VOLUME_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lines kept in the local diagnostics buffer.
 const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
+/// Reported and requested volumes within this distance are the same settled value.
+const VOLUME_EPSILON: f64 = 0.005;
+/// How long to wait before retrying a volume write that was refused as busy or could not be written.
+const VOLUME_RETRY: Duration = Duration::from_millis(100);
+
+/// Worst-case time from the first unconfirmed volume write on a page until a play held behind the volume gate is
+/// released: every attempt may wait out the volume confirm timeout, the retry pauses between them, and one supervisor
+/// poll may pass before the release is flushed. The engine's start deadline must leave the helper time to start after
+/// this. With the production values it is 15.25 seconds.
+pub fn volume_gate_release_budget() -> Duration {
+    VOLUME_CONFIRM_TIMEOUT
+        .saturating_mul(VOLUME_ATTEMPTS)
+        .saturating_add(VOLUME_RETRY.saturating_mul(VOLUME_ATTEMPTS.saturating_sub(1)))
+        .saturating_add(POLL)
+}
 
 /// A fresh Apple Music developer token and how long it stays valid.
 #[derive(Debug)]
@@ -53,6 +75,21 @@ pub struct SupervisorConfig {
     pub policy: Policy,
     pub app_name: String,
     pub app_build: String,
+    /// Test builds only: how long a serial command may show no visible effect before it expires.
+    #[cfg(test)]
+    pub in_flight_expiry: Duration,
+}
+
+/// A transport command waiting for the page's volume write to settle before it may reach the helper.
+#[derive(Debug)]
+enum Held {
+    /// A user's play, already accepted with its id: it enters the in-flight accounting when it is written.
+    UserPlay {
+        id: u32,
+        command: crate::protocol::EncodedCommand,
+    },
+    /// The machine's play for a first selection or a restore; it gets its internal id when it is written.
+    Play,
 }
 
 /// Why a command was not delivered to the helper.
@@ -99,6 +136,8 @@ enum Msg {
         transport: Option<UserTransport>,
         /// A command the helper runs in its ordered queue: it counts towards the in-flight limit.
         serial: bool,
+        /// The requested helper level when this is a `volume` command; that level is kept and synced on every page.
+        volume: Option<f64>,
     },
     RestoreTarget(Option<RestoreTarget>),
     Retry,
@@ -145,12 +184,17 @@ impl Commander {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) % INTERNAL_ID_BASE;
         let encoded = command.encode(id)?;
+        let volume = match command {
+            Command::Volume { level } => Some(*level),
+            _ => None,
+        };
         self.tx
             .send(Msg::User {
                 id,
                 command: encoded,
                 transport: UserTransport::of(command),
                 serial: command.is_serial(),
+                volume,
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
@@ -288,6 +332,14 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         internal_id: INTERNAL_ID_BASE,
         started: Instant::now(),
         in_flight: VecDeque::new(),
+        reported_volume: None,
+        volume_in_flight: None,
+        volume_retry_at: None,
+        volume_generation: 0,
+        volume_failures: 0,
+        volume_given_up: false,
+        volume_ids: VecDeque::new(),
+        held: VecDeque::new(),
         #[cfg(test)]
         ungated: false,
     };
@@ -330,6 +382,22 @@ struct Core<T: TokenSource> {
     started: Instant,
     /// Serial commands sent to this helper run that have shown no effect yet, oldest first.
     in_flight: VecDeque<(u32, Instant)>,
+    /// Volume the current configured page last reported in a state event.
+    reported_volume: Option<f64>,
+    /// Volume command written to the current page and not yet confirmed by that page's state report: id, level, sent at.
+    volume_in_flight: Option<(u32, f64, Instant)>,
+    /// Earliest time a pending volume write may be tried again after a busy or failed attempt.
+    volume_retry_at: Option<Instant>,
+    /// Configure generation the volume fields above describe; a new page resets them.
+    volume_generation: u64,
+    /// Failed or unconfirmed volume writes for the current desired level on this page.
+    volume_failures: u32,
+    /// The current page gave up on applying the desired level after [`VOLUME_ATTEMPTS`] failures, so play is not held.
+    volume_given_up: bool,
+    /// Recently sent volume command ids (bounded), so a correlated error settles the volume write, not playback.
+    volume_ids: VecDeque<u32>,
+    /// Plays waiting for the page's volume to settle: user plays and machine plays, in arrival order.
+    held: VecDeque<Held>,
     /// Test builds only: start the helper even though the gate is closed.
     #[cfg(test)]
     ungated: bool,
@@ -366,6 +434,9 @@ impl<T: TokenSource> Core<T> {
                 self.drive(Input::Exited(code));
             }
             self.drive(Input::Tick);
+            self.expire_in_flight();
+            self.pump_volume();
+            self.pump_held();
             if self.machine.status() == Status::Stopped {
                 break;
             }
@@ -380,35 +451,36 @@ impl<T: TokenSource> Core<T> {
                 command,
                 transport,
                 serial,
+                volume,
             } => {
                 self.expire_in_flight();
+                if let Some(level) = volume {
+                    // Keep the newest level even while the helper is unavailable: configure sends it on the next page.
+                    // A new request starts a fresh set of tries for that level.
+                    self.machine.set_volume(level);
+                    self.volume_in_flight = None;
+                    self.volume_retry_at = None;
+                    self.volume_failures = 0;
+                    self.volume_given_up = false;
+                }
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)
                 } else if serial
                     && transport != Some(UserTransport::Pause)
-                    && self.in_flight.len() >= MAX_IN_FLIGHT
+                    && self.in_flight.len() + self.held.len() >= MAX_IN_FLIGHT
                 {
                     // Pause is exempt: stopping the audio never waits on this guess. It still counts as in flight, and the
-                    // helper's own limit still applies to it.
+                    // helper's own limit still applies to it. Plays held behind the volume gate count too, so repeated
+                    // clicks during the gate cannot queue without limit.
                     Some(DropReason::Busy)
                 } else {
-                    if let Some(kind) = transport {
-                        // The user's command is newer than a restore that is still waiting for its track.
-                        self.drive(Input::UserTransport(kind));
-                    }
-                    match self.process.as_ref().map(|p| p.send(command)) {
-                        Some(Ok(())) => {
-                            if serial {
-                                self.in_flight.push_back((id, Instant::now()));
-                            }
-                            None
-                        }
-                        Some(Err(SendError::Closed | SendError::Busy)) | None => {
-                            Some(DropReason::Unwritable)
-                        }
-                    }
+                    None
                 };
                 if let Some(reason) = reason {
+                    if volume.is_some() {
+                        // Local backpressure only: the newest level is kept and tried again once there is room.
+                        self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+                    }
                     // A command that never reached the helper still says what the user wants for the next restore. A busy
                     // refusal leaves the music as it is, so it changes nothing.
                     if let (Some(kind), DropReason::NotReady | DropReason::Unwritable) =
@@ -417,28 +489,116 @@ impl<T: TokenSource> Core<T> {
                         self.drive(Input::UserTransportDropped(kind));
                     }
                     self.notify(Notice::Dropped { id, reason });
+                } else {
+                    if let Some(kind) = transport {
+                        // The user's command is newer than a restore that is still waiting for its track.
+                        self.drive(Input::UserTransport(kind));
+                        if kind == UserTransport::Pause {
+                            // Stopping the music cancels a first or restored play still waiting for volume.
+                            self.cancel_held_play();
+                        }
+                    }
+                    if transport == Some(UserTransport::Play) && self.volume_gate_pending() {
+                        // The first play (or a play after pause) waits behind the page's required volume write.
+                        self.held.push_back(Held::UserPlay { id, command });
+                    } else {
+                        match self.process.as_ref().map(|p| p.send(command)) {
+                            Some(Ok(())) => {
+                                if serial {
+                                    self.in_flight.push_back((id, Instant::now()));
+                                }
+                                if let Some(level) = volume {
+                                    self.volume_in_flight = Some((id, level, Instant::now()));
+                                    self.remember_volume_id(id);
+                                    self.volume_retry_at = None;
+                                }
+                            }
+                            Some(Err(SendError::Closed | SendError::Busy)) | None => {
+                                if volume.is_some() {
+                                    self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+                                }
+                                if let Some(kind) = transport {
+                                    self.drive(Input::UserTransportDropped(kind));
+                                }
+                                self.notify(Notice::Dropped {
+                                    id,
+                                    reason: DropReason::Unwritable,
+                                });
+                            }
+                        }
+                    }
                 }
             }
-            Msg::RestoreTarget(target) => self.drive(Input::SetRestoreTarget(target)),
+            Msg::RestoreTarget(target) => {
+                // The owner no longer wants this item playing (a pause or a stop): a play still waiting for volume is
+                // stale even when the helper already reports Paused and the engine sent no Pause command.
+                if target.as_ref().is_none_or(|target| !target.playing) {
+                    self.cancel_held_play();
+                }
+                self.drive(Input::SetRestoreTarget(target));
+            }
             Msg::Retry => self.drive(Input::Retry),
             Msg::Shutdown => self.drive(Input::Shutdown),
             Msg::Helper(generation, wire) if generation == self.generation => match wire {
                 Wire::Event(received) => {
-                    // A user command the helper refused as busy becomes a dropped command, and is never sent again.
-                    if let (Event::Error(e), Some(id)) = (&received.event, received.reply_to)
-                        && e.code == ErrorCode::Busy
-                        && id < INTERNAL_ID_BASE
-                    {
+                    let reply = received.reply_to;
+                    let volume_reply = reply.is_some_and(|id| self.take_volume_id(id));
+                    let busy_reply = match (&received.event, reply) {
+                        (Event::Error(e), Some(id)) if e.code == ErrorCode::Busy => Some(id),
+                        _ => None,
+                    };
+                    let mut forward = true;
+                    if let Some(id) = busy_reply.filter(|id| *id < INTERNAL_ID_BASE) {
+                        // A user command the helper refused as busy becomes a dropped command, and is never sent again.
                         self.in_flight.retain(|(f, _)| *f != id);
+                        if self
+                            .volume_in_flight
+                            .is_some_and(|(volume_id, _, _)| volume_id == id)
+                        {
+                            self.volume_in_flight = None;
+                            self.note_volume_failure();
+                        }
                         self.notify(Notice::Dropped {
                             id,
                             reason: DropReason::Busy,
                         });
+                    } else if volume_reply && matches!(received.event, Event::Error(_)) {
+                        // A correlated refusal or failure of a volume write settles that write: it is retried with the
+                        // newest level, and it never becomes a playback failure.
+                        forward = false;
+                        if let Some(id) = reply {
+                            self.in_flight.retain(|(f, _)| *f != id);
+                        }
+                        if self
+                            .volume_in_flight
+                            .is_some_and(|(volume_id, _, _)| Some(volume_id) == reply)
+                        {
+                            self.volume_in_flight = None;
+                            self.note_volume_failure();
+                        }
                     } else {
+                        if busy_reply.is_some()
+                            && let Some(id) = reply
+                            && self
+                                .volume_in_flight
+                                .is_some_and(|(volume_id, _, _)| volume_id == id)
+                        {
+                            self.volume_in_flight = None;
+                            self.note_volume_failure();
+                        }
                         self.settle_in_flight(&received);
                         self.notify(Notice::Event(received.clone()));
                     }
-                    self.drive(Input::Event(received.event));
+                    let state_volume = match &received.event {
+                        Event::State(state) => Some(state.volume),
+                        _ => None,
+                    };
+                    if let Some(volume) = state_volume {
+                        self.observe_volume(volume);
+                    }
+                    if forward {
+                        self.drive(Input::Event(received.event));
+                    }
                 }
                 Wire::Malformed => self.drive(Input::Malformed),
                 Wire::StdoutClosed => {}
@@ -476,15 +636,88 @@ impl<T: TokenSource> Core<T> {
         }
     }
 
+    fn in_flight_expiry(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.config.in_flight_expiry
+        }
+        #[cfg(not(test))]
+        {
+            IN_FLIGHT_EXPIRY
+        }
+    }
+
+    /// Drops serial commands that showed no visible effect for the expiry time. A volume write that never confirms also
+    /// settles here, so a missing state report cannot leave playback waiting for it for ever.
     fn expire_in_flight(&mut self) {
         let now = Instant::now();
+        let expiry = self.in_flight_expiry();
         while self
             .in_flight
             .front()
-            .is_some_and(|(_, at)| now.duration_since(*at) >= IN_FLIGHT_EXPIRY)
+            .is_some_and(|(_, at)| now.duration_since(*at) >= expiry)
         {
             self.in_flight.pop_front();
         }
+        let volume_expiry = expiry.min(VOLUME_CONFIRM_TIMEOUT);
+        if self
+            .volume_in_flight
+            .is_some_and(|(_, _, at)| now.duration_since(at) >= volume_expiry)
+        {
+            self.volume_in_flight = None;
+            self.note_volume_failure();
+        }
+    }
+
+    /// A volume write was refused, failed, or expired without confirming: retry it after a short pause with the newest
+    /// level, or stop waiting for it on this page after [`VOLUME_ATTEMPTS`] tries so a broken volume control never blocks
+    /// playback for ever. A new user level or a fresh page resets the tries.
+    fn note_volume_failure(&mut self) {
+        self.volume_failures = self.volume_failures.saturating_add(1);
+        if self.volume_failures >= VOLUME_ATTEMPTS {
+            self.volume_given_up = true;
+            self.volume_retry_at = None;
+        } else {
+            self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+        }
+    }
+
+    fn remember_volume_id(&mut self, id: u32) {
+        const VOLUME_ID_MEMORY: usize = 32;
+        if self.volume_ids.len() >= VOLUME_ID_MEMORY {
+            self.volume_ids.pop_front();
+        }
+        self.volume_ids.push_back(id);
+    }
+
+    fn take_volume_id(&mut self, id: u32) -> bool {
+        let Some(index) = self.volume_ids.iter().position(|sent| *sent == id) else {
+            return false;
+        };
+        self.volume_ids.remove(index);
+        true
+    }
+
+    fn reported_matches(&self, level: f64) -> bool {
+        self.reported_volume
+            .is_some_and(|reported| (reported - level).abs() < VOLUME_EPSILON)
+    }
+
+    /// A play must wait until the current page has the desired volume, unless that level is already reported, the page
+    /// gave up after repeated failures, or there is no desired level to apply.
+    fn volume_gate_pending(&self) -> bool {
+        if self.machine.status() != Status::Ready || self.volume_given_up {
+            return false;
+        }
+        let Some(level) = self.machine.volume() else {
+            return false;
+        };
+        self.volume_in_flight.is_some() || !self.reported_matches(level)
+    }
+
+    fn cancel_held_play(&mut self) {
+        // Everything held is a play, so a pause makes all of them stale.
+        self.held.clear();
     }
 
     /// The helper gives no acknowledgement for a transport command, so a command counts as done when the helper reports its
@@ -512,12 +745,127 @@ impl<T: TokenSource> Core<T> {
         id
     }
 
+    /// The helper reported its current volume. A state equal to the page's in-flight volume confirms that write; the
+    /// report belongs to the current configured page only. Confirmation clears the failed tries and wakes held plays.
+    fn observe_volume(&mut self, volume: f64) {
+        self.reported_volume = Some(volume);
+        let matches_desired = self
+            .machine
+            .volume()
+            .is_some_and(|level| (level - volume).abs() < VOLUME_EPSILON);
+        let confirmed = self
+            .volume_in_flight
+            .is_some_and(|(_, level, _)| (level - volume).abs() < VOLUME_EPSILON);
+        if !confirmed && !matches_desired {
+            return;
+        }
+        if confirmed && let Some((id, _, _)) = self.volume_in_flight.take() {
+            self.take_volume_id(id);
+        }
+        if matches_desired {
+            self.volume_retry_at = None;
+            self.volume_failures = 0;
+            self.volume_given_up = false;
+        }
+    }
+
+    /// A fresh configure is a fresh page with MusicKit's own starting volume: forget the previous page's report, failed
+    /// tries, and any play still waiting for that page.
+    fn sync_volume_page(&mut self) {
+        let generation = self.machine.config_generation();
+        if generation != self.volume_generation {
+            self.volume_generation = generation;
+            self.reported_volume = None;
+            self.volume_in_flight = None;
+            self.volume_retry_at = None;
+            self.volume_failures = 0;
+            self.volume_given_up = false;
+            self.volume_ids.clear();
+            self.held.clear();
+        }
+    }
+
+    /// Retries a pending volume write after a busy, failed or expired attempt, keeping the latest desired level until the
+    /// page confirms it. A successfully written command stays pending (in flight) until a matching state report arrives.
+    fn pump_volume(&mut self) {
+        if self.machine.status() != Status::Ready
+            || self.volume_in_flight.is_some()
+            || self.volume_given_up
+        {
+            return;
+        }
+        let Some(level) = self.machine.volume() else {
+            return;
+        };
+        if self.reported_matches(level) {
+            return;
+        }
+        if self.volume_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        // Volume is serial too: do not push it past the supervisor's own in-flight limit; wait for room or expiry.
+        if self.in_flight.len() >= MAX_IN_FLIGHT {
+            return;
+        }
+        let id = self.internal_id();
+        let command = Command::Volume { level };
+        if let (Ok(encoded), Some(process)) = (command.encode(id), self.process.as_ref())
+            && process.send(encoded).is_ok()
+        {
+            self.volume_in_flight = Some((id, level, Instant::now()));
+            self.remember_volume_id(id);
+            self.volume_retry_at = None;
+        } else {
+            self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+        }
+    }
+
+    /// Writes plays that were waiting for the page's volume once it settled, in arrival order. A user play also needs a
+    /// free in-flight slot before it goes out.
+    fn pump_held(&mut self) {
+        while !self.volume_gate_pending() {
+            let Some(front) = self.held.front() else {
+                break;
+            };
+            if matches!(front, Held::UserPlay { .. }) && self.in_flight.len() >= MAX_IN_FLIGHT {
+                break;
+            }
+            let Some(item) = self.held.pop_front() else {
+                break;
+            };
+            match item {
+                Held::UserPlay { id, command } => {
+                    match self.process.as_ref().map(|p| p.send(command)) {
+                        Some(Ok(())) => self.in_flight.push_back((id, Instant::now())),
+                        Some(Err(SendError::Closed | SendError::Busy)) | None => {
+                            self.notify(Notice::Dropped {
+                                id,
+                                reason: DropReason::Unwritable,
+                            });
+                            self.drive(Input::UserTransportDropped(UserTransport::Play));
+                        }
+                    }
+                }
+                Held::Play => {
+                    let id = self.internal_id();
+                    if let (Ok(encoded), Some(p)) =
+                        (Command::Play.encode(id), self.process.as_ref())
+                    {
+                        let _ = p.send(encoded);
+                    }
+                }
+            }
+        }
+    }
+
     /// Feeds one input to the machine and runs what it asks for, including the inputs those actions produce.
     fn drive(&mut self, first: Input) {
         let mut queue = VecDeque::from([first]);
         while let Some(input) = queue.pop_front() {
             let now = self.now();
-            for action in self.machine.step(now, input) {
+            let actions = self.machine.step(now, input);
+            self.sync_volume_page();
+            for action in actions {
                 match action {
                     Action::Spawn => queue.push_back(self.spawn()),
                     Action::ConfigureWithFreshToken => queue.push_back(self.configure()),
@@ -539,8 +887,11 @@ impl<T: TokenSource> Core<T> {
                     }
                     Action::Status(s) => {
                         if s != Status::Ready {
-                            // A new helper run or page starts with an empty command queue.
+                            // A new helper run or page starts with an empty command queue and no play waiting for volume.
                             self.in_flight.clear();
+                            self.held.clear();
+                            self.volume_in_flight = None;
+                            self.volume_retry_at = None;
                         }
                         if let Ok(mut slot) = self.status.lock() {
                             *slot = s;
@@ -604,9 +955,34 @@ impl<T: TokenSource> Core<T> {
     }
 
     fn send_internal(&mut self, command: &Command) {
-        let id = self.internal_id();
-        if let (Ok(encoded), Some(p)) = (command.encode(id), self.process.as_ref()) {
-            let _ = p.send(encoded);
+        if let Command::Volume { level } = command {
+            let id = self.internal_id();
+            let sent = match (command.encode(id), self.process.as_ref()) {
+                (Ok(encoded), Some(p)) => p.send(encoded).is_ok(),
+                _ => false,
+            };
+            if sent {
+                self.volume_in_flight = Some((id, *level, Instant::now()));
+                self.remember_volume_id(id);
+                self.volume_retry_at = None;
+            } else {
+                self.volume_retry_at = Some(Instant::now() + VOLUME_RETRY);
+            }
+            return;
         }
+        if matches!(command, Command::Play) && self.volume_gate_pending() {
+            // A first or restored play waits behind the page's required volume write.
+            self.held.push_back(Held::Play);
+            return;
+        }
+        if matches!(command, Command::Pause) {
+            // Stopping the audio never waits on volume, and makes a held play stale.
+            self.cancel_held_play();
+        }
+        let id = self.internal_id();
+        let _ = match (command.encode(id), self.process.as_ref()) {
+            (Ok(encoded), Some(p)) => p.send(encoded).is_ok(),
+            _ => false,
+        };
     }
 }

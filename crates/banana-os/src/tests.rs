@@ -57,6 +57,7 @@ fn open_snapshot(current: Option<TrackMeta>, playing: bool, position_ms: u32) ->
             art_url: None,
         }),
         playing,
+        play_pending: false,
         position_ms,
         picks: Vec::new(),
         lane: Vec::new(),

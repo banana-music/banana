@@ -44,6 +44,9 @@ pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
+/// How long a first or restored play may stay pending before the engine gives up and reports it paused. Long enough for a
+/// cold MusicKit start, short enough that the page never shows Starting for ever.
+pub(crate) const START_DEADLINE: Duration = Duration::from_secs(30);
 /// Lookups of one upcoming item: the first try and at most two more after a failure, 2 s then 4 s later.
 pub(crate) const LOOKUP_TRIES: u8 = 3;
 pub(crate) const LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
@@ -113,6 +116,8 @@ struct Current {
     rev: WindowRev,
     /// `Accepted` was reported: the helper said it is playing this id.
     accepted: bool,
+    /// `Started` was reported: playback actually reached Playing for this occurrence.
+    started: bool,
     ended: bool,
     position_ms: u32,
 }
@@ -126,7 +131,13 @@ pub(crate) struct AppleEngine {
     want_playing: bool,
     /// The last state the helper reported and when the last transport command went out.
     reported: Option<Playback>,
+    /// The last volume the helper reported for the current page.
     reported_volume: Option<f64>,
+    /// The newest volume requested on this page. Dedupe compares against this before the last report, so a quick change
+    /// back to the reported level is still sent and the pending level cannot lose.
+    requested_volume: Option<f64>,
+    /// From when the current play intent has been waiting for its matching Playing report, for the start deadline.
+    pending_since: Option<Duration>,
     last_transport: Option<Duration>,
     /// W15 scrub coalescing: when the last seek went out and the latest one still waiting.
     last_seek: Option<Duration>,
@@ -196,16 +207,37 @@ impl AppleEngine {
         match command {
             PlayerCommand::LoadWindow(window) => self.load(now, window, helper, &mut out),
             PlayerCommand::Play => {
+                let was_playing = self.want_playing;
                 self.want_playing = true;
                 self.pause_retry_at = None;
+                if !was_playing {
+                    // A Playing report from before this play intent belongs to the pause and must not confirm this start.
+                    self.reported = None;
+                }
+                if let Some(current) = &self.current
+                    && !current.started
+                {
+                    self.pending_since = Some(now);
+                }
                 if self.current.is_some() && !self.settled_as(now, Playback::Playing) {
                     self.transport(now, &HelperCommand::Play, helper, &mut out);
                 }
             }
             PlayerCommand::Pause => {
+                let was_playing = self.want_playing;
                 self.want_playing = false;
                 self.pause_retries = 0;
-                if self.current.is_some() && !self.settled_as(now, Playback::Paused) {
+                self.pending_since = None;
+                if let Some(current) = &mut self.current {
+                    // A pause from the user clears any start confirmation; the next play needs a fresh one.
+                    current.started = false;
+                }
+                // A pending play may be held in the supervisor behind a volume write while the helper already reports
+                // Paused (a pre-start pause). Leaving play intent always sends an explicit Pause so held playback is
+                // cancelled, even when the last report is Paused and past SETTLE.
+                if self.current.is_some()
+                    && (was_playing || !self.settled_as(now, Playback::Paused))
+                {
                     self.transport(now, &HelperCommand::Pause, helper, &mut out);
                 }
                 self.feed_target(helper);
@@ -233,11 +265,14 @@ impl AppleEngine {
                 } else {
                     f64::from(percent.min(100)) / 100.0
                 };
+                // Dedupe against the newest request while one is pending; only fall back to the page's report when
+                // nothing was requested yet. A quick 80% then 25% after a 25% report therefore sends both.
                 let same = self
-                    .reported_volume
-                    .is_some_and(|reported| (reported - level).abs() < 0.005);
-                if !same {
-                    let _ = helper.send(&HelperCommand::Volume { level });
+                    .requested_volume
+                    .or(self.reported_volume)
+                    .is_some_and(|known| (known - level).abs() < 0.005);
+                if !same && helper.send(&HelperCommand::Volume { level }).is_ok() {
+                    self.requested_volume = Some(level);
                 }
             }
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
@@ -273,6 +308,33 @@ impl AppleEngine {
                 self.pause_retries += 1;
                 self.transport(now, &HelperCommand::Pause, helper, &mut out);
             }
+        }
+        // A play intent that never confirmed a start gives up at its deadline: the page returns to Play instead of
+        // showing Starting for ever.
+        if self
+            .pending_since
+            .is_some_and(|since| now.saturating_sub(since) >= START_DEADLINE)
+            && self.want_playing
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|current| !current.started && !current.ended)
+            && let Some((entry, position_ms)) = self
+                .current
+                .as_ref()
+                .map(|current| (current.entry, current.position_ms))
+        {
+            self.want_playing = false;
+            self.pending_since = None;
+            if let Some(current) = &mut self.current {
+                current.started = false;
+            }
+            self.transport(now, &HelperCommand::Pause, helper, &mut out);
+            self.feed_target(helper);
+            out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                entry,
+                position_ms,
+            })));
         }
         self.check_token(now, &mut out);
         // A sign-in that MusicKit never settled ends here; a late answer to it is only a state report.
@@ -511,6 +573,10 @@ impl AppleEngine {
                 {
                     let (entry, position_ms) = (current.entry, current.position_ms);
                     self.want_playing = false;
+                    self.pending_since = None;
+                    if let Some(current) = &mut self.current {
+                        current.started = false;
+                    }
                     out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
                         entry,
                         position_ms,
@@ -595,9 +661,11 @@ impl AppleEngine {
             id: id.clone(),
             rev: window.rev,
             accepted: false,
+            started: false,
             ended: false,
             position_ms: window.position_ms,
         });
+        self.pending_since = window.playing.then_some(now);
         // The target first: a restart from here on restores this item, never the supervisor's mirror.
         self.feed_target(helper);
         let mut commands = vec![HelperCommand::SetQueue {
@@ -621,9 +689,13 @@ impl AppleEngine {
 
     /// No Apple item is current any more: the music stops and a restart restores nothing that plays.
     fn stop(&mut self, now: Duration, helper: &mut impl HelperPort, out: &mut Vec<EngineOut>) {
+        let was_playing = self.want_playing;
         self.want_playing = false;
+        self.pending_since = None;
         self.pending_seek = None;
-        if self.current.is_some() && !self.settled_as(now, Playback::Paused) {
+        // Like Pause: a pending play held behind volume must be cancelled explicitly even if the helper's last report is
+        // a settled Paused.
+        if self.current.is_some() && (was_playing || !self.settled_as(now, Playback::Paused)) {
             self.transport(now, &HelperCommand::Pause, helper, out);
         }
         self.feed_target(helper);
@@ -682,6 +754,16 @@ impl AppleEngine {
 
     fn on_status(&mut self, now: Duration, status: Status, out: &mut Vec<EngineOut>) {
         let previous = self.status.replace(status);
+        if previous != Some(status) {
+            // Any helper page or process starts at MusicKit's own volume and needs a fresh start confirmation; never let
+            // the previous page's report suppress the first write or Started on the new one.
+            self.reported_volume = None;
+            self.requested_volume = None;
+            self.pending_since = None;
+            if let Some(current) = &mut self.current {
+                current.started = false;
+            }
+        }
         // A sign-in attempt does not outlive the helper; the status below is its fresh end.
         if status != Status::Ready {
             self.signing_in = None;
@@ -706,6 +788,15 @@ impl AppleEngine {
                     self.report_restarted(out);
                 } else {
                     self.restarted_reported = false;
+                    // A new page gets its own start deadline.
+                    if self.want_playing
+                        && self
+                            .current
+                            .as_ref()
+                            .is_some_and(|current| !current.started && !current.ended)
+                    {
+                        self.pending_since = Some(now);
+                    }
                 }
             }
             Status::Unavailable(_) => self.report_restarted(out),
@@ -715,6 +806,10 @@ impl AppleEngine {
     }
 
     fn report_restarted(&mut self, out: &mut Vec<EngineOut>) {
+        self.pending_since = None;
+        if let Some(current) = &mut self.current {
+            current.started = false;
+        }
         if self.current.is_some() && !std::mem::replace(&mut self.restarted_reported, true) {
             self.want_playing = false;
             out.push(EngineOut::Event(AppleEvent::Report(
@@ -818,8 +913,12 @@ impl AppleEngine {
         match event {
             Event::AuthStatus(auth) => self.on_auth(&auth, None, out),
             Event::NowPlaying(NowPlaying::Item(track)) => {
-                if let Some(current) = &mut self.current
-                    && current.id == track.id
+                let matches = self
+                    .current
+                    .as_ref()
+                    .is_some_and(|current| current.id == track.id);
+                if matches
+                    && let Some(current) = &mut self.current
                     && !current.accepted
                 {
                     current.accepted = true;
@@ -829,6 +928,10 @@ impl AppleEngine {
                             entry: current.entry,
                         },
                     )));
+                }
+                // Playing may have arrived before NowPlaying named the track: confirm the start now.
+                if matches {
+                    self.mark_started(out);
                 }
             }
             Event::NowPlaying(NowPlaying::Cleared) => {}
@@ -861,8 +964,36 @@ impl AppleEngine {
                 }
             }
             Event::Error(error) => self.on_error(error.code, &error.message, helper, out),
-            Event::Ready(_) | Event::Queue(_) | Event::ApiResult(_) => {}
+            // A new ready page starts at MusicKit's own level; let a SetVolume send again instead of trusting an old report.
+            Event::Ready(_) => {
+                self.reported_volume = None;
+                self.requested_volume = None;
+            }
+            Event::Queue(_) | Event::ApiResult(_) => {}
         }
+    }
+
+    /// Reports Started once both NowPlaying acceptance and the Playing state have arrived for the current occurrence,
+    /// whichever report came first. Loading, waiting and stalled states leave it pending. A late Playing while the user
+    /// wants pause is not a confirmation for the next play: only a report under the current play intent can confirm it.
+    fn mark_started(&mut self, out: &mut Vec<EngineOut>) {
+        if !self.want_playing || self.reported != Some(Playback::Playing) {
+            return;
+        }
+        let entry = {
+            let Some(current) = self.current.as_mut() else {
+                return;
+            };
+            if !current.accepted || current.started || current.ended {
+                return;
+            }
+            current.started = true;
+            current.entry
+        };
+        self.pending_since = None;
+        out.push(EngineOut::Event(AppleEvent::Report(
+            PlayerReport::Started { entry },
+        )));
     }
 
     fn on_playback(
@@ -873,30 +1004,38 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) {
-        let Some((entry, position_ms, ended)) = self
+        let Some((entry, position_ms, ended, started)) = self
             .current
             .as_ref()
             .filter(|current| current.accepted)
-            .map(|current| (current.entry, current.position_ms, current.ended))
+            .map(|current| {
+                (
+                    current.entry,
+                    current.position_ms,
+                    current.ended,
+                    current.started,
+                )
+            })
         else {
             return;
         };
         match playback {
-            Playback::Playing if before != Some(Playback::Playing) => {
-                out.push(EngineOut::Event(AppleEvent::Report(
-                    PlayerReport::Started { entry },
-                )));
-            }
+            Playback::Playing => self.mark_started(out),
             Playback::Paused if before != Some(Playback::Paused) => {
                 let settled = self
                     .last_transport
                     .is_none_or(|at| now.saturating_sub(at) >= SETTLE);
-                // A pause right after a command may be MusicKit passing through; a settled one is real, also when the
-                // helper paused on its own (W14: the core and the restore target follow it).
-                if self.want_playing && !settled {
+                // A pause before this occurrence ever reported Playing is MusicKit's startup transient, however long it
+                // takes; keep the play intent. A pause right after a command may also be MusicKit passing through. Once
+                // playback started, a settled pause is real, also when the helper paused on its own (W14).
+                if self.want_playing && (!started || !settled) {
                     return;
                 }
                 self.want_playing = false;
+                self.pending_since = None;
+                if let Some(current) = &mut self.current {
+                    current.started = false;
+                }
                 out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
                     entry,
                     position_ms,
@@ -904,8 +1043,10 @@ impl AppleEngine {
                 self.feed_target(helper);
             }
             Playback::Ended | Playback::Completed if !ended => {
+                self.pending_since = None;
                 if let Some(current) = &mut self.current {
                     current.ended = true;
+                    current.started = false;
                 }
                 out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Ended {
                     entry,
@@ -952,6 +1093,10 @@ impl AppleEngine {
                 let reason = failure_reason(message);
                 let entry = current.entry;
                 self.want_playing = false;
+                self.pending_since = None;
+                if let Some(current) = &mut self.current {
+                    current.started = false;
+                }
                 self.feed_target(helper);
                 out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Failed {
                     entry,
@@ -1074,9 +1219,13 @@ mod tests {
     }
 
     fn state(playback: Playback) -> Notice {
+        state_volume(playback, 1.0)
+    }
+
+    fn state_volume(playback: Playback, volume: f64) -> Notice {
         event(Event::State(PlayerState {
             playback,
-            volume: 1.0,
+            volume,
             index: 0,
         }))
     }
@@ -1521,6 +1670,445 @@ mod tests {
             helper.take(),
             ["target a1 0 stopped"],
             "settled paused: only the target"
+        );
+    }
+
+    #[test]
+    fn volume_syncs_mute_unmute_and_page_scoped_dedupe() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        // The saved level can arrive before any item is loaded.
+        engine.player(
+            ms(0),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert_eq!(helper.take(), ["volume 0.25"]);
+        engine.player(
+            ms(10),
+            window(1, Some(slot(1, "a1")), [None, None], false, 0),
+            &mut helper,
+        );
+        helper.take();
+        engine.player(
+            ms(20),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: true,
+            },
+            &mut helper,
+        );
+        assert_eq!(helper.take(), ["volume 0"]);
+        engine.player(
+            ms(30),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert_eq!(
+            helper.take(),
+            ["volume 0.25"],
+            "unmute restores the saved percentage"
+        );
+        // The current page reports the settled level: a repeated 25% edit is not sent again on this page.
+        engine.notice(ms(40), state_volume(Playback::Idle, 0.25), &mut helper);
+        engine.player(
+            ms(50),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert!(helper.take().is_empty());
+        // A new page clears the previous page's report, so the same level is written again.
+        engine.notice(ms(60), Notice::Status(Status::Recovering), &mut helper);
+        engine.notice(ms(70), Notice::Status(Status::Ready), &mut helper);
+        helper.take();
+        engine.player(
+            ms(80),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert_eq!(
+            helper.take(),
+            ["volume 0.25"],
+            "a report from the previous page does not suppress the new page's write"
+        );
+    }
+
+    #[test]
+    fn a_quick_volume_reversal_to_the_reported_level_is_still_sent() {
+        let (mut engine, mut helper) = playing(0);
+        helper.take();
+        engine.notice(ms(10), state_volume(Playback::Playing, 0.25), &mut helper);
+        helper.take();
+        // 25% is reported, then 80% is requested, then 25% again before either write reported back.
+        engine.player(
+            ms(20),
+            PlayerCommand::SetVolume {
+                percent: 80,
+                muted: false,
+            },
+            &mut helper,
+        );
+        engine.player(
+            ms(30),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert_eq!(
+            helper.take(),
+            ["volume 0.8", "volume 0.25"],
+            "the reversal is sent against the newest request, not dropped against the old report"
+        );
+        // The 80% report landing late changes neither the newest request nor a repeated 25% edit.
+        engine.notice(ms(40), state_volume(Playback::Playing, 0.8), &mut helper);
+        assert!(helper.take().is_empty());
+        engine.notice(ms(50), state_volume(Playback::Playing, 0.25), &mut helper);
+        engine.player(
+            ms(60),
+            PlayerCommand::SetVolume {
+                percent: 25,
+                muted: false,
+            },
+            &mut helper,
+        );
+        assert!(
+            helper.take().is_empty(),
+            "25% is the newest request and the page reports it"
+        );
+    }
+
+    #[test]
+    fn started_confirms_after_playing_and_now_playing_in_either_order() {
+        for state_first in [false, true] {
+            let mut engine = AppleEngine::default();
+            let mut helper = FakeHelper::default();
+            engine.player(
+                ms(0),
+                window(1, Some(slot(1, "a1")), [None, None], true, 0),
+                &mut helper,
+            );
+            helper.take();
+            if state_first {
+                // Loading and Waiting are transient: no start, no pause and no extra command.
+                let out = engine.notice(ms(10), state(Playback::Loading), &mut helper);
+                assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+                let out = engine.notice(ms(20), state(Playback::Waiting), &mut helper);
+                assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+                let out = engine.notice(ms(30), state(Playback::Playing), &mut helper);
+                assert!(
+                    !reports(&out)
+                        .iter()
+                        .any(|r| matches!(r, PlayerReport::Started { .. })),
+                    "no confirmation before NowPlaying names the item"
+                );
+                let out = engine.notice(ms(40), now_playing("a1"), &mut helper);
+                let seen = reports(&out);
+                assert!(
+                    matches!(
+                        seen.as_slice(),
+                        [
+                            PlayerReport::Accepted { entry: accepted, .. },
+                            PlayerReport::Started { entry: started }
+                        ] if *accepted == entry(1) && *started == entry(1)
+                    ),
+                    "{seen:?}"
+                );
+            } else {
+                let out = engine.notice(ms(10), now_playing("a1"), &mut helper);
+                assert!(matches!(
+                    reports(&out).as_slice(),
+                    [PlayerReport::Accepted { entry: accepted, .. }] if *accepted == entry(1)
+                ));
+                let out = engine.notice(ms(20), state(Playback::Playing), &mut helper);
+                assert!(matches!(
+                    reports(&out).as_slice(),
+                    [PlayerReport::Started { entry: started }] if *started == entry(1)
+                ));
+            }
+            let out = engine.notice(ms(50), state(Playback::Playing), &mut helper);
+            assert!(
+                reports(&out).is_empty(),
+                "a repeated state does not confirm twice"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pre_start_pause_after_settle_keeps_intent_while_post_start_pause_reports() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        // Well past SETTLE, but before any Playing: this is a startup transient, not the user's pause.
+        let out = engine.notice(ms(5_000), state(Playback::Paused), &mut helper);
+        assert!(
+            reports(&out).is_empty(),
+            "pre-start pause must not clear intent: {:?}",
+            reports(&out)
+        );
+        let out = engine.notice(ms(5_100), state(Playback::Playing), &mut helper);
+        assert!(matches!(
+            reports(&out).as_slice(),
+            [PlayerReport::Started { entry: started }] if *started == entry(1)
+        ));
+        // Once playback started, a settled Paused is genuine and clears intent as before.
+        let out = engine.notice(ms(10_000), state(Playback::Paused), &mut helper);
+        assert!(matches!(
+            reports(&out).as_slice(),
+            [PlayerReport::Paused { entry: paused, position_ms: 0 }] if *paused == entry(1)
+        ));
+        // Playing again after that pause needs a fresh confirmation.
+        engine.player(ms(10_100), PlayerCommand::Play, &mut helper);
+        assert!(helper.take().contains(&"play".to_owned()));
+        let out = engine.notice(ms(10_200), state(Playback::Playing), &mut helper);
+        assert!(matches!(
+            reports(&out).as_slice(),
+            [PlayerReport::Started { entry: started }] if *started == entry(1)
+        ));
+    }
+
+    #[test]
+    fn a_user_pause_while_pending_still_reports_paused() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        engine.player(ms(20), PlayerCommand::Pause, &mut helper);
+        assert!(helper.take().contains(&"pause".to_owned()));
+        let out = engine.notice(ms(30), state(Playback::Paused), &mut helper);
+        assert!(matches!(
+            reports(&out).as_slice(),
+            [PlayerReport::Paused { entry: paused, position_ms: 0 }] if *paused == entry(1)
+        ));
+    }
+
+    #[test]
+    fn a_late_playing_after_the_user_paused_does_not_confirm_or_consume_the_next_start() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        helper.take();
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        // MusicKit reports a startup Paused: ignored while the user still wants to play.
+        let out = engine.notice(ms(20), state(Playback::Paused), &mut helper);
+        assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+        engine.player(ms(30), PlayerCommand::Pause, &mut helper);
+        assert!(helper.take().contains(&"pause".to_owned()));
+        // A Playing report from before the pause arrives late: the user wants pause, so it is not a confirmation.
+        let out = engine.notice(ms(40), state(Playback::Playing), &mut helper);
+        assert!(
+            reports(&out).is_empty(),
+            "a late Playing while paused must not report or consume the next start: {:?}",
+            reports(&out)
+        );
+        // Resuming now needs a fresh Playing, which confirms the start.
+        engine.player(ms(50), PlayerCommand::Play, &mut helper);
+        assert!(helper.take().contains(&"play".to_owned()));
+        let out = engine.notice(ms(60), state(Playback::Playing), &mut helper);
+        assert!(
+            matches!(
+                reports(&out).as_slice(),
+                [PlayerReport::Started { entry: started }] if *started == entry(1)
+            ),
+            "{:?}",
+            reports(&out)
+        );
+    }
+
+    #[test]
+    fn pause_then_play_inside_settle_needs_a_fresh_playing_report() {
+        let (mut engine, mut helper) = playing(0);
+        helper.take();
+        // The user pauses: the earlier start confirmation is cleared even before a Paused report arrives.
+        engine.player(ms(100), PlayerCommand::Pause, &mut helper);
+        assert!(
+            helper.take().contains(&"pause".to_owned()),
+            "the pause goes to the helper"
+        );
+        // Play right away, inside SETTLE, with no Paused report in between: the play is sent, not dropped as settled.
+        engine.player(ms(200), PlayerCommand::Play, &mut helper);
+        assert_eq!(helper.take(), ["play"]);
+        // The stale Playing from before the pause cannot confirm; a fresh Playing does.
+        let out = engine.notice(ms(300), state(Playback::Playing), &mut helper);
+        assert!(
+            matches!(
+                reports(&out).as_slice(),
+                [PlayerReport::Started { entry: started }] if *started == entry(1)
+            ),
+            "{:?}",
+            reports(&out)
+        );
+    }
+
+    #[test]
+    fn a_start_that_never_confirms_gives_up_at_its_deadline_and_returns_to_paused() {
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        helper.take();
+        assert!(
+            engine.tick(ms(29_999), &mut helper).is_empty(),
+            "still pending just before the deadline"
+        );
+        let out = engine.tick(ms(30_000), &mut helper);
+        assert!(
+            matches!(
+                reports(&out).as_slice(),
+                [PlayerReport::Paused { entry: paused, position_ms: 0 }] if *paused == entry(1)
+            ),
+            "a start that never confirmed reports paused at the deadline: {:?}",
+            reports(&out)
+        );
+        assert!(
+            helper.take().contains(&"pause".to_owned()),
+            "the helper is told to pause when the pending start is given up"
+        );
+        // A Playing after giving up neither confirms nor reports a start.
+        let out = engine.notice(ms(30_100), state(Playback::Playing), &mut helper);
+        assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+    }
+
+    #[test]
+    fn a_held_play_released_after_the_production_volume_budget_still_starts_before_the_deadline() {
+        let budget = banana_apple::supervisor::volume_gate_release_budget();
+        // Production-equivalent relation: the supervisor may hold Play for the whole volume budget before releasing it;
+        // the helper then needs time to actually start. The engine deadline must not cut that off.
+        let helper_start = Duration::from_secs(3);
+        assert!(
+            budget + helper_start < START_DEADLINE,
+            "volume budget {budget:?} plus helper start {helper_start:?} must fit inside the start deadline {START_DEADLINE:?}"
+        );
+        let budget_ms = u64::try_from(budget.as_millis()).expect("budget fits u64");
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        helper.take();
+        // The supervisor holds Play behind an unconfirmed volume write for the full budget; the engine still waits.
+        let out = engine.tick(ms(budget_ms), &mut helper);
+        assert!(
+            reports(&out).is_empty(),
+            "the engine must not cancel a play the supervisor is still holding behind volume: {:?}",
+            reports(&out)
+        );
+        assert!(
+            !helper.take().contains(&"pause".to_owned()),
+            "no deadline Pause is sent while the held play can still be released in time"
+        );
+        // Once released, the helper starts three seconds later, still inside the deadline, and confirms Started.
+        let started_at = ms(budget_ms + 3_000);
+        assert!(started_at < START_DEADLINE);
+        let out = engine.notice(started_at, state(Playback::Playing), &mut helper);
+        assert!(
+            matches!(
+                reports(&out).as_slice(),
+                [PlayerReport::Started { entry: started }] if *started == entry(1)
+            ),
+            "{:?}",
+            reports(&out)
+        );
+    }
+
+    #[test]
+    fn a_user_pause_after_settle_sends_an_explicit_pause_while_play_is_pending() {
+        // The helper reports a pre-start Paused, which leaves the play intent active. Long past SETTLE, the user pauses:
+        // the engine must still send Pause so the supervisor cancels a play it may be holding behind volume.
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        let out = engine.notice(ms(20), state(Playback::Paused), &mut helper);
+        assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+        helper.take();
+        engine.player(ms(10_000), PlayerCommand::Pause, &mut helper);
+        let taken = helper.take();
+        assert!(
+            taken.contains(&"pause".to_owned()),
+            "an explicit Pause goes out even though the helper already reports a settled Paused: {taken:?}"
+        );
+        assert!(
+            taken.contains(&"target a1 0 stopped".to_owned()),
+            "{taken:?}"
+        );
+
+        // Stopping the item in the same pending state also sends the explicit Pause.
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.player(
+            ms(0),
+            window(1, Some(slot(1, "a1")), [None, None], true, 0),
+            &mut helper,
+        );
+        engine.notice(ms(10), now_playing("a1"), &mut helper);
+        let out = engine.notice(ms(20), state(Playback::Paused), &mut helper);
+        assert!(reports(&out).is_empty(), "{:?}", reports(&out));
+        helper.take();
+        engine.player(ms(10_000), PlayerCommand::ResetSession, &mut helper);
+        let taken = helper.take();
+        assert!(
+            taken.contains(&"pause".to_owned()),
+            "stopping a pending item sends an explicit Pause even with a settled Paused report: {taken:?}"
+        );
+    }
+
+    #[test]
+    fn recovery_waits_for_a_fresh_playing_report_to_confirm_again() {
+        let (mut engine, mut helper) = playing(0);
+        helper.take();
+        engine.notice(ms(2_000), Notice::Status(Status::Recovering), &mut helper);
+        engine.notice(ms(3_000), Notice::Status(Status::Ready), &mut helper);
+        helper.take();
+        // The new page reports Playing; that fresh report is the confirmation.
+        let out = engine.notice(ms(3_100), state(Playback::Playing), &mut helper);
+        assert!(matches!(
+            reports(&out).as_slice(),
+            [PlayerReport::Started { entry: started }] if *started == entry(1)
+        ));
+        let out = engine.notice(ms(3_200), now_playing("a1"), &mut helper);
+        assert!(
+            !reports(&out)
+                .iter()
+                .any(|r| matches!(r, PlayerReport::Started { .. })),
+            "NowPlaying after the fresh Playing does not confirm twice"
         );
     }
 

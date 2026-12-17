@@ -50,6 +50,7 @@
 .now .art{width:56px;height:56px;border-radius:6px}
 .now .tl{font-size:15px;font-weight:500;line-height:20px}
 .now .ar{font-size:13px;color:var(--text2);line-height:18px}
+.now .starting{color:var(--accent-text);font-weight:600}
 .now .open{border-radius:6px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
    windows and just past the 960px and 1180px steps), title and reason stack beside the art with Skip and

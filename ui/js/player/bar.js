@@ -21,11 +21,11 @@ export function buildBar() {
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
- setOnce('playing', S.playing, v => { const b = $('#playBtn'); b.innerHTML = icon(v ? 'pause' : 'play'); b.setAttribute('aria-label', v ? 'Pause' : 'Play'); });
+ setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); b.innerHTML = icon(v ? 'pause' : 'play'); b.setAttribute('aria-label', v ? 'Pause' : 'Play'); });
  setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.innerHTML = icon(v === 'one' ? 'repeat1' : 'repeat'); b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', v === 'one' ? 'Repeat one song' : v === 'all' ? 'Repeat all' : 'Repeat'); });
  setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.max = Math.max(1, Math.round(dur / 1000)); r.disabled = !s; $('#tDur').textContent = fmt(dur); });
  setOnce('np', store.settings.showNowPlaying, v => { const b = $('#npBtn'); b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); });
@@ -45,7 +45,9 @@ export function nowHtml(s) {
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
  const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
- const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + by + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
+ const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
+ const sub = starting ? starting + (by ? ' · ' : '') + by : by;
+ const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
  if (!un) return '<div class="now" id="barNow">' + art + text + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
  // buttons would squeeze the title out. player.css sizes it by the width .now really gets.

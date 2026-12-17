@@ -152,7 +152,18 @@ mod windows_only {
         /// kind occurs, so the caller can log it once.
         pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot, now_ms: u64) -> Option<OsError> {
             let (_, playback) = snapshot_to_media(snapshot, self.demo_mode);
-            self.playing = matches!(playback, MediaPlayback::Playing { .. });
+            // The system panel keeps showing confirmed playback only (paused while an Apple start is pending). The key
+            // filter also treats pending play as playing, so an explicit Pause or Toggle stops the start while an
+            // explicit Play (redundant) is dropped instead of acted on as a toggle.
+            let pending = matches!(
+                snapshot,
+                QueueSnapshot::Open {
+                    playing: false,
+                    play_pending: true,
+                    ..
+                }
+            );
+            self.playing = matches!(playback, MediaPlayback::Playing { .. }) || pending;
             let error = self
                 .sync
                 .apply(&mut self.controls, snapshot, self.demo_mode, now_ms)
@@ -246,6 +257,7 @@ mod tests {
                 art_url: None,
             }),
             playing,
+            play_pending: false,
             position_ms,
             picks: Vec::new(),
             lane: Vec::new(),
@@ -260,6 +272,14 @@ mod tests {
             has_history: false,
             ever_advanced: false,
         }
+    }
+
+    fn pending_play(position_ms: u32) -> QueueSnapshot {
+        let mut snapshot = open(false, position_ms);
+        if let QueueSnapshot::Open { play_pending, .. } = &mut snapshot {
+            *play_pending = true;
+        }
+        snapshot
     }
 
     fn pipeline(recorder: Recorder) -> MediaPipeline<Recorder> {
@@ -448,6 +468,50 @@ mod tests {
             Some(TrayAction::Previous)
         );
         assert_eq!(pipeline.on_key(MediaKey::Stop, 6000), None);
+    }
+
+    #[test]
+    fn t_pipeline_key_filter_treats_pending_play_as_playing_while_the_panel_stays_paused() {
+        let recorder = Recorder::default();
+        let playback = recorder.playback.clone();
+        let mut pipeline = pipeline(recorder);
+
+        pipeline.on_snapshot(&pending_play(0), 100);
+        assert_eq!(
+            playback.lock().unwrap().last(),
+            Some(&MediaPlayback::Paused { position_ms: 0 }),
+            "the panel shows confirmed playback only"
+        );
+        // Pending play: an explicit Play is redundant and dropped, Pause stops the start, Toggle stops it once.
+        assert_eq!(pipeline.on_key(MediaKey::Play, 1_000), None);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Pause, 2_000),
+            Some(TrayAction::PlayPause)
+        );
+        assert_eq!(
+            pipeline.on_key(MediaKey::Toggle, 3_000),
+            Some(TrayAction::PlayPause)
+        );
+
+        // Confirmed playing follows the normal rules again.
+        pipeline.on_snapshot(&open(true, 1_000), 4_000);
+        assert_eq!(
+            playback.lock().unwrap().last(),
+            Some(&MediaPlayback::Playing { position_ms: 1_000 })
+        );
+        assert_eq!(pipeline.on_key(MediaKey::Play, 5_000), None);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Pause, 6_000),
+            Some(TrayAction::PlayPause)
+        );
+
+        // A genuine paused snapshot: Play routes, Pause is redundant.
+        pipeline.on_snapshot(&open(false, 2_000), 7_000);
+        assert_eq!(
+            pipeline.on_key(MediaKey::Play, 8_000),
+            Some(TrayAction::PlayPause)
+        );
+        assert_eq!(pipeline.on_key(MediaKey::Pause, 9_000), None);
     }
 
     #[test]
