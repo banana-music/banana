@@ -59,7 +59,8 @@ test('nothing about Apple Music shows until the host sends appleStatus', () => {
   onBridge({ op: 'error', payload: { code: 'appleUnavailable' } });
   assert.doesNotMatch(viewSearch('anything'), /Apple/);
   assert.equal(env.el('#toast').innerHTML.includes('Apple'), false, 'no Apple toast either');
-  // A catalog track in the queue is an ordinary song: no Apple mark, the normal like button.
+  // A catalog track in the queue is an ordinary song: no Apple mark, the normal like button, even in a local library.
+  LOCAL();
   snapshot(entry(1, '700'));
   assert.equal(song(S.cur.song).apple, undefined);
   renderNP();
@@ -518,6 +519,22 @@ test('an Apple item is still an Apple item after the host swaps in a library', (
   assert.ok([...Lib.songs.values()].filter(s => !s.apple).every(s => s.apple === undefined));
 });
 
+test('a catalog item of the demo library is not an Apple song, even while Apple Music is on', () => {
+  status('connected');
+  onBridge({ op: 'settings', payload: { mode: 'demo', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+  onBridge({ op: 'library', payload: { demo: true, artists: [], albums: [], songs: [], playlists: [] } });
+  assert.equal(H.settings.mode, 'demo');
+  snapshot(entry(99, 'demo-song-1'));
+  assert.equal(song(S.cur.song).apple, undefined);
+  renderNP();
+  assert.match(env.el('#np').innerHTML, /data-act="like"/, 'the demo keeps its like button');
+  // The card and the search line still follow the status in the demo.
+  status('notSetUp');
+  assert.match(card(), /Apple Music isn&#39;t set up on this PC/);
+  LOCAL();
+  onBridge({ op: 'library', payload: localLibrary([{ id: 'al.back', size: 1 }]) });
+});
+
 test('local-only controls are locked while an Apple item plays, with the existing locked style', () => {
   LOCAL();
   status('connected');
@@ -581,6 +598,8 @@ test('the contract module holds the message names, fields and enum values the ho
   assert.deepEqual(Object.keys(words.STATE_LINES).sort(), [...wire.STATES].sort());
   assert.deepEqual(wire.cleanStatus({ state: 'signedOut', click: 4, reason: 'signInDenied' }), { state: 'signedOut', reason: 'signInDenied', click: 4 });
   assert.deepEqual(wire.cleanStatus({ state: 'connected', click: 4 }), { state: 'connected' });
+  assert.deepEqual(wire.cleanStatus({ state: 'connected', reason: 'somethingNew' }), { state: 'connected' }, 'an unknown reason is dropped');
+  assert.deepEqual(wire.cleanStatus({ state: 'unavailable', reason: BAD }), { state: 'unavailable' });
   assert.equal(wire.cleanStatus({ state: 'toString' }), null);
   assert.equal(wire.cleanStatus(Object.create({ state: 'connected' })), null, 'an inherited state is not a state');
   assert.equal(wire.clipQuery('  a  '), 'a');
