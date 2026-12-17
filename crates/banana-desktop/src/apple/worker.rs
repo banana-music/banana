@@ -1,4 +1,4 @@
-﻿//! The Apple worker: one thread that owns the Apple engine and the catalog. It takes the router's Apple requests and the
+//! The Apple worker: one thread that owns the Apple engine and the catalog. It takes the router's Apple requests and the
 //! helper's notices, and hands Apple events and log lines back to the core thread.
 //!
 //! * Player commands go to the [`AppleEngine`]; its upcoming-item lookups and the page's searches go to the [`Catalog`],
@@ -163,10 +163,10 @@ enum Waiting {
     Search(u32, Pending<SongList>),
     /// The core page of an artist (top songs and albums, or only the top songs when that is all the helper could carry), for
     /// the `Artist` request with this id.
-    Artist(u32, ArtistRead, CatalogId, Pending<AppleArtist>),
+    Artist(u32, ArtistRead, CatalogId, Instant, Pending<AppleArtist>),
     /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
     /// this read settles, with them or, when it fails, without them.
-    ArtistExtras(u32, Box<AppleArtist>, Pending<AppleArtist>),
+    ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>),
     /// Songs asked for with their artists, to name the artist of search results.
     Artists(Pending<SongList>),
     /// A playback lookup, with the account generation it was asked in.
@@ -186,7 +186,7 @@ enum ArtistRead {
 enum AfterStorefront {
     Account,
     Search(u32, String),
-    Artist(u32, CatalogId),
+    Artist(u32, CatalogId, Instant),
     Lookup(u32, WindowRev, Vec<(EntryId, String)>),
     Browse(u32, AppleBrowseRequest),
 }
@@ -225,6 +225,26 @@ impl Default for BrowsePolicy {
             refresh_cooldown: Duration::from_millis(1_000),
             retry_base: Duration::from_millis(100),
             max_attempts: BROWSE_MAX_ATTEMPTS,
+        }
+    }
+}
+
+/// How long an artist page may take. The page's own timer ends the request after 15 seconds, so everything the worker adds on
+/// top of the core read is held to a budget inside that: a valid core page always goes out before the page gives up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArtistPolicy {
+    /// From the request to the last moment the worker still waits for anything but the core: after it, a core page that is
+    /// held goes out as it is and no smaller read is started.
+    pub(crate) page_budget: Duration,
+    /// The most the optional views get once the core has arrived.
+    pub(crate) extras_wait: Duration,
+}
+
+impl Default for ArtistPolicy {
+    fn default() -> Self {
+        Self {
+            page_budget: Duration::from_secs(12),
+            extras_wait: Duration::from_secs(5),
         }
     }
 }
@@ -560,6 +580,7 @@ pub(crate) struct Worker<P: HelperPort> {
     signed_in: bool,
     clock: Instant,
     browse: Browse,
+    pub(crate) artist_policy: ArtistPolicy,
 }
 
 /// The lines of `new` that come after what `old` already showed: the ring only grows at its end and drops its oldest lines.
@@ -650,6 +671,7 @@ impl<P: HelperPort> Worker<P> {
             signed_in: false,
             clock: Instant::now(),
             browse: Browse::default(),
+            artist_policy: ArtistPolicy::default(),
         }
     }
 
@@ -761,7 +783,10 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             AppleRequest::Artist { request, artist } => {
-                self.with_storefront(AfterStorefront::Artist(request, artist), out);
+                self.with_storefront(
+                    AfterStorefront::Artist(request, artist, Instant::now()),
+                    out,
+                );
             }
         }
     }
@@ -925,9 +950,26 @@ impl<P: HelperPort> Worker<P> {
         self.finish_thumb_queue(out);
     }
 
-    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the storefront
-    /// allow, else the page goes out as it is.
-    fn artist_core_ready(&mut self, request: u32, page: AppleArtist, out: &mut Vec<WorkerOut>) {
+    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot, the storefront and the
+    /// time budget allow, else the page goes out as it is. The wait for them ends at a deadline inside the page's budget, so
+    /// a slow or lost optional read never costs the core page.
+    fn artist_core_ready(
+        &mut self,
+        request: u32,
+        started: Instant,
+        page: AppleArtist,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let now = Instant::now();
+        let deadline =
+            (now + self.artist_policy.extras_wait).min(started + self.artist_policy.page_budget);
+        if now >= deadline {
+            out.push(WorkerOut::Log(
+                "apple artist extras skipped: out of time".into(),
+            ));
+            self.emit_artist_page(request, page, out);
+            return;
+        }
         let extras = self
             .storefront
             .clone()
@@ -935,8 +977,12 @@ impl<P: HelperPort> Worker<P> {
             .and_then(|storefront| self.catalog.artist_extras(&storefront, &page.id));
         match extras {
             Ok(pending) => {
-                self.waiting
-                    .push(Waiting::ArtistExtras(request, Box::new(page), pending));
+                self.waiting.push(Waiting::ArtistExtras(
+                    request,
+                    deadline,
+                    Box::new(page),
+                    pending,
+                ));
             }
             Err(_) => self.emit_artist_page(request, page, out),
         }
@@ -1238,13 +1284,14 @@ impl<P: HelperPort> Worker<P> {
                     Err(error) => out.push(Self::search_failed(query_id, &error)),
                 }
             }
-            AfterStorefront::Artist(request, artist) => {
+            AfterStorefront::Artist(request, artist, started) => {
                 match self.catalog.artist(storefront, &artist) {
                     Ok(pending) => {
                         self.waiting.push(Waiting::Artist(
                             request,
                             ArtistRead::Full,
                             artist,
+                            started,
                             pending,
                         ));
                     }
@@ -1292,7 +1339,7 @@ impl<P: HelperPort> Worker<P> {
         match then {
             AfterStorefront::Account
             | AfterStorefront::Search(_, _)
-            | AfterStorefront::Artist(_, _) => {}
+            | AfterStorefront::Artist(..) => {}
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
             AfterStorefront::Browse(id, request) => {
                 let code = if self.browse.connected {
@@ -1328,7 +1375,7 @@ impl<P: HelperPort> Worker<P> {
                 )));
             }
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
-            AfterStorefront::Artist(request, _) => out.push(Self::artist_failed(request, error)),
+            AfterStorefront::Artist(request, ..) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
             AfterStorefront::Browse(id, request) => {
                 let code = match error {
@@ -2771,46 +2818,59 @@ impl<P: HelperPort> Worker<P> {
                     out.push(Self::search_failed(query_id, &error));
                 }
             },
-            Waiting::Artist(request, read, artist, pending) => match pending.try_result() {
-                None => self
-                    .waiting
-                    .push(Waiting::Artist(request, read, artist, pending)),
-                Some(Ok(page)) => self.artist_core_ready(request, page, out),
-                // Too large for the helper: the top songs alone are asked for, so the page still opens.
-                Some(Err(CatalogError::ResponseTooLarge)) if read == ArtistRead::Full => {
-                    out.push(WorkerOut::Log(
+            Waiting::Artist(request, read, artist, started, pending) => {
+                match pending.try_result() {
+                    None => self
+                        .waiting
+                        .push(Waiting::Artist(request, read, artist, started, pending)),
+                    Some(Ok(page)) => self.artist_core_ready(request, started, page, out),
+                    // Too large for the helper: the top songs alone are asked for, so the page still opens.
+                    Some(Err(CatalogError::ResponseTooLarge))
+                        if read == ArtistRead::Full
+                            && started.elapsed() < self.artist_policy.page_budget =>
+                    {
+                        out.push(WorkerOut::Log(
                         "apple artist failed: response too large, asking for the top songs only"
                             .into(),
                     ));
-                    let smaller = self
-                        .storefront
-                        .clone()
-                        .ok_or(CatalogError::Stopped)
-                        .and_then(|storefront| {
-                            self.catalog.artist_songs_only(&storefront, &artist)
-                        });
-                    match smaller {
-                        Ok(pending) => self.waiting.push(Waiting::Artist(
-                            request,
-                            ArtistRead::SongsOnly,
-                            artist,
-                            pending,
-                        )),
-                        Err(error) => out.push(Self::artist_failed(request, &error)),
+                        let smaller = self
+                            .storefront
+                            .clone()
+                            .ok_or(CatalogError::Stopped)
+                            .and_then(|storefront| {
+                                self.catalog.artist_songs_only(&storefront, &artist)
+                            });
+                        match smaller {
+                            Ok(pending) => self.waiting.push(Waiting::Artist(
+                                request,
+                                ArtistRead::SongsOnly,
+                                artist,
+                                started,
+                                pending,
+                            )),
+                            Err(error) => out.push(Self::artist_failed(request, &error)),
+                        }
+                    }
+                    Some(Err(error)) => {
+                        out.push(WorkerOut::Log(format!(
+                            "apple artist failed: {}",
+                            error_name(&error)
+                        )));
+                        out.push(Self::artist_failed(request, &error));
                     }
                 }
-                Some(Err(error)) => {
-                    out.push(WorkerOut::Log(format!(
-                        "apple artist failed: {}",
-                        error_name(&error)
-                    )));
-                    out.push(Self::artist_failed(request, &error));
+            }
+            Waiting::ArtistExtras(request, deadline, core, pending) => match pending.try_result() {
+                // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
+                None if Instant::now() >= deadline => {
+                    out.push(WorkerOut::Log(
+                        "apple artist extras gave up: out of time".into(),
+                    ));
+                    self.emit_artist_page(request, *core, out);
                 }
-            },
-            Waiting::ArtistExtras(request, core, pending) => match pending.try_result() {
                 None => self
                     .waiting
-                    .push(Waiting::ArtistExtras(request, core, pending)),
+                    .push(Waiting::ArtistExtras(request, deadline, core, pending)),
                 Some(Ok(extras)) => {
                     let mut page = *core;
                     if extras.latest.is_some() {

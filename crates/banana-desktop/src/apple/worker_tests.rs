@@ -2310,7 +2310,7 @@ fn an_artist_read_that_still_waits_for_its_storefront_at_sign_out_is_dropped() {
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Artist(9, _))))
+            .any(|w| matches!(w, Waiting::Storefront(_, _, AfterStorefront::Artist(9, ..))))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     let late = rig.drain(Duration::from_millis(300));
@@ -5082,4 +5082,194 @@ fn a_latest_release_with_no_cover_keeps_the_cover_of_the_album_with_the_same_id(
             .any(|u| u.contains("album-301")),
         "the album's own cover was fetched"
     );
+}
+
+// ---------- the optional artist views never cost the core page its time ----------
+
+fn quick_policy(rig: &mut Rig, page_budget_ms: u64, extras_wait_ms: u64) {
+    rig.worker.artist_policy = ArtistPolicy {
+        page_budget: Duration::from_millis(page_budget_ms),
+        extras_wait: Duration::from_millis(extras_wait_ms),
+    };
+}
+
+#[test]
+fn a_valid_core_page_goes_out_when_the_optional_read_never_answers_in_time() {
+    // The page's own timer ends the request after 15 seconds. A core that arrives with the optional read still waiting is
+    // sent at the deadline, not left to be ignored after the page has already shown its timeout.
+    let mut rig = new_rig(&[]);
+    quick_policy(&mut rig, 5_000, 300);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_extras = true;
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_similar = vec!["5801".into()];
+        a.artist_art = Art::Own;
+    }
+    let started = Instant::now();
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        started.elapsed() < Duration::from_millis(3_000),
+        "the page did not wait for ever"
+    );
+    let AppleEvent::ArtistPage {
+        songs,
+        albums,
+        similar,
+        latest,
+        ..
+    } = page_event(&first)
+    else {
+        unreachable!()
+    };
+    assert_eq!((songs.len(), albums.len()), (2, 1), "the core page, whole");
+    assert!(
+        similar.is_empty(),
+        "the extras never arrived, and none are made up"
+    );
+    assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("301"));
+    assert!(
+        !events(&first)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::ArtistFailed { .. }))
+    );
+    assert!(logs(&first).iter().any(|l| l.contains("extras gave up")));
+    // The extras answer later: there is no one waiting for it, so no second page and no change.
+    release(&rig);
+    let late = rig.drain(Duration::from_millis(400));
+    assert!(
+        !events(&late).iter().any(|e| matches!(
+            e,
+            AppleEvent::ArtistPage { .. } | AppleEvent::ArtistFailed { .. }
+        )),
+        "{late:?}"
+    );
+    assert!(
+        rig.worker
+            .waiting
+            .iter()
+            .all(|w| !matches!(w, Waiting::ArtistExtras(..)))
+    );
+}
+
+#[test]
+fn a_core_that_arrives_out_of_budget_goes_out_alone_and_asks_for_nothing_more() {
+    let mut rig = new_rig(&[]);
+    quick_policy(&mut rig, 0, 5_000);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_similar = vec!["5801".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage { songs, similar, .. } = page_event(&first) else {
+        unreachable!()
+    };
+    assert_eq!(songs.len(), 1);
+    assert!(similar.is_empty());
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums"],
+        "no read was started that could not finish in time"
+    );
+}
+
+#[test]
+fn the_top_songs_fallback_is_bounded_by_the_same_budget() {
+    // In budget: the smaller read still opens the page, and a lost optional read after it costs only itself.
+    let mut rig = new_rig(&[]);
+    quick_policy(&mut rig, 5_000, 300);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.hold_extras = true;
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_too_large = vec!["full-albums".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage { songs, albums, .. } = page_event(&first) else {
+        unreachable!()
+    };
+    assert_eq!((songs.len(), albums.len()), (1, 0));
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        [
+            "top-songs,full-albums",
+            "top-songs",
+            "latest-release,similar-artists"
+        ]
+    );
+    // Out of budget: no smaller read is started, the request ends with a failure that names it.
+    let mut rig = new_rig(&[]);
+    quick_policy(&mut rig, 0, 300);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_too_large = vec!["full-albums".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out)[..],
+            [AppleEvent::ArtistFailed {
+                request: 9,
+                failure: AppleArtistFailure::AppleUnavailable
+            }]
+        ),
+        "{out:?}"
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums"]
+    );
+}
+
+#[test]
+fn the_default_artist_budget_ends_before_the_page_gives_up() {
+    let policy = ArtistPolicy::default();
+    assert!(policy.page_budget + Duration::from_secs(1) <= Duration::from_secs(15));
+    assert!(policy.extras_wait < policy.page_budget);
+}
+
+#[test]
+fn an_account_change_after_the_deadline_passed_still_reports_nothing_of_the_old_page() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        quick_policy(&mut rig, 5_000, 200);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_extras = true;
+            a.artist_songs = vec!["201".into()];
+            a.artist_albums = vec!["301".into()];
+        }
+        rig.send(artist_request(9, "5765"));
+        for _ in 0..200 {
+            if rig.link.0.lock().unwrap().artist_views_sent.len() == 2 {
+                break;
+            }
+            rig.drain(Duration::from_millis(10));
+        }
+        // The deadline passes while the account changes under the waiting page.
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(500));
+        assert_eq!(
+            artist_traffic(&late),
+            0,
+            "new_sign_in {new_sign_in}: {late:?}"
+        );
+    }
 }

@@ -759,6 +759,22 @@ test('keyboard focus stays on the control that had it when the page is drawn aga
   assert.match(read('ui/js/views/index.js'), /opts\.keepFocus \? focusKey\(v, document\.activeElement\)/);
 });
 
+test('the worker finishes an artist page before the page gives up on it', () => {
+  // The page ends a request after ARTIST_TIMEOUT_MS. The worker holds the core page for the optional views no longer than its
+  // own budget, so a valid core is shown, not a timeout, even when the optional reads are slow or lost.
+  const budget = /page_budget: Duration::from_secs\((\d+)\)/.exec(read('crates/banana-desktop/src/apple/worker.rs'));
+  const extras = /extras_wait: Duration::from_secs\((\d+)\)/.exec(read('crates/banana-desktop/src/apple/worker.rs'));
+  assert.ok(budget && extras, 'the default artist budget is in the worker');
+  assert.ok(+budget[1] * 1000 + 1000 <= artistData.ARTIST_TIMEOUT_MS, 'a second is left to deliver the page');
+  assert.ok(+extras[1] < +budget[1]);
+  // A core page that arrives late but inside the budget is drawn, never the timeout.
+  reset(); wide();
+  const { request } = open('5765');
+  withTimers(() => { designed(request, { latest: undefined, similar: [], years: [] }); assert.equal(artistData.appleArtistOf('5765').state, 'done'); });
+  assert.match(view(), /<h1>Mitski<\/h1>/);
+  assert.doesNotMatch(view(), /didn&#39;t answer|didn't answer/);
+});
+
 // ---------- strings and code rules ----------
 
 test('every sentence on the artist page is plain prose, and the new code keeps the page rules', () => {
