@@ -7,6 +7,15 @@ use std::path::Path;
 
 use crate::KillOnCloseJob;
 
+/// Non-Windows placeholder for the process-wide spawn lock.
+#[derive(Debug)]
+pub struct SpawnGuard;
+
+/// Nothing is serialised off Windows: there are no inheritable pipe ends to protect.
+pub fn spawn_guard() -> SpawnGuard {
+    SpawnGuard
+}
+
 /// What to start. Same shape as on Windows.
 #[derive(Clone, Debug)]
 pub struct SpawnRequest<'a> {

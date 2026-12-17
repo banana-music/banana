@@ -277,15 +277,28 @@ fn pipe_breaks_within(read: &OwnedHandle, limit: Duration) -> bool {
 
 #[test]
 fn only_the_three_pipe_ends_are_inherited() {
-    // A handle that something else in Banana holds, inheritable, while the helper starts.
-    let (read, write) = inheritable_pipe();
+    // A handle that something else in Banana holds, inheritable, while the helper starts. The guard keeps every other spawn in
+    // the program (other tests included) from running while this handle can be inherited.
     let job = KillOnCloseJob::new().expect("job");
-    let spawned = start(
-        &job,
-        &["/c", "ping", "-n", "60", "127.0.0.1"],
-        &system_env(),
-    );
-    drop(write);
+    let exe = cmd_exe();
+    let args = os(&["/c", "ping", "-n", "60", "127.0.0.1"]);
+    let env = system_env();
+    let (read, spawned) = {
+        let guard = crate::spawn_guard();
+        let (read, write) = inheritable_pipe();
+        let spawned = crate::spawn::spawn_locked(
+            &guard,
+            &job,
+            &SpawnRequest {
+                exe: &exe,
+                args: &args,
+                env: &env,
+            },
+        )
+        .expect("spawn");
+        drop(write);
+        (read, spawned)
+    };
     assert!(
         pipe_breaks_within(&read, Duration::from_secs(3)),
         "the helper must not hold a copy of an unrelated handle"
@@ -294,15 +307,19 @@ fn only_the_three_pipe_ends_are_inherited() {
     drop(job);
 
     // The same test with std's Command shows the check can fail: that child does inherit the handle.
-    let (read, write) = inheritable_pipe();
-    let mut child = Command::new(cmd_exe())
-        .args(["/c", "ping", "-n", "20", "127.0.0.1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn");
-    drop(write);
+    let (read, mut child) = {
+        let _guard = crate::spawn_guard();
+        let (read, write) = inheritable_pipe();
+        let child = Command::new(cmd_exe())
+            .args(["/c", "ping", "-n", "20", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        drop(write);
+        (read, child)
+    };
     let inherited = !pipe_breaks_within(&read, Duration::from_millis(750));
     child.kill().expect("clean up the control child");
     let _ = child.wait();
@@ -337,4 +354,34 @@ fn two_simultaneous_spawns_do_not_share_pipe_ends() {
         let (word, out) = h.join().expect("thread");
         assert_eq!(out.trim(), word);
     }
+}
+
+#[test]
+fn a_spawn_waits_while_another_part_of_the_program_holds_the_spawn_guard() {
+    let job = std::sync::Arc::new(KillOnCloseJob::new().expect("job"));
+    let guard = crate::spawn_guard();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = {
+        let job = std::sync::Arc::clone(&job);
+        std::thread::spawn(move || {
+            let SpawnedProcess {
+                mut process,
+                stdin,
+                stdout,
+                ..
+            } = start(&job, &["/c", "echo", "guarded"], &system_env());
+            drop(stdin);
+            let out = read_all(stdout);
+            process.wait().expect("wait");
+            tx.send(out).expect("send");
+        })
+    };
+    assert!(
+        rx.recv_timeout(Duration::from_millis(400)).is_err(),
+        "the spawn must not start while the guard is held"
+    );
+    drop(guard);
+    let out = rx.recv_timeout(Duration::from_secs(10)).expect("spawn ran");
+    assert_eq!(out.trim(), "guarded");
+    worker.join().expect("thread");
 }

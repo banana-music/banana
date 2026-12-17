@@ -19,7 +19,7 @@ use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use windows::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -38,6 +38,23 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::KillOnCloseJob;
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Held while a process is being started anywhere in Banana. `spawn_in_job` holds it around its pipes and `CreateProcessW`;
+/// any other code that starts a process (for example `std::process::Command`, which hands every inheritable handle to the
+/// child) must hold it too, so it cannot start while this module's pipe ends are inheritable.
+#[derive(Debug)]
+pub struct SpawnGuard {
+    _held: MutexGuard<'static, ()>,
+}
+
+/// Takes the process-wide spawn lock. Keep it only around the spawn call itself.
+pub fn spawn_guard() -> SpawnGuard {
+    SpawnGuard {
+        _held: SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    }
+}
 
 /// What to start. The caller has already checked that `exe` is absolute and that the arguments are the exact list wanted.
 #[derive(Clone, Debug)]
@@ -269,15 +286,16 @@ impl AttributeList {
         if size == 0 {
             return Err(io::Error::other("attribute list size"));
         }
-        let mut list = Self {
-            buffer: vec![0u64; size.div_ceil(size_of::<u64>())],
-        };
-        let pointer = list.pointer();
-        // SAFETY: `pointer` addresses a zeroed buffer of at least `size` bytes, aligned for 8 bytes, that lives as long as
-        // `list`. The attribute count matches the number of UpdateProcThreadAttribute calls made later.
+        // The buffer is only turned into an `AttributeList` once the list in it is initialised, so `Drop` never deletes a list
+        // that was not.
+        let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
+        let pointer = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast::<c_void>());
+        // SAFETY: `pointer` addresses a zeroed buffer of at least `size` bytes, aligned for 8 bytes, that stays alive (and is
+        // not moved: a Vec's heap block does not move when the Vec does) while the list is used. The attribute count matches
+        // the number of UpdateProcThreadAttribute calls made later. On failure the buffer is dropped without a delete call.
         unsafe { InitializeProcThreadAttributeList(Some(pointer), attributes, None, &mut size) }
             .map_err(io::Error::other)?;
-        Ok(list)
+        Ok(Self { buffer })
     }
 
     /// # Safety
@@ -306,15 +324,26 @@ impl Drop for AttributeList {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         let pointer = self.pointer();
-        // SAFETY: the list was successfully initialised in `new` and is deleted exactly once, here.
+        // SAFETY: an `AttributeList` exists only after `new` initialised the list in its buffer, and the list is deleted
+        // exactly once, here.
         unsafe { DeleteProcThreadAttributeList(pointer) };
     }
 }
 
 /// Starts `request` inside `job`. The child is in the job before its first instruction, and the only handles it inherits are
 /// the three pipe ends that become its standard input, output and error.
-#[allow(unsafe_code)]
 pub fn spawn_in_job(
+    job: &KillOnCloseJob,
+    request: &SpawnRequest<'_>,
+) -> io::Result<SpawnedProcess> {
+    let guard = spawn_guard();
+    spawn_locked(&guard, job, request)
+}
+
+/// `spawn_in_job` for a caller that already holds the spawn guard (the guard is the proof).
+#[allow(unsafe_code)]
+pub(crate) fn spawn_locked(
+    _guard: &SpawnGuard,
     job: &KillOnCloseJob,
     request: &SpawnRequest<'_>,
 ) -> io::Result<SpawnedProcess> {
@@ -329,9 +358,6 @@ pub fn spawn_in_job(
     let mut command = command_line(request.exe, request.args);
     let environment = environment_block(request.env)?;
 
-    let _serialised = SPAWN_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let stdin = pipe(false)?;
     let stdout = pipe(true)?;
     let stderr = pipe(true)?;

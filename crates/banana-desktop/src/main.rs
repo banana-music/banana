@@ -121,11 +121,14 @@ mod desktop {
             log("link open unavailable");
             return;
         };
-        if std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+        // Rule: any process Banana starts goes through `banana_win32::spawn_in_job` or holds `spawn_guard`, so the helper's pipe
+        // ends are never inheritable while another spawn runs. This is the only other runtime spawn.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = std::process::Command::new(Path::new(&windows).join("explorer.exe"))
             .arg(link)
-            .spawn()
-            .is_err()
-        {
+            .spawn();
+        drop(spawn_guard);
+        if opened.is_err() {
             log("link open failed");
         }
     }

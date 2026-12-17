@@ -38,4 +38,6 @@ pub use activation::{activate_message_id, install_activation_hook, is_message, i
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::message_box;
-pub use spawn::{ChildProcess, SpawnRequest, SpawnedProcess, spawn_in_job};
+pub use spawn::{
+    ChildProcess, SpawnGuard, SpawnRequest, SpawnedProcess, spawn_guard, spawn_in_job,
+};
