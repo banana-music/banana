@@ -237,3 +237,78 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.uplist', 'gap'), '8px');
   assert.equal(find('.uprow .art', 'width'), '40px');
 });
+
+// Sidebar slingshot: the overlay, its motion and the reduced-motion fade.
+test('the slingshot highlight is a click-through overlay placed with custom properties', () => {
+  assert.equal(find('.sling', 'position'), 'absolute');
+  assert.equal(find('.sling', 'pointer-events'), 'none');
+  assert.equal(find('.sling', 'background'), 'var(--hover)');
+  assert.equal(find('.sling', 'opacity'), '0');
+  assert.equal(find('.sling.on', 'opacity'), '1');
+  // Stacking: the overlay is under the rows, so the opaque current-page fill hides it and labels stay clean.
+  assert.equal(find('.sling', 'z-index'), '0');
+  for (const s of ['.sling-on .navitem', '.sling-on .plrow']) { assert.equal(find(s, 'position'), 'relative', s); assert.equal(find(s, 'z-index'), '1', s); }
+  assert.equal(find('.navitem[aria-current="page"]', 'background'), 'var(--nav-on)');
+  assert.equal(find('.plrow[aria-current="page"]', 'background'), 'var(--s5)');
+  for (const k of ['--nav-on', '--s5']) for (const t of [dark, light]) if (t[k]) assert.match(t[k], /^(#[0-9A-Fa-f]{6}|var\(--s\d\))$/, k + ' is an opaque colour');
+  for (const [prop, v] of [['left', 'var(--sl,0)'], ['right', 'var(--sr,0)'], ['top', 'var(--st,0)'], ['bottom', 'var(--sb,0)']]) assert.equal(find('.sling', prop), v);
+  assert.equal(find('.side', 'position'), 'relative', 'the overlay is placed inside the sidebar');
+  // The overlay draws the row hover only once the script runs; without it the plain row hover stays.
+  assert.equal(find('.navitem:hover', 'background'), 'var(--hover)');
+  assert.equal(find('.plrow:hover', 'background'), 'var(--hover)');
+  assert.equal(find('.sling-on .navitem:hover:not([aria-current])', 'background'), 'transparent');
+  assert.equal(find('.sling-on .plrow:hover:not([aria-current])', 'background'), 'transparent');
+  // Keyboard focus and the current page are untouched: nothing here removes an outline or the active fill.
+  for (const [, sels, b] of all) if (sels.some(s => /\.sling/.test(s))) assert.doesNotMatch(b, /outline/, sels.join());
+  assert.equal(find('.navitem[aria-current="page"]', 'background'), 'var(--nav-on)');
+  assert.match(css['base.css'], /:focus-visible\{outline:2px solid var\(--text\)/);
+});
+
+test('the slingshot throws the leading edge ahead with overshoot and lets the trailing edge follow', () => {
+  const dn = find('.sling.dn', 'transition'), up = find('.sling.up', 'transition');
+  const parts = t => Object.fromEntries(t.split(/,(?![^(]*\))/).map(x => x.trim()).map(x => [x.split(' ')[0], x.slice(x.indexOf(' ') + 1)]));
+  const d = parts(dn), u = parts(up);
+  // Durations are tokens, not literals: the throw is shorter than the trail so the leading edge arrives first.
+  assert.equal(dark['--t-throw'], '.3s'); assert.equal(dark['--t-trail'], '.46s');
+  assert.ok(!('--t-throw' in light) && !('--t-trail' in light), 'motion tokens are theme-independent');
+  assert.ok(parseFloat(dark['--t-throw']) < parseFloat(dark['--t-trail']), 'the leading edge arrives first');
+  // Down: the bottom edge leads (overshooting curve), the top edge trails (plain ease).
+  assert.equal(d.bottom, 'var(--t-throw) cubic-bezier(.2,1.45,.4,1)');
+  assert.equal(d.top, 'var(--t-trail) cubic-bezier(.3,0,.2,1)');
+  // Up mirrors it.
+  assert.equal(u.top, d.bottom); assert.equal(u.bottom, d.top);
+  assert.equal(d.opacity, 'var(--t-fast) ease-out');
+  assert.equal(find('.sling.snap', 'transition'), 'none', 'placing without travel');
+  // Overshoot of a CSS cubic-bezier(.., y1, .., 1): the peak of the curve above 1, as a share of the travel.
+  const peak = c => { const y1 = +/cubic-bezier\([^,]+,([\d.]+)/.exec(c)[1]; let m = 0; for (let i = 0; i <= 1000; i++) { const t = i / 1000; m = Math.max(m, 3 * (1 - t) ** 2 * t * y1 + 3 * (1 - t) * t * t + t ** 3); } return m - 1; };
+  assert.ok(peak(d.bottom) < 0.08, 'a neighbour move overshoots by ' + peak(d.bottom).toFixed(3) + ' of its travel');
+  // A long throw leads with a much softer curve, and the trailing edge keeps its own.
+  const fd = parts(find('.sling.dn.far', 'transition')), fu = parts(find('.sling.up.far', 'transition'));
+  assert.equal(fd.bottom, 'var(--t-throw) cubic-bezier(.2,1.15,.4,1)'); assert.equal(fd.top, d.top);
+  assert.equal(fu.top, fd.bottom); assert.equal(fu.bottom, fd.top);
+  assert.ok(peak(fd.bottom) < 0.02 && peak(fd.bottom) < peak(d.bottom) / 3, 'a long throw overshoots by only ' + peak(fd.bottom).toFixed(4) + ' of its travel');
+  // No other transition on the overlay carries a literal duration.
+  for (const [, sels, b] of all) if (sels.some(s => /\.sling/.test(s)) && /transition/.test(b)) assert.doesNotMatch(b, /[\s,]\.?\d+(\.\d+)?m?s[\s,;!]|[\s,]\.\d+s$/, sels.join() + ' uses a duration token');
+});
+
+test('reduced motion turns the slingshot into a plain fade, with or without motion.js', () => {
+  assert.equal(find('.reduce-motion .sling', 'transition'), 'opacity var(--t-fast) linear!important');
+  const media = all.find(([m, sels]) => typeof m === 'string' && m.includes('prefers-reduced-motion') && sels.includes('.sling'));
+  assert.ok(media, 'the OS preference rule also covers the overlay');
+  assert.match(media[2], /transition:opacity var\(--t-fast\) linear!important/);
+  // The blanket reduce rule alone would remove the fade, so the overlay's own rule has to outrank it.
+  assert.ok(/^\.reduce-motion \.sling$/.test('.reduce-motion .sling') && css['motion.css'].indexOf('.reduce-motion .sling') > css['motion.css'].indexOf('.reduce-motion *,'));
+});
+
+test('slingshot.js moves the overlay only through CSSOM custom properties and never touches focus', () => {
+  const src = readFileSync(join(ROOT, 'ui/js/slingshot.js'), 'utf8');
+  assert.doesNotMatch(src, /\.focus\(|\.blur\(|\.click\(|cssText|\.style\.[a-zA-Z]+\s*=|setAttribute\(\s*['"]style/);
+  assert.match(src, /hl\.style\.setProperty\(k, v \+ 'px'\)/);
+  assert.match(src, /'--sl'.*'--sr'.*'--st'.*'--sb'/s);
+  // Delegated on the sidebar: no per-row listeners, and the sidebar renderers re-sync after rebuilding the lists.
+  assert.match(src, /side\.addEventListener\('pointerover'/);
+  assert.doesNotMatch(src, /querySelectorAll|forEach/);
+  const sidebar = readFileSync(join(ROOT, 'ui/js/views/sidebar.js'), 'utf8');
+  assert.equal((sidebar.match(/syncSling\(\);/g) || []).length, 3, 'nav, playlist search row and playlist list');
+  assert.match(readFileSync(join(ROOT, 'ui/js/main.js'), 'utf8'), /initSlingshot\(\);/);
+});

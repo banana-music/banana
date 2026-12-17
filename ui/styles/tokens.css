@@ -13,7 +13,7 @@
  --ghost-bg:rgba(245,241,230,.04);--ghost-line:rgba(245,241,230,.25);--chip-bg:rgba(245,241,230,.08);--chip-line:rgba(245,241,230,.16);
  --circle:rgba(0,0,0,.28);--circle-off:#5E584A;--circle-off-o:1;
  --field:rgba(26,24,21,.83);--field-line:#292520;--placeholder:var(--faint);--kbd-bg:transparent;--kbd-line:var(--b3);
- --ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;
+ --ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;--t-throw:.3s;--t-trail:.46s;
  color-scheme:dark
 }
 :root.light{
