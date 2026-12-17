@@ -59,7 +59,7 @@ test('main process wires every guard', () => {
   assert.ok(!/shell\.openExternal|openExternal\(/.test(main));
   assert.ok(!/require\(['"]child_process['"]\)|require\(['"]node:child_process['"]\)/.test(main));
   assert.ok(!/console\.(log|info|warn|error)/.test(main), 'stdout is protocol only; use slog');
-  assert.ok(!/remote/.test(main.replace(/devTools|remoteDebugging/g, '')) || true);
+  assert.ok(!/@electron\/remote|enableRemoteModule/.test(main), 'no remote module');
 });
 
 test('preload exposes exactly send and onCommand', () => {
@@ -121,4 +121,114 @@ test('the Rust workspace stays Node-free and the helper has no repo side effects
   const repo = path.resolve(root, '..', '..');
   assert.ok(!fs.existsSync(path.join(repo, 'crates', 'banana-desktop', 'package.json')));
   assert.ok(!fs.existsSync(path.join(root, 'node_modules')) || /node_modules/.test(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8')));
+});
+
+// ---------- host-wiring additions ----------
+const distManifest = require('../lib/dist-manifest');
+const os = require('node:os');
+
+test('main wires the media-feature switch, download denial, default lockdown and popup foreground', () => {
+  const main = read('main.js');
+  const code = main.replace(/\/\/.*$/gm, '');
+  for (const needle of [
+    "app.commandLine.appendSwitch('disable-features', switches.DISABLE_FEATURES)",
+    'guard.denyDownloads(ses,', 'guard.denyDownloads(session.defaultSession,', 'guard.lockdownContents(wc)', 'guard.bringToFront(child)',
+  ]) assert.ok(code.includes(needle), needle);
+  // The switch is set at load time, before the app is ready.
+  assert.ok(code.indexOf("appendSwitch('disable-features'") < code.indexOf('app.whenReady()'));
+  assert.ok(code.indexOf('guard.bringToFront(child)') < code.indexOf('cwc.setWindowOpenHandler'), 'popup comes forward first');
+  assert.equal((code.match(/appendSwitch\(\s*'disable-features'/g) || []).length, 1, 'disable-features is set once');
+});
+
+test('the disabled Chromium features match banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES', () => {
+  const { DISABLE_FEATURES } = require('../lib/switches');
+  const rust = fs.readFileSync(path.join(root, '..', '..', 'crates', 'banana-os', 'src', 'media.rs'), 'utf8');
+  const m = /pub const CHROMIUM_DISABLE_MEDIA_FEATURES: &str = "([^"]+)";/.exec(rust);
+  assert.ok(m, 'constant found in banana-os');
+  assert.equal(DISABLE_FEATURES, m[1]);
+  assert.deepEqual(DISABLE_FEATURES.split(',').sort(), ['HardwareMediaKeyHandling', 'MediaSessionService']);
+});
+
+function fakeDist(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-dist-'));
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  return dir;
+}
+
+test('dist manifest: exact files and bytes pass, anything else is reported', () => {
+  const files = { 'electron.exe': 'exe-bytes', 'resources/default_app.asar': 'asar', 'locales/en-US.pak': 'pak', version: '45.5.0' };
+  const dir = fakeDist(files);
+  const manifest = distManifest.buildManifest(dir);
+  assert.deepEqual(Object.keys(manifest.files), ['electron.exe', 'locales/en-US.pak', 'resources/default_app.asar', 'version']);
+  assert.equal(distManifest.verifyDist(dir, manifest).ok, true);
+
+  fs.writeFileSync(path.join(dir, 'locales', 'en-US.pak'), 'changed');
+  fs.writeFileSync(path.join(dir, 'planted.dll'), 'evil');
+  fs.rmSync(path.join(dir, 'version'));
+  const bad = distManifest.verifyDist(dir, manifest);
+  assert.deepEqual([bad.ok, bad.mismatched, bad.extra, bad.missing], [false, ['locales/en-US.pak'], ['planted.dll'], ['version']]);
+
+  // Packaging may remove default_app: only that listed path may be absent, and only when asked.
+  const dir2 = fakeDist(files);
+  fs.rmSync(path.join(dir2, 'resources', 'default_app.asar'));
+  assert.equal(distManifest.verifyDist(dir2, manifest).ok, false);
+  assert.equal(distManifest.verifyDist(dir2, manifest, { ignore: ['resources/default_app.asar'] }).ok, true);
+  assert.equal(distManifest.verifyDist(dir2, manifest, { ignore: ['version'] }).ok, false);
+  for (const d of [dir, dir2]) fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('dist manifest: a tampered manifest, a missing folder and a malformed manifest fail closed', () => {
+  const dir = fakeDist({ a: '1', b: '2' });
+  const manifest = distManifest.buildManifest(dir);
+  const tampered = { ...manifest, files: { ...manifest.files, a: 'f'.repeat(64) } };
+  assert.equal(distManifest.verifyDist(dir, tampered).ok, false);
+  assert.match(distManifest.verifyDist(dir, tampered).error, /tree digest/);
+  assert.equal(distManifest.verifyDist(path.join(dir, 'nope'), manifest).ok, false);
+  assert.equal(distManifest.verifyDist(dir, null).ok, false);
+  assert.equal(distManifest.verifyDist(dir, { files: {}, treeSha256: 1 }).ok, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the pinned manifest agrees with the pins', () => {
+  const manifest = JSON.parse(read('lib', 'dist-manifest.json'));
+  assert.equal(manifest.ecsTag, pins.ecsTag);
+  assert.equal(manifest.zipSha256, pins.zipSha256);
+  assert.equal(manifest.platform, 'win32-x64');
+  assert.equal(manifest.treeSha256, pins.distTreeSha256);
+  assert.equal(distManifest.treeDigest(manifest.files), pins.distTreeSha256, 'digest recomputed from the file list');
+  assert.equal(manifest.files['electron.exe'], pins.electronExeSha256);
+  for (const [rel, sha] of Object.entries(manifest.files)) {
+    assert.match(sha, /^[0-9a-f]{64}$/, rel);
+    assert.ok(!rel.startsWith('/') && !rel.includes('..') && !rel.includes('\\'), rel);
+  }
+  assert.ok('resources/default_app.asar' in manifest.files, 'the stock dist is what is pinned');
+});
+
+test('an installed dist matches the pinned manifest (skipped when Electron is not installed)', { skip: !fs.existsSync(path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe')) }, () => {
+  const r = distManifest.verifyDist(path.join(root, 'node_modules', 'electron', 'dist'), JSON.parse(read('lib', 'dist-manifest.json')));
+  assert.deepEqual([r.ok, r.missing, r.extra, r.mismatched], [true, [], [], []]);
+});
+
+test('setup removes steering variables, forces a fresh download and removes a pre-installed dist', async () => {
+  const { cleanInstallEnv } = await import('../scripts/setup.mjs');
+  const env = cleanInstallEnv({
+    PATH: 'p', SystemRoot: 'r', HTTPS_PROXY: 'proxy',
+    ELECTRON_MIRROR: 'https://evil.example/', ELECTRON_CUSTOM_DIR: 'x', ELECTRON_OVERRIDE_DIST_PATH: 'C:/evil', ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+    electron_use_remote_checksums: '1', npm_config_electron_use_remote_checksums: '1', electron_config_cache: 'C:/cache', Electron_Mirror: 'y',
+    npm_config_platform: 'linux', npm_config_arch: 'arm64', force_no_cache: 'false',
+  });
+  assert.deepEqual(env, { PATH: 'p', SystemRoot: 'r', HTTPS_PROXY: 'proxy', force_no_cache: 'true' });
+  const src = read('scripts', 'setup.mjs');
+  assert.ok(src.includes('cleanInstallEnv(process.env)') && src.includes("fs.rmSync(path.join(electronDir, 'dist')") && src.includes("'path.txt'"));
+  assert.ok(src.indexOf("fs.rmSync(path.join(electronDir, 'dist')") < src.indexOf("'install.js'"));
+  assert.ok(src.includes('verifyDist(') && src.includes('distTreeSha256'));
+});
+
+test('verify-dist is an exposed command', () => {
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.scripts['verify-dist'], 'node scripts/verify-dist.mjs');
+  assert.ok(fs.existsSync(path.join(root, 'scripts', 'verify-dist.mjs')));
 });

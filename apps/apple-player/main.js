@@ -10,6 +10,7 @@ const { app, BrowserWindow, components, ipcMain, protocol, session } = require('
 const pkg = require('./package.json');
 const policy = require('./lib/allowlist');
 const guard = require('./lib/guard');
+const switches = require('./lib/switches');
 const proto = require('./lib/protocol');
 const { LineSplitter } = require('./lib/ndjson');
 const { RateLimiter } = require('./lib/ratelimit');
@@ -43,6 +44,8 @@ const KEEP_ALIVE = process.argv.includes('--no-exit-on-stdin-close');
 
 // No crash uploads: the crash reporter is never started, and breakpad is switched off as well.
 app.commandLine.appendSwitch('disable-breakpad');
+// No Windows media session or hardware media keys: Banana's own pipeline owns them. Set before the app is ready.
+app.commandLine.appendSwitch('disable-features', switches.DISABLE_FEATURES);
 
 protocol.registerSchemesAsPrivileged([
   { scheme: policy.SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -58,7 +61,8 @@ function emit(op, payload, replyTo) {
   const r = proto.encodeEvent(op, payload, replyTo);
   if (r.ok) return writeLine(r.line);
   slog('dropped event', op, r.code);
-  const fallback = proto.encodeEvent('error', { code: r.code === 'response-too-large' ? 'response-too-large' : 'bad-event', message: `event ${op} dropped` }, replyTo);
+  const keepCode = r.code === 'response-too-large' || r.code === 'response-filtered';
+  const fallback = proto.encodeEvent('error', { code: keepCode ? r.code : 'bad-event', message: `event ${op} dropped` }, replyTo);
   if (fallback.ok) writeLine(fallback.line);
 }
 const emitError = (code, message, replyTo) => emit('error', { code, message }, replyTo);
@@ -229,6 +233,7 @@ function createPlayerWindow() {
   });
   wc.on('did-create-window', (child) => {
     popupWin = child;
+    guard.bringToFront(child);
     const cwc = child.webContents;
     cwc.setWindowOpenHandler(() => ({ action: 'deny' }));
     lockNavigation(cwc, 'popup');
@@ -335,13 +340,16 @@ if (!app.requestSingleInstanceLock()) app.exit(5);
 
 app.on('window-all-closed', () => {});
 app.on('web-contents-created', (_e, wc) => {
-  // Anything created outside our own windows (should not happen) is locked down the same way.
-  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  // Every web contents starts locked: no webviews, no window.open. The player and the sign-in popup set their own handlers after this.
+  guard.lockdownContents(wc);
 });
 
 app.whenReady().then(async () => {
   ses = session.fromPartition(policy.PARTITION);
   installSessionPolicy(ses);
+  // The helper has no download feature: cancel every download, on its own session and on the default one.
+  guard.denyDownloads(ses, () => slog('download cancelled'));
+  guard.denyDownloads(session.defaultSession, () => slog('download cancelled'));
   createPlayerWindow();
   startStdin();
   await checkCdm();

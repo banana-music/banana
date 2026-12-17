@@ -11,7 +11,8 @@ A hidden castLabs Electron (ECS) helper that runs Apple's MusicKit JS for Banana
 ## Run
 
 ```
-npm run setup      # npm ci, node node_modules/electron/install.js, verify the pins
+npm run setup        # npm ci, fresh download of the pinned ECS build, verify the zip pin and all dist files
+npm run verify-dist  # check a dist/ folder against the pinned manifest (use again at packaging)
 npm test           # plain node, no Electron needed
 npm start -- --data-dir=C:\path\to\data
 ```

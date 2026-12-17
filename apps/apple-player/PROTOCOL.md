@@ -38,9 +38,9 @@ Unknown envelope keys, unknown ops and unknown payload keys are rejected. Comman
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large request-blocked csp-violation player-load-failed player-crashed bad-event internal`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event internal`.
 
-No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped.
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped. A dropped `apiResult` is answered with `error{code:"response-filtered"}` (and `replyTo`), so the host can tell filtering from `bad-event` (malformed) and `response-too-large`.
 
 ## Network policy
 
@@ -62,3 +62,6 @@ The player page CSP is built from the same table (`buildCsp()`): `default-src 'n
 - Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
 - `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.
+- Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
+- The sign-in popup is brought to the front and flashes the taskbar until it has focus.
+- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the Windows media keys from Banana.

@@ -153,8 +153,14 @@ test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
 });
 
 test('credential-shaped content never leaves the helper', () => {
-  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { note: TOKEN.replace('aaaaaaaaaaaaaaaa1', 'eyJhbGciOiJFUzI1NiJ9') } }).ok, false);
-  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { blob: 'A'.repeat(250) } }).ok, false);
+  const filteredJwt = P.encodeEvent('apiResult', { ok: true, data: { note: TOKEN.replace('aaaaaaaaaaaaaaaa1', 'eyJhbGciOiJFUzI1NiJ9') } }, 4);
+  assert.deepEqual([filteredJwt.ok, filteredJwt.code], [false, 'response-filtered']);
+  const filteredBlob = P.encodeEvent('apiResult', { ok: true, data: { blob: 'A'.repeat(250) } }, 4);
+  assert.deepEqual([filteredBlob.ok, filteredBlob.code], [false, 'response-filtered']);
+  // Other events keep the generic code, and a malformed apiResult is still bad-event: the host can tell the three apart.
+  assert.equal(P.encodeEvent('nowPlaying', { id: 'a', title: 'x'.repeat(10) + 'A'.repeat(250), artist: 'a', album: 'b', durationMs: 1, artworkUrl: null }).code, 'bad-event');
+  assert.equal(P.encodeEvent('apiResult', { ok: 'yes' }).code, 'bad-event');
+  assert.ok(P.ERROR_CODES.includes('response-filtered'));
   const e = JSON.parse(P.encodeEvent('error', { code: 'playback-failed', message: `failed with ${'eyJhbGciOiJFUzI1NiJ9'}.eyJpc3MiOiJ4In0.${'S'.repeat(40)} end` }).line);
   assert.equal(e.payload.message.includes('eyJ'), false);
   assert.match(e.payload.message, /\[redacted\]/);

@@ -1,5 +1,5 @@
 'use strict';
-// Navigation lock for a web contents. No Electron import: `wc` only needs on().
+// Window, navigation and download guards. No Electron import: `wc`, `session` and `win` only need the few methods used here.
 //
 // Electron 45.5.0 gives will-navigate, will-redirect and will-frame-navigate one argument, `details`, which is also the
 // event: details.url is the destination, details.preventDefault() cancels. will-frame-navigate has no positional url
@@ -19,4 +19,27 @@ function lockNavigation(wc, role, { decide = policy.decideNavigation, onDeny = (
   wc.on('will-attach-webview', (e) => e.preventDefault());
 }
 
-module.exports = { lockNavigation, NAVIGATION_EVENTS };
+/** Default for every web contents Electron reports: no webviews, no window.open. The player and the popup replace the open handler. */
+function lockdownContents(wc) {
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/** Cancel every download on a session. The helper has no download feature, so any will-download is hostile or a bug. */
+function denyDownloads(session, onDeny = () => {}) {
+  session.on('will-download', (event) => {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    onDeny();
+  });
+}
+
+/** Bring the sign-in popup forward and flash the taskbar until it has focus, so it is not lost behind a full-screen game. */
+function bringToFront(win) {
+  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
+  win.moveTop();
+  win.focus();
+  win.flashFrame(true);
+  win.once('focus', () => win.flashFrame(false));
+}
+
+module.exports = { lockNavigation, lockdownContents, denyDownloads, bringToFront, NAVIGATION_EVENTS };
