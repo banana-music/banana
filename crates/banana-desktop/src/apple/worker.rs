@@ -239,7 +239,10 @@ impl<P: HelperPort> Worker<P> {
                 let engine_out = self.engine.player(self.now(), command, &mut self.port);
                 self.engine_out(engine_out, out);
             }
-            AppleRequest::SignIn => self.send(&HelperCommand::Authorize, out),
+            AppleRequest::SignIn => {
+                let engine_out = self.engine.sign_in(&mut self.port);
+                self.engine_out(engine_out, out);
+            }
             AppleRequest::SignOut => {
                 self.storefront = None;
                 self.send(&HelperCommand::SignOut, out);

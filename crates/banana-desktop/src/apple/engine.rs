@@ -21,7 +21,8 @@
 use super::token::EXPIRY_WARNING;
 use banana_apple::machine::{RESUME_MAX_AGE, Status};
 use banana_apple::protocol::{
-    AuthState, Command as HelperCommand, ErrorCode, Event, NowPlaying, Playback, RestoreTarget,
+    AuthReason, AuthState, Command as HelperCommand, ErrorCode, Event, NowPlaying, Playback,
+    Received, RestoreTarget,
 };
 use banana_apple::supervisor::{CommandError, Commander, DropReason, Notice};
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -146,6 +147,8 @@ pub(crate) struct AppleEngine {
     /// From when the card warns that the developer token runs out soon, and whether it does now.
     token_warn_at: Option<Duration>,
     token_expiring: bool,
+    /// The id of the authorize command of a sign-in attempt that has not ended yet.
+    signing_in: Option<u32>,
 }
 
 fn seconds(ms: u32) -> f64 {
@@ -272,6 +275,35 @@ impl AppleEngine {
         out
     }
 
+    /// The user pressed Sign in: asks the helper to authorize.
+    /// Whatever happens next, the attempt ends with a fresh card status (S5: the page's button never stays stuck).
+    pub(crate) fn sign_in(&mut self, helper: &mut impl HelperPort) -> Vec<EngineOut> {
+        let mut out = Vec::new();
+        match helper.send(&HelperCommand::Authorize) {
+            Ok(id) => self.signing_in = Some(id),
+            Err(_) => {
+                self.signing_in = None;
+                out.push(EngineOut::Log("apple command not sent: supervisor stopped"));
+                out.push(EngineOut::Event(self.status_event()));
+            }
+        }
+        out
+    }
+
+    /// The end of a sign-in attempt: the card status, with why it failed when it did.
+    fn sign_in_ended(&self, failure: Option<AppleReason>) -> EngineOut {
+        EngineOut::Event(match self.status_event() {
+            AppleEvent::Status {
+                state: AppleState::SignedOut,
+                reason,
+            } => AppleEvent::Status {
+                state: AppleState::SignedOut,
+                reason: failure.or(reason),
+            },
+            other => other,
+        })
+    }
+
     /// The developer token has `remaining` left at `now`. Days before it runs out the card says so.
     pub(crate) fn token_lifetime(&mut self, now: Duration, remaining: Duration) -> Vec<EngineOut> {
         self.token_warn_at = Some(now + remaining.saturating_sub(EXPIRY_WARNING));
@@ -387,7 +419,21 @@ impl AppleEngine {
         let mut out = Vec::new();
         match notice {
             Notice::Status(status) => self.on_status(now, status, &mut out),
+            // The authorize never reached the helper: the attempt ends here.
+            Notice::Dropped { id, .. } if self.signing_in == Some(id) => {
+                self.signing_in = None;
+                out.push(EngineOut::Log("apple sign in dropped"));
+                out.push(self.sign_in_ended(None));
+            }
             Notice::Dropped { id, reason } => self.on_dropped(now, id, reason, helper, &mut out),
+            // The helper answered the authorize with an error.
+            Notice::Event(Received {
+                event: Event::Error(_),
+                reply_to: Some(id),
+            }) if self.signing_in == Some(id) => {
+                self.signing_in = None;
+                out.push(self.sign_in_ended(Some(AppleReason::SignInFailed)));
+            }
             Notice::Event(received) => self.on_event(now, received.event, helper, &mut out),
         }
         out
@@ -599,6 +645,10 @@ impl AppleEngine {
 
     fn on_status(&mut self, now: Duration, status: Status, out: &mut Vec<EngineOut>) {
         let previous = self.status.replace(status);
+        // A sign-in attempt does not outlive the helper; the status below is its fresh end.
+        if status != Status::Ready {
+            self.signing_in = None;
+        }
         match status {
             Status::Recovering => {
                 if !matches!(previous, Some(Status::Recovering)) {
@@ -690,15 +740,32 @@ impl AppleEngine {
                     AuthState::SignedOut | AuthState::Failed => Some(false),
                     AuthState::Authorizing => None,
                 };
-                if let Some(signed_in) = signed_in
-                    && self.signed_in != Some(signed_in)
-                {
+                let Some(signed_in) = signed_in else {
+                    return;
+                };
+                // A final state ends a sign-in attempt, also when nothing changed (a cancelled sign-in stays signed out).
+                let attempt = self.signing_in.take().is_some();
+                let changed = self.signed_in != Some(signed_in);
+                if changed {
                     self.signed_in = Some(signed_in);
                     if !signed_in {
                         out.push(EngineOut::Event(AppleEvent::Account(
                             AppleAccount::SignedOut,
                         )));
                     }
+                }
+                if attempt {
+                    let failure = match (auth.state, auth.reason) {
+                        (AuthState::SignedIn, _) => None,
+                        (_, Some(AuthReason::Cancelled)) => Some(AppleReason::SignInCancelled),
+                        (_, Some(AuthReason::Denied)) => Some(AppleReason::SignInDenied),
+                        (_, Some(AuthReason::Unsupported)) => Some(AppleReason::SignInUnsupported),
+                        (_, Some(AuthReason::NotConfigured | AuthReason::Unknown))
+                        | (AuthState::Failed, None) => Some(AppleReason::SignInFailed),
+                        (_, None) => None,
+                    };
+                    out.push(self.sign_in_ended(failure));
+                } else if changed {
                     out.push(EngineOut::Event(self.status_event()));
                 }
             }
@@ -855,7 +922,9 @@ impl AppleEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banana_apple::protocol::{AuthStatus, HelperError, PlayerState, Received, Time, TrackInfo};
+    use banana_apple::protocol::{
+        AuthReason, AuthStatus, HelperError, PlayerState, Received, Time, TrackInfo,
+    };
     use banana_core::ids::CatalogId;
     use banana_core::player::WindowSlot;
     use banana_core::track::{PlainText, TrackMeta};
@@ -1691,6 +1760,111 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn auth_with(state: AuthState, reason: Option<AuthReason>) -> Notice {
+        event(Event::AuthStatus(AuthStatus {
+            configured: true,
+            state,
+            reason,
+        }))
+    }
+
+    /// S5 contract: every sign-in attempt ends with a fresh card status, whatever its outcome, so the page's Sign in button
+    /// never stays stuck. A failed attempt says why.
+    #[test]
+    fn every_sign_in_attempt_ends_with_a_fresh_status() {
+        let signed_out = (AppleState::SignedOut, None);
+        let mut engine = AppleEngine::default();
+        let mut helper = FakeHelper::default();
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        helper.take();
+        // Without an attempt, the same state again sends nothing.
+        assert!(
+            status_events(&engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper))
+                .is_empty()
+        );
+        for (state, reason, expected) in [
+            (
+                AuthState::SignedOut,
+                Some(AuthReason::Cancelled),
+                Some(AppleReason::SignInCancelled),
+            ),
+            (
+                AuthState::Failed,
+                Some(AuthReason::Denied),
+                Some(AppleReason::SignInDenied),
+            ),
+            (
+                AuthState::Failed,
+                Some(AuthReason::Unsupported),
+                Some(AppleReason::SignInUnsupported),
+            ),
+            (
+                AuthState::Failed,
+                Some(AuthReason::Unknown),
+                Some(AppleReason::SignInFailed),
+            ),
+            (AuthState::Failed, None, Some(AppleReason::SignInFailed)),
+            (AuthState::SignedOut, None, None),
+        ] {
+            assert!(status_events(&engine.sign_in(&mut helper)).is_empty());
+            assert_eq!(helper.take(), ["other"], "authorize");
+            assert!(
+                status_events(&engine.notice(
+                    ms(0),
+                    auth_status(AuthState::Authorizing),
+                    &mut helper
+                ))
+                .is_empty()
+            );
+            assert_eq!(
+                status_events(&engine.notice(ms(0), auth_with(state, reason), &mut helper)),
+                [(AppleState::SignedOut, expected)],
+                "{state:?} {reason:?}"
+            );
+        }
+        // The authorize never reached the helper.
+        engine.sign_in(&mut helper);
+        let out = engine.notice(
+            ms(0),
+            dropped(helper.last_id, DropReason::Busy),
+            &mut helper,
+        );
+        assert_eq!(status_events(&out), [signed_out]);
+        assert!(failed_commands(&out).is_empty(), "not a transport failure");
+        // The helper answered the authorize with an error.
+        engine.sign_in(&mut helper);
+        let out = engine.notice(
+            ms(0),
+            Notice::Event(Received {
+                event: Event::Error(HelperError {
+                    code: ErrorCode::MusickitUnavailable,
+                    message: String::new(),
+                }),
+                reply_to: Some(helper.last_id),
+            }),
+            &mut helper,
+        );
+        assert_eq!(
+            status_events(&out),
+            [(AppleState::SignedOut, Some(AppleReason::SignInFailed))]
+        );
+        // A sign-in that works sends one status.
+        engine.sign_in(&mut helper);
+        let out = engine.notice(ms(0), auth_status(AuthState::SignedIn), &mut helper);
+        assert_eq!(status_events(&out), [(AppleState::Connected, None)]);
+        // The helper restarting ends the attempt with its own status; a later report is not an answer to it.
+        engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper);
+        engine.sign_in(&mut helper);
+        let out = engine.notice(ms(0), Notice::Status(Status::Recovering), &mut helper);
+        assert_eq!(status_events(&out), [(AppleState::Recovering, None)]);
+        engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+        assert!(
+            status_events(&engine.notice(ms(0), auth_status(AuthState::SignedOut), &mut helper))
+                .is_empty()
+        );
     }
 
     /// S5 contract: days before the developer token runs out, `connected` and `signedOut` carry `tokenExpiring`, once the
