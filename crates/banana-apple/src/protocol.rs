@@ -9,10 +9,11 @@
 //! and messages are sanitised, never trusted to be clean, and the UI must still escape them.
 
 use banana_api::apple_json::{
-    CHARTS_MAX_LIMIT, GENRES_LIMIT, HEAVY_ROTATION_LIMIT, LIBRARY_PLAYLISTS_LIMIT,
-    LIBRARY_SONGS_LIMIT, MAX_BROWSE_OFFSET, RECENT_PLAYED_LIMIT, RECENT_TRACKS_MAX_LIMIT,
-    RECENTLY_ADDED_LIMIT, RECOMMENDATION_CONTENTS_LIMIT, RECOMMENDATIONS_LIMIT, TRACKS_MAX_LIMIT,
-    clean_text, is_apple_resource_id, is_language_tag, is_storefront_code,
+    CHARTS_MAX_LIMIT, GENRES_LIMIT, HEAVY_ROTATION_LIMIT, LIBRARY_ALBUMS_LIMIT,
+    LIBRARY_ARTISTS_LIMIT, LIBRARY_PLAYLISTS_LIMIT, LIBRARY_SONGS_LIMIT, MAX_BROWSE_OFFSET,
+    RECENT_PLAYED_LIMIT, RECENT_TRACKS_MAX_LIMIT, RECENTLY_ADDED_LIMIT,
+    RECOMMENDATION_CONTENTS_LIMIT, RECOMMENDATIONS_LIMIT, TRACKS_MAX_LIMIT, clean_text,
+    is_apple_resource_id, is_language_tag, is_storefront_code,
 };
 use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
@@ -79,12 +80,18 @@ pub enum BrowseRequest {
     HeavyRotation(PageRequest),
     RecentlyAdded(PageRequest),
     LibrarySongs(PageRequest),
+    LibraryAlbums(PageRequest),
+    LibraryArtists(PageRequest),
     LibraryPlaylists(PageRequest),
     LibraryPlaylistTracks {
         id: String,
         page: PageRequest,
     },
     LibraryAlbumTracks {
+        id: String,
+        page: PageRequest,
+    },
+    LibraryArtistAlbums {
         id: String,
         page: PageRequest,
     },
@@ -138,12 +145,17 @@ impl BrowseRequest {
             Self::HeavyRotation(page) => ("heavyRotation", None, None, None, page),
             Self::RecentlyAdded(page) => ("recentlyAdded", None, None, None, page),
             Self::LibrarySongs(page) => ("librarySongs", None, None, None, page),
+            Self::LibraryAlbums(page) => ("libraryAlbums", None, None, None, page),
+            Self::LibraryArtists(page) => ("libraryArtists", None, None, None, page),
             Self::LibraryPlaylists(page) => ("libraryPlaylists", None, None, None, page),
             Self::LibraryPlaylistTracks { id, page } => {
                 ("libraryPlaylistTracks", Some(id), None, None, page)
             }
             Self::LibraryAlbumTracks { id, page } => {
                 ("libraryAlbumTracks", Some(id), None, None, page)
+            }
+            Self::LibraryArtistAlbums { id, page } => {
+                ("libraryArtistAlbums", Some(id), None, None, page)
             }
             Self::CatalogAlbumTracks {
                 storefront,
@@ -179,9 +191,12 @@ impl BrowseRequest {
             "heavyRotation" => HEAVY_ROTATION_LIMIT,
             "recentlyAdded" => RECENTLY_ADDED_LIMIT,
             "librarySongs" => LIBRARY_SONGS_LIMIT,
+            "libraryAlbums" => LIBRARY_ALBUMS_LIMIT,
+            "libraryArtists" => LIBRARY_ARTISTS_LIMIT,
             "libraryPlaylists" => LIBRARY_PLAYLISTS_LIMIT,
             "libraryPlaylistTracks"
             | "libraryAlbumTracks"
+            | "libraryArtistAlbums"
             | "catalogAlbumTracks"
             | "catalogPlaylistTracks" => TRACKS_MAX_LIMIT,
             "genres" => GENRES_LIMIT,
@@ -197,6 +212,7 @@ impl BrowseRequest {
             "recommendationContents"
             | "libraryPlaylistTracks"
             | "libraryAlbumTracks"
+            | "libraryArtistAlbums"
             | "catalogAlbumTracks"
             | "catalogPlaylistTracks" => id.is_some_and(is_apple_resource_id),
             _ => id.is_none(),
@@ -1069,6 +1085,14 @@ mod browse_protocol_tests {
                 r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"librarySongs","limit":25,"offset":0,"language":"en-US"}}"#,
             ),
             (
+                BrowseRequest::LibraryAlbums(page(25, 0, None)),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryAlbums","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::LibraryArtists(page(25, 0, Some("pt-BR"))),
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryArtists","limit":25,"offset":0,"language":"pt-BR"}}"#,
+            ),
+            (
                 BrowseRequest::LibraryPlaylists(page(25, 0, None)),
                 r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryPlaylists","limit":25,"offset":0}}"#,
             ),
@@ -1085,6 +1109,13 @@ mod browse_protocol_tests {
                     page: page(25, 0, None),
                 },
                 r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryAlbumTracks","id":"l.abc","limit":25,"offset":0}}"#,
+            ),
+            (
+                BrowseRequest::LibraryArtistAlbums {
+                    id: "r.xyz".into(),
+                    page: page(100, 25, None),
+                },
+                r#"{"v":1,"id":7,"op":"browseRequest","payload":{"shape":"libraryArtistAlbums","id":"r.xyz","limit":100,"offset":25}}"#,
             ),
             (
                 BrowseRequest::CatalogAlbumTracks {
@@ -1155,6 +1186,8 @@ mod browse_protocol_tests {
         invalid(BrowseRequest::HeavyRotation(page(9, 0, None)));
         invalid(BrowseRequest::RecentlyAdded(page(26, 0, None)));
         invalid(BrowseRequest::LibrarySongs(page(26, 0, None)));
+        invalid(BrowseRequest::LibraryAlbums(page(26, 0, None)));
+        invalid(BrowseRequest::LibraryArtists(page(26, 0, None)));
         invalid(BrowseRequest::LibraryPlaylists(page(26, 0, None)));
         invalid(BrowseRequest::LibraryPlaylistTracks {
             id: "p.1".into(),
@@ -1162,6 +1195,10 @@ mod browse_protocol_tests {
         });
         invalid(BrowseRequest::LibraryAlbumTracks {
             id: "l.1".into(),
+            page: page(101, 0, None),
+        });
+        invalid(BrowseRequest::LibraryArtistAlbums {
+            id: "r.1".into(),
             page: page(101, 0, None),
         });
         invalid(BrowseRequest::CatalogAlbumTracks {
@@ -1203,6 +1240,10 @@ mod browse_protocol_tests {
                 page: page(10, 0, None),
             });
             invalid(BrowseRequest::LibraryPlaylistTracks {
+                id: bad.into(),
+                page: page(25, 0, None),
+            });
+            invalid(BrowseRequest::LibraryArtistAlbums {
                 id: bad.into(),
                 page: page(25, 0, None),
             });

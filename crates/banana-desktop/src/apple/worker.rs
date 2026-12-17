@@ -28,7 +28,8 @@ use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, Held, MemoryArt};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack,
-    LibraryPlaylistsPage, LibrarySong, LibrarySongsPage, RecommendationsPage, SongList, TrackPage,
+    LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
+    RecommendationsPage, SongList, TrackPage,
 };
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
 use banana_apple::machine::Status;
@@ -256,6 +257,7 @@ enum DetailTarget {
     CatalogPlaylist(String),
     LibraryAlbum(String),
     CatalogAlbum(String),
+    LibraryArtist(String),
     RecommendationGroup(String),
 }
 
@@ -265,6 +267,7 @@ impl DetailTarget {
         match self {
             Self::LibraryPlaylist(_) | Self::CatalogPlaylist(_) => AppleBrowseView::PlaylistTracks,
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
+            Self::LibraryArtist(_) => AppleBrowseView::ArtistAlbums,
             Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
         }
     }
@@ -277,6 +280,7 @@ impl DetailTarget {
             Self::CatalogPlaylist(_) => (ResourceNamespace::Catalog, ResourceKind::Playlist),
             Self::LibraryAlbum(_) => (ResourceNamespace::Library, ResourceKind::Album),
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
+            Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
         }
     }
@@ -299,6 +303,8 @@ enum BrowseCollectionKey {
     RecommendationShelf(String),
     Recent,
     LibrarySongs,
+    LibraryAlbums,
+    LibraryArtists,
     LibraryPlaylists,
     Tracks(DetailTarget),
 }
@@ -376,6 +382,8 @@ enum BrowseOutcome {
     Recommendations(RecommendationsPage),
     Mixed(BrowsePage),
     LibrarySongs(LibrarySongsPage),
+    LibraryAlbums(LibraryAlbumsPage),
+    LibraryArtists(LibraryArtistsPage),
     LibraryPlaylists(LibraryPlaylistsPage),
     Tracks(TrackPage),
 }
@@ -386,6 +394,8 @@ enum BrowsePending {
     RecommendationContents(Pending<BrowsePage>),
     RecentPlayed(Pending<BrowsePage>),
     LibrarySongs(Pending<LibrarySongsPage>),
+    LibraryAlbums(Pending<LibraryAlbumsPage>),
+    LibraryArtists(Pending<LibraryArtistsPage>),
     LibraryPlaylists(Pending<LibraryPlaylistsPage>),
     Tracks(Pending<TrackPage>),
 }
@@ -400,6 +410,8 @@ impl BrowsePending {
                 p.try_result().map(|r| r.map(BrowseOutcome::Mixed))
             }
             Self::LibrarySongs(p) => p.try_result().map(|r| r.map(BrowseOutcome::LibrarySongs)),
+            Self::LibraryAlbums(p) => p.try_result().map(|r| r.map(BrowseOutcome::LibraryAlbums)),
+            Self::LibraryArtists(p) => p.try_result().map(|r| r.map(BrowseOutcome::LibraryArtists)),
             Self::LibraryPlaylists(p) => p
                 .try_result()
                 .map(|r| r.map(BrowseOutcome::LibraryPlaylists)),
@@ -1664,7 +1676,9 @@ impl<P: HelperPort> Worker<P> {
         }
         if matches!(
             request.view,
-            AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks
+            AppleBrowseView::PlaylistTracks
+                | AppleBrowseView::AlbumTracks
+                | AppleBrowseView::ArtistAlbums
         ) && target.is_none()
         {
             out.push(self.browse_failed(
@@ -1682,12 +1696,15 @@ impl<P: HelperPort> Worker<P> {
             }
             (AppleBrowseView::Recent, None) => BrowseCollectionKey::Recent,
             (AppleBrowseView::LibrarySongs, None) => BrowseCollectionKey::LibrarySongs,
+            (AppleBrowseView::LibraryAlbums, None) => BrowseCollectionKey::LibraryAlbums,
+            (AppleBrowseView::LibraryArtists, None) => BrowseCollectionKey::LibraryArtists,
             (AppleBrowseView::LibraryPlaylists, None) => BrowseCollectionKey::LibraryPlaylists,
-            (AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks, Some(target))
-                if target.view() == request.view =>
-            {
-                BrowseCollectionKey::Tracks(target.clone())
-            }
+            (
+                AppleBrowseView::PlaylistTracks
+                | AppleBrowseView::AlbumTracks
+                | AppleBrowseView::ArtistAlbums,
+                Some(target),
+            ) if target.view() == request.view => BrowseCollectionKey::Tracks(target.clone()),
             _ => {
                 out.push(self.browse_failed(
                     id,
@@ -2238,6 +2255,14 @@ impl<P: HelperPort> Worker<P> {
                 .catalog
                 .library_songs(limit, offset, None)
                 .map(BrowsePending::LibrarySongs),
+            BrowseCollectionKey::LibraryAlbums => self
+                .catalog
+                .library_albums(limit, offset, None)
+                .map(BrowsePending::LibraryAlbums),
+            BrowseCollectionKey::LibraryArtists => self
+                .catalog
+                .library_artists(limit, offset, None)
+                .map(BrowsePending::LibraryArtists),
             BrowseCollectionKey::LibraryPlaylists => self
                 .catalog
                 .library_playlists(limit, offset, None)
@@ -2276,6 +2301,13 @@ impl<P: HelperPort> Worker<P> {
                     self.catalog
                         .catalog_album_tracks(storefront, &id, limit, offset, None)
                         .map(BrowsePending::Tracks)
+                }
+                DetailTarget::LibraryArtist(id) => {
+                    let id =
+                        LibraryId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .library_artist_albums(&id, limit, offset, None)
+                        .map(BrowsePending::LibraryAlbums)
                 }
                 DetailTarget::RecommendationGroup(_) => Err(CatalogError::InvalidRequest),
             },
@@ -2740,6 +2772,28 @@ impl<P: HelperPort> Worker<P> {
                     items.push(self.browse_song_row(job, &mut row_index, song.track, availability));
                 }
             }
+            BrowseOutcome::LibraryAlbums(page) => {
+                for album in page.albums.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    items.push(self.browse_card(
+                        job,
+                        DetailTarget::LibraryAlbum(album.library_id.as_str().to_owned()),
+                        album.title.as_str(),
+                        album.artist.as_ref().map(|artist| artist.as_str()),
+                        album.track_count,
+                    ));
+                }
+            }
+            BrowseOutcome::LibraryArtists(page) => {
+                for artist in page.artists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    items.push(self.browse_card(
+                        job,
+                        DetailTarget::LibraryArtist(artist.library_id.as_str().to_owned()),
+                        artist.name.as_str(),
+                        None,
+                        None,
+                    ));
+                }
+            }
             BrowseOutcome::LibraryPlaylists(page) => {
                 for playlist in page.playlists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
                     items.push(self.browse_card(
@@ -2954,6 +3008,8 @@ fn browse_limit(key: &BrowseCollectionKey) -> u8 {
         }
         BrowseCollectionKey::Recent => apple_json::RECENT_PLAYED_LIMIT.min(rows),
         BrowseCollectionKey::LibrarySongs => apple_json::LIBRARY_SONGS_LIMIT.min(rows),
+        BrowseCollectionKey::LibraryAlbums => apple_json::LIBRARY_ALBUMS_LIMIT.min(rows),
+        BrowseCollectionKey::LibraryArtists => apple_json::LIBRARY_ARTISTS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
         BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
     }
@@ -3049,6 +3105,8 @@ fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::Recommendations(page) => page.next_offset,
         BrowseOutcome::Mixed(page) => page.next_offset,
         BrowseOutcome::LibrarySongs(page) => page.next_offset,
+        BrowseOutcome::LibraryAlbums(page) => page.next_offset,
+        BrowseOutcome::LibraryArtists(page) => page.next_offset,
         BrowseOutcome::LibraryPlaylists(page) => page.next_offset,
         BrowseOutcome::Tracks(page) => page.next_offset,
     }

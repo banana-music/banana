@@ -1314,10 +1314,13 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::Recommendations, "recommendations"),
         (AppleBrowseView::Recent, "recent"),
         (AppleBrowseView::LibrarySongs, "librarySongs"),
+        (AppleBrowseView::LibraryAlbums, "libraryAlbums"),
+        (AppleBrowseView::LibraryArtists, "libraryArtists"),
         (AppleBrowseView::Favorites, "favorites"),
         (AppleBrowseView::LibraryPlaylists, "libraryPlaylists"),
         (AppleBrowseView::PlaylistTracks, "playlistTracks"),
         (AppleBrowseView::AlbumTracks, "albumTracks"),
+        (AppleBrowseView::ArtistAlbums, "artistAlbums"),
     ] {
         assert_eq!(serde_json::to_value(view).unwrap(), json!(wire));
     }
@@ -1325,12 +1328,17 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "shelf", "id": "d2"});
     let album_ref =
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d4"});
+    let artist_ref =
+        json!({"provider": "appleMusic", "namespace": "library", "kind": "artist", "id": "d8"});
     // Recommendations accepts an optional shelf detail; library views refuse one.
     for payload in [
         json!({"view": "recommendations", "detail": shelf_ref, "refresh": false}),
         json!({"view": "recommendations", "cursor": "k3", "refresh": false}),
         json!({"view": "albumTracks", "detail": album_ref, "refresh": true}),
+        json!({"view": "artistAlbums", "detail": artist_ref, "refresh": true}),
         json!({"view": "recent", "refresh": true}),
+        json!({"view": "libraryAlbums", "refresh": false}),
+        json!({"view": "libraryArtists", "refresh": false}),
         json!({"view": "libraryPlaylists", "refresh": false}),
     ] {
         assert!(
@@ -1356,7 +1364,19 @@ fn apple_browse_payload_is_exact_and_bounded() {
             IpcError::Schema,
         ),
         (
+            json!({"view": "artistAlbums", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
             json!({"view": "librarySongs", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "libraryAlbums", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "libraryArtists", "detail": artist_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -1455,10 +1475,13 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "recommendations": true,
                     "recent": true,
                     "librarySongs": true,
+                    "libraryAlbums": true,
+                    "libraryArtists": true,
                     "favorites": false,
                     "libraryPlaylists": true,
                     "playlistTracks": true,
-                    "albumTracks": true
+                    "albumTracks": true,
+                    "artistAlbums": true
                 }
             }
         })

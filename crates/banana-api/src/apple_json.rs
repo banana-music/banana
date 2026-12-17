@@ -56,6 +56,8 @@ pub const RECENT_TRACKS_MAX_LIMIT: u8 = 30;
 pub const HEAVY_ROTATION_LIMIT: u8 = 8;
 pub const RECENTLY_ADDED_LIMIT: u8 = 25;
 pub const LIBRARY_SONGS_LIMIT: u8 = 25;
+pub const LIBRARY_ALBUMS_LIMIT: u8 = 25;
+pub const LIBRARY_ARTISTS_LIMIT: u8 = 25;
 pub const LIBRARY_PLAYLISTS_LIMIT: u8 = 25;
 pub const TRACKS_DEFAULT_LIMIT: u8 = 25;
 pub const TRACKS_MAX_LIMIT: u8 = 100;
@@ -861,6 +863,16 @@ pub struct Playlist {
     pub track_count: Option<u32>,
 }
 
+/// One library artist card. The documented library artist attributes name the artist and may flag a favorite; no
+/// artwork is promised by the API contract, so a missing image is normal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryArtist {
+    pub library_id: LibraryId,
+    pub name: PlainText,
+    /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
+    pub in_favorites: Option<bool>,
+}
+
 /// One library playlist card. Optional flags stay `None` when Apple omits them; a missing `canEdit` is never treated as false.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryPlaylist {
@@ -943,6 +955,24 @@ pub struct RecommendationsPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibrarySongsPage {
     pub songs: Vec<LibrarySong>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+}
+
+/// One page of the listener's library albums.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryAlbumsPage {
+    pub albums: Vec<LibraryAlbum>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+}
+
+/// One page of the listener's library artists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryArtistsPage {
+    pub artists: Vec<LibraryArtist>,
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
@@ -1176,6 +1206,22 @@ fn playlist_from(obj: &Map<String, Value>) -> Option<Playlist> {
         curator,
         artwork: artwork_of(attrs),
         track_count,
+    })
+}
+
+fn library_artist_from(obj: &Map<String, Value>) -> Option<LibraryArtist> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_apple_resource_id(s))?;
+    let library_id = LibraryId::new(id).ok()?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let name = clean_required(attrs, "name")?;
+    let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;
+    Some(LibraryArtist {
+        library_id,
+        name,
+        in_favorites,
     })
 }
 
@@ -1782,6 +1828,115 @@ pub fn parse_library_songs(
         &filters,
     );
     Ok(page)
+}
+
+/// `GET /v1/me/library/albums`.
+pub fn parse_library_albums(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    parse_library_albums_at(value, "/v1/me/library/albums", limit, offset, language)
+}
+
+fn parse_library_albums_at(
+    value: &Value,
+    expected_path: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibraryAlbumsPage {
+        albums: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-albums") => match item.as_object().and_then(library_album_from) {
+                Some(album) => page.albums.push(album),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(root, expected_path, &["limit", "l"], offset, &filters);
+    Ok(page)
+}
+
+/// `GET /v1/me/library/artists`.
+pub fn parse_library_artists(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryArtistsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibraryArtistsPage {
+        artists: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-artists") => match item.as_object().and_then(library_artist_from) {
+                Some(artist) => page.artists.push(artist),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/artists",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
+    Ok(page)
+}
+
+/// `GET /v1/me/library/artists/{id}/albums`: the documented library-artist `albums` relationship. Apple documents no
+/// songs relationship on a library artist, so this view returns album cards only.
+pub fn parse_library_artist_albums(
+    value: &Value,
+    artist_id: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    let path = format!("/v1/me/library/artists/{artist_id}/albums");
+    parse_library_albums_at(value, &path, limit, offset, language)
 }
 
 /// `GET /v1/me/library/playlists`.

@@ -1277,6 +1277,53 @@ fn typed_browse_methods_send_their_exact_wire_payloads_and_parse_one_page() {
     assert!(!songs.songs[1].is_playable());
     assert_eq!(songs.next_offset, Some(25));
 
+    let albums = round_trip(
+        &link,
+        catalog.library_albums(25, 0, None),
+        &BrowseRequest::LibraryAlbums(page_request(25, 0, None)),
+        json!({
+            "next": "/v1/me/library/albums?offset=25&limit=25",
+            "data": [
+                {"id": "l.1", "type": "library-albums", "attributes": {"name": "Library Album", "artistName": "Artist", "trackCount": 9}},
+                {"id": "l.up", "type": "library-albums", "attributes": {"name": "Album Only"}}
+            ]
+        }),
+    );
+    assert_eq!(albums.albums.len(), 2);
+    assert_eq!(albums.albums[0].library_id.as_str(), "l.1");
+    assert_eq!(albums.albums[0].track_count, Some(9));
+    assert_eq!(albums.next_offset, Some(25));
+
+    let artists = round_trip(
+        &link,
+        catalog.library_artists(25, 0, None),
+        &BrowseRequest::LibraryArtists(page_request(25, 0, None)),
+        json!({"data": [
+            {"id": "r.1", "type": "library-artists", "attributes": {"name": "Library Artist", "inFavorites": true}},
+            {"id": "r.2", "type": "library-artists", "attributes": {"name": "Second Artist"}}
+        ]}),
+    );
+    assert_eq!(artists.artists.len(), 2);
+    assert_eq!(artists.artists[0].library_id.as_str(), "r.1");
+    assert_eq!(artists.artists[0].in_favorites, Some(true));
+    assert_eq!(artists.artists[1].in_favorites, None);
+
+    let artist_albums = round_trip(
+        &link,
+        catalog.library_artist_albums(&library_id("r.1"), 100, 25, None),
+        &BrowseRequest::LibraryArtistAlbums {
+            id: "r.1".into(),
+            page: page_request(100, 25, None),
+        },
+        json!({
+            "next": "/v1/me/library/artists/r.1/albums?offset=125&limit=100",
+            "data": [{"id": "l.1", "type": "library-albums", "attributes": {"name": "Artist Album"}}]
+        }),
+    );
+    assert_eq!(artist_albums.albums.len(), 1);
+    assert_eq!(artist_albums.albums[0].title.as_str(), "Artist Album");
+    assert_eq!(artist_albums.next_offset, Some(125));
+
     let playlists = round_trip(
         &link,
         catalog.library_playlists(25, 0, None),
@@ -1377,7 +1424,7 @@ fn typed_browse_methods_send_their_exact_wire_payloads_and_parse_one_page() {
     assert_eq!(charts.next_offset, Some(250));
 
     let s = link.script();
-    assert_eq!(s.browse_sent.len(), 14);
+    assert_eq!(s.browse_sent.len(), 17);
     assert!(s.sent.is_empty(), "no legacy apiRequest was used");
     drop(s);
     assert_eq!(catalog.in_flight(), 0);
@@ -1488,11 +1535,17 @@ fn invalid_browse_requests_never_reach_the_helper() {
     invalid!(catalog.recently_added(26, 0, None));
     invalid!(catalog.library_songs(0, 0, None));
     invalid!(catalog.library_songs(26, 0, None));
+    invalid!(catalog.library_albums(0, 0, None));
+    invalid!(catalog.library_albums(26, 0, None));
+    invalid!(catalog.library_artists(0, 0, None));
+    invalid!(catalog.library_artists(26, 0, None));
     invalid!(catalog.library_playlists(0, 0, None));
     invalid!(catalog.library_playlists(26, 0, None));
     invalid!(catalog.library_playlist_tracks(&library_id("p.1"), 0, 0, None));
     invalid!(catalog.library_playlist_tracks(&library_id("p.1"), 101, 0, None));
     invalid!(catalog.library_album_tracks(&library_id("l.1"), 101, 0, None));
+    invalid!(catalog.library_artist_albums(&library_id("r.1"), 0, 0, None));
+    invalid!(catalog.library_artist_albums(&library_id("r.1"), 101, 0, None));
     invalid!(catalog.catalog_album_tracks(&us(), &source_id("alb.1"), 101, 0, None));
     invalid!(catalog.catalog_playlist_tracks(&us(), &source_id("pl.1"), 101, 0, None));
     invalid!(catalog.genres(&us(), 0, 0, None));
@@ -1520,6 +1573,7 @@ fn invalid_browse_requests_never_reach_the_helper() {
         invalid!(catalog.recommendation_contents(&source_id(bad), 10, 0, None));
         invalid!(catalog.library_playlist_tracks(&library_id(bad), 25, 0, None));
         invalid!(catalog.library_album_tracks(&library_id(bad), 25, 0, None));
+        invalid!(catalog.library_artist_albums(&library_id(bad), 25, 0, None));
         invalid!(catalog.catalog_album_tracks(&us(), &source_id(bad), 25, 0, None));
         invalid!(catalog.catalog_playlist_tracks(&us(), &source_id(bad), 25, 0, None));
         invalid!(catalog.charts(&us(), Some(&source_id(bad)), 10, 0, None));

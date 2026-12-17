@@ -453,7 +453,8 @@ pub enum ResourceNamespace {
     Fixture,
 }
 
-/// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists or shelves.
+/// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists, shelves or
+/// artists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -461,6 +462,7 @@ pub enum ResourceKind {
     Album,
     Playlist,
     Shelf,
+    Artist,
 }
 
 /// A typed resource reference: provider, namespace, kind and an opaque ID or host-issued handle. The handle is opaque
@@ -493,16 +495,19 @@ pub enum AppleBrowseView {
     Recommendations,
     Recent,
     LibrarySongs,
+    LibraryAlbums,
+    LibraryArtists,
     Favorites,
     LibraryPlaylists,
     PlaylistTracks,
     AlbumTracks,
+    ArtistAlbums,
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
-/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks` and `albumTracks`,
-/// optional for `recommendations` (a shelf reference) and refused elsewhere. `refresh` is explicit and always present;
-/// it cannot be combined with `cursor`.
+/// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
+/// `artistAlbums`, optional for `recommendations` (a shelf reference) and refused elsewhere. `refresh` is explicit and
+/// always present; it cannot be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AppleBrowseRequest {
@@ -546,7 +551,10 @@ impl AppleBrowseRequest {
             }
             if !matches!(
                 detail.kind,
-                ResourceKind::Album | ResourceKind::Playlist | ResourceKind::Shelf
+                ResourceKind::Album
+                    | ResourceKind::Playlist
+                    | ResourceKind::Shelf
+                    | ResourceKind::Artist
             ) {
                 return Err(IpcError::Schema);
             }
@@ -566,7 +574,9 @@ impl AppleBrowseRequest {
             }
         }
         match self.view {
-            AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks => {
+            AppleBrowseView::PlaylistTracks
+            | AppleBrowseView::AlbumTracks
+            | AppleBrowseView::ArtistAlbums => {
                 if self.detail.is_none() {
                     return Err(IpcError::Schema);
                 }
@@ -592,10 +602,13 @@ pub struct AppleBrowseEnabled {
     pub recommendations: bool,
     pub recent: bool,
     pub library_songs: bool,
+    pub library_albums: bool,
+    pub library_artists: bool,
     pub favorites: bool,
     pub library_playlists: bool,
     pub playlist_tracks: bool,
     pub album_tracks: bool,
+    pub artist_albums: bool,
 }
 
 impl Default for AppleBrowseEnabled {
@@ -610,21 +623,28 @@ impl AppleBrowseEnabled {
         recommendations: false,
         recent: false,
         library_songs: false,
+        library_albums: false,
+        library_artists: false,
         favorites: false,
         library_playlists: false,
         playlist_tracks: false,
         album_tracks: false,
+        artist_albums: false,
     };
 
-    /// Connected reads. Apple Favorites stays off until a supported, locale-independent read route is proven.
+    /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
+    /// stable playlist identifier for it; the per-song and per-artist `inFavorites` flags cannot prove a full list.
     pub const CONNECTED: Self = Self {
         recommendations: true,
         recent: true,
         library_songs: true,
+        library_albums: true,
+        library_artists: true,
         favorites: false,
         library_playlists: true,
         playlist_tracks: true,
         album_tracks: true,
+        artist_albums: true,
     };
 
     pub fn is_enabled(&self, view: AppleBrowseView) -> bool {
@@ -632,10 +652,13 @@ impl AppleBrowseEnabled {
             AppleBrowseView::Recommendations => self.recommendations,
             AppleBrowseView::Recent => self.recent,
             AppleBrowseView::LibrarySongs => self.library_songs,
+            AppleBrowseView::LibraryAlbums => self.library_albums,
+            AppleBrowseView::LibraryArtists => self.library_artists,
             AppleBrowseView::Favorites => self.favorites,
             AppleBrowseView::LibraryPlaylists => self.library_playlists,
             AppleBrowseView::PlaylistTracks => self.playlist_tracks,
             AppleBrowseView::AlbumTracks => self.album_tracks,
+            AppleBrowseView::ArtistAlbums => self.artist_albums,
         }
     }
 }
@@ -724,7 +747,8 @@ pub enum AppleBrowseFailure {
     Stale,
     /// The collection cannot be read in this build.
     Unavailable,
-    /// Apple Favorites has no verified, locale-independent read route yet.
+    /// Apple Favorites has no documented locale-independent enumeration route or stable playlist identifier, so it is
+    /// withheld rather than inferred from names or per-song flags.
     FavoritesUnavailable,
 }
 

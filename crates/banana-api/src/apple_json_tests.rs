@@ -890,6 +890,14 @@ fn catalog_playlist_item(id: &str, name: &str) -> Value {
     })
 }
 
+fn library_artist_item(id: &str, name: &str, favorite: Option<bool>) -> Value {
+    let mut attrs = json!({"name": name});
+    if let Some(favorite) = favorite {
+        attrs["inFavorites"] = json!(favorite);
+    }
+    json!({"id": id, "type": "library-artists", "attributes": attrs})
+}
+
 fn library_playlist_item(id: &str, name: &str, full: bool) -> Value {
     let mut attrs = json!({"name": name});
     if full {
@@ -924,6 +932,8 @@ fn browse_ids_language_tags_and_limits_are_strict() {
     assert_eq!(HEAVY_ROTATION_LIMIT, 8);
     assert_eq!(RECENTLY_ADDED_LIMIT, 25);
     assert_eq!(LIBRARY_SONGS_LIMIT, 25);
+    assert_eq!(LIBRARY_ALBUMS_LIMIT, 25);
+    assert_eq!(LIBRARY_ARTISTS_LIMIT, 25);
     assert_eq!(LIBRARY_PLAYLISTS_LIMIT, 25);
     assert_eq!((TRACKS_DEFAULT_LIMIT, TRACKS_MAX_LIMIT), (25, 100));
     assert_eq!(GENRES_LIMIT, 20);
@@ -1447,6 +1457,197 @@ fn library_playlists_parse_optional_flags_and_missing_fields() {
         parse_library_playlists(&browse_page(too_many, None), 25, 0, None),
         Err(AppleJsonError::TooManyItems)
     );
+}
+
+#[test]
+fn library_albums_parse_cards_and_validate_their_next_route() {
+    let mut full = library_album_item("l.full", "Full Album");
+    full["attributes"]["artwork"] = json!({"url": ART});
+    let mut minimal = json!({
+        "id": "l.min", "type": "library-albums", "attributes": {"name": "Minimal Album"}
+    });
+    minimal["attributes"]["name"] = json!("Minimal Album");
+    let mut bad_count = library_album_item("l.badcount", "Bad Count");
+    bad_count["attributes"]["trackCount"] = json!("many");
+    let fixture = browse_page(
+        vec![
+            full,
+            minimal,
+            library_album_item("l.two", "Second Album"),
+            bad_count,
+            json!({"id": "l.notid", "type": "library-albums", "attributes": {"artistName": "No Name"}}),
+            json!({"id": "i.song", "type": "library-songs", "attributes": {"name": "Song"}}),
+            json!({"id": "l.notype", "attributes": {"name": "No Type"}}),
+            json!("junk"),
+        ],
+        Some("/v1/me/library/albums?offset=25&limit=25"),
+    );
+    let page = parse_library_albums(&fixture, 25, 0, None).expect("parses");
+    assert_eq!(page.albums.len(), 3);
+    assert_eq!((page.unsupported, page.malformed), (1, 4));
+    assert_eq!(page.next_offset, Some(25));
+    let full = &page.albums[0];
+    assert_eq!(full.library_id.as_str(), "l.full");
+    assert_eq!(full.title.as_str(), "Full Album");
+    assert_eq!(
+        full.artist.as_ref().map(|artist| artist.as_str()),
+        Some("Library Album Artist")
+    );
+    assert_eq!(full.track_count, Some(9));
+    assert!(full.artwork.is_some());
+    let minimal = &page.albums[1];
+    assert_eq!(minimal.title.as_str(), "Minimal Album");
+    assert_eq!(
+        (minimal.artist.is_none(), minimal.track_count),
+        (true, None)
+    );
+    assert_eq!(
+        parse_library_albums(&browse_page(vec![], None), 25, 0, None)
+            .expect("empty")
+            .albums
+            .len(),
+        0
+    );
+    for next in [
+        "/v1/me/library/albums?offset=25",
+        "/v1/me/library/artists?offset=25",
+        "/v1/me/library/albums?offset=10",
+        "/v1/me/library/albums?offset=25#x",
+    ] {
+        let dropped = parse_library_albums(
+            &browse_page(vec![library_album_item("l.one", "One")], Some(next)),
+            25,
+            25,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(dropped.next_offset, None, "{next}");
+        assert_eq!(dropped.albums.len(), 1);
+    }
+    let later = parse_library_albums(
+        &browse_page(
+            vec![library_album_item("l.one", "One")],
+            Some("/v1/me/library/albums?limit=25&offset=50&l=en-US"),
+        ),
+        25,
+        25,
+        None,
+    )
+    .expect("parses");
+    assert_eq!(later.next_offset, Some(50));
+    let too_many: Vec<Value> = (0..=MAX_ITEMS)
+        .map(|i| library_album_item(&format!("l.{i}"), "Album"))
+        .collect();
+    assert_eq!(
+        parse_library_albums(&browse_page(too_many, None), 25, 0, None),
+        Err(AppleJsonError::TooManyItems)
+    );
+}
+
+#[test]
+fn library_artists_and_artist_albums_parse_typed_cards_and_clean_text() {
+    let favorites = library_artist_item("r.one", "First Artist", Some(true));
+    let unfavorited = library_artist_item("r.two", "Second Artist", Some(false));
+    let minimal = library_artist_item("r.three", "Third Artist", None);
+    let mut bad_flag = library_artist_item("r.bad", "Bad Flag", None);
+    bad_flag["attributes"]["inFavorites"] = json!("yes");
+    let mut no_name = library_artist_item("r.noname", "x", None);
+    no_name["attributes"]
+        .as_object_mut()
+        .expect("attrs")
+        .remove("name");
+    let mut hostile = library_artist_item("r.hostile", "Ti\u{202e}tle\u{0}", None);
+    hostile["attributes"]["inFavorites"] = json!(true);
+    let fixture = browse_page(
+        vec![
+            favorites,
+            unfavorited,
+            minimal,
+            hostile,
+            bad_flag,
+            no_name,
+            json!({"id": "r.bad/id", "type": "library-artists", "attributes": {"name": "Bad Id"}}),
+            json!({"id": "l.album", "type": "library-albums", "attributes": {"name": "Album"}}),
+            json!({"id": "r.notype", "attributes": {"name": "No Type"}}),
+            json!("junk"),
+        ],
+        Some("/v1/me/library/artists?offset=25"),
+    );
+    let page = parse_library_artists(&fixture, 25, 0, None).expect("parses");
+    assert_eq!(page.artists.len(), 4);
+    assert_eq!((page.unsupported, page.malformed), (1, 5));
+    assert_eq!(page.next_offset, Some(25));
+    assert_eq!(page.artists[0].library_id.as_str(), "r.one");
+    assert_eq!(page.artists[0].name.as_str(), "First Artist");
+    assert_eq!(page.artists[0].in_favorites, Some(true));
+    assert_eq!(page.artists[1].in_favorites, Some(false));
+    assert_eq!(page.artists[2].in_favorites, None);
+    assert_eq!(page.artists[3].name.as_str(), "Title");
+    assert_eq!(
+        parse_library_artists(&browse_page(vec![], None), 25, 0, None)
+            .expect("empty")
+            .artists
+            .len(),
+        0
+    );
+    for next in [
+        "/v1/me/library/artists?offset=25",
+        "/v1/me/library/albums?offset=25",
+        "/v1/me/library/artists?offset=10",
+    ] {
+        let dropped = parse_library_artists(
+            &browse_page(vec![library_artist_item("r.one", "One", None)], Some(next)),
+            25,
+            25,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(dropped.next_offset, None, "{next}");
+        assert_eq!(dropped.artists.len(), 1);
+    }
+    let too_many: Vec<Value> = (0..=MAX_ITEMS)
+        .map(|i| library_artist_item(&format!("r.{i}"), "Artist", None))
+        .collect();
+    assert_eq!(
+        parse_library_artists(&browse_page(too_many, None), 25, 0, None),
+        Err(AppleJsonError::TooManyItems)
+    );
+
+    // The artist albums relationship returns library album cards and only follows a next link for the same artist.
+    let albums = parse_library_artist_albums(
+        &browse_page(
+            vec![
+                library_album_item("l.one", "Artist Album"),
+                json!({"id": "p.other", "type": "library-playlists", "attributes": {"name": "Other"}}),
+                json!({"id": "l.bad", "type": "library-albums", "attributes": {"name": ""}}),
+            ],
+            Some("/v1/me/library/artists/r.one/albums?offset=25&limit=25"),
+        ),
+        "r.one",
+        25,
+        0,
+        None,
+    )
+    .expect("parses");
+    assert_eq!(albums.albums.len(), 1);
+    assert_eq!(albums.albums[0].library_id.as_str(), "l.one");
+    assert_eq!((albums.unsupported, albums.malformed), (1, 1));
+    assert_eq!(albums.next_offset, Some(25));
+    for next in [
+        "/v1/me/library/artists/r.two/albums?offset=25",
+        "/v1/me/library/artists/r.one/albums?offset=10",
+        "/v1/me/library/artists/r.one/albums?offset=25&include=tracks",
+    ] {
+        let dropped = parse_library_artist_albums(
+            &browse_page(vec![library_album_item("l.one", "Album")], Some(next)),
+            "r.one",
+            25,
+            25,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(dropped.next_offset, None, "{next}");
+    }
 }
 
 #[test]
