@@ -1015,3 +1015,120 @@ fn the_test_picker_override_needs_a_cdp_test_build_and_an_absolute_path() {
     assert_eq!(test_pick_folder(Some(OsStr::new("")), true), None);
     assert_eq!(test_pick_folder(None, true), None);
 }
+
+// ---- The Apple side on the core thread ------------------------------------
+
+/// Stands in for the Apple worker: says whether the helper starts, reports a status at once, records the requests.
+struct FakeApple {
+    local: bool,
+    requests: mpsc::Sender<Vec<banana_host::AppleRequest>>,
+}
+
+impl crate::core_thread::AppleSide for FakeApple {
+    fn wants_local(&self) -> bool {
+        self.local
+    }
+
+    fn send(&mut self, requests: Vec<banana_host::AppleRequest>) {
+        let _ = self.requests.send(requests);
+    }
+}
+
+fn start_core_with_apple(
+    scratch: &Scratch,
+    local: bool,
+) -> (
+    CoreHandle,
+    thread::JoinHandle<()>,
+    mpsc::Receiver<CoreEvent>,
+    mpsc::Receiver<Vec<banana_host::AppleRequest>>,
+) {
+    let out = real_scan(&scratch.art_dir());
+    let (scanner, _started) = FakeScanner::new(vec![], out);
+    let (library, _) = setup(scratch, &[], ScanCache::default(), scanner);
+    let (events_tx, events) = mpsc::channel();
+    let (requests_tx, requests) = mpsc::channel();
+    let start: crate::core_thread::AppleStart = Box::new(move |core: mpsc::Sender<CoreMsg>| {
+        let _ = core.send(CoreMsg::Apple(banana_host::AppleEvent::Status {
+            state: banana_ipc::AppleState::Connected,
+            reason: None,
+        }));
+        let _ = core.send(CoreMsg::AppleLog("apple-helper: a local line".into()));
+        Box::new(FakeApple {
+            local,
+            requests: requests_tx,
+        }) as Box<dyn crate::core_thread::AppleSide>
+    });
+    let (core, worker) = CoreHandle::spawn_desktop_with_apple(
+        HostMode::Demo,
+        Preferences::default(),
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library),
+        None,
+        Some(start),
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+    (core, worker, events, requests)
+}
+
+/// Every page message delivered within `window`.
+fn delivered(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> Vec<Outbound> {
+    let deadline = Instant::now() + window;
+    let mut messages = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(CoreEvent::Deliver(batch)) => messages.extend(batch),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    messages
+}
+
+#[test]
+fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_reach_the_worker() {
+    let scratch = Scratch::new("apple-local");
+    let (core, worker, events, requests) = start_core_with_apple(&scratch, true);
+    let messages = delivered(&events, Duration::from_millis(500));
+    assert!(
+        messages.iter().any(|m| matches!(
+            m,
+            Outbound::AppleStatus {
+                state: banana_ipc::AppleState::Connected,
+                ..
+            }
+        )),
+        "the route is on: {messages:?}"
+    );
+    // The local log line never reaches the page.
+    assert!(!format!("{messages:?}").contains("a local line"));
+    core.send(ui_frame("appleRetry", json!({}))).unwrap();
+    let sent = requests.recv_timeout(WAIT).unwrap();
+    assert_eq!(sent, [banana_host::AppleRequest::Retry]);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_with_no_apple_route() {
+    let scratch = Scratch::new("apple-demo");
+    let (core, worker, events, requests) = start_core_with_apple(&scratch, false);
+    let messages = delivered(&events, Duration::from_millis(500));
+    assert!(
+        !messages
+            .iter()
+            .any(|m| matches!(m, Outbound::AppleStatus { .. })),
+        "{messages:?}"
+    );
+    core.send(ui_frame("appleRetry", json!({}))).unwrap();
+    let reply = delivered(&events, Duration::from_millis(300));
+    assert!(
+        reply.iter().any(|m| matches!(m, Outbound::Error { .. })),
+        "refused while the route is off: {reply:?}"
+    );
+    assert!(requests.try_recv().is_err());
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}

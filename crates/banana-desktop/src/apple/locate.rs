@@ -167,7 +167,7 @@ mod tests {
     #[cfg(not(feature = "apple-dev"))]
     fn default_build_cannot_start_apple() {
         assert!(!std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
-        // The route gate and its pairing test arrive with the route itself.
-        assert!(!include_str!("../core_thread.rs").contains("APPLE_ROUTE_READY"));
+        // The route gate and its pairing test live in the wiring.
+        assert!(!std::hint::black_box(crate::core_thread::APPLE_ROUTE_READY));
     }
 }

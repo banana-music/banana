@@ -74,6 +74,46 @@ fn dormant() {
         }
     }
     assert!(checked > 20, "the scan found only {checked} files");
+    desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
+}
+
+/// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), and only the
+/// token importer names it, as `apple::token`. The router or core thread file is added here by full path in the change that
+/// flips the gates.
+fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
+    let mut files = Vec::new();
+    walk(desktop, &mut files);
+    let module = desktop.join("src").join("apple");
+    let lib = desktop.join("src").join("lib.rs");
+    let importer = desktop.join("src").join("bin").join("musickit_token.rs");
+    let mut declared = 0;
+    let mut named = 0;
+    for file in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.starts_with(&module))
+    {
+        let text = std::fs::read_to_string(file).expect("read source for the apple module scan");
+        for (at, _) in text.match_indices("mod apple") {
+            assert!(
+                file == &lib
+                    && text[..at].ends_with("pub ")
+                    && text[at..].starts_with("mod apple;"),
+                "{} declares an apple module",
+                file.display()
+            );
+            declared += 1;
+        }
+        for (at, _) in text.match_indices("apple::") {
+            assert!(
+                file == &importer && text[at..].starts_with("apple::token::"),
+                "{} names the apple module",
+                file.display()
+            );
+            named += 1;
+        }
+    }
+    assert_eq!(declared, 1, "lib.rs declares the module once");
+    assert_eq!(named, 1, "only the importer names apple::token");
 }
 
 #[test]
