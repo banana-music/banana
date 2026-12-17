@@ -462,10 +462,12 @@ impl<P: HelperPort> Worker<P> {
                 Held::TooBig => continue,
                 Held::Missing => {}
             }
-            // The image is queued only when nothing else is getting it: not a thumbnail download and not the playing
-            // song's own fetch, which serves these tracks when it finishes.
-            let wanted =
-                self.thumb_waiters.contains_key(&source) || self.art_in_flight.contains(&source);
+            // The image is queued only when nothing else is getting it: not a queued or running thumbnail download (a
+            // download can outlive its waiters, after a sign out) and not the playing song's own fetch. The one that is
+            // getting it serves these tracks when it finishes.
+            let wanted = self.thumb_waiters.contains_key(&source)
+                || self.thumb_running.contains(&source)
+                || self.art_in_flight.contains(&source);
             if !wanted {
                 self.thumb_queue.push_back(url);
             }

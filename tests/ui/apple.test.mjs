@@ -522,6 +522,43 @@ test('queue art belongs to its queue entry: when the entry leaves, a repeat sear
   assert.equal(songOf('d1').art, COVER_N);
 });
 
+test('a snapshot that changes a cover draws the open search page again: the real snapshot to page path', () => {
+  status('connected');
+  LOCAL();
+  const COVER_P = '/art/1111111111111111111111111111111a.jpg';
+  const COVER_Q3 = '/art/2222222222222222222222222222222b.jpg';
+  const COVER_T = '/art/3333333333333333333333333333333c.jpg';
+  apple.appleSearch('visible');
+  const first = nextQuery;
+  results(first, [track('v1', 'Visible one')]);
+  coverTimers(() => cover(first, 'v1', COVER_P));
+  setRoute({ name: 'search', q: 'visible' });
+  renderView();
+  const page = () => env.el('#view').innerHTML;
+  assert.ok(page().includes(COVER_P), 'the open page shows the thumbnail');
+  // The song plays with queue art: the snapshot draws the page again with it.
+  snapshot(entry(101, 'v1', {}, { artUrl: COVER_Q3 }));
+  assert.ok(page().includes(COVER_Q3) && !page().includes(COVER_P), 'queue art is on the open page');
+  // A repeat search brings a newer thumbnail; the queue art still wins on the page.
+  apple.appleSearch('visible');
+  const second = nextQuery;
+  results(second, [track('v1', 'Visible one')]);
+  coverTimers(() => cover(second, 'v1', COVER_T));
+  assert.ok(page().includes(COVER_Q3) && !page().includes(COVER_T));
+  // The entry leaves: the same snapshot that drops it draws the page again with the newer thumbnail.
+  snapshot(entry(102, 'v2'));
+  assert.equal(songOf('v1').art, COVER_T);
+  assert.ok(page().includes(COVER_T), 'the open page shows the newer thumbnail');
+  assert.ok(!page().includes(COVER_Q3) && !page().includes(COVER_P), 'no old path stays on the page');
+  // A snapshot that changes no cover does not draw the page again.
+  const before = page();
+  env.el('#view').innerHTML = 'untouched';
+  snapshot(entry(103, 'v2'));
+  assert.equal(page(), 'untouched');
+  env.el('#view').innerHTML = before;
+  setRoute({ name: 'home' });
+});
+
 test('only a well formed cover with a local art path is taken', () => {
   status('connected');
   apple.appleSearch('shape');

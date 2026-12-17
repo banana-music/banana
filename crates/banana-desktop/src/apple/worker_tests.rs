@@ -1093,6 +1093,57 @@ fn signing_out_drops_the_waiting_thumbnails_and_the_song_waiting_for_one() {
     assert!(rig.worker.thumb_running.is_empty());
 }
 
+#[test]
+fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_second() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(300, Ordering::SeqCst);
+    let ids = numbered("w", 8);
+    let mut out = Vec::new();
+    rig.worker
+        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    // The same account (or another) signs in again and searches while w0 and w1 are still downloading, and w6 is new.
+    let again = numbered("w", 2)
+        .into_iter()
+        .chain(["w6".to_owned()])
+        .collect::<Vec<_>>();
+    rig.worker
+        .queue_thumbs(8, &songs_with_art(&again, Art::Own), &mut out);
+    assert_eq!(
+        rig.worker.thumb_queue.len(),
+        1,
+        "only the new image is queued: {:?}",
+        rig.worker.thumb_queue
+    );
+    assert_eq!(
+        rig.worker.thumb_queue[0].as_str(),
+        thumb_url("w6", Art::Own)
+    );
+    assert!(rig.worker.thumb_running.len() <= THUMB_THREADS);
+    let out = rig.until(|seen| covers(seen).len() == 3);
+    let mut got: Vec<_> = covers(&out).into_iter().map(|(q, id, _)| (q, id)).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (8, "w0".to_owned()),
+            (8, "w1".to_owned()),
+            (8, "w6".to_owned())
+        ]
+    );
+    let urls = fetched(&rig);
+    let mut unique = urls.clone();
+    unique.dedup();
+    assert_eq!(urls, unique, "no image was downloaded twice");
+    assert!(
+        rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS,
+        "never more than {THUMB_THREADS} downloads at once"
+    );
+    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+}
+
 /// W9: the helper's diagnostics go to the local log after a failure, each line once, and never into an event.
 #[test]
 fn diagnostics_reach_only_the_local_log_after_a_failure() {

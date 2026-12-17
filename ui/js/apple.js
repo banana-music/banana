@@ -230,7 +230,9 @@ export function appleEntrySong(v) {
  const id = appleTrackId({identity, title: str(tr.title), artist: str(tr.artist), album: str(tr.album) || null, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : null, libraryId: null});
  const s = Lib.songs.get(id);
  if (s && s.apple) {
+  const before = s.art;
   s.queueArt = artUrl(v[WIRE.field.artUrl]); s.art = s.queueArt || s.thumb;
+  if (s.art !== before) QA.changed = true;
   QA.live.add(id);
   if (s.queueArt) QA.held.add(id); else QA.held.delete(id);
  }
@@ -240,14 +242,18 @@ export function appleEntrySong(v) {
 /* Queue art belongs to the queue entry that brought it. A snapshot is read between beginQueueArt and endQueueArt: a song that
    held queue art and has no entry in it any more goes back to its newest search thumbnail, so a path the host may drop later
    is not kept on screen. */
-const QA = {live: new Set(), held: new Set()};
-export const beginQueueArt = () => QA.live.clear();
+const QA = {live: new Set(), held: new Set(), changed: false};
+export function beginQueueArt() { QA.live.clear(); QA.changed = false; }
+/* True when the snapshot changed what any Apple song draws as its cover: the page then draws the search rows again, since a
+   snapshot refreshes the player and not the search page. */
 export function endQueueArt() {
  for (const id of QA.held) {
   if (QA.live.has(id)) continue;
   QA.held.delete(id);
   const s = Lib.songs.get(id);
-  if (s) { s.queueArt = undefined; s.art = s.thumb; }
+  if (s) { const before = s.art; s.queueArt = undefined; s.art = s.thumb; if (s.art !== before) QA.changed = true; }
  }
  QA.live.clear();
+ return QA.changed;
 }
+export const refreshSearchArt = () => repaintSearch();
