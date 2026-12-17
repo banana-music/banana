@@ -3106,6 +3106,55 @@ fn a_pause_that_cannot_be_written_stops_the_next_restore_from_playing() {
     handle.shutdown();
 }
 
+/// A command the host refuses as busy changes nothing for the next restore: the music is as it was.
+#[test]
+fn a_busy_drop_leaves_the_restore_target_untouched() {
+    let sb = Sandbox::new("crash-on-get-state");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle
+        .set_restore_target(Some(target("z", 12.0, false)))
+        .expect("target");
+    // Eight serial commands with no visible effect fill the limit, without touching the target.
+    for _ in 0..8 {
+        handle.send(&Command::Volume { level: 0.5 }).expect("sent");
+    }
+    eventually(|| handle_log(&sb).iter().filter(|l| *l == "volume").count() >= 8);
+    let seek = handle
+        .send(&Command::Seek { seconds: 40.0 })
+        .expect("accepted by the handle");
+    let play = handle.send(&Command::Play).expect("accepted by the handle");
+    let mut busy = Vec::new();
+    wait_for(&handle, |n| {
+        if let Notice::Dropped {
+            id,
+            reason: DropReason::Busy,
+        } = n
+        {
+            busy.push(*id);
+        }
+        busy.len() == 2
+    });
+    assert_eq!(busy, [seek, play]);
+    // The page crashes; the restore goes to the target as it was: 12 s, paused.
+    handle.send(&Command::GetState).expect("sent");
+    wait_status(&handle, Status::Recovering);
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("seek 12.0"));
+    std::thread::sleep(Duration::from_millis(500));
+    let log = handle_log(&sb);
+    assert_eq!(
+        log[log.len() - 2..],
+        ["setQueue z start=null", "seek 12.0"],
+        "{log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l == "play" || l == "seek 40.0"),
+        "{log:?}"
+    );
+    handle.shutdown();
+}
+
 #[test]
 fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
     let sb = Sandbox::new("busy-on-pause");

@@ -292,6 +292,18 @@ fn main() {
                 );
                 ready(&mut out, "ready", "loaded");
             }
+            "getState" if mode == "crash-on-get-state" && !crashed_on_seek => {
+                // A command outside the in-flight limit, so a test can crash the page while that limit is full.
+                crashed_on_seek = true;
+                log(&dir, "getState");
+                emit(
+                    &mut out,
+                    "error",
+                    json!({"code": "player-crashed", "message": "renderer gone"}),
+                    None,
+                );
+                ready(&mut out, "ready", "loaded");
+            }
             "pause" if mode == "busy-on-pause" => {
                 log(&dir, "pause");
                 emit(
