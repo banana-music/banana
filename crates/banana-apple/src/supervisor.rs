@@ -28,6 +28,10 @@ const MAX_IN_FLIGHT: usize = 8;
 const IN_FLIGHT_EXPIRY: Duration = Duration::from_secs(15);
 /// How many failed or unconfirmed tries a volume level gets on one page before playback stops waiting for it.
 const VOLUME_ATTEMPTS: u32 = 3;
+/// How long one volume write may stay unconfirmed before it is retried or counted as failed. The real renderer answers a
+/// volume change with a state report right away, so this is well below the generic serial command expiry; together with
+/// the failed-try limit, it keeps a held first or restored play well inside the engine's start deadline.
+const VOLUME_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lines kept in the local diagnostics buffer.
 const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
@@ -37,6 +41,17 @@ const INTERNAL_ID_BASE: u32 = 0x8000_0000;
 const VOLUME_EPSILON: f64 = 0.005;
 /// How long to wait before retrying a volume write that was refused as busy or could not be written.
 const VOLUME_RETRY: Duration = Duration::from_millis(100);
+
+/// Worst-case time from the first unconfirmed volume write on a page until a play held behind the volume gate is
+/// released: every attempt may wait out the volume confirm timeout, the retry pauses between them, and one supervisor
+/// poll may pass before the release is flushed. The engine's start deadline must leave the helper time to start after
+/// this. With the production values it is 15.25 seconds.
+pub fn volume_gate_release_budget() -> Duration {
+    VOLUME_CONFIRM_TIMEOUT
+        .saturating_mul(VOLUME_ATTEMPTS)
+        .saturating_add(VOLUME_RETRY.saturating_mul(VOLUME_ATTEMPTS.saturating_sub(1)))
+        .saturating_add(POLL)
+}
 
 /// A fresh Apple Music developer token and how long it stays valid.
 #[derive(Debug)]
@@ -452,10 +467,11 @@ impl<T: TokenSource> Core<T> {
                     Some(DropReason::NotReady)
                 } else if serial
                     && transport != Some(UserTransport::Pause)
-                    && self.in_flight.len() >= MAX_IN_FLIGHT
+                    && self.in_flight.len() + self.held.len() >= MAX_IN_FLIGHT
                 {
                     // Pause is exempt: stopping the audio never waits on this guess. It still counts as in flight, and the
-                    // helper's own limit still applies to it.
+                    // helper's own limit still applies to it. Plays held behind the volume gate count too, so repeated
+                    // clicks during the gate cannot queue without limit.
                     Some(DropReason::Busy)
                 } else {
                     None
@@ -513,7 +529,14 @@ impl<T: TokenSource> Core<T> {
                     }
                 }
             }
-            Msg::RestoreTarget(target) => self.drive(Input::SetRestoreTarget(target)),
+            Msg::RestoreTarget(target) => {
+                // The owner no longer wants this item playing (a pause or a stop): a play still waiting for volume is
+                // stale even when the helper already reports Paused and the engine sent no Pause command.
+                if target.as_ref().is_none_or(|target| !target.playing) {
+                    self.cancel_held_play();
+                }
+                self.drive(Input::SetRestoreTarget(target));
+            }
             Msg::Retry => self.drive(Input::Retry),
             Msg::Shutdown => self.drive(Input::Shutdown),
             Msg::Helper(generation, wire) if generation == self.generation => match wire {
@@ -636,9 +659,10 @@ impl<T: TokenSource> Core<T> {
         {
             self.in_flight.pop_front();
         }
+        let volume_expiry = expiry.min(VOLUME_CONFIRM_TIMEOUT);
         if self
             .volume_in_flight
-            .is_some_and(|(_, _, at)| now.duration_since(at) >= expiry)
+            .is_some_and(|(_, _, at)| now.duration_since(at) >= volume_expiry)
         {
             self.volume_in_flight = None;
             self.note_volume_failure();

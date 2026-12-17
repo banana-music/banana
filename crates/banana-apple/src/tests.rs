@@ -1715,15 +1715,19 @@ fn wait_status(handle: &crate::supervisor::Handle, status: Status) -> Vec<Notice
     wait_for(handle, |n| matches!(n, Notice::Status(s) if *s == status))
 }
 
-fn eventually(mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(15);
+fn eventually_within(limit: Duration, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + limit;
     while Instant::now() < end {
         if f() {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("condition not reached");
+    panic!("condition not reached within {limit:?}");
+}
+
+fn eventually(f: impl FnMut() -> bool) {
+    eventually_within(Duration::from_secs(15), f);
 }
 
 #[test]
@@ -3563,6 +3567,134 @@ fn a_volume_write_that_never_confirms_expires_and_releases_the_held_play() {
             "play"
         ],
         "each unconfirmed write expires, is retried, and after the third try the held play is released"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_silent_volume_page_releases_the_held_play_within_the_production_budget() {
+    // No expiry override: the supervisor uses the production timings here, so the unconfirmed volume write waits out
+    // three real volume confirm timeouts before the held Play is released.
+    let sb = Sandbox::new("silent-volume");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    let played_from = Instant::now();
+    handle.send(&Command::Play).expect("sent");
+    eventually_within(Duration::from_secs(25), || {
+        handle_log(&sb).iter().any(|l| l == "play")
+    });
+    let elapsed = played_from.elapsed();
+    assert_eq!(
+        handle_log(&sb),
+        [
+            "configure",
+            "volume 0.25",
+            "volume 0.25",
+            "volume 0.25",
+            "play"
+        ],
+        "three production-timed volume writes are tried before the held play is released"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(14),
+        "the production volume timeout was used, not a shortened test expiry: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(25),
+        "the held play is released inside the production budget: {elapsed:?}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn held_user_plays_count_toward_the_in_flight_limit() {
+    let mut sb = Sandbox::new("silent-volume");
+    sb.expiry = Duration::from_millis(300);
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    // All nine arrive while the volume gate holds the first play: only eight may wait, the ninth is refused as busy.
+    let plays: Vec<u32> = (0..9)
+        .map(|_| handle.send(&Command::Play).expect("accepted by the handle"))
+        .collect();
+    let seen = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::Busy } if *id == plays[8]),
+    );
+    assert!(
+        seen.iter().any(
+            |n| matches!(n, Notice::Dropped { id, reason: DropReason::Busy } if *id == plays[8])
+        ),
+        "the ninth held play is refused as busy: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|n| !matches!(
+            n,
+            Notice::Dropped {
+                id,
+                reason: DropReason::Busy
+            } if *id != plays[8]
+        )),
+        "the first eight plays are held, not dropped: {seen:?}"
+    );
+    eventually_within(Duration::from_secs(10), || {
+        handle_log(&sb).iter().filter(|l| *l == "play").count() >= 8
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let log = handle_log(&sb);
+    assert_eq!(
+        log.iter().filter(|l| *l == "play").count(),
+        8,
+        "exactly the eight held plays are released after the volume gate settles: {log:?}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_stopped_restore_target_cancels_a_held_play_before_the_volume_gate_settles() {
+    let mut sb = Sandbox::new("silent-volume");
+    sb.expiry = Duration::from_millis(200);
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    let dropped = handle
+        .send(&Command::Volume { level: 0.25 })
+        .expect("accepted by the handle");
+    wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped),
+    );
+    wait_status(&handle, Status::Ready);
+    handle.send(&Command::Play).expect("sent");
+    // This is what the engine sends on a user Pause after SETTLE when the helper already reports Paused: no Pause
+    // command reaches the helper, only the restore target changes to not playing.
+    handle
+        .set_restore_target(Some(target("z", 0.0, false)))
+        .expect("target");
+    eventually_within(Duration::from_secs(10), || {
+        handle_log(&sb)
+            .iter()
+            .filter(|l| l.starts_with("volume"))
+            .count()
+            >= 3
+    });
+    // The three volume tries settle and release held playback well inside this window if it was not cancelled.
+    std::thread::sleep(Duration::from_millis(400));
+    let log = handle_log(&sb);
+    assert!(
+        !log.iter().any(|l| l == "play"),
+        "a held play is cancelled when the restore target stops, even without a helper Pause: {log:?}"
     );
     handle.shutdown();
 }
