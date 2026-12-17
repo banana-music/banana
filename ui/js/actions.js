@@ -37,7 +37,7 @@ export function toggleLike(id) {
 export function newPlaylist() {
  let n = 1; const names = new Set([...Lib.playlists.values()].map(p => p.title));
  while (names.has('My playlist ' + n)) n++;
- const p = {id: 'local.pl.' + Date.now().toString(36), title: 'My playlist ' + n, cover: fallbackCover('pl' + Date.now()), songIds: []};
+ const p = {id: 'local.pl.' + Date.now().toString(36), title: 'My playlist ' + n, source: 'banana', cover: fallbackCover('pl' + Date.now()), songIds: []};
  store.playlists.push(p); store.plPlayed[p.id] = Date.now(); save(); loadLibrary(Lib.data);
  go({name: 'playlist', id: p.id}, {focus: false});
  const t = $('#plTitle'); if (t) { t.focus(); const r = document.createRange(); r.selectNodeContents(t); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }

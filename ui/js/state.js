@@ -1,5 +1,6 @@
 import {DEMO} from './demo.js';
 import {identKey} from './logic/clean.js';
+import {SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 
 /* ---------- Library model ---------- */
@@ -50,7 +51,8 @@ export const DEFAULT_SETTINGS = {
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  watchFolders: true, preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false,
- mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true
+ mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
+ showService: true, syncPlaylists: 'launch'
 };
 export const store = (() => {
  let s = null;
@@ -68,13 +70,17 @@ export const store = (() => {
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
   playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
   plSort: ['recent', 'name', 'songs'].includes(s.plSort) ? s.plSort : 'recent',
+  plService: ['all', ...SERVICES].includes(s.plService) ? s.plService : 'all',
+  plGroup: s.plGroup === true,
+  plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
+   ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   resume: s.resume || null
  };
 })();
 export let saveTimer = 0;
 function write() {
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, resume: store.resume}));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and

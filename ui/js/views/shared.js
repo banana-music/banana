@@ -1,9 +1,10 @@
 import {parseColor, rgba} from '../logic/color.js';
+import {serviceName} from '../logic/playlists.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, albumTitle, artistName, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
-import {BARS, icon} from '../ui/icons.js';
+import {BARS, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 
 /* ---------- Rendering: shared pieces ---------- */
@@ -13,8 +14,13 @@ export function trackTable(ids, ctx, opts = {}) {
  const rows = ids.map((id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = S.cur && S.cur.song === id;
-  const sub = artistLinkHtml(s);
-  return '<tr tabindex="0" data-song="' + esc(id) + '" data-i="' + i + '"' + (playingRow ? ' class="playing"' : '') + '>' +
+  const service = opts.serviceLogos && typeof s.service === 'string' ? s.service : null;
+  const disconnected = !!service && Array.isArray(opts.disconnected) && opts.disconnected.includes(service);
+  const mark = service ? serviceIcon(service, 'sm') : '';
+  const artist = artistLinkHtml(s);
+  const sub = (mark ? '<span class="tr-svc">' + mark + '</span>' : '') + artist + (disconnected ? '<span class="reconnect">' + esc('Reconnect ' + serviceName(service) + ' to play') + '</span>' : '');
+  const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
+  return '<tr tabindex="0" data-song="' + esc(id) + '" data-i="' + i + '"' + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +

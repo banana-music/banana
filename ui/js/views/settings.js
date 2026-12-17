@@ -1,8 +1,10 @@
-import {appleCardHtml, appleLocks} from '../apple.js';
+import {AP, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
+import {SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
+import {P, servicePlaylistCount} from '../providers.js';
 import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -12,9 +14,10 @@ export const APP_VERSION = '0.0.0';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
- ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
+ ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
 ];
 export let settingsTab = 'playback';
+let openedOnce = false;
 // A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
@@ -55,9 +58,36 @@ export const pick = (k, label, desc, opts, disabled) => {
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
 export const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' + ks.map(k => '<kbd class="kbd">' + k + '</kbd>').join('') + '</span>';
+const accountRow = (id, line, act, label) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '">' + label + '</button></div>';
+function accountRowsHtml() {
+ if (P.active) {
+  return SERVICES.map(id => {
+   const a = P.accounts[id] || {status: 'disconnected', account: ''};
+   if (a.status === 'connected') return accountRow(id, 'Connected as ' + (a.account || 'your account') + ' · ' + plural(servicePlaylistCount(id), 'playlist', 'playlists'), 'accountDisconnect', 'Disconnect');
+   if (a.status === 'syncFailed') return accountRow(id, 'Couldn\'t sync. Sign in again to bring your playlists back.', 'accountSignIn', 'Sign in again');
+   return accountRow(id, 'Not connected', 'accountConnect', 'Connect');
+  }).join('');
+ }
+ const rows = [];
+ if (appleOn()) {
+  if (appleConnected()) {
+   const count = servicePlaylistCount('apple');
+   rows.push(accountRow('apple', 'Connected' + (count ? ' · ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
+  } else {
+   rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
+  }
+ }
+ rows.push(accountRow('spotify', 'Not connected', 'accountConnect', 'Connect'));
+ rows.push(accountRow('soundcloud', 'Not connected', 'accountConnect', 'Connect'));
+ return rows.join('');
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
+  case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
+   seg('syncPlaylists', 'Sync playlists', 'Edits you make in Banana go back to the service they came from.', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']]),
+   sw('showService', 'Show which service each playlist is from', 'Only appears when two or more services are connected.')
+  ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
    sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
@@ -128,7 +158,7 @@ export function renderSettings(focusTab) {
  if (focusTab) $('#tab-' + settingsTab).focus();
 }
 export let settingsOpener = null;
-export function openSettings() { const d = $('#settings'); if (d.open) return; settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {

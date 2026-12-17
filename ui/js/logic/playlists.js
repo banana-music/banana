@@ -1,0 +1,117 @@
+/* Pure model for playlists that can come from several music services. No browser state lives here. */
+export const SERVICES = ['apple', 'spotify', 'soundcloud'];
+export const SOURCES = ['apple', 'spotify', 'soundcloud', 'banana'];
+export const SERVICE_NAMES = {apple: 'Apple Music', spotify: 'Spotify', soundcloud: 'SoundCloud'};
+export const SYNC_SCHEDULES = ['launch', 'hourly', 'manual'];
+
+export const cleanService = v => typeof v === 'string' && SERVICES.includes(v) ? v : null;
+export const cleanSource = v => typeof v === 'string' && SOURCES.includes(v) ? v : null;
+export const serviceName = v => SERVICE_NAMES[cleanService(v)] || '';
+export function orderServices(list) {
+ const found = new Set(Array.isArray(list) ? list : []);
+ return SERVICES.filter(s => found.has(s));
+}
+
+/* A playlist without an explicit source is an older Banana playlist. A playlist from a streaming
+   service only ever holds that service's songs, so its source alone decides its services. */
+export function playlistSource(p) {
+ return p && cleanSource(p.source) || 'banana';
+}
+export function playlistServices(p, lookup) {
+ if (!p) return [];
+ const source = playlistSource(p);
+ if (SERVICES.includes(source)) return [source];
+ if (Array.isArray(p.services)) {
+  const declared = orderServices(p.services);
+  if (declared.length) return declared;
+ }
+ const ids = Array.isArray(p.songIds) ? p.songIds : [];
+ const fromSongs = [];
+ if (typeof lookup === 'function') {
+  for (const id of ids) {
+   const song = lookup(id);
+   const service = cleanService(song && song.service);
+   if (service) fromSongs.push(service);
+  }
+ }
+ return orderServices(fromSongs);
+}
+export function isMixedPlaylist(p, lookup) {
+ return playlistSource(p) === 'banana' && playlistServices(p, lookup).length >= 2;
+}
+export function playlistTag(p, lookup) {
+ const services = playlistServices(p, lookup);
+ if (playlistSource(p) === 'banana' && services.length >= 2) return 'Mixed';
+ if (services.length === 1) return SERVICE_NAMES[services[0]];
+ return null;
+}
+
+export function joinWords(words) {
+ const list = (words || []).filter(Boolean);
+ if (list.length <= 1) return list[0] || '';
+ if (list.length === 2) return list[0] + ' and ' + list[1];
+ return list.slice(0, -1).join(', ') + ' and ' + list.at(-1);
+}
+export function serviceListLabel(services) {
+ return joinWords(orderServices(services).map(s => SERVICE_NAMES[s]));
+}
+export function playlistFooter(p, lookup) {
+ const services = playlistServices(p, lookup);
+ if (playlistSource(p) === 'banana' && services.length >= 2) {
+  return 'Made in Banana · songs from ' + joinWords(services.map(s => SERVICE_NAMES[s]));
+ }
+ if (services.length === 1) return 'From your ' + SERVICE_NAMES[services[0]] + ' library · synced today';
+ return null;
+}
+
+export const playlistSongCount = p => Array.isArray(p && p.songIds) ? p.songIds.length : 0;
+export const songCountLabel = p => playlistSongCount(p) + (playlistSongCount(p) === 1 ? ' song' : ' songs');
+
+/* Services to show next to a row: only connected services, and only when the list really spans services. */
+export function visibleRowServices(p, opts = {}) {
+ if (!opts.multi || opts.showService === false) return [];
+ const services = playlistServices(p, opts.lookup);
+ const connected = Array.isArray(opts.connected) ? new Set(opts.connected) : null;
+ return services.filter(s => !connected || connected.has(s));
+}
+export function rowSrLabel(p, opts = {}) {
+ const services = visibleRowServices(p, opts);
+ if (!services.length) return '';
+ return joinWords(services.map(s => SERVICE_NAMES[s])) + ', ' + songCountLabel(p);
+}
+
+export function sortPlaylists(list, sort, played) {
+ const out = list.slice();
+ const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
+ if (sort === 'name') out.sort(byTitle);
+ else if (sort === 'songs') out.sort((a, b) => playlistSongCount(b) - playlistSongCount(a) || byTitle(a, b));
+ else out.sort((a, b) => ((played && played[b.id]) || 0) - ((played && played[a.id]) || 0) || byTitle(a, b));
+ return out;
+}
+export function filterByService(list, service, lookup) {
+ const chosen = cleanService(service);
+ if (!chosen) return list.slice();
+ return list.filter(p => playlistServices(p, lookup).includes(chosen));
+}
+export function searchPlaylists(list, query) {
+ const q = String(query || '').trim().toLowerCase();
+ return q ? list.filter(p => String(p.title || '').toLowerCase().includes(q)) : list.slice();
+}
+
+/* Grouped by service: one section per connected service in model order, then Mixed with every Banana
+   playlist. Each section keeps the sorted order it was given and empty sections are left out. */
+export function groupPlaylists(list, opts = {}) {
+ const connected = orderServices(opts.connected || []);
+ const sections = [];
+ for (const service of connected) {
+  const playlists = list.filter(p => playlistSource(p) === service);
+  if (playlists.length) sections.push({id: service, label: SERVICE_NAMES[service], services: [service], playlists});
+ }
+ const mixed = list.filter(p => playlistSource(p) === 'banana');
+ if (mixed.length) {
+  const involved = new Set();
+  for (const p of mixed) for (const s of playlistServices(p, opts.lookup)) if (!connected.length || connected.includes(s)) involved.add(s);
+  sections.push({id: 'mixed', label: 'Mixed', services: orderServices([...involved]), playlists: mixed});
+ }
+ return sections;
+}

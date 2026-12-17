@@ -4,9 +4,11 @@ import {retryAppleArtist} from './appleArtist.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {onPlayerChange} from './player/nowplaying.js';
+import {P, applyProviderAction} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, isSc, looksLikeSoundCloud} from './soundcloud.js';
@@ -17,11 +19,23 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, openSettings, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
-import {PLS, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
+import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
+P.onChange = () => { renderPlaylists(); if (route.name === 'playlist') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
+P.retryHook = service => { if (hasOp('providerAction')) send('providerAction', {service, action: 'retry', quiet: true}); };
+function providerAccountAction(service, action, trusted) {
+ if (P.active && P.fixture) { applyProviderAction(service, action); return; }
+ if (service === 'apple') {
+  if (action === 'disconnect') { appleSignOut(); return; }
+  if (action === 'signIn' || action === 'connect') { appleSignIn(trusted); return; }
+  if (action === 'retry') { appleRetry(); return; }
+ }
+ if (hasOp('providerAction')) { send('providerAction', {service, action}); return; }
+ toast((serviceName(service) || 'That service') + ' isn\'t available yet.');
+}
 /* ---------- Events ---------- */
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
@@ -30,7 +44,7 @@ document.addEventListener('click', e => {
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
- const act = b.dataset.act, id = b.dataset.id;
+ const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   case 'back': back(); break;
@@ -67,8 +81,16 @@ document.addEventListener('click', e => {
   }
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
-  case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, [{id: 'recent', label: 'Recently played', checked: store.plSort === 'recent'}, {id: 'name', label: 'Name', checked: store.plSort === 'name'}, {id: 'songs', label: 'Most songs', checked: store.plSort === 'songs'}], {title: 'Sort by', align: 'side', onPick: v => { store.plSort = v; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); }}); break;
+  case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;
+  case 'plClearService': store.plService = 'all'; save(); renderPlaylists(); if (route.name === 'home') renderView({keepFocus: true}); break;
+  case 'plToggleGroup': { const group = b.dataset.group; if (!['apple', 'spotify', 'soundcloud', 'mixed'].includes(group)) break; store.plCollapsed = {...store.plCollapsed, [group]: !store.plCollapsed[group]}; save(); renderPlaylists(); const again = $('#pllist [data-act="plToggleGroup"][data-group="' + group + '"]'); if (again) again.focus(); break; }
+  case 'plConnect': setSettingsTab('accounts'); openSettings(); break;
   case 'plNew': newPlaylist(); break;
+  case 'addSongs': toast('Search for a song to add it to this playlist.'); break;
+  case 'accountDisconnect': providerAccountAction(service, 'disconnect', e.isTrusted); break;
+  case 'accountSignIn': providerAccountAction(service, 'signIn', e.isTrusted); break;
+  case 'accountRetry': providerAccountAction(service, 'retry', e.isTrusted); break;
+  case 'accountConnect': providerAccountAction(service, 'connect', e.isTrusted); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;
@@ -92,7 +114,7 @@ document.addEventListener('click', e => {
   case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
-  case 'appleSettings': setSettingsTab('library'); openSettings(); break;
+  case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
  }
 });

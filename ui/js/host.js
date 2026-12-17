@@ -12,6 +12,7 @@ import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
+import {applyProviderAccounts} from './providers.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {WIRE} from './logic/appleWire.js';
@@ -273,6 +274,7 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
+   case 'providerAccounts': if (applyProviderAccounts(m.payload)) { renderPlaylists(); if (route.name === 'playlist') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); } break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    // A host without a library answers the request with an error; that is not the user's doing.

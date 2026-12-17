@@ -1,4 +1,5 @@
 import {fallbackCover} from './color.js';
+import {cleanService, cleanSource, orderServices} from './playlists.js';
 
 export function identKey(ident) { ident = ident || {}; return ident.catalog !== undefined ? 'c:' + ident.catalog : ident.libraryUpload !== undefined ? 'u:' + ident.libraryUpload : ident.local !== undefined ? 'l:' + ident.local : 'x:' + JSON.stringify(ident); }
 
@@ -46,7 +47,11 @@ export function cleanLibrary(raw) {
   if (!s || !isId(SONG_ID, s.id) || songs.has(s.id)) continue;
   const identity = cleanIdentity(s.identity); if (!identity) continue;
   const ms = +s.durationMs;
-  songs.set(s.id, {id: s.id, title: str(s.title), artistId: artists.has(s.artistId) ? s.artistId : undefined, albumId: typeof s.albumId === 'string' ? s.albumId : undefined, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : 0, identity});
+  const song = {id: s.id, title: str(s.title), artistId: artists.has(s.artistId) ? s.artistId : undefined, albumId: typeof s.albumId === 'string' ? s.albumId : undefined, durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 86400000) : 0, identity};
+  const service = cleanService(s.service);
+  if (service) song.service = service;
+  if (typeof s.serviceId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(s.serviceId)) song.serviceId = s.serviceId;
+  songs.set(s.id, song);
  }
  for (const a of arr(raw.albums, LIMITS.albums)) {
   if (!a || !isId(GROUP_ID, a.id) || albums.has(a.id)) continue;
@@ -55,7 +60,14 @@ export function cleanLibrary(raw) {
  for (const s of songs.values()) if (s.albumId !== undefined && !albums.has(s.albumId)) s.albumId = undefined;
  for (const p of arr(raw.playlists, LIMITS.playlists)) {
   if (!p || !isId(GROUP_ID, p.id) || playlists.has(p.id)) continue;
-  playlists.set(p.id, {id: p.id, title: str(p.title), cover: cleanCover(p.cover, p.id), songIds: arr(p.songIds, LIMITS.songs).filter(id => songs.has(id))});
+  const playlist = {id: p.id, title: str(p.title), cover: cleanCover(p.cover, p.id), songIds: arr(p.songIds, LIMITS.songs).filter(id => songs.has(id))};
+  const source = cleanSource(p.source);
+  if (source) playlist.source = source;
+  if (Array.isArray(p.services)) {
+   const services = orderServices(p.services);
+   if (services.length) playlist.services = services;
+  }
+  playlists.set(p.id, playlist);
  }
  const related = Object.create(null);
  if (raw.related && typeof raw.related === 'object') for (const id of artists.keys()) { const r = raw.related[id]; if (Array.isArray(r)) related[id] = r.filter(x => x !== id && artists.has(x)).slice(0, 50); }
