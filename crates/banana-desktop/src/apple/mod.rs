@@ -1,8 +1,12 @@
 //! Dormant desktop-side setup for the Apple Music helper.
 
+/// Catalog reads through the helper. Nothing outside tests uses it while the gates are off.
+pub mod catalog;
 pub(crate) mod locate;
 /// The developer token store. Public for the `banana-musickit-token` importer; nothing else uses it while the gates are off.
 pub mod token;
 
+#[cfg(test)]
+mod catalog_tests;
 #[cfg(test)]
 mod token_tests;

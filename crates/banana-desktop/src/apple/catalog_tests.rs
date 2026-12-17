@@ -1,0 +1,1140 @@
+//! Tests for the helper catalog. Two kinds of link stand in for the helper:
+//!
+//! * `ScriptedLink`: answers only when the test says so, and encodes every command with the real protocol encoder, so each
+//!   path and parameter the catalog builds is checked by the same rules the helper applies.
+//! * `PipeLink` (Windows): starts the fake helper example (`crates/banana-apple/examples/fake_helper.rs`, mode `api-apple`)
+//!   and speaks the real wire protocol with it, so correlation by `replyTo`, a lost reply and answers out of order are tested
+//!   against a separate process.
+//!
+//! Every response here is synthetic.
+
+use super::catalog::{
+    Catalog, CatalogConfig, CatalogError, HelperLink, LinkRecv, MAX_IN_FLIGHT, MAX_LOOKUP_IDS,
+    MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Pending, REQUEST_TIMEOUT,
+};
+use banana_api::apple_json::SongList;
+use banana_apple::machine::Status;
+use banana_apple::protocol::{
+    ApiResult, Command, ErrorCode, Event, HelperError, ParamValue, Playback, PlayerState, Received,
+};
+use banana_apple::supervisor::{CommandError, DropReason, Notice};
+use banana_core::ids::{CatalogId, StorefrontId};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn us() -> StorefrontId {
+    StorefrontId::new("us").expect("storefront")
+}
+
+fn catalog_id(s: &str) -> CatalogId {
+    CatalogId::new(s).expect("catalog id")
+}
+
+/// Waits for a pending request without ever hanging the test run.
+fn settle<T>(pending: Pending<T>) -> Result<T, CatalogError> {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(result) = pending.try_result() {
+            return result;
+        }
+        assert!(Instant::now() < end, "the request never resolved");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn song(id: &str, name: &str) -> Value {
+    json!({"id": id, "type": "songs", "attributes": {
+        "name": name, "artistName": "Artist", "playParams": {"id": id, "kind": "song"}}})
+}
+
+fn search_data(names: &[&str]) -> Value {
+    let items: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| song(&format!("{}", 100 + i), n))
+        .collect();
+    json!({"results": {"songs": {"data": items}}})
+}
+
+// ---------- scripted link ----------
+
+type Echo = Box<dyn FnMut(u32, &str) -> Vec<Notice> + Send>;
+
+#[derive(Default)]
+struct Script {
+    next_id: u32,
+    sent: Vec<(u32, String, BTreeMap<String, ParamValue>)>,
+    inbox: VecDeque<Notice>,
+    closed: bool,
+    send_error: Option<fn() -> CommandError>,
+    echo: Option<Echo>,
+}
+
+#[derive(Clone, Default)]
+struct ScriptedLink(Arc<Mutex<Script>>);
+
+impl ScriptedLink {
+    fn script(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.0.lock().expect("script")
+    }
+
+    fn push(&self, notice: Notice) {
+        self.script().inbox.push_back(notice);
+    }
+
+    fn sent_count(&self) -> usize {
+        self.script().sent.len()
+    }
+
+    /// The id the helper link gave the n-th command (counting from 0).
+    fn id_of(&self, n: usize) -> u32 {
+        self.script().sent[n].0
+    }
+
+    fn close(&self) {
+        self.script().closed = true;
+    }
+}
+
+impl HelperLink for ScriptedLink {
+    fn send(&self, command: &Command) -> Result<u32, CommandError> {
+        let mut s = self.script();
+        if let Some(error) = s.send_error {
+            return Err(error());
+        }
+        s.next_id += 1;
+        let id = s.next_id;
+        // The real encoder is the helper's own gate: a path or parameter it refuses never gets here.
+        command.encode(id)?;
+        let Command::ApiRequest { path, params } = command else {
+            panic!("the catalog sent a command that is not an apiRequest");
+        };
+        s.sent.push((id, path.clone(), params.clone()));
+        if let Some(echo) = s.echo.as_mut() {
+            let notices = echo(id, path);
+            s.inbox.extend(notices);
+        }
+        Ok(id)
+    }
+
+    fn try_notice(&self) -> LinkRecv {
+        let mut s = self.script();
+        match s.inbox.pop_front() {
+            Some(notice) => LinkRecv::Notice(notice),
+            None if s.closed => LinkRecv::Closed,
+            None => LinkRecv::Empty,
+        }
+    }
+}
+
+fn answer(id: u32, result: ApiResult) -> Notice {
+    Notice::Event(Received {
+        event: Event::ApiResult(result),
+        reply_to: Some(id),
+    })
+}
+
+fn answer_ok(id: u32, data: Value) -> Notice {
+    answer(
+        id,
+        ApiResult {
+            ok: true,
+            status: Some(200),
+            data: Some(data),
+            code: None,
+        },
+    )
+}
+
+fn answer_status(id: u32, status: u16) -> Notice {
+    answer(
+        id,
+        ApiResult {
+            ok: false,
+            status: Some(status),
+            data: None,
+            code: None,
+        },
+    )
+}
+
+fn helper_error(id: Option<u32>, code: ErrorCode) -> Notice {
+    Notice::Event(Received {
+        event: Event::Error(HelperError {
+            code,
+            message: "x".into(),
+        }),
+        reply_to: id,
+    })
+}
+
+type Forwarded = Arc<Mutex<Vec<Notice>>>;
+
+fn scripted(config: CatalogConfig) -> (Catalog, ScriptedLink, Forwarded) {
+    let link = ScriptedLink::default();
+    let forwarded: Forwarded = Arc::default();
+    let sink = Arc::clone(&forwarded);
+    let catalog = Catalog::with_config(
+        link.clone(),
+        move |notice| sink.lock().expect("sink").push(notice),
+        config,
+    )
+    .expect("catalog starts");
+    (catalog, link, forwarded)
+}
+
+fn plain() -> (Catalog, ScriptedLink, Forwarded) {
+    scripted(CatalogConfig::default())
+}
+
+fn quick(timeout_ms: u64) -> CatalogConfig {
+    CatalogConfig {
+        max_in_flight: MAX_IN_FLIGHT,
+        timeout: Duration::from_millis(timeout_ms),
+    }
+}
+
+/// Waits until `count` commands have been sent on the link.
+fn sent_at_least(link: &ScriptedLink, count: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while link.sent_count() < count {
+        assert!(Instant::now() < end, "commands were not sent");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// ---------- requests and results ----------
+
+#[test]
+fn the_limits_are_the_documented_ones() {
+    assert_eq!(MAX_IN_FLIGHT, 4);
+    assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(10));
+    let d = CatalogConfig::default();
+    assert_eq!((d.max_in_flight, d.timeout), (4, Duration::from_secs(10)));
+}
+
+#[test]
+fn a_config_can_only_tighten_the_limits() {
+    let loose = CatalogConfig {
+        max_in_flight: 100,
+        timeout: Duration::from_secs(3600),
+    }
+    .clamped();
+    assert_eq!((loose.max_in_flight, loose.timeout), (4, REQUEST_TIMEOUT));
+    let zero = CatalogConfig {
+        max_in_flight: 0,
+        timeout: Duration::ZERO,
+    }
+    .clamped();
+    assert_eq!(zero.max_in_flight, 1);
+}
+
+#[test]
+fn storefront_asks_for_the_account_storefront_and_returns_the_code() {
+    let (catalog, link, _) = plain();
+    let pending = catalog.storefront().expect("sent");
+    sent_at_least(&link, 1);
+    {
+        let s = link.script();
+        assert_eq!(s.sent[0].1, "/v1/me/storefront");
+        assert!(s.sent[0].2.is_empty());
+    }
+    link.push(answer_ok(
+        link.id_of(0),
+        json!({"data": [{"id": "gb", "type": "storefronts"}]}),
+    ));
+    assert_eq!(settle(pending).expect("storefront").as_str(), "gb");
+}
+
+#[test]
+fn search_sends_the_catalog_path_and_flat_parameters() {
+    let (catalog, link, _) = plain();
+    let pending = catalog
+        .search_songs(&us(), "  blue hour  ", 10, 20)
+        .expect("sent");
+    sent_at_least(&link, 1);
+    {
+        let s = link.script();
+        let (_, path, params) = &s.sent[0];
+        assert_eq!(path, "/v1/catalog/us/search");
+        assert_eq!(
+            params.get("term"),
+            Some(&ParamValue::Text("blue hour".into()))
+        );
+        assert_eq!(params.get("types"), Some(&ParamValue::Text("songs".into())));
+        assert_eq!(params.get("limit"), Some(&ParamValue::Number(10.0)));
+        assert_eq!(params.get("offset"), Some(&ParamValue::Number(20.0)));
+        assert_eq!(params.len(), 4);
+    }
+    link.push(answer_ok(
+        link.id_of(0),
+        search_data(&["Blue Hour", "Blue Hours"]),
+    ));
+    let list = settle(pending).expect("songs");
+    assert_eq!(list.songs.len(), 2);
+    assert_eq!(list.songs[0].track.title.as_str(), "Blue Hour");
+}
+
+#[test]
+fn song_and_songs_use_the_songs_paths() {
+    let (catalog, link, _) = plain();
+    let one = catalog.song(&us(), &catalog_id("12345")).expect("sent");
+    let many = catalog
+        .songs(&us(), &[catalog_id("1"), catalog_id("2"), catalog_id("3")])
+        .expect("sent");
+    sent_at_least(&link, 2);
+    {
+        let s = link.script();
+        assert_eq!(s.sent[0].1, "/v1/catalog/us/songs/12345");
+        assert!(s.sent[0].2.is_empty());
+        assert_eq!(s.sent[1].1, "/v1/catalog/us/songs");
+        assert_eq!(
+            s.sent[1].2.get("ids"),
+            Some(&ParamValue::Text("1,2,3".into()))
+        );
+    }
+    link.push(answer_ok(
+        link.id_of(0),
+        json!({"data": [song("12345", "One")]}),
+    ));
+    link.push(answer_ok(
+        link.id_of(1),
+        json!({"data": [song("1", "A"), song("2", "B")]}),
+    ));
+    assert_eq!(
+        settle(one).expect("one").songs[0].track.title.as_str(),
+        "One"
+    );
+    assert_eq!(settle(many).expect("many").songs.len(), 2);
+}
+
+#[test]
+fn only_read_paths_the_helper_allows_are_ever_built() {
+    let (catalog, link, _) = plain();
+    let pending = [
+        catalog.storefront().map(drop),
+        catalog.search_songs(&us(), "x", 1, 0).map(drop),
+        catalog.song(&us(), &catalog_id("1")).map(drop),
+        catalog.songs(&us(), &[catalog_id("1")]).map(drop),
+    ];
+    assert!(pending.iter().all(Result::is_ok));
+    sent_at_least(&link, 4);
+    for (_, path, _) in &link.script().sent {
+        assert!(
+            path == "/v1/me/storefront" || path.starts_with("/v1/catalog/us/"),
+            "unexpected path {path}"
+        );
+        assert!(!path.contains("..") && !path.contains('?'));
+    }
+}
+
+#[test]
+fn a_request_the_helper_would_refuse_is_never_sent() {
+    let (catalog, link, _) = plain();
+    let invalid =
+        |r: Result<Pending<_>, CatalogError>| matches!(r, Err(CatalogError::InvalidRequest));
+    let long_term = "x".repeat(MAX_TERM_BYTES + 1);
+    let exact_term = "x".repeat(MAX_TERM_BYTES);
+    // Storefronts that are not a plain two letter code.
+    for bad in ["USA", "u", "us/..", "U1", "..", "us?x=1"] {
+        let sf = StorefrontId::new(bad).expect("accepted by the id type");
+        assert!(invalid(catalog.search_songs(&sf, "x", 5, 0)), "{bad}");
+        assert!(invalid(catalog.song(&sf, &catalog_id("1"))), "{bad}");
+        assert!(invalid(catalog.songs(&sf, &[catalog_id("1")])), "{bad}");
+    }
+    // Terms and limits.
+    for term in ["", "   ", "a\u{0}b", "a\nb", long_term.as_str()] {
+        assert!(invalid(catalog.search_songs(&us(), term, 5, 0)), "{term:?}");
+    }
+    assert!(invalid(catalog.search_songs(&us(), "x", 0, 0)));
+    assert!(invalid(catalog.search_songs(
+        &us(),
+        "x",
+        MAX_SEARCH_LIMIT + 1,
+        0
+    )));
+    // Ids.
+    for bad in ["..", "a/b", "a?b", "../x", "a,b"] {
+        assert!(invalid(catalog.song(&us(), &catalog_id(bad))), "{bad}");
+        assert!(invalid(catalog.songs(&us(), &[catalog_id(bad)])), "{bad}");
+    }
+    assert!(invalid(catalog.songs(&us(), &[])));
+    let many: Vec<CatalogId> = (0..=MAX_LOOKUP_IDS)
+        .map(|i| catalog_id(&i.to_string()))
+        .collect();
+    assert!(invalid(catalog.songs(&us(), &many)));
+    // An offset the helper's number limit refuses is caught by the encoder at the link.
+    assert!(invalid(catalog.search_songs(&us(), "x", 5, u32::MAX)));
+    assert_eq!(link.sent_count(), 0, "nothing reached the link");
+    assert_eq!(catalog.in_flight(), 0);
+    // The longest legal term and limit still go.
+    assert!(
+        catalog
+            .search_songs(&us(), &exact_term, MAX_SEARCH_LIMIT, 0)
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_long_list_of_long_ids_is_refused_by_the_parameter_limit() {
+    let (catalog, link, _) = plain();
+    let long: Vec<CatalogId> = (0..MAX_LOOKUP_IDS)
+        .map(|i| catalog_id(&format!("{i}{}", "9".repeat(60))))
+        .collect();
+    assert!(matches!(
+        catalog.songs(&us(), &long),
+        Err(CatalogError::InvalidRequest)
+    ));
+    assert_eq!(link.sent_count(), 0);
+}
+
+// ---------- correlation ----------
+
+#[test]
+fn answers_find_their_request_by_reply_to_whatever_the_order() {
+    let (catalog, link, _) = plain();
+    let a = catalog.search_songs(&us(), "a", 5, 0).expect("a");
+    let b = catalog.search_songs(&us(), "b", 5, 0).expect("b");
+    let c = catalog.search_songs(&us(), "c", 5, 0).expect("c");
+    sent_at_least(&link, 3);
+    let (ia, ib, ic) = (link.id_of(0), link.id_of(1), link.id_of(2));
+    link.push(answer_ok(ic, search_data(&["answer c"])));
+    link.push(answer_ok(ia, search_data(&["answer a"])));
+    link.push(answer_ok(ib, search_data(&["answer b"])));
+    let title = |p: Pending<SongList>| {
+        settle(p).expect("answered").songs[0]
+            .track
+            .title
+            .as_str()
+            .to_owned()
+    };
+    assert_eq!(title(a), "answer a");
+    assert_eq!(title(b), "answer b");
+    assert_eq!(title(c), "answer c");
+    assert_eq!(catalog.in_flight(), 0);
+}
+
+#[test]
+fn an_answer_that_arrives_before_the_request_returns_is_still_matched() {
+    // The link answers inside `send`, before the catalog has registered the id. The catalog keeps its state locked from the
+    // cap check until the id is registered, so the drain thread waits for it. The window is only a few instructions wide, so
+    // this is a repeated smoke test, not a proof.
+    let (catalog, link, _) = plain();
+    link.script().echo = Some(Box::new(|id, _| {
+        vec![answer_ok(id, search_data(&["fast"]))]
+    }));
+    for _ in 0..300 {
+        let pending = catalog.search_songs(&us(), "x", 5, 0).expect("sent");
+        assert_eq!(
+            settle(pending).expect("matched").songs[0]
+                .track
+                .title
+                .as_str(),
+            "fast"
+        );
+    }
+}
+
+#[test]
+fn notices_that_are_not_ours_are_forwarded_in_order_and_ours_are_not() {
+    let (catalog, link, forwarded) = plain();
+    let pending = catalog.search_songs(&us(), "x", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    let mine = link.id_of(0);
+    let state = Notice::Event(Received {
+        event: Event::State(PlayerState {
+            playback: Playback::Playing,
+            volume: 1.0,
+            index: 0,
+        }),
+        reply_to: None,
+    });
+    link.push(Notice::Status(Status::Ready));
+    link.push(state);
+    link.push(Notice::Dropped {
+        id: mine + 1000,
+        reason: DropReason::Busy,
+    });
+    link.push(helper_error(Some(mine + 1001), ErrorCode::PlaybackFailed));
+    link.push(helper_error(None, ErrorCode::PlayerCrashed));
+    link.push(answer_ok(mine, search_data(&["mine"])));
+    // An answer for an id nobody waits for is dropped, not passed on.
+    link.push(answer_ok(mine + 2000, search_data(&["stray"])));
+    assert_eq!(settle(pending).expect("answered").songs.len(), 1);
+    let end = Instant::now() + Duration::from_secs(5);
+    while forwarded.lock().expect("sink").len() < 5 {
+        assert!(Instant::now() < end, "notices were not forwarded");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    let seen = forwarded.lock().expect("sink");
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert!(matches!(seen[0], Notice::Status(Status::Ready)));
+    assert!(matches!(&seen[1], Notice::Event(r) if matches!(r.event, Event::State(_))));
+    assert!(matches!(
+        seen[2],
+        Notice::Dropped {
+            reason: DropReason::Busy,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&seen[3], Notice::Event(r) if matches!(&r.event, Event::Error(e) if e.code == ErrorCode::PlaybackFailed))
+    );
+    assert!(
+        matches!(&seen[4], Notice::Event(r) if matches!(&r.event, Event::Error(e) if e.code == ErrorCode::PlayerCrashed))
+    );
+}
+
+#[test]
+fn notices_are_drained_on_a_dedicated_thread() {
+    let link = ScriptedLink::default();
+    let names: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = Arc::clone(&names);
+    let _catalog = Catalog::new(link.clone(), move |_| {
+        sink.lock()
+            .expect("names")
+            .push(std::thread::current().name().unwrap_or("").to_owned());
+    })
+    .expect("starts");
+    link.push(Notice::Status(Status::Ready));
+    let end = Instant::now() + Duration::from_secs(5);
+    while names.lock().expect("names").is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(names.lock().expect("names")[0], "apple-catalog");
+}
+
+#[test]
+fn try_result_is_empty_until_the_answer_arrives() {
+    let (catalog, link, _) = plain();
+    let pending = catalog.storefront().expect("sent");
+    sent_at_least(&link, 1);
+    assert!(pending.try_result().is_none());
+    link.push(answer_ok(
+        link.id_of(0),
+        json!({"data": [{"id": "fr", "type": "storefronts"}]}),
+    ));
+    assert_eq!(settle(pending).expect("answered").as_str(), "fr");
+}
+
+// ---------- the in-flight cap ----------
+
+#[test]
+fn the_fifth_request_is_refused_at_once_and_a_freed_slot_is_reused() {
+    let (catalog, link, _) = plain();
+    let first: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|i| {
+            catalog
+                .search_songs(&us(), &format!("t{i}"), 5, 0)
+                .expect("within the cap")
+        })
+        .collect();
+    assert_eq!(catalog.in_flight(), MAX_IN_FLIGHT);
+    let started = Instant::now();
+    assert!(matches!(
+        catalog.search_songs(&us(), "five", 5, 0),
+        Err(CatalogError::TooManyInFlight)
+    ));
+    assert!(matches!(
+        catalog.storefront(),
+        Err(CatalogError::TooManyInFlight)
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "refusal does not wait"
+    );
+    sent_at_least(&link, MAX_IN_FLIGHT);
+    assert_eq!(
+        link.sent_count(),
+        MAX_IN_FLIGHT,
+        "the refused requests were not sent"
+    );
+    // Answering one frees exactly one slot.
+    link.push(answer_ok(link.id_of(0), search_data(&["done"])));
+    let mut first = first.into_iter();
+    assert!(settle(first.next().expect("first")).is_ok());
+    let again = catalog
+        .search_songs(&us(), "six", 5, 0)
+        .expect("a slot is free");
+    assert!(matches!(
+        catalog.search_songs(&us(), "seven", 5, 0),
+        Err(CatalogError::TooManyInFlight)
+    ));
+    link.push(answer_ok(link.id_of(MAX_IN_FLIGHT), search_data(&["six"])));
+    assert!(settle(again).is_ok());
+}
+
+#[test]
+fn a_config_with_a_lower_cap_is_honoured() {
+    let (catalog, _link, _) = scripted(CatalogConfig {
+        max_in_flight: 1,
+        timeout: REQUEST_TIMEOUT,
+    });
+    let _one = catalog.storefront().expect("one");
+    assert!(matches!(
+        catalog.storefront(),
+        Err(CatalogError::TooManyInFlight)
+    ));
+}
+
+// ---------- timeout and a lost reply ----------
+
+#[test]
+fn a_lost_reply_times_out_and_frees_its_slot() {
+    let (catalog, link, _) = scripted(quick(120));
+    let lost = catalog.search_songs(&us(), "lost", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    let started = Instant::now();
+    assert_eq!(settle(lost).map(drop), Err(CatalogError::Timeout));
+    assert!(
+        started.elapsed() >= Duration::from_millis(100),
+        "not before the timeout"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "not long after it"
+    );
+    assert_eq!(catalog.in_flight(), 0);
+    let next = catalog
+        .search_songs(&us(), "next", 5, 0)
+        .expect("the slot is free");
+    link.push(answer_ok(link.id_of(1), search_data(&["next"])));
+    assert_eq!(
+        settle(next).expect("answered").songs[0]
+            .track
+            .title
+            .as_str(),
+        "next"
+    );
+}
+
+#[test]
+fn every_request_has_its_own_timeout() {
+    let (catalog, link, _) = scripted(quick(250));
+    let slow = catalog.storefront().expect("slow");
+    sent_at_least(&link, 1);
+    std::thread::sleep(Duration::from_millis(150));
+    let later = catalog.storefront().expect("later");
+    sent_at_least(&link, 2);
+    // The first runs out while the second still has time: answering the second now must work.
+    assert_eq!(settle(slow).map(drop), Err(CatalogError::Timeout));
+    link.push(answer_ok(
+        link.id_of(1),
+        json!({"data": [{"id": "it", "type": "storefronts"}]}),
+    ));
+    assert_eq!(settle(later).expect("answered in time").as_str(), "it");
+}
+
+#[test]
+fn an_answer_after_the_timeout_is_ignored_and_does_not_reach_another_request() {
+    let (catalog, link, forwarded) = scripted(quick(100));
+    let late = catalog.search_songs(&us(), "late", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    let late_id = link.id_of(0);
+    assert_eq!(settle(late).map(drop), Err(CatalogError::Timeout));
+    let fresh = catalog.search_songs(&us(), "fresh", 5, 0).expect("sent");
+    sent_at_least(&link, 2);
+    link.push(answer_ok(late_id, search_data(&["the late answer"])));
+    link.push(answer_ok(link.id_of(1), search_data(&["the fresh answer"])));
+    assert_eq!(
+        settle(fresh).expect("answered").songs[0]
+            .track
+            .title
+            .as_str(),
+        "the fresh answer"
+    );
+    assert!(
+        forwarded.lock().expect("sink").is_empty(),
+        "a late answer is dropped, not forwarded"
+    );
+}
+
+// ---------- typed errors ----------
+
+fn error_for(notice: impl FnOnce(u32) -> Notice) -> CatalogError {
+    let (catalog, link, _) = plain();
+    let pending = catalog.search_songs(&us(), "x", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    link.push(notice(link.id_of(0)));
+    settle(pending).expect_err("an error")
+}
+
+#[test]
+fn dropped_commands_become_typed_errors() {
+    for (reason, expected) in [
+        (DropReason::NotReady, CatalogError::NotReady),
+        (DropReason::Unwritable, CatalogError::Unwritable),
+        (DropReason::Busy, CatalogError::Busy),
+    ] {
+        assert_eq!(error_for(|id| Notice::Dropped { id, reason }), expected);
+    }
+}
+
+#[test]
+fn helper_errors_that_answer_a_request_become_typed_errors() {
+    for (code, expected) in [
+        (ErrorCode::ResponseFiltered, CatalogError::ResponseFiltered),
+        (ErrorCode::ResponseTooLarge, CatalogError::ResponseTooLarge),
+        (ErrorCode::RequestBlocked, CatalogError::RequestBlocked),
+        (ErrorCode::RateLimited, CatalogError::RateLimited),
+        (ErrorCode::Busy, CatalogError::Busy),
+        (ErrorCode::ApiFailed, CatalogError::Failed),
+        (
+            ErrorCode::NotConfigured,
+            CatalogError::Helper(ErrorCode::NotConfigured),
+        ),
+        (
+            ErrorCode::MusickitUnavailable,
+            CatalogError::Helper(ErrorCode::MusickitUnavailable),
+        ),
+    ] {
+        assert_eq!(
+            error_for(|id| helper_error(Some(id), code)),
+            expected,
+            "{code:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_api_results_become_typed_errors() {
+    for (status, expected) in [
+        (401, CatalogError::Unauthorized),
+        (403, CatalogError::Forbidden),
+        (404, CatalogError::NotFound),
+        (429, CatalogError::RateLimited),
+        (500, CatalogError::Server),
+        (503, CatalogError::Server),
+        (400, CatalogError::Failed),
+    ] {
+        assert_eq!(
+            error_for(|id| answer_status(id, status)),
+            expected,
+            "{status}"
+        );
+    }
+    let coded = |code| ApiResult {
+        ok: false,
+        status: None,
+        data: None,
+        code: Some(code),
+    };
+    assert_eq!(
+        error_for(|id| answer(id, coded(ErrorCode::ResponseFiltered))),
+        CatalogError::ResponseFiltered
+    );
+    assert_eq!(
+        error_for(|id| answer(id, coded(ErrorCode::ApiFailed))),
+        CatalogError::Failed
+    );
+    let bare = ApiResult {
+        ok: false,
+        status: None,
+        data: None,
+        code: None,
+    };
+    assert_eq!(error_for(|id| answer(id, bare)), CatalogError::Failed);
+}
+
+#[test]
+fn an_answer_the_parser_rejects_is_a_decode_error() {
+    for data in [
+        json!({"nope": 1}),
+        json!([]),
+        json!("text"),
+        json!({"results": "x"}),
+        json!(null),
+    ] {
+        assert_eq!(
+            error_for(|id| answer_ok(id, data.clone())),
+            CatalogError::Decode,
+            "{data}"
+        );
+    }
+    let no_data = ApiResult {
+        ok: true,
+        status: Some(200),
+        data: None,
+        code: None,
+    };
+    assert_eq!(error_for(|id| answer(id, no_data)), CatalogError::Decode);
+}
+
+#[test]
+fn a_hostile_answer_is_decoded_into_clean_text_and_no_fake_tracks() {
+    let (catalog, link, _) = plain();
+    let pending = catalog.search_songs(&us(), "x", 5, 0).expect("sent");
+    sent_at_least(&link, 1);
+    let hostile = json!({"results": {"songs": {"data": [
+        {"id": "1", "type": "songs", "attributes": {"name": "No Play Params", "artistName": "A"}},
+        {"id": "2", "type": "songs", "attributes": {"name": "Ti\u{202e}tle\u{0}", "artistName": "A",
+            "playParams": {"id": "2", "kind": "song"}}},
+        {"id": "3", "type": "songs", "attributes": {"name": "Wrong id", "artistName": "A",
+            "playParams": {"id": "999", "kind": "song"}}},
+    ]}}});
+    link.push(answer_ok(link.id_of(0), hostile));
+    let list = settle(pending).expect("answered");
+    assert_eq!(list.songs.len(), 1);
+    assert_eq!(list.songs[0].track.title.as_str(), "Title");
+    assert_eq!((list.unplayable, list.malformed), (1, 1));
+}
+
+#[test]
+fn a_send_failure_is_typed_and_takes_no_slot() {
+    let (catalog, link, _) = plain();
+    link.script().send_error = Some(|| CommandError::Stopped);
+    assert!(matches!(catalog.storefront(), Err(CatalogError::Stopped)));
+    link.script().send_error = Some(|| CommandError::Reserved);
+    assert!(matches!(
+        catalog.storefront(),
+        Err(CatalogError::InvalidRequest)
+    ));
+    assert_eq!(catalog.in_flight(), 0);
+    link.script().send_error = None;
+    assert!(catalog.storefront().is_ok());
+}
+
+// ---------- stopping ----------
+
+#[test]
+fn a_closed_link_fails_what_waits_and_everything_after() {
+    let (catalog, link, _) = plain();
+    let waiting = catalog.storefront().expect("sent");
+    sent_at_least(&link, 1);
+    link.close();
+    assert_eq!(settle(waiting).map(drop), Err(CatalogError::Stopped));
+    assert!(matches!(catalog.storefront(), Err(CatalogError::Stopped)));
+    assert_eq!(catalog.in_flight(), 0);
+}
+
+#[test]
+fn dropping_the_catalog_fails_what_waits() {
+    let (catalog, link, _) = plain();
+    let waiting = catalog.storefront().expect("sent");
+    sent_at_least(&link, 1);
+    drop(catalog);
+    assert_eq!(settle(waiting).map(drop), Err(CatalogError::Stopped));
+}
+
+#[test]
+fn error_text_carries_no_request_or_response_content() {
+    for e in [
+        CatalogError::InvalidRequest,
+        CatalogError::TooManyInFlight,
+        CatalogError::NotReady,
+        CatalogError::Unwritable,
+        CatalogError::Busy,
+        CatalogError::Timeout,
+        CatalogError::Stopped,
+        CatalogError::ResponseFiltered,
+        CatalogError::ResponseTooLarge,
+        CatalogError::RequestBlocked,
+        CatalogError::RateLimited,
+        CatalogError::Unauthorized,
+        CatalogError::Forbidden,
+        CatalogError::NotFound,
+        CatalogError::Server,
+        CatalogError::Failed,
+        CatalogError::Helper(ErrorCode::Internal),
+        CatalogError::Decode,
+    ] {
+        let text = e.to_string();
+        assert!(!text.is_empty() && !text.contains("Internal"), "{text}");
+    }
+}
+
+// ---------- against the fake helper process ----------
+
+#[cfg(windows)]
+mod wire {
+    use super::*;
+    use banana_apple::protocol::parse_event;
+    use banana_win32::{KillOnCloseJob, SpawnRequest, spawn_in_job};
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc::{self, Receiver};
+
+    static SANDBOX: AtomicU32 = AtomicU32::new(0);
+
+    /// The fake helper example, built next to the test executables by `cargo test --workspace`.
+    fn fake_helper() -> PathBuf {
+        let exe = std::env::current_exe().expect("test exe");
+        let path = exe
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("target dir")
+            .join("examples")
+            .join(format!("fake_helper{}", std::env::consts::EXE_SUFFIX));
+        assert!(
+            path.is_file(),
+            "the fake helper is not built: run `cargo test --workspace` or `cargo build -p banana-apple --example fake_helper`"
+        );
+        path
+    }
+
+    /// A link to the fake helper process, speaking the real wire protocol over its pipes.
+    struct PipeLink {
+        stdin: Mutex<File>,
+        next_id: AtomicU32,
+        notices: Mutex<Receiver<Notice>>,
+        _child: banana_win32::ChildProcess,
+        _job: KillOnCloseJob,
+    }
+
+    impl HelperLink for PipeLink {
+        fn send(&self, command: &Command) -> Result<u32, CommandError> {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let line = command.encode(id)?;
+            let mut stdin = self.stdin.lock().expect("stdin");
+            stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| stdin.flush())
+                .map_err(|_| CommandError::Stopped)?;
+            Ok(id)
+        }
+
+        fn try_notice(&self) -> LinkRecv {
+            match self.notices.lock().expect("notices").try_recv() {
+                Ok(notice) => LinkRecv::Notice(notice),
+                Err(mpsc::TryRecvError::Empty) => LinkRecv::Empty,
+                Err(mpsc::TryRecvError::Disconnected) => LinkRecv::Closed,
+            }
+        }
+    }
+
+    struct Helper {
+        dir: PathBuf,
+    }
+
+    impl Helper {
+        fn new() -> Self {
+            let n = SANDBOX.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("banana-catalog-test-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("sandbox");
+            std::fs::write(dir.join("mode"), "api-apple").expect("mode file");
+            Self { dir }
+        }
+
+        fn link(&self) -> PipeLink {
+            let job = KillOnCloseJob::new().expect("job");
+            let args = [
+                OsString::from(self.dir.as_os_str()),
+                OsString::from(format!("--data-dir={}", self.dir.display())),
+            ];
+            let exe = fake_helper();
+            let started = spawn_in_job(
+                &job,
+                &SpawnRequest {
+                    exe: &exe,
+                    args: &args,
+                    env: &[],
+                },
+            )
+            .expect("the fake helper starts");
+            let (tx, rx) = mpsc::channel();
+            let stdout = started.stdout;
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if let Ok(received) = parse_event(&line) {
+                        let _ = tx.send(Notice::Event(received));
+                    }
+                }
+            });
+            PipeLink {
+                stdin: Mutex::new(started.stdin),
+                next_id: AtomicU32::new(1),
+                notices: Mutex::new(rx),
+                _child: started.process,
+                _job: job,
+            }
+        }
+
+        /// The `apiRequest` lines the helper logged, as `path term`.
+        fn logged_requests(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("received.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.strip_prefix("apiRequest ").map(str::to_owned))
+                .collect()
+        }
+
+        fn wait_for_requests(&self, count: usize) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while self.logged_requests().len() < count {
+                assert!(
+                    Instant::now() < end,
+                    "the helper did not log {count} requests"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn start(config: CatalogConfig) -> (Helper, Catalog, Forwarded) {
+        let helper = Helper::new();
+        let forwarded: Forwarded = Arc::default();
+        let sink = Arc::clone(&forwarded);
+        let catalog = Catalog::with_config(
+            helper.link(),
+            move |notice| sink.lock().expect("sink").push(notice),
+            config,
+        )
+        .expect("catalog starts");
+        (helper, catalog, forwarded)
+    }
+
+    fn title(p: Pending<banana_api::apple_json::SongList>) -> String {
+        settle(p).expect("answered").songs[0]
+            .track
+            .title
+            .as_str()
+            .to_owned()
+    }
+
+    #[test]
+    fn replies_that_come_back_in_reverse_order_reach_the_right_requests() {
+        let (helper, catalog, _) = start(CatalogConfig::default());
+        let a = catalog.search_songs(&us(), "hold-a", 5, 0).expect("a");
+        let b = catalog.search_songs(&us(), "hold-b", 5, 0).expect("b");
+        let c = catalog.search_songs(&us(), "hold-c", 5, 0).expect("c");
+        // Nothing is answered yet: the helper holds the three until `release`, then answers c, b, a and the release itself.
+        helper.wait_for_requests(3);
+        assert!(a.try_result().is_none() && b.try_result().is_none() && c.try_result().is_none());
+        let release = catalog
+            .search_songs(&us(), "release", 5, 0)
+            .expect("release");
+        assert_eq!(title(release), "release");
+        assert_eq!(title(c), "hold-c");
+        assert_eq!(title(b), "hold-b");
+        assert_eq!(title(a), "hold-a");
+        let logged = helper.logged_requests();
+        assert_eq!(logged.len(), 4);
+        assert!(
+            logged
+                .iter()
+                .all(|l| l.starts_with("/v1/catalog/us/search "))
+        );
+    }
+
+    #[test]
+    fn a_reply_the_helper_never_sends_times_out() {
+        let (helper, catalog, _) = start(quick(400));
+        let lost = catalog.search_songs(&us(), "lost-1", 5, 0).expect("sent");
+        helper.wait_for_requests(1);
+        let started = Instant::now();
+        assert_eq!(settle(lost).map(drop), Err(CatalogError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(catalog.in_flight(), 0);
+        // The helper is still fine: the next request is answered.
+        let after = catalog.search_songs(&us(), "after", 5, 0).expect("sent");
+        assert_eq!(title(after), "after");
+    }
+
+    #[test]
+    fn four_lost_requests_fill_the_cap_and_the_fifth_is_not_sent() {
+        let (helper, catalog, _) = start(quick(500));
+        let lost: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|i| {
+                catalog
+                    .search_songs(&us(), &format!("lost-{i}"), 5, 0)
+                    .expect("within the cap")
+            })
+            .collect();
+        let fifth = catalog.search_songs(&us(), "five", 5, 0);
+        assert!(matches!(fifth, Err(CatalogError::TooManyInFlight)));
+        helper.wait_for_requests(MAX_IN_FLIGHT);
+        for p in lost {
+            assert_eq!(settle(p).map(drop), Err(CatalogError::Timeout));
+        }
+        let after = catalog
+            .search_songs(&us(), "five", 5, 0)
+            .expect("the slots are free again");
+        assert_eq!(title(after), "five");
+        let logged = helper.logged_requests();
+        assert_eq!(
+            logged.len(),
+            MAX_IN_FLIGHT + 1,
+            "the refused request never reached the helper: {logged:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_reply_is_ignored_and_the_next_request_still_gets_its_own() {
+        let (helper, catalog, forwarded) = start(quick(300));
+        let held = catalog
+            .search_songs(&us(), "hold-late", 5, 0)
+            .expect("sent");
+        helper.wait_for_requests(1);
+        assert_eq!(settle(held).map(drop), Err(CatalogError::Timeout));
+        // `release` makes the helper emit the held (now late) reply first, then the reply to `release`.
+        let release = catalog.search_songs(&us(), "release", 5, 0).expect("sent");
+        assert_eq!(title(release), "release");
+        std::thread::sleep(Duration::from_millis(50));
+        let seen = forwarded.lock().expect("sink");
+        assert!(
+            seen.iter()
+                .all(|n| !matches!(n, Notice::Event(r) if matches!(r.event, Event::ApiResult(_)))),
+            "an answer for a finished request was passed on: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn the_helpers_refusals_and_failures_map_to_typed_errors() {
+        let (_helper, catalog, _) = start(CatalogConfig::default());
+        for (term, expected) in [
+            ("filtered", CatalogError::ResponseFiltered),
+            ("blocked", CatalogError::RequestBlocked),
+            ("busy", CatalogError::Busy),
+            ("notfound", CatalogError::NotFound),
+            ("limited", CatalogError::RateLimited),
+            ("garbage", CatalogError::Decode),
+        ] {
+            let pending = catalog.search_songs(&us(), term, 5, 0).expect("sent");
+            assert_eq!(settle(pending).map(drop), Err(expected), "{term}");
+        }
+        let unplayable = catalog
+            .search_songs(&us(), "unplayable", 5, 0)
+            .expect("sent");
+        let list = settle(unplayable).expect("answered");
+        assert_eq!((list.songs.len(), list.unplayable), (1, 1));
+        assert_eq!(list.songs[0].track.title.as_str(), "unplayable");
+    }
+
+    #[test]
+    fn storefront_song_and_songs_work_over_the_wire() {
+        let (helper, catalog, _) = start(CatalogConfig::default());
+        assert_eq!(
+            settle(catalog.storefront().expect("sent"))
+                .expect("storefront")
+                .as_str(),
+            "us"
+        );
+        assert_eq!(
+            title(catalog.song(&us(), &catalog_id("4242")).expect("sent")),
+            "Song 4242"
+        );
+        let ids = [catalog_id("1"), catalog_id("2"), catalog_id("3")];
+        let list = settle(catalog.songs(&us(), &ids).expect("sent")).expect("answered");
+        let titles: Vec<&str> = list.songs.iter().map(|s| s.track.title.as_str()).collect();
+        assert_eq!(titles, ["Song 1", "Song 2", "Song 3"]);
+        helper.wait_for_requests(3);
+    }
+}
