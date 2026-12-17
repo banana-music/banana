@@ -10,6 +10,11 @@ publish.workspace = true
 name = "banana"
 path = "src/main.rs"
 
+# Stores the Apple Music developer token in Windows Credential Manager (stdin only).
+[[bin]]
+name = "banana-musickit-token"
+path = "src/bin/musickit_token.rs"
+
 [lints]
 workspace = true
 
@@ -30,6 +35,11 @@ banana-os.workspace = true
 banana-host.workspace = true
 banana-store.workspace = true
 banana-ipc.workspace = true
+banana-auth.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 banana-win32.workspace = true

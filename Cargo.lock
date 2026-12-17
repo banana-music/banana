@@ -202,6 +202,7 @@ dependencies = [
  "banana-api",
  "banana-apple",
  "banana-audio",
+ "banana-auth",
  "banana-core",
  "banana-host",
  "banana-ipc",
@@ -210,6 +211,7 @@ dependencies = [
  "banana-playback",
  "banana-store",
  "banana-win32",
+ "base64 0.22.1",
  "embed-resource",
  "rfd",
  "serde",
@@ -218,6 +220,7 @@ dependencies = [
  "tao",
  "tray-icon",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

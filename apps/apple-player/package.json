@@ -9,7 +9,8 @@
     "setup": "node scripts/setup.mjs",
     "verify-dist": "node scripts/verify-dist.mjs",
     "start": "electron .",
-    "test": "node --test test/protocol.test.js test/allowlist.test.js test/ndjson.test.js test/cdm.test.js test/controller.test.js test/guard.test.js test/static.test.js"
+    "test": "node --test test/protocol.test.js test/allowlist.test.js test/ndjson.test.js test/cdm.test.js test/controller.test.js test/guard.test.js test/static.test.js test/mint.test.mjs",
+    "mint-token": "node scripts/mint-token.mjs"
   },
   "devDependencies": {
     "electron": "github:castlabs/electron-releases#v45.5.0+wvcus"
