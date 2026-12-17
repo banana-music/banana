@@ -1,0 +1,212 @@
+//! Test double for the Apple Music helper. Only the tests start it; it is never part of Banana.
+//!
+//! It is started exactly like the real helper: `fake_helper <app_dir> --data-dir=<dir>` with the allowlisted environment. Its
+//! behaviour comes from the file `<app_dir>/mode` (first word is the mode, an optional second word is a number), and it
+//! leaves evidence in `<app_dir>`: `probe.json` (arguments and environment variable names), `received.log` (one line per
+//! command, never a token), `runs` (how many times it was started).
+
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::exit;
+
+fn emit(out: &mut impl Write, op: &str, payload: Value, reply_to: Option<u64>) {
+    let mut env = json!({"v": 1, "op": op, "payload": payload});
+    if let Some(id) = reply_to {
+        env["replyTo"] = json!(id);
+    }
+    let _ = writeln!(out, "{env}");
+    let _ = out.flush();
+}
+
+fn ready(out: &mut impl Write, cdm: &str, musickit: &str) {
+    emit(
+        out,
+        "ready",
+        json!({"cdm": cdm, "helperVersion": "0.0.0-fake", "electron": "45.5.0", "musickit": musickit}),
+        None,
+    );
+}
+
+fn log(dir: &Path, line: &str) {
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("received.log"))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn item(id: &str) -> Value {
+    json!({"id": id, "title": "T", "artist": "A", "durationMs": 180_000})
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let dir = PathBuf::from(args.first().cloned().unwrap_or_default());
+    let mode_text = fs::read_to_string(dir.join("mode")).unwrap_or_default();
+    let mut words = mode_text.split_whitespace();
+    let mode = words.next().unwrap_or("normal").to_owned();
+    let number: u32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+
+    let runs = fs::read_to_string(dir.join("runs"))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        + 1;
+    let _ = fs::write(dir.join("runs"), runs.to_string());
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let _ = fs::write(
+        dir.join("probe.json"),
+        json!({"args": args, "env": names}).to_string(),
+    );
+
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    // Electron prints one blank line first.
+    let _ = writeln!(out);
+    let _ = out.flush();
+
+    match mode.as_str() {
+        "exit4" => exit(4),
+        "exit5" => exit(5),
+        "never-ready" => loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        },
+        "crash-exit" if runs <= number => {
+            ready(&mut out, "ready", "loaded");
+            exit(1);
+        }
+        "musickit-unavailable" => {
+            ready(&mut out, "ready", "unavailable");
+            let _ = std::io::stdin().lock().lines().count();
+            exit(0);
+        }
+        "cdm-unavailable" if runs == 1 => ready(&mut out, "unavailable", "loaded"),
+        "oversize" => {
+            let _ = writeln!(out, "{}", "x".repeat(300 * 1024));
+            let _ = out.flush();
+            ready(&mut out, "ready", "loaded");
+        }
+        "garbage" => {
+            for line in [
+                "not json".to_owned(),
+                r#"{"v":1,"op":"ready","payload":{"cdm":"ready","helperVersion":"1","electron":"1","musickit":"loaded","extra":1}}"#.to_owned(),
+                r#"{"v":2,"op":"state","payload":{}}"#.to_owned(),
+                r#"{"v":1,"op":"mystery","payload":{}}"#.to_owned(),
+            ] {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = out.flush();
+            ready(&mut out, "ready", "loaded");
+        }
+        "flood-malformed" => {
+            for _ in 0..number.max(50) {
+                let _ = writeln!(out, "garbage");
+            }
+            let _ = out.flush();
+            ready(&mut out, "ready", "loaded");
+        }
+        _ => ready(&mut out, "ready", "loaded"),
+    }
+
+    let mut configures = 0u32;
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = msg["id"].as_u64();
+        let op = msg["op"].as_str().unwrap_or("").to_owned();
+        let payload = &msg["payload"];
+        match op.as_str() {
+            "configure" => {
+                configures += 1;
+                let token_len = payload["developerToken"].as_str().map_or(0, str::len);
+                log(&dir, &format!("configure tokenlen={token_len}"));
+                emit(
+                    &mut out,
+                    "authStatus",
+                    json!({"configured": true, "state": "signedOut"}),
+                    id,
+                );
+                if mode == "page-crash" && configures == 1 {
+                    emit(
+                        &mut out,
+                        "queue",
+                        json!({"index": 1, "items": [item("a"), item("b")]}),
+                        None,
+                    );
+                    emit(
+                        &mut out,
+                        "time",
+                        json!({"s": 30.5, "durationS": 180.0}),
+                        None,
+                    );
+                    emit(
+                        &mut out,
+                        "error",
+                        json!({"code": "player-crashed", "message": "renderer gone"}),
+                        None,
+                    );
+                    ready(&mut out, "ready", "loaded");
+                }
+            }
+            "setQueue" => {
+                let ids: Vec<&str> = payload["ids"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                log(
+                    &dir,
+                    &format!("setQueue {} start={}", ids.join(","), payload["startIndex"]),
+                );
+                let items: Vec<Value> = ids.iter().map(|i| item(i)).collect();
+                emit(
+                    &mut out,
+                    "queue",
+                    json!({"index": payload["startIndex"].as_i64().unwrap_or(0), "items": items}),
+                    None,
+                );
+                emit(
+                    &mut out,
+                    "nowPlaying",
+                    json!({"id": ids.first().copied().unwrap_or("a"), "title": "T", "artist": "A", "album": "B", "durationMs": 180_000, "artworkUrl": null}),
+                    None,
+                );
+            }
+            "retryCdm" => {
+                log(&dir, "retryCdm");
+                ready(&mut out, "ready", "loaded");
+            }
+            "seek" => log(&dir, &format!("seek {}", payload["s"])),
+            "apiRequest" => {
+                log(
+                    &dir,
+                    &format!("apiRequest {}", payload["path"].as_str().unwrap_or("")),
+                );
+                emit(
+                    &mut out,
+                    "apiResult",
+                    json!({"ok": true, "status": 200, "data": {"data": []}}),
+                    id,
+                );
+            }
+            other => log(&dir, other),
+        }
+    }
+    if mode == "ignore-stdin" {
+        // A stubborn helper: closing stdin does not make it exit.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    // Closing stdin is the shutdown signal.
+    exit(0);
+}

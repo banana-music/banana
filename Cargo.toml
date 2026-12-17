@@ -13,6 +13,7 @@ members = [
     "crates/banana-host",
     "crates/banana-desktop",
     "crates/banana-library",
+    "crates/banana-apple",
 ]
 
 [workspace.package]

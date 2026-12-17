@@ -149,6 +149,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "banana-apple"
+version = "0.0.0"
+dependencies = [
+ "banana-core",
+ "banana-win32",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
 name = "banana-audio"
 version = "0.0.0"
 dependencies = [
