@@ -14,10 +14,10 @@
 //     written and by its real location behind junctions, file symlinks and subst drives. A file that cannot be
 //     resolved, or that has other names (hard links), is refused, and the resolved file is the one that is read;
 //   - the importer, the default one or one given with --importer (the path of an existing file, extension included, not
-//     a name looked up on PATH or completed to .exe), gets the same
-//     checks: it is refused in a folder other agents can write, also behind a junction or file link, and the resolved
-//     file is the one launched. It may have one second name, the copy cargo keeps beside it in deps/ (same file id),
-//     and no other;
+//     a name looked up on PATH or completed to .exe), gets the same checks: it is refused in a folder other agents can
+//     write, also behind a junction or file link, and the resolved file is the one launched. On Windows that file must be
+//     a .exe, since Windows launches name.com or name.exe for any other name. It may have one second name, the copy
+//     cargo keeps beside it in deps/ (same file id), and no other;
 //   - stray arguments are refused without echoing them, in case they are a pasted token or key;
 //   - the token is never printed, never written to a file and never put on a command line or in the environment. It goes
 //     to the importer on stdin, and the importer stores it in Windows Credential Manager;
@@ -47,6 +47,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 const UNRESOLVED = 'a path that cannot be resolved to a real file';
 const HARD_LINKED = 'a file that has other names (hard links), so it may also live somewhere else';
+const NOT_EXE = 'a file without the .exe extension, so Windows could launch a different file in its place';
 
 const WIN = process.platform === 'win32';
 /** The name cargo gives the importer's copy in target/<profile>/deps/: no hash on Windows (MSVC), a 16 hex hash elsewhere. */
@@ -199,6 +200,9 @@ export function resolveImporter(p) {
   }
   if (loc.problem) return { refused: loc.problem };
   if (!isExistingFile(loc)) return { refused: UNRESOLVED };
+  // On Windows an extensionless path is launched as name.com or name.exe, even when the bare file exists; only a name
+  // with an extension is launched as written. So the file that runs is the one checked only when it is a .exe.
+  if (WIN && path.extname(loc.real).toLowerCase() !== '.exe') return { refused: NOT_EXE };
   return { command: loc.real };
 }
 
@@ -227,7 +231,8 @@ export function defaultImporter(root = repoRoot) {
 function importerRefusal(problem, flag) {
   const what = flag ? 'the importer given with --importer is refused' : 'the built banana-musickit-token is refused';
   const fix = flag ? 'Use a copy in a private folder' : 'Pass --importer <path> to a copy you trust';
-  return problem === UNRESOLVED || problem === HARD_LINKED ? `${what}: it is ${problem}. ${fix}` : `${what}: it sits in ${problem}. ${fix}`;
+  const isFileProblem = problem === UNRESOLVED || problem === HARD_LINKED || problem === NOT_EXE;
+  return isFileProblem ? `${what}: it is ${problem}. ${fix}` : `${what}: it sits in ${problem}. ${fix}`;
 }
 
 /** The user-facing sentence for a refused key file. */

@@ -515,6 +515,43 @@ test('an --importer that is not an existing regular file is refused, so no exten
   }
 });
 
+test('on Windows the importer must resolve to a .exe, so the launcher never swaps in a .com or .exe beside it', (t) => {
+  if (process.platform !== 'win32') return t.skip('extension completion is a Windows launch rule');
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const args = (imp) => ['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', imp];
+  const notExe = /--importer is refused: it is a file without the \.exe extension/;
+
+  // An existing extensionless file beside a hard-linked imp.exe: launching "imp" would run imp.exe.
+  const priv = path.join(dir, 'private');
+  fs.mkdirSync(priv);
+  fs.writeFileSync(path.join(priv, 'imp'), '');
+  fs.writeFileSync(path.join(priv, 'imp.exe'), '');
+  fs.linkSync(path.join(priv, 'imp.exe'), path.join(dir, 'elsewhere.exe'));
+  assert.match(String(resolveImporter(path.join(priv, 'imp')).refused), /without the \.exe extension/);
+  assert.throws(() => main(args(path.join(priv, 'imp')), { env: {} }), notExe);
+  // Other extensions are refused too.
+  for (const name of ['imp.com', 'imp.cmd', 'imp.exe.txt']) {
+    fs.writeFileSync(path.join(priv, name), '');
+    assert.match(String(resolveImporter(path.join(priv, name)).refused), /without the \.exe extension/, name);
+  }
+  // A file link is judged by its target's extension.
+  const alias = path.join(dir, 'alias.exe');
+  fs.writeFileSync(alias, '');
+  withFileLink(alias, path.join(priv, 'imp'), () => assert.match(String(resolveImporter(alias).refused), /without the \.exe extension/));
+  // The default build is held to the same rule.
+  const root = path.join(dir, 'build');
+  const exe = fakeBuild(root);
+  withFileLink(exe, path.join(priv, 'imp'), () => assert.match(String(defaultImporter(root).refused), /without the \.exe extension/));
+
+  // An uppercase extension is still a .exe.
+  const upper = path.join(dir, 'upper', 'IMPORTER.EXE');
+  fs.mkdirSync(path.dirname(upper));
+  fs.writeFileSync(upper, '');
+  assert.deepEqual(resolveImporter(upper), { command: fs.realpathSync.native(upper) });
+});
+
 test('a refused --importer is not echoed back', (t) => {
   const dir = privateDir(t);
   const p8 = path.join(dir, 'AuthKey_TEST.p8');
