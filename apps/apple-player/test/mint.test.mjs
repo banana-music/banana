@@ -191,11 +191,69 @@ test('CLI refusals: no key, a key inside the repo, unknown options, never printi
   assert.ok(!/eyJ/.test(r.stdout + r.stderr), 'nothing token-shaped is printed');
 });
 
+const EXE = process.platform === 'win32' ? 'banana-musickit-token.exe' : 'banana-musickit-token';
+
+function fakeBuild(root) {
+  fs.mkdirSync(path.join(root, 'target', 'debug'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'target', 'debug', EXE), '');
+  return path.join(root, 'target', 'debug', EXE);
+}
+
 test('the default importer is looked up only in this repo\'s target folders', (t) => {
   const dir = privateDir(t);
   assert.equal(defaultImporter(dir), null);
-  const exe = process.platform === 'win32' ? 'banana-musickit-token.exe' : 'banana-musickit-token';
-  fs.mkdirSync(path.join(dir, 'target', 'debug'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'target', 'debug', exe), '');
-  assert.equal(defaultImporter(dir), path.join(dir, 'target', 'debug', exe));
+  const exe = fakeBuild(dir);
+  assert.deepEqual(defaultImporter(dir), { command: exe });
+});
+
+test('a default importer in a folder other agents can write is refused, also behind a junction', (t) => {
+  const dir = privateDir(t);
+  const shared = path.join(dir, 'x', 'OpenBot', 'Shared', 'repo');
+  fakeBuild(shared);
+  assert.deepEqual(defaultImporter(shared), { refused: 'a folder shared with other agents' });
+  const link = path.join(dir, 'plain-looking');
+  fs.symlinkSync(shared, link, 'junction');
+  assert.deepEqual(defaultImporter(link), { refused: 'a folder shared with other agents' });
+});
+
+test('main refuses a shared default importer and asks for --importer', (t) => {
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  // The repo under test lives in a shared folder on the machines that run this suite, or has no build at all: either
+  // way, without --importer the default is never used from there.
+  const found = defaultImporter();
+  if (found && found.command) return t.skip('this checkout is private and has a build');
+  assert.throws(() => main(['--p8', p8, '--team-id', TEAM, '--key-id', KEY], { env: {} }), /(--importer)/);
+});
+
+test('a key reached through a junction into a git tree is refused', (t) => {
+  const dir = privateDir(t);
+  const inside = path.join(dir, 'repo', 'keys');
+  fs.mkdirSync(inside, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'repo', '.git'));
+  const link = path.join(dir, 'looks-private');
+  fs.symlinkSync(inside, link, 'junction');
+  assert.equal(unsafePlace(path.join(link, 'AuthKey.p8')), 'a git working tree');
+  const sharedInside = path.join(dir, 'y', 'OpenBot', 'Agents', 'a');
+  fs.mkdirSync(sharedInside, { recursive: true });
+  const link2 = path.join(dir, 'also-private');
+  fs.symlinkSync(sharedInside, link2, 'junction');
+  assert.equal(unsafePlace(path.join(link2, 'AuthKey.p8')), 'a folder shared with other agents');
+});
+
+test('stray arguments are refused without echoing them', () => {
+  const pasted = 'eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJYIn0.c2ln';
+  for (const argv of [[pasted], ['--p8', 'k.p8', pasted], [`--${pasted}`]]) {
+    try {
+      main(argv, { env: {} });
+      assert.fail('should throw');
+    } catch (e) {
+      assert.ok(e instanceof MintError);
+      assert.ok(!e.message.includes(pasted) && !e.message.includes('eyJ'), e.message);
+    }
+  }
+  const r = spawnSync(process.execPath, [cli, pasted], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  assert.equal(r.status, 2);
+  assert.ok(!r.stderr.includes(pasted) && !r.stdout.includes(pasted));
 });

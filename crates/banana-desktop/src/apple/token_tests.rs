@@ -353,18 +353,16 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Apple private key must never reach Banana: no Rust crate names a key file, parses PEM or PKCS #8, or depends on
-/// a crate that signs ES256 tokens. This file holds the needles, so it is the one file skipped.
+/// The Apple private key must never reach Banana: no Rust crate names a key file, parses PEM or PKCS #8 (directly or
+/// through ureq's TLS re-exports), or depends on a crate that signs ES256 tokens. This file holds the needles, so it is the
+/// one file skipped, by its full path. Every other file must be readable.
 #[test]
 fn no_rust_crate_reads_a_p8_key_or_parses_pem() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates dir");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = manifest.parent().expect("crates dir");
     let root = crates.parent().expect("repo root");
-    let own = Path::new(file!())
-        .file_name()
-        .and_then(|n| n.to_str())
-        .expect("own file name");
+    let own = manifest.join("src").join("apple").join("token_tests.rs");
+    assert!(own.is_file(), "the scan must know its own path");
     let mut files = vec![root.join("Cargo.toml")];
     walk(crates, &mut files);
 
@@ -378,6 +376,10 @@ fn no_rust_crate_reads_a_p8_key_or_parses_pem() {
         "pkcs #8",
         "from_pkcs8",
         "pem::",
+        // ureq re-exports PEM parsing and key types from its TLS layer.
+        "parse_pem",
+        "pemitem",
+        "privatekey",
     ];
     let dependency_names = [
         "p256",
@@ -392,15 +394,18 @@ fn no_rust_crate_reads_a_p8_key_or_parses_pem() {
         "openssl",
     ];
     let mut checked = 0;
+    let mut skipped_self = false;
     for file in &files {
-        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if name == own || !matches!(ext, "rs" | "toml") {
+        if !matches!(ext, "rs" | "toml") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
+        if file == &own {
+            skipped_self = true;
             continue;
-        };
+        }
+        let text = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("read {} for the key scan: {e}", file.display()));
         checked += 1;
         let lower = text.to_lowercase();
         for needle in text_needles {
@@ -422,5 +427,16 @@ fn no_rust_crate_reads_a_p8_key_or_parses_pem() {
             }
         }
     }
+    assert!(skipped_self, "the scan skipped no file by path");
     assert!(checked > 50, "the scan found only {checked} files");
+}
+
+/// A token inside its last [`MIN_REMAINING`] is refused, and that window must be wider than the supervisor's renewal
+/// margin. Otherwise a token that passed `mint` could already be inside the margin, and the supervisor would restart the
+/// helper again and again while idle, minting the same token each time.
+#[test]
+fn the_minimum_remaining_lifetime_is_wider_than_the_renewal_margin() {
+    let policy = banana_apple::machine::Policy::default();
+    assert!(MIN_REMAINING > policy.token_refresh_margin);
+    assert!(MIN_REMAINING > policy.token_hard_margin);
 }
