@@ -2,11 +2,15 @@ import {LIMITS} from './clean.js';
 import {clamp, count} from './util.js';
 
 export const LATER_NOTE = 'Coming in a later update.', ALWAYS_ON_NOTE = 'Always on for now. Choosing comes in a later update.';
+/* Gapless is the engine's normal behaviour: banana-audio decodes the next song into the same output
+   stream, and the decoders drop the encoder delay and padding that MP3 (LAME tag) and Ogg files record.
+   AAC files keep theirs (the AAC decoder does not trim), and so do MP3s without a LAME tag, so say so. */
+export const GAPLESS_NOTE = 'Always on for now, though AAC and some MP3 files can still have a short gap. Choosing comes in a later update.';
 /* Settings the playback engine has no support for. Each one is shown disabled with what Banana really
    does (value) and a note; a null value means the engine has no single answer, so no option shows as
-   chosen. Nothing here is saved or sent anywhere. Gapless is the engine's normal behaviour. */
+   chosen. Nothing here is saved or sent anywhere. */
 export const ENGINE_LOCKS = {
- gapless: {value: true, note: ALWAYS_ON_NOTE},
+ gapless: {value: true, note: GAPLESS_NOTE},
  crossfade: {value: false, note: LATER_NOTE},
  crossfadeSec: {value: 6, note: LATER_NOTE},
  normalization: {value: 'off', note: LATER_NOTE},

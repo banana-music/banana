@@ -20,7 +20,7 @@ const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf } = await import('../../ui/js/views/settings.js');
-const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
 const { BARS, MARK, icon } = await import('../../ui/js/ui/icons.js');
@@ -150,7 +150,10 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
   assert.ok(html.includes('Fades the end of one song into the next. ' + LATER_NOTE));
-  assert.ok(html.includes('No silence between tracks, for live albums and DJ mixes. ' + ALWAYS_ON_NOTE));
+  // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
+  assert.ok(html.includes('No silence between tracks, for live albums and DJ mixes. ' + GAPLESS_NOTE));
+  assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
+  assert.notEqual(GAPLESS_NOTE, ALWAYS_ON_NOTE);
   assert.match(html, /<output id="xfOut">6 s<\/output>/);
   assert.equal(lockOf('resume') !== null, live, 'resume is real only where the page restores the last song');
 });

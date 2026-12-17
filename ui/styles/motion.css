@@ -21,6 +21,8 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
    reveal in layout.css outranks these rules (id selector) so the page still shows after 3 s. */
 .reduce-motion *,.reduce-motion *::before,.reduce-motion *::after{animation:none!important;transition:none!important}
 .reduce-motion dialog::backdrop{animation:none!important}
+/* Slider thumbs fade in on hover; * does not reach that pseudo-element */
+.reduce-motion input[type=range]::-webkit-slider-thumb{transition:none!important}
 .reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
 .reduce-motion .hoverplay{transform:none}
 .reduce-motion .ctl.big:active:not(:disabled){transform:none}
@@ -28,4 +30,5 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
  /* Before motion.js has run, or if it never does */
  *,*::before,*::after{animation:none!important;transition:none!important}
  dialog::backdrop{animation:none!important}
+ input[type=range]::-webkit-slider-thumb{transition:none!important}
 }

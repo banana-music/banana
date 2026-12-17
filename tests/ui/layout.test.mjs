@@ -202,6 +202,9 @@ test('reduced motion stops hover lifts, fades, pop-ins and the moving bars, and 
   const m = css['motion.css'];
   assert.match(m, /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
   assert.match(m, /\.reduce-motion dialog::backdrop\{animation:none!important\}/);
+  // Pseudo-elements other than ::before/::after are outside "*": the slider thumb fade needs its own rule.
+  assert.match(m, /\.reduce-motion input\[type=range\]::-webkit-slider-thumb\{transition:none!important\}/);
+  assert.match(m, /@media \(prefers-reduced-motion:reduce\)\{[^@]*input\[type=range\]::-webkit-slider-thumb\{transition:none!important\}/);
   assert.match(m, /\.reduce-motion \.card:hover \.open \.art,\.reduce-motion \.circ:hover \.open \.art\{transform:none;box-shadow:none\}/);
   // The OS preference also works before motion.js has run.
   const media = all.find(([mm]) => typeof mm === 'string' && mm.includes('prefers-reduced-motion'));
