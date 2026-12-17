@@ -1,0 +1,206 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const P = require('../lib/protocol');
+const { RateLimiter } = require('../lib/ratelimit');
+
+const TOKEN = ['aaaaaaaaaaaaaaaa1', 'bbbbbbbbbbbbbbbb2', 'cccccccccccccccc3'].join('.');
+const cmd = (op, payload, extra = {}) => JSON.stringify({ v: 1, id: 7, op, payload, ...extra });
+
+test('every START-HERE command parses with a valid payload', () => {
+  const valid = {
+    configure: { developerToken: TOKEN, appName: 'Banana', appBuild: '1.2.3' },
+    authorize: {}, signOut: {}, play: {}, pause: {}, next: {}, previous: {}, getState: {}, retryCdm: {},
+    setQueue: { ids: ['1440857781', 'i.AbC123'], startIndex: 1 },
+    seek: { s: 12.5 },
+    volume: { level: 0.4 },
+    apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
+  };
+  assert.deepEqual([...P.COMMAND_OPS].sort(), Object.keys(valid).sort());
+  for (const [op, payload] of Object.entries(valid)) {
+    const r = P.parseCommand(cmd(op, payload));
+    assert.equal(r.ok, true, op);
+    assert.equal(r.op, op);
+    assert.equal(r.id, 7);
+  }
+});
+
+test('configure applies defaults and keeps only known fields', () => {
+  const r = P.parseCommand(cmd('configure', { developerToken: TOKEN }));
+  assert.deepEqual(r.payload, { developerToken: TOKEN, appName: 'Banana', appBuild: '0' });
+});
+
+test('envelope is strict: unknown keys, wrong version, bad id, unknown op', () => {
+  assert.equal(P.parseCommand('nope').code, 'bad-json');
+  assert.equal(P.parseCommand('[]').code, 'bad-envelope');
+  assert.equal(P.parseCommand(cmd('play', {}, { extra: 1 })).code, 'bad-envelope');
+  assert.equal(P.parseCommand(JSON.stringify({ v: 2, id: 1, op: 'play', payload: {} })).code, 'bad-version');
+  assert.equal(P.parseCommand(JSON.stringify({ v: 1, id: -1, op: 'play', payload: {} })).code, 'bad-envelope');
+  assert.equal(P.parseCommand(JSON.stringify({ v: 1, id: 1.5, op: 'play', payload: {} })).code, 'bad-envelope');
+  assert.equal(P.parseCommand(JSON.stringify({ v: 1, id: 2 ** 32, op: 'play', payload: {} })).code, 'bad-envelope');
+  const unknown = P.parseCommand(cmd('openExternal', {}));
+  assert.deepEqual([unknown.ok, unknown.code, unknown.id], [false, 'unknown-op', 7]);
+  assert.equal(P.parseCommand(cmd('constructor', {})).code, 'unknown-op');
+  assert.equal(P.parseCommand(cmd('__proto__', {})).code, 'unknown-op');
+});
+
+test('payloads reject unknown fields and wrong types, and keep the id for the error reply', () => {
+  for (const [op, payload] of [
+    ['play', { x: 1 }],
+    ['play', null],
+    ['play', []],
+    ['seek', { s: -1 }],
+    ['seek', { s: 90000 }],
+    ['seek', { s: '5' }],
+    ['seek', { s: Infinity }],
+    ['volume', { level: 1.01 }],
+    ['volume', { level: 0.5, extra: true }],
+    ['setQueue', { ids: [] }],
+    ['setQueue', { ids: ['ok'], startIndex: 1 }],
+    ['setQueue', { ids: ['bad id'] }],
+    ['setQueue', { ids: ['a/b'] }],
+    ['setQueue', { ids: 'abc' }],
+    ['configure', { developerToken: 'not-a-jwt' }],
+    ['configure', { developerToken: TOKEN, musicUserToken: 'x' }],
+    ['configure', { developerToken: TOKEN, appName: '<script>' }],
+  ]) {
+    const r = P.parseCommand(cmd(op, payload));
+    assert.deepEqual([op, r.ok, r.code, r.id], [op, false, 'bad-payload', 7]);
+  }
+});
+
+test('setQueue caps the id count', () => {
+  const ids = Array.from({ length: P.MAX_IDS }, (_, i) => String(i + 1));
+  assert.equal(P.parseCommand(cmd('setQueue', { ids })).ok, true);
+  assert.equal(P.parseCommand(cmd('setQueue', { ids: [...ids, '9999'] })).ok, false);
+});
+
+test('apiRequest is GET-style catalog and library reads only', () => {
+  const ok = (path, params) => P.parseCommand(cmd('apiRequest', params ? { path, params } : { path })).ok;
+  assert.equal(ok('/v1/catalog/us/songs/1440857781'), true);
+  assert.equal(ok('/v1/me/library/songs'), true);
+  assert.equal(ok('/v1/me/recent/played'), true);
+  for (const bad of [
+    '/v1/catalog/usa/songs', '/v2/catalog/us/songs', '/v1/other', '/v1/me/../catalog/us/x', '//v1/me/x', '/v1/me/x?token=1',
+    '/v1/me/x#a', 'https://evil.example/v1/me/x', '/v1/me/x y', '/v1/me/', 'v1/me/x', '/v1/catalog/us/%2e%2e/x',
+  ]) {
+    assert.equal(ok(bad), false, bad);
+  }
+  assert.equal(ok('/v1/me/x', { a: { nested: 1 } }), false);
+  assert.equal(ok('/v1/me/x', { a: [1] }), false);
+  assert.equal(ok('/v1/me/x', { a: null }), false);
+  assert.equal(ok('/v1/me/x', { 'bad key!': 1 }), false);
+  assert.equal(ok('/v1/me/x', { a: 'x\u0000y' }), false);
+  assert.equal(ok('/v1/me/x', { a: 'x'.repeat(257) }), false);
+  assert.equal(ok('/v1/me/x', Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 1]))), false);
+});
+
+test('command size cap', () => {
+  const big = cmd('setQueue', { ids: ['a'] }) + ' '.repeat(P.MAX_COMMAND_BYTES);
+  assert.equal(P.parseCommand(big).code, 'too-large');
+  assert.equal(P.parseCommand('x'.repeat(P.MAX_COMMAND_BYTES + 1)).code, 'too-large');
+  assert.equal(P.parseCommand(cmd('configure', { developerToken: 'a'.repeat(5000) })).code, 'bad-payload');
+});
+
+test('every START-HERE event encodes, and unknown ops do not', () => {
+  const samples = {
+    ready: { cdm: 'ready', helperVersion: '0.1.0', electron: '45.5.0', musickit: 'loaded', cdmVersion: '4.10.3112.0', musickitVersion: '3.2646.0' },
+    authStatus: { configured: true, state: 'signedIn' },
+    state: { playback: 'playing', volume: 0.5, index: 2 },
+    nowPlaying: { id: '1', title: 'T', artist: 'A', album: 'B', durationMs: 1000, artworkUrl: 'https://is1-ssl.mzstatic.com/image/x/300x300.jpg' },
+    time: { s: 1.5, durationS: 200 },
+    queue: { index: 0, items: [{ id: '1', title: 'T', artist: 'A', durationMs: 1000 }] },
+    error: { code: 'playback-failed', message: 'nope' },
+    apiResult: { ok: true, data: { data: [{ id: '1' }] } },
+  };
+  assert.deepEqual([...P.EVENT_OPS].sort(), Object.keys(samples).sort());
+  for (const [op, payload] of Object.entries(samples)) {
+    const r = P.encodeEvent(op, payload, op === 'apiResult' ? 9 : undefined);
+    assert.equal(r.ok, true, op);
+    const parsed = JSON.parse(r.line);
+    assert.equal(parsed.v, 1);
+    assert.equal(parsed.op, op);
+    assert.equal(parsed.replyTo, op === 'apiResult' ? 9 : undefined);
+  }
+  assert.equal(P.encodeEvent('musicUserToken', {}).ok, false);
+  assert.equal(P.encodeEvent('toString', {}).ok, false);
+  assert.equal(P.encodeEvent('nowPlaying', { id: null }).ok, true);
+});
+
+test('events reject extra fields, so a token field cannot ride along', () => {
+  assert.equal(P.encodeEvent('authStatus', { configured: true, state: 'signedIn', musicUserToken: 'x' }).ok, false);
+  assert.equal(P.encodeEvent('state', { playback: 'playing', volume: 1, index: 0, developerToken: 'x' }).ok, false);
+  assert.equal(P.encodeEvent('nowPlaying', { id: null, extra: 1 }).ok, false);
+  assert.equal(P.encodeEvent('state', { playback: 'dancing', volume: 1, index: 0 }).ok, false);
+  assert.equal(P.encodeEvent('state', { playback: 'playing', volume: 2, index: 0 }).ok, false);
+  assert.equal(P.encodeEvent('time', { s: NaN }).ok, false);
+  assert.equal(P.encodeEvent('error', { code: 'made-up', message: 'x' }).ok, false);
+});
+
+test('nowPlaying cleans text and only accepts https mzstatic artwork', () => {
+  const base = { id: 'x1', title: 'a\u0000b\nc', artist: 'A', album: 'B', durationMs: 5, artworkUrl: null };
+  const r = JSON.parse(P.encodeEvent('nowPlaying', base).line);
+  assert.equal(r.payload.title, 'a b c');
+  const longTitle = 'word '.repeat(80);
+  assert.equal(JSON.parse(P.encodeEvent('nowPlaying', { ...base, title: longTitle }).line).payload.title.length, 300);
+  for (const url of [
+    'http://a.mzstatic.com/x.jpg', 'https://evil.example/x.jpg', 'https://mzstatic.com.evil.example/x.jpg',
+    'https://user:pw@a.mzstatic.com/x.jpg', 'https://a.mzstatic.com:444/x.jpg', 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+  ]) {
+    assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: url }).ok, false, url);
+  }
+  assert.equal(P.encodeEvent('nowPlaying', { ...base, artworkUrl: 'https://is1-ssl.mzstatic.com/a/b.jpg' }).ok, true);
+});
+
+test('credential-shaped content never leaves the helper', () => {
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { note: TOKEN.replace('aaaaaaaaaaaaaaaa1', 'eyJhbGciOiJFUzI1NiJ9') } }).ok, false);
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { blob: 'A'.repeat(250) } }).ok, false);
+  const e = JSON.parse(P.encodeEvent('error', { code: 'playback-failed', message: `failed with ${'eyJhbGciOiJFUzI1NiJ9'}.eyJpc3MiOiJ4In0.${'S'.repeat(40)} end` }).line);
+  assert.equal(e.payload.message.includes('eyJ'), false);
+  assert.match(e.payload.message, /\[redacted\]/);
+  assert.equal(P.scrub('x'.repeat(130)), '[redacted]');
+  assert.equal(P.looksSecret('plain text'), false);
+});
+
+test('apiResult is size capped and rejects non-JSON values', () => {
+  const rows = Array.from({ length: 4000 }, (_, i) => ({ id: String(i), name: 'song number ' + i, pad: 'x'.repeat(40) }));
+  const r = P.encodeEvent('apiResult', { ok: true, data: rows }, 3);
+  assert.deepEqual([r.ok, r.code], [false, 'response-too-large']);
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { f() {} } }).ok, false);
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { n: Infinity } }).ok, false);
+  let deep = {};
+  for (let i = 0; i < 40; i++) deep = { d: deep };
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: deep }).ok, false);
+});
+
+test('replyTo must be an unsigned 32 bit integer', () => {
+  const ok = { playback: 'idle', volume: 1, index: -1 };
+  assert.equal(P.encodeEvent('state', ok, 0).ok, true);
+  assert.equal(P.encodeEvent('state', ok, -1).ok, false);
+  assert.equal(P.encodeEvent('state', ok, 2 ** 32).ok, false);
+  assert.equal(P.encodeEvent('state', ok, '1').ok, false);
+});
+
+test('page events: allowed ops only, strict envelope, ready is main-only', () => {
+  const ev = (o) => JSON.stringify(o);
+  assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {} })).ok, true);
+  assert.equal(P.parsePageEvent(ev({ op: 'ready', payload: {} })).ok, false);
+  assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, v: 1 })).ok, false);
+  assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, replyTo: 'x' })).ok, false);
+  assert.equal(P.parsePageEvent('{').code, 'bad-json');
+  assert.equal(P.parsePageEvent({}).ok, false);
+  assert.equal(P.parsePageEvent('x'.repeat(P.MAX_EVENT_BYTES + 1)).code, 'too-large');
+  const mk = P.parsePageEvent(ev({ op: 'musickit', payload: { state: 'loaded', version: '3.2646.0' } }));
+  assert.deepEqual([mk.ok, mk.payload.state, mk.payload.version], [true, 'loaded', '3.2646.0']);
+  assert.equal(P.parsePageEvent(ev({ op: 'musickit', payload: { state: 'loaded', extra: 1 } })).ok, false);
+});
+
+test('rate limiter: burst, then refill', () => {
+  const rl = new RateLimiter({ burst: 3, perSecond: 2 });
+  assert.equal(rl.take(0), true);
+  assert.equal(rl.take(0), true);
+  assert.equal(rl.take(0), true);
+  assert.equal(rl.take(0), false);
+  assert.equal(rl.take(400), false);
+  assert.equal(rl.take(600), true);
+});

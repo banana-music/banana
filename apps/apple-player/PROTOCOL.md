@@ -1,0 +1,64 @@
+# Helper protocol and policy
+
+One JSON object per line (NDJSON), UTF-8. The host spawns the helper and uses its stdin and stdout. Everything on stderr is a short diagnostic (codes and host names only).
+
+```
+host -> helper   {"v":1,"id":<u32>,"op":"<command>","payload":{...}}
+helper -> host   {"v":1,"op":"<event>","payload":{...},"replyTo":<u32>?}
+```
+
+Host notes, measured on Windows with ECS 45.5.0: Electron writes one blank line to stdout at startup, so the host must skip empty lines. The host closing the helper's stdin is the shutdown signal (exit code 0). Wait for `ready` before sending commands.
+
+Unknown envelope keys, unknown ops and unknown payload keys are rejected. Commands are capped at 16 KiB per line, events at 256 KiB. Commands are rate limited to 240 burst, 120 per second. Source of truth: `lib/protocol.js`.
+
+## Commands
+
+| op | payload | notes |
+|---|---|---|
+| `configure` | `{developerToken, appName?, appBuild?}` | Once per helper run. The token is a JWT (max 4096 bytes), kept in memory only. To change it, restart the helper. |
+| `authorize` | `{}` | Opens Apple's sign-in popup (the one visible window). The owner signs in. |
+| `signOut` | `{}` | |
+| `setQueue` | `{ids:[1..300], startIndex?}` | Song ids, `[A-Za-z0-9._-]{1,64}`. Does not start playback. |
+| `play` `pause` `next` `previous` `getState` | `{}` | `getState` replies with `authStatus`, `state`, `nowPlaying`, `queue`, `time`. |
+| `seek` | `{s}` | 0 to 86400 seconds. |
+| `volume` | `{level}` | 0 to 1. |
+| `apiRequest` | `{path, params?}` | Passthrough to `music.api.music(path, params)`. Reads only: `/v1/catalog/<storefront>/...` and `/v1/me/...`. No query string in the path, no `..`, params are flat string, number or boolean values (max 16). Reply is `apiResult` with `replyTo` set to the command id. |
+| `retryCdm` | `{}` | Runs the Widevine readiness wait again. |
+
+## Events
+
+| op | payload |
+|---|---|
+| `ready` | `{cdm:"ready"\|"unavailable", reason?, cdmVersion?, helperVersion, electron, musickit:"loading"\|"loaded"\|"unavailable", musickitVersion?}`. Sent again whenever it changes. `reason` is `no-components-api`, `timeout` or `rejected`. The CDM wait has a 30 s limit, so the helper never hangs. |
+| `authStatus` | `{configured, state:"signedOut"\|"authorizing"\|"signedIn"\|"failed", reason?}` |
+| `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
+| `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null. |
+| `time` | `{s, durationS?}`, at most 4 per second |
+| `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
+| `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
+| `apiResult` | `{ok, status?, data?, code?}` |
+
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large request-blocked csp-violation player-load-failed player-crashed bad-event internal`.
+
+No event can carry a credential: events with extra fields are dropped, and any event whose text looks like a JWT or a 200 character base64 run is dropped.
+
+## Network policy
+
+Enforced in `main.js` with `webRequest.onBeforeRequest`, from the table in `lib/allowlist.js`. Anything else is cancelled and reported once as `error{code:"request-blocked"}` with host and type only.
+
+| Host | Use | Status |
+|---|---|---|
+| `js-cdn.music.apple.com` (`/musickit/`) | MusicKit JS | recorded in P0 |
+| `authorize.music.apple.com`, `idmsa.apple.com`, `appleid.apple.com`, `appleid.cdn-apple.com` | sign-in popup | confirm in P1 |
+| `amp-api.music.apple.com`, `api.music.apple.com` | catalog and library API | confirm in P1 |
+| `*.itunes.apple.com` | licence and media | confirm in P1, narrow to the recorded hosts |
+| `*.mzstatic.com` | artwork (images) | confirm in P1 |
+| `update.googleapis.com`, `clients2.google.com`, `*.gvt1.com`, `dl.google.com` | Widevine component updater, browser process only | confirm in P1 |
+
+The player page CSP is built from the same table (`buildCsp()`): `default-src 'none'`, `script-src 'self' https://js-cdn.music.apple.com`, no inline script or style, no frames.
+
+## Windows
+
+- Player: hidden, sandboxed, context isolated, no Node, no devtools, preload exposes `send(event)` and `onCommand(cb)` only. IPC senders are checked against the player frame.
+- `window.open` is allowed only for an Apple auth host, from the player page, one popup at a time. The popup is sandboxed with no preload and shares the player session. It may only navigate to auth hosts.
+- The player may only navigate to its own pages. Permissions: only `mediaKeySystem` for the player page.

@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/ui/static.test.mjs tests/ui/logic.test.mjs tests/ui/host.test.mjs tests/ui/views.test.mjs tests/ui/layout.test.mjs tests/ui/soundcloud.test.mjs"
+    "test": "node --test tests/ui/static.test.mjs tests/ui/logic.test.mjs tests/ui/host.test.mjs tests/ui/views.test.mjs tests/ui/layout.test.mjs tests/ui/soundcloud.test.mjs apps/apple-player/test/protocol.test.js apps/apple-player/test/allowlist.test.js apps/apple-player/test/ndjson.test.js apps/apple-player/test/cdm.test.js apps/apple-player/test/controller.test.js apps/apple-player/test/guard.test.js apps/apple-player/test/static.test.js"
   }
 }

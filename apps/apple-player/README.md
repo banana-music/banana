@@ -1,0 +1,37 @@
+# Banana Apple player
+
+A hidden castLabs Electron (ECS) helper that runs Apple's MusicKit JS for Banana and takes commands over stdio. Slice 1: the helper only, no host wiring yet.
+
+## What it does
+
+- Serves its own player page at `banana-apple://player` (fixed origin, partition `persist:apple`) and loads MusicKit JS live from `js-cdn.music.apple.com`.
+- Reads one JSON command per line on stdin, writes one JSON event per line on stdout. See `PROTOCOL.md`.
+- Keeps the developer token in memory only. The music user token never leaves MusicKit.
+
+## Run
+
+```
+npm run setup      # npm ci, node node_modules/electron/install.js, verify the pins
+npm test           # plain node, no Electron needed
+npm start -- --data-dir=C:\path\to\data
+```
+
+`BANANA_APPLE_DATA_DIR` or `--data-dir` sets the data folder (default `%LOCALAPPDATA%\Banana\apple-player`). `BANANA_APPLE_MUTE=1` mutes every window, for tests.
+
+## Pinned build
+
+| Item | Value |
+|---|---|
+| ECS tag | `v45.5.0+wvcus` (Electron 45.5.0) |
+| Resolved commit | `8e5ec3a25bf03b02c8bb6a67712b7982e9affaca` |
+| Installer zip SHA-256 | `395da63f026e8327dee5dde28f493290ffd8ef6fa7b428dc46fbcd5ab9913dc5` |
+
+## Main files
+
+`main.js` (windows, policy, stdio), `preload.js` (the two-function bridge), `web/` (player page), `lib/protocol.js`, `lib/allowlist.js`, `lib/ndjson.js`, `lib/cdm.js` (pure, tested), `scripts/setup.mjs`.
+
+## Known limits
+
+- Unverified until P1 (needs a real developer token): Apple hosts marked `confirm-p1` in `lib/allowlist.js`, MusicKit call details, and whether Apple accepts this origin.
+- The helper must be EVS-signed for production Widevine licences; an unsigned build reports `PLATFORM_TAMPERED`. Signing belongs to the release step.
+- No node_modules in git. The Widevine CDM is downloaded at runtime, not shipped.
