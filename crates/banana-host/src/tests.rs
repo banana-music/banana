@@ -1485,7 +1485,8 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
             .map(|track| match &track.identity {
                 banana_core::ids::TrackIdentity::Catalog(id) => id.as_str(),
                 identity @ (banana_core::ids::TrackIdentity::LibraryUpload(_)
-                | banana_core::ids::TrackIdentity::Local(_)) => {
+                | banana_core::ids::TrackIdentity::Local(_)
+                | banana_core::ids::TrackIdentity::SoundCloud(_)) => {
                     panic!("unexpected identity: {identity:?}")
                 }
             })

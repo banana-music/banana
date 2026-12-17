@@ -14,6 +14,15 @@ pub enum Group {
 pub enum Origin {
     /// Play next, or a one-off from Home, search or library.
     Pick,
+    /// A public link picked from SoundCloud.
+    SoundCloud {
+        #[serde(
+            rename = "thumbnailUrl",
+            skip_serializing_if = "Option::is_none",
+            default
+        )]
+        thumbnail_url: Option<String>,
+    },
     /// Came from a collection. `position` is the index in that collection.
     /// `lane_seq` is a monotonic counter assigned when it entered the lane.
     Source {
@@ -85,21 +94,21 @@ pub struct QueueState {
 impl Entry {
     pub(crate) fn group(&self) -> Group {
         match self.origin {
-            Origin::Pick => Group::Picks,
+            Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
             Origin::Source { .. } => Group::Lane,
         }
     }
 
     pub(crate) fn source(&self) -> Option<&SourceRef> {
         match &self.origin {
-            Origin::Pick => None,
+            Origin::Pick | Origin::SoundCloud { .. } => None,
             Origin::Source { source, .. } => Some(source),
         }
     }
 
     pub(crate) fn lane_seq(&self) -> u64 {
         match self.origin {
-            Origin::Pick => 0,
+            Origin::Pick | Origin::SoundCloud { .. } => 0,
             Origin::Source { lane_seq, .. } => lane_seq,
         }
     }

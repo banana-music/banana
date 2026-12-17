@@ -28,6 +28,8 @@ use desktop::run;
 
 #[cfg(windows)]
 mod desktop {
+    use banana_core::player::PlayerCommand;
+    use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
         art::{self, ArtReader},
         bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
@@ -80,6 +82,8 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        SoundCloud(Vec<PlayerCommand>),
+        SoundCloudEvent(WidgetEvent),
         Quit,
         PageLoad {
             generation: u64,
@@ -379,6 +383,7 @@ mod desktop {
         };
         let mut keep_in_tray = prefs.close_to_tray;
         let start_media_keys = prefs.media_keys;
+        let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
 
         let mut builder = EventLoopBuilder::<UserEvent>::with_user_event();
         let slot: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::default();
@@ -422,6 +427,7 @@ mod desktop {
                 core_proxy
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
                         CoreEvent::Settings {
                             keep_in_tray,
                             media_keys,
@@ -502,12 +508,15 @@ mod desktop {
         let mut ready = false;
         // True while the user has the window hidden in the tray.
         let mut hidden = false;
-        let status = event_loop.run_return(|event, _, control_flow| {
+        let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
                     let now = Instant::now();
                     let now_ms = elapsed_ms(clock);
+                    if let Some(report) = soundcloud.tick(now) {
+                        let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                    }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
                     match probe.deadline(now_ms) {
@@ -532,6 +541,23 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloud(commands)) => {
+                    for command in commands {
+                        let proxy = view.proxy.clone();
+                        if let Some(report) =
+                            soundcloud.command(command, target, &app_dir, move |event| {
+                                let _ = proxy.send_event(UserEvent::SoundCloudEvent(event));
+                            })
+                        {
+                            let _ = view.core.send(CoreMsg::SoundCloudReport(report));
+                        }
+                    }
+                }
+                Event::UserEvent(UserEvent::SoundCloudEvent(event)) => {
+                    if let Some(report) = soundcloud.event(event) {
+                        let _ = view.core.send(CoreMsg::SoundCloudReport(report));
                     }
                 }
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,

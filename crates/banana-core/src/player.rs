@@ -59,6 +59,7 @@ pub enum UnavailableReason {
     UnsupportedFormat,
     DecodeFailed,
     OutputUnavailable,
+    SoundCloudUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,10 @@ pub enum PlayerReport {
     },
     Started {
         entry: EntryId,
+    },
+    Duration {
+        entry: EntryId,
+        duration_ms: u32,
     },
     Position {
         entry: EntryId,
