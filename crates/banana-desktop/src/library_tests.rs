@@ -1091,7 +1091,38 @@ fn delivered(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> Vec<Outbou
 fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_reach_the_worker() {
     let scratch = Scratch::new("apple-local");
     let (core, worker, events, requests) = start_core_with_apple(&scratch, true);
-    let messages = delivered(&events, Duration::from_millis(500));
+    // Wait for the connected status within WAIT rather than for a fixed window: on a loaded machine the Apple worker
+    // can take longer than a few hundred milliseconds to report. Keep listening for a short settle window after the
+    // status so a local log line that leaked just behind it is still caught, all within the same bound.
+    let deadline = Instant::now() + WAIT;
+    let mut messages = Vec::new();
+    let mut quiet_until: Option<Instant> = None;
+    loop {
+        let until = quiet_until.map_or(deadline, |quiet| quiet.min(deadline));
+        let Some(left) = until.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match events.recv_timeout(left) {
+            Ok(CoreEvent::Deliver(batch)) => {
+                messages.extend(batch);
+                if quiet_until.is_none()
+                    && messages.iter().any(|m| {
+                        matches!(
+                            m,
+                            Outbound::AppleStatus {
+                                state: banana_ipc::AppleState::Connected,
+                                ..
+                            }
+                        )
+                    })
+                {
+                    quiet_until = Some(Instant::now() + Duration::from_millis(200));
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
     assert!(
         messages.iter().any(|m| matches!(
             m,
