@@ -13,7 +13,8 @@
 //     working tree (this repo or any other) or in the folders shared with other agents, judged both by the path as
 //     written and by its real location behind junctions, file symlinks and subst drives. A file that cannot be
 //     resolved, or that has other names (hard links), is refused, and the resolved file is the one that is read;
-//   - the importer, the default one or one given with --importer (a path, not a name looked up on PATH), gets the same
+//   - the importer, the default one or one given with --importer (the path of an existing file, extension included, not
+//     a name looked up on PATH or completed to .exe), gets the same
 //     checks: it is refused in a folder other agents can write, also behind a junction or file link, and the resolved
 //     file is the one launched. It may have one second name, the copy cargo keeps beside it in deps/ (same file id),
 //     and no other;
@@ -186,8 +187,9 @@ export function mintToken({ p8Path, p8Pem, teamId, keyId, ttlSeconds = DEFAULT_D
 /**
  * Checks an importer path, as written and as resolved: `{ command }`, the resolved file to launch (so the program that runs
  * is the one that was checked), or `{ refused }` when it sits in a folder other agents can write (they could replace it and
- * receive the token), cannot be resolved, or has a second name other than cargo's deps/ copy. A missing file is passed on
- * as its resolved path, and launching it then fails.
+ * receive the token), cannot be resolved, or has a second name other than cargo's deps/ copy. The path must name an
+ * existing regular file exactly: a missing path or a folder is refused, so Windows never completes it to a .com or .exe
+ * that was not checked.
  */
 export function resolveImporter(p) {
   const loc = locate(p, { cargoTwin: true });
@@ -196,7 +198,17 @@ export function resolveImporter(p) {
     if (shared) return { refused: shared };
   }
   if (loc.problem) return { refused: loc.problem };
-  return { command: loc.real || loc.written };
+  if (!isExistingFile(loc)) return { refused: UNRESOLVED };
+  return { command: loc.real };
+}
+
+/** True when the written path exists and resolves to a regular file. Any error is false. */
+function isExistingFile(loc) {
+  try {
+    return Boolean(loc.real) && fs.existsSync(loc.written) && fs.statSync(loc.real).isFile();
+  } catch (_) {
+    return false;
+  }
 }
 
 /**

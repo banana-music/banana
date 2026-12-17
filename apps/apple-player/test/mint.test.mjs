@@ -187,7 +187,7 @@ test('CLI refusals: no key, a key inside the repo, unknown options, never printi
   fs.writeFileSync(p8, pem);
   r = run(['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', path.join(dir, 'missing.exe')]);
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /could not start the token importer/);
+  assert.match(r.stderr, /--importer is refused: it is a path that cannot be resolved to a real file/);
   assert.equal(r.stdout, '');
   assert.ok(!/eyJ/.test(r.stdout + r.stderr), 'nothing token-shaped is printed');
 });
@@ -481,6 +481,38 @@ test('an explicit --importer gets the same place checks as the default', (t) => 
   withFileLink(alias, realExe, () => assert.deepEqual(resolveImporter(alias), { command: realExe }));
   withFileLink(alias, sharedExe, () => assert.deepEqual(resolveImporter(alias), { refused: 'a folder shared with other agents' }));
   withFileLink(alias, new Error('cannot resolve'), () => assert.match(String(resolveImporter(alias).refused), /cannot be resolved/));
+});
+
+test('an --importer that is not an existing regular file is refused, so no extension is guessed', (t) => {
+  const dir = privateDir(t);
+  const p8 = path.join(dir, 'AuthKey_TEST.p8');
+  fs.writeFileSync(p8, pem);
+  const args = (imp) => ['--p8', p8, '--team-id', TEAM, '--key-id', KEY, '--importer', imp];
+  const unresolved = /--importer is refused: it is a path that cannot be resolved to a real file/;
+
+  // Windows would complete an extensionless path to .com or .exe at launch; here the .exe is hard-linked elsewhere, so
+  // naming it directly is refused, and naming it without the extension must be refused too.
+  const priv = path.join(dir, 'private');
+  fs.mkdirSync(priv);
+  fs.writeFileSync(path.join(priv, 'imp.exe'), '');
+  fs.linkSync(path.join(priv, 'imp.exe'), path.join(dir, 'elsewhere.exe'));
+  assert.match(String(resolveImporter(path.join(priv, 'imp.exe')).refused), /hard links/);
+  assert.match(String(resolveImporter(path.join(priv, 'imp')).refused), /cannot be resolved/);
+  assert.throws(() => main(args(path.join(priv, 'imp')), { env: {} }), unresolved);
+
+  // A path that does not exist, in a private folder or in a folder that does not exist.
+  for (const missing of [path.join(dir, 'missing.exe'), path.join(dir, 'no-such-folder', EXE)]) {
+    assert.match(String(resolveImporter(missing).refused), /cannot be resolved/, missing);
+    assert.throws(() => main(args(missing), { env: {} }), unresolved);
+  }
+
+  // A folder, also one named like the importer.
+  const folder = path.join(dir, EXE);
+  fs.mkdirSync(folder);
+  for (const d of [priv, folder]) {
+    assert.match(String(resolveImporter(d).refused), /cannot be resolved/, d);
+    assert.throws(() => main(args(d), { env: {} }), unresolved);
+  }
 });
 
 test('a refused --importer is not echoed back', (t) => {
