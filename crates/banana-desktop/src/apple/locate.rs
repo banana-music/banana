@@ -144,21 +144,29 @@ mod tests {
     impl Scratch {
         fn new(tag: &str, max_utf16_units: usize) -> Self {
             let name = format!("bl-{tag}-{}", std::process::id());
-            let mut roots: Vec<PathBuf> = std::env::temp_dir()
+            let mut candidates: Vec<PathBuf> = std::env::temp_dir()
                 .ancestors()
                 .map(Path::to_path_buf)
                 .collect();
             if let Ok(cwd) = std::env::current_dir() {
-                for ancestor in cwd.ancestors() {
-                    if !roots.iter().any(|root| root == ancestor) {
-                        roots.push(ancestor.to_path_buf());
-                    }
-                }
+                candidates.extend(cwd.ancestors().map(Path::to_path_buf));
             }
-            for root in roots {
-                if root.as_os_str().is_empty() || !root.is_absolute() {
+            let mut roots: Vec<PathBuf> = Vec::new();
+            for candidate in candidates {
+                if candidate.as_os_str().is_empty() || !candidate.is_absolute() {
                     continue;
                 }
+                let Ok(canonical) = fs::canonicalize(&candidate) else {
+                    continue;
+                };
+                let root = without_verbatim_prefix(canonical);
+                if root.as_os_str().to_string_lossy().starts_with(r"\\?\") || roots.contains(&root)
+                {
+                    continue;
+                }
+                roots.push(root);
+            }
+            for root in roots {
                 let extra = 1 + utf16_len(Path::new(&name));
                 if utf16_len(&root) + extra > max_utf16_units {
                     continue;
