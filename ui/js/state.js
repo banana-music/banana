@@ -67,14 +67,15 @@ export const store = (() => {
  };
 })();
 export let saveTimer = 0;
-export function save() {
- clearTimeout(saveTimer);
- saveTimer = setTimeout(() => {
-  try {
-   localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, resume: store.resume}));
-  } catch { /* storage full or blocked: settings still apply for this session */ }
- }, 150);
+function write() {
+ try {
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, resume: store.resume}));
+ } catch { /* storage full or blocked: settings still apply for this session */ }
 }
+// Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and
+// main.js calls it when the page goes away, so a reload inside the window loses nothing.
+export function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; write(); }, 150); }
+export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); saveTimer = 0; write(); }
 
 export const S = {cur: null, playing: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 export const curSong = () => S.cur ? song(S.cur.song) : null;

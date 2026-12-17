@@ -2,7 +2,7 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
-import {H, HOST_KEYS, Lib, save, store} from '../state.js';
+import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
@@ -136,10 +136,18 @@ export function refreshSettings() {
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (isLocked(k) || hostOwned(k)) return store.settings;
- store.settings[k] = v; save();
+ store.settings[k] = v; save(); flushSave();
  const st = store.settings;
  applySettings();
  return st;
+}
+// A settings slider: the same single writer as the switches, so a locked key is never written.
+export function rangeSetting(t) {
+ const k = t.dataset.set; if (t.disabled || isLocked(k) || hostOwned(k)) return;
+ const v = +t.value;
+ t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%');
+ const out = $('#xfOut'); if (out && k === 'crossfadeSec') out.textContent = v + ' s';
+ setSetting(k, v);
 }
 // The switch shows the host's value; it changes when the host answers with its settings.
 export function setHostSetting(k) { if (hostOwned(k) && hasOp('setSetting')) send('setSetting', {key: k, value: !H.settings[k]}); }
