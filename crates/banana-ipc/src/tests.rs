@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist",
+            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -1213,4 +1213,540 @@ fn apple_outbound_messages_have_exact_json() {
             json!({"op": "error", "payload": {"code": wire}})
         );
     }
+}
+
+fn browse_frame(sender: &str, payload: Value) -> Vec<u8> {
+    input(&envelope(sender, "appleBrowse", payload))
+}
+
+fn apple_playlist_ref(id: &str) -> Value {
+    json!({"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": id})
+}
+
+#[test]
+fn apple_browse_payload_is_exact_and_bounded() {
+    use crate::{
+        AppleBrowseRequest, AppleBrowseView, IpcError, MAX_APPLE_BROWSE_HANDLE_BYTES, ResourceKind,
+        ResourceNamespace, ResourceProvider, ResourceRef,
+    };
+    // Exact fixture for a first-page read: camelCase fields, explicit refresh, no optional handles.
+    let (_, message) = decode(
+        &browse_frame("ui", json!({"view": "librarySongs", "refresh": false})),
+        Sender::Ui,
+    )
+    .expect("library songs page request");
+    assert!(matches!(
+        message,
+        Inbound::AppleBrowse(AppleBrowseRequest {
+            view: AppleBrowseView::LibrarySongs,
+            detail: None,
+            cursor: None,
+            refresh: false,
+        })
+    ));
+    // Exact fixture for a load-more read: a typed detail reference with opaque handle, opaque cursor, refresh false.
+    let (_, message) = decode(
+        &browse_frame(
+            "ui",
+            json!({
+                "view": "playlistTracks",
+                "detail": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d7"},
+                "cursor": "k12",
+                "refresh": false
+            }),
+        ),
+        Sender::Ui,
+    )
+    .expect("playlist tracks next page");
+    assert!(matches!(
+        message,
+        Inbound::AppleBrowse(AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(detail),
+            cursor: Some(cursor),
+            refresh: false,
+        }) if detail == ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Library,
+            kind: ResourceKind::Playlist,
+            id: "d7".into(),
+        } && cursor == "k12"
+    ));
+    // The exact wire names of the closed view enum.
+    for (view, wire) in [
+        (AppleBrowseView::Recommendations, "recommendations"),
+        (AppleBrowseView::Recent, "recent"),
+        (AppleBrowseView::LibrarySongs, "librarySongs"),
+        (AppleBrowseView::Favorites, "favorites"),
+        (AppleBrowseView::LibraryPlaylists, "libraryPlaylists"),
+        (AppleBrowseView::PlaylistTracks, "playlistTracks"),
+        (AppleBrowseView::AlbumTracks, "albumTracks"),
+    ] {
+        assert_eq!(serde_json::to_value(view).unwrap(), json!(wire));
+    }
+    let shelf_ref =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "shelf", "id": "d2"});
+    let album_ref =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d4"});
+    // Recommendations accepts an optional shelf detail; library views refuse one.
+    for payload in [
+        json!({"view": "recommendations", "detail": shelf_ref, "refresh": false}),
+        json!({"view": "recommendations", "cursor": "k3", "refresh": false}),
+        json!({"view": "albumTracks", "detail": album_ref, "refresh": true}),
+        json!({"view": "recent", "refresh": true}),
+        json!({"view": "libraryPlaylists", "refresh": false}),
+    ] {
+        assert!(
+            decode(&browse_frame("ui", payload.clone()), Sender::Ui).is_ok(),
+            "{payload}"
+        );
+    }
+    // Shape errors are Schema: missing or unknown fields, missing detail for a detail view, cursor plus refresh,
+    // detail on a view that takes none, wrong namespace/kind, handles with characters outside the opaque alphabet.
+    let long = "x".repeat(MAX_APPLE_BROWSE_HANDLE_BYTES + 1);
+    for (payload, expected) in [
+        (json!({"view": "librarySongs"}), IpcError::Schema),
+        (
+            json!({"view": "librarySongs", "refresh": false, "url": "https://example.test"}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "albumTracks", "cursor": "k1", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "librarySongs", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "librarySongs", "refresh": true, "cursor": "k1"}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "https://example.test/x"}, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": apple_playlist_ref("d 1"), "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": {"provider": "appleMusic", "namespace": "library", "kind": "song", "id": "d1"}, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": {"provider": "appleMusic", "namespace": "local", "kind": "playlist", "id": "d1"}, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d1", "url": "x"}, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "librarySongs", "cursor": "", "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": apple_playlist_ref(&long), "refresh": false}),
+            IpcError::Bounds,
+        ),
+        (
+            json!({"view": "librarySongs", "cursor": long, "refresh": false}),
+            IpcError::Bounds,
+        ),
+        (
+            json!({"view": "playlistTracks", "detail": apple_playlist_ref("d1"), "refresh": "no"}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "nowPlaying", "refresh": false}),
+            IpcError::Schema,
+        ),
+    ] {
+        assert_eq!(
+            decode(&browse_frame("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            expected,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(
+                &browse_frame(name, json!({"view": "recent", "refresh": false})),
+                sender,
+            )
+            .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn apple_browse_outbound_messages_have_exact_json() {
+    use crate::{
+        AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem,
+        AppleBrowseSongRow, AppleRowAvailability, CollectionScope, MAX_APPLE_BROWSE_ROWS,
+        MAX_FRAME_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    };
+    use banana_core::ids::{CatalogId, TrackIdentity};
+    use banana_core::track::{PlainText, TrackMeta};
+
+    let apple = |namespace, kind, id: &str| ResourceRef {
+        provider: ResourceProvider::AppleMusic,
+        namespace,
+        kind,
+        id: id.into(),
+    };
+    // Additive state event after authorization: provider, generation and collection flags, all in camelCase.
+    let state = Outbound::AppleBrowseState {
+        provider: ResourceProvider::AppleMusic,
+        generation: 3,
+        enabled: AppleBrowseEnabled::CONNECTED,
+    };
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        json!({
+            "op": "appleBrowseState",
+            "payload": {
+                "provider": "appleMusic",
+                "generation": 3,
+                "enabled": {
+                    "recommendations": true,
+                    "recent": true,
+                    "librarySongs": true,
+                    "favorites": false,
+                    "libraryPlaylists": true,
+                    "playlistTracks": true,
+                    "albumTracks": true
+                }
+            }
+        })
+    );
+    // The page fixture: inbound id, provider, account generation, exact view/detail scope, collection key + revision,
+    // bounded typed rows with occurrence keys and positions, opaque next cursor.
+    let track = TrackMeta {
+        identity: TrackIdentity::Catalog(CatalogId::new("123").unwrap()),
+        library_id: None,
+        title: PlainText::sanitize("Song 123"),
+        artist: PlainText::sanitize("Artist"),
+        album: None,
+        duration_ms: Some(180_000),
+    };
+    let collection = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "c1".into(),
+        revision: 2,
+    };
+    let page = Outbound::AppleBrowsePage {
+        id: 11,
+        provider: ResourceProvider::AppleMusic,
+        generation: 3,
+        view: AppleBrowseView::LibrarySongs,
+        detail: None,
+        collection: collection.clone(),
+        items: vec![
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: "w3-7-0".into(),
+                position: 0,
+                track: track.clone(),
+                availability: AppleRowAvailability::Playable,
+            }),
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: "w3-7-1".into(),
+                position: 1,
+                track: track.clone(),
+                availability: AppleRowAvailability::Playable,
+            }),
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
+                title: "Road trip".into(),
+                subtitle: Some("Made for You".into()),
+                track_count: Some(12),
+                art_key: None,
+            }),
+        ],
+        next_cursor: Some("k14".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(&page).unwrap(),
+        json!({
+            "op": "appleBrowsePage",
+            "payload": {
+                "id": 11,
+                "provider": "appleMusic",
+                "generation": 3,
+                "view": "librarySongs",
+                "collection": {"provider": "appleMusic", "key": "c1", "revision": 2},
+                "items": [
+                    {
+                        "kind": "song",
+                        "occurrenceKey": "w3-7-0",
+                        "position": 0,
+                        "track": serde_json::to_value(&track).unwrap(),
+                        "availability": "playable"
+                    },
+                    {
+                        "kind": "song",
+                        "occurrenceKey": "w3-7-1",
+                        "position": 1,
+                        "track": serde_json::to_value(&track).unwrap(),
+                        "availability": "playable"
+                    },
+                    {
+                        "kind": "card",
+                        "reference": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d9"},
+                        "title": "Road trip",
+                        "subtitle": "Made for You",
+                        "trackCount": 12
+                    }
+                ],
+                "next_cursor": "k14"
+            }
+        })
+    );
+    // The same field names as `appleSearchResults` for the id and other payload fields; optional detail/cursor omit.
+    let scoped = Outbound::AppleBrowsePage {
+        id: 12,
+        provider: ResourceProvider::AppleMusic,
+        generation: 3,
+        view: AppleBrowseView::PlaylistTracks,
+        detail: Some(apple(
+            ResourceNamespace::Library,
+            ResourceKind::Playlist,
+            "d9",
+        )),
+        collection,
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&scoped).unwrap(),
+        json!({
+            "op": "appleBrowsePage",
+            "payload": {
+                "id": 12,
+                "provider": "appleMusic",
+                "generation": 3,
+                "view": "playlistTracks",
+                "detail": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d9"},
+                "collection": {"provider": "appleMusic", "key": "c1", "revision": 2},
+                "items": []
+            }
+        })
+    );
+    // Every failure code has a closed camelCase wire name; detail rides along when the request had one.
+    for (code, expected) in [
+        (AppleBrowseFailure::Timeout, "timeout"),
+        (AppleBrowseFailure::Busy, "busy"),
+        (AppleBrowseFailure::Offline, "offline"),
+        (AppleBrowseFailure::Forbidden, "forbidden"),
+        (AppleBrowseFailure::Expired, "expired"),
+        (AppleBrowseFailure::Malformed, "malformed"),
+        (AppleBrowseFailure::NotConnected, "notConnected"),
+        (AppleBrowseFailure::NotFound, "notFound"),
+        (AppleBrowseFailure::InvalidRequest, "invalidRequest"),
+        (AppleBrowseFailure::Stale, "stale"),
+        (AppleBrowseFailure::Unavailable, "unavailable"),
+        (
+            AppleBrowseFailure::FavoritesUnavailable,
+            "favoritesUnavailable",
+        ),
+    ] {
+        let failed = Outbound::AppleBrowseFailed {
+            id: 4,
+            provider: ResourceProvider::AppleMusic,
+            generation: 3,
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(apple(
+                ResourceNamespace::Library,
+                ResourceKind::Playlist,
+                "d9",
+            )),
+            code,
+        };
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            json!({
+                "op": "appleBrowseFailed",
+                "payload": {
+                    "id": 4,
+                    "provider": "appleMusic",
+                    "generation": 3,
+                    "view": "playlistTracks",
+                    "detail": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d9"},
+                    "code": expected
+                }
+            })
+        );
+    }
+    let plain = Outbound::AppleBrowseFailed {
+        id: 5,
+        provider: ResourceProvider::AppleMusic,
+        generation: 0,
+        view: AppleBrowseView::Favorites,
+        detail: None,
+        code: AppleBrowseFailure::FavoritesUnavailable,
+    };
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({
+            "op": "appleBrowseFailed",
+            "payload": {"id": 5, "provider": "appleMusic", "generation": 0, "view": "favorites", "code": "favoritesUnavailable"}
+        })
+    );
+    // A full bounded page still fits the transport frame.
+    let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
+        .map(|n| {
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: format!("w3-7-{n}"),
+                position: n as u32,
+                track: TrackMeta {
+                    title: PlainText::sanitize(&"t".repeat(crate::MAX_APPLE_ROW_TEXT_BYTES)),
+                    artist: PlainText::sanitize(&"a".repeat(crate::MAX_APPLE_ROW_TEXT_BYTES)),
+                    album: Some(PlainText::sanitize(
+                        &"b".repeat(crate::MAX_APPLE_ROW_TEXT_BYTES),
+                    )),
+                    ..track.clone()
+                },
+                availability: AppleRowAvailability::Playable,
+            })
+        })
+        .collect();
+    let full = Outbound::AppleBrowsePage {
+        id: 13,
+        provider: ResourceProvider::AppleMusic,
+        generation: 3,
+        view: AppleBrowseView::LibrarySongs,
+        detail: None,
+        collection: CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c1".into(),
+            revision: 1,
+        },
+        items: rows,
+        next_cursor: Some("k15".into()),
+    };
+    let encoded = encode(&full).expect("a full bounded page fits one frame");
+    assert!(encoded.len() <= MAX_FRAME_BYTES + 4);
+    // The debug line of a browse inbound never carries opaque handle values.
+    let (_, message) = decode(
+        &browse_frame(
+            "ui",
+            json!({
+                "view": "playlistTracks",
+                "detail": apple_playlist_ref("d7"),
+                "cursor": "k12",
+                "refresh": false
+            }),
+        ),
+        Sender::Ui,
+    )
+    .unwrap();
+    let debug = format!("{message:?}");
+    assert!(!debug.contains("d7") && !debug.contains("k12"));
+}
+
+#[test]
+fn shared_reference_and_collection_fixtures_keep_providers_and_namespaces_distinct() {
+    use crate::{CollectionScope, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef};
+    let reference = |provider, namespace, kind, id: &str| ResourceRef {
+        provider,
+        namespace,
+        kind,
+        id: id.into(),
+    };
+    // The same raw ID ("123") in Apple's library and catalog namespaces, and in other providers, stays distinct.
+    let apple_library = reference(
+        ResourceProvider::AppleMusic,
+        ResourceNamespace::Library,
+        ResourceKind::Playlist,
+        "123",
+    );
+    let apple_catalog = reference(
+        ResourceProvider::AppleMusic,
+        ResourceNamespace::Catalog,
+        ResourceKind::Playlist,
+        "123",
+    );
+    let local = reference(
+        ResourceProvider::OnThisPc,
+        ResourceNamespace::Local,
+        ResourceKind::Playlist,
+        "123",
+    );
+    let soundcloud = reference(
+        ResourceProvider::SoundCloud,
+        ResourceNamespace::Catalog,
+        ResourceKind::Playlist,
+        "123",
+    );
+    // A fixture-only second provider proves the shared types are not Apple-hardcoded.
+    let fixture = reference(
+        ResourceProvider::Fixture,
+        ResourceNamespace::Fixture,
+        ResourceKind::Playlist,
+        "123",
+    );
+    let all = [
+        apple_library,
+        apple_catalog,
+        local,
+        soundcloud,
+        fixture.clone(),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate() {
+            assert_eq!(i == j, a == b, "{a:?} vs {b:?}");
+        }
+    }
+    // Exact JSON: the provider, namespace and kind stay explicit in data crossing to the page.
+    assert_eq!(
+        serde_json::to_value(&fixture).unwrap(),
+        json!({"provider": "fixture", "namespace": "fixture", "kind": "playlist", "id": "123"})
+    );
+    assert_eq!(
+        serde_json::to_value(reference(
+            ResourceProvider::AppleMusic,
+            ResourceNamespace::Library,
+            ResourceKind::Album,
+            "d4"
+        ))
+        .unwrap(),
+        json!({"provider": "appleMusic", "namespace": "library", "kind": "album", "id": "d4"})
+    );
+    // A provider-qualified remote collection scope carries an opaque key and revision; provider stays explicit.
+    let apple_scope = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "c1".into(),
+        revision: 2,
+    };
+    let fixture_scope = CollectionScope {
+        provider: ResourceProvider::Fixture,
+        key: "c1".into(),
+        revision: 2,
+    };
+    assert_ne!(apple_scope, fixture_scope);
+    assert_eq!(
+        serde_json::to_value(&fixture_scope).unwrap(),
+        json!({"provider": "fixture", "key": "c1", "revision": 2})
+    );
+    // The same raw handle text in Apple catalog vs library namespaces yields different typed references.
+    let handle = "d9";
+    let library_ref = reference(
+        ResourceProvider::AppleMusic,
+        ResourceNamespace::Library,
+        ResourceKind::Playlist,
+        handle,
+    );
+    let catalog_ref = reference(
+        ResourceProvider::AppleMusic,
+        ResourceNamespace::Catalog,
+        ResourceKind::Playlist,
+        handle,
+    );
+    assert_ne!(library_ref, catalog_ref);
 }

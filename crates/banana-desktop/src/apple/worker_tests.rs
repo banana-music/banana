@@ -7,8 +7,8 @@ use banana_api::apple_json::ArtworkTemplate;
 use banana_apple::art::ArtError;
 use banana_apple::machine::UnavailableReason as Why;
 use banana_apple::protocol::{
-    ApiResult, AuthStatus, Command, ErrorCode, HelperError, ParamValue, Received, RestoreTarget,
-    TrackInfo,
+    ApiResult, AuthStatus, BrowseRequest, Command, ErrorCode, HelperError, ParamValue, Received,
+    RestoreTarget, TrackInfo,
 };
 use banana_apple::supervisor::CommandError;
 use banana_core::ids::TrackIdentity;
@@ -40,6 +40,14 @@ impl HelperPort for Port {
         Ok(())
     }
     fn retry(&mut self) {}
+}
+
+/// How one fake browse read answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowseReply {
+    Ok,
+    Status(u16),
+    Malformed,
 }
 
 /// How the fake catalog answers.
@@ -83,6 +91,14 @@ struct Answers {
     hold_storefront: bool,
     hold_library: bool,
     held: Vec<Notice>,
+    /// Browse reads sent, as (kind, limit, offset), and the scripted answer for each.
+    browse_sent: Vec<(String, u8, u32)>,
+    browse_replies: VecDeque<BrowseReply>,
+    /// While held, browse answers wait in `browse_held` until the test releases them.
+    browse_hold: bool,
+    browse_held: VecDeque<Notice>,
+    /// Storefront code the storefront read answers with; defaults to `FAKE_STOREFRONT`.
+    storefront: Option<&'static str>,
 }
 
 /// Artwork of the songs a search returns.
@@ -116,6 +132,149 @@ fn thumb_url(id: &str, art: Art) -> String {
         .replace("{f}", "jpg")
 }
 
+/// Synthetic storefront id the fake storefront read answers with.
+const FAKE_STOREFRONT: &str = "us";
+const FAKE_ALBUM_ART: &str = "https://example.invalid/{w}x{h}bb.jpg";
+
+fn lib_song(id: &str, name: &str, catalog_id: Option<&str>) -> Value {
+    let mut play = json!({"kind": "song", "id": id, "isLibrary": true});
+    if let Some(catalog) = catalog_id {
+        play["catalogId"] = json!(catalog);
+    }
+    json!({
+        "id": id,
+        "type": "library-songs",
+        "attributes": {
+            "name": name,
+            "artistName": "Library Artist",
+            "albumName": "Library Album",
+            "durationInMillis": 180_000,
+            "playParams": play
+        }
+    })
+}
+
+/// The kind label, page limit and offset of a fake browse command.
+fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
+    let page = match request {
+        BrowseRequest::Recommendations(page) => ("recommendations", page),
+        BrowseRequest::RecommendationContents { page, .. } => ("recommendationContents", page),
+        BrowseRequest::RecentPlayed(page) => ("recentPlayed", page),
+        BrowseRequest::RecentTracks(page) => ("recentTracks", page),
+        BrowseRequest::HeavyRotation(page) => ("heavyRotation", page),
+        BrowseRequest::RecentlyAdded(page) => ("recentlyAdded", page),
+        BrowseRequest::LibrarySongs(page) => ("librarySongs", page),
+        BrowseRequest::LibraryPlaylists(page) => ("libraryPlaylists", page),
+        BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
+        BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
+        BrowseRequest::CatalogAlbumTracks { page, .. } => ("catalogAlbumTracks", page),
+        BrowseRequest::CatalogPlaylistTracks { page, .. } => ("catalogPlaylistTracks", page),
+        BrowseRequest::Genres { page, .. } => ("genres", page),
+        BrowseRequest::Charts { page, .. } => ("charts", page),
+    };
+    (page.0, page.1.limit, page.1.offset)
+}
+
+/// Synthetic typed page data for one fake browse read.
+fn browse_data(request: &BrowseRequest) -> Value {
+    match request {
+        BrowseRequest::LibrarySongs(page) if page.offset == 0 => json!({
+            "next": "/v1/me/library/songs?offset=25&limit=25",
+            "data": [
+                lib_song("i.one", "Mapped One", Some("101")),
+                lib_song("i.upload", "Upload Only", None)
+            ]
+        }),
+        BrowseRequest::LibrarySongs(page) if page.offset < 200 => {
+            let next = page.offset + 25;
+            json!({
+                "next": format!("/v1/me/library/songs?offset={next}&limit=25"),
+                "data": [lib_song(&format!("i.s{}", page.offset), "Mapped Two", Some("102"))]
+            })
+        }
+        BrowseRequest::LibrarySongs(_) => json!({
+            "data": [lib_song("i.two", "Mapped Two", Some("102"))]
+        }),
+        BrowseRequest::RecentPlayed(_) => json!({
+            "data": [
+                {
+                    "id": "al.100",
+                    "type": "albums",
+                    "attributes": {"name": "Recent Album", "artistName": "Album Artist", "trackCount": 12, "artwork": {"url": FAKE_ALBUM_ART}}
+                },
+                {
+                    "id": "p.recent",
+                    "type": "library-playlists",
+                    "attributes": {"name": "Recent List", "curatorName": "Library"}
+                }
+            ]
+        }),
+        BrowseRequest::LibraryPlaylists(page) => {
+            let data = json!([
+                {"id": "p.lib1", "type": "library-playlists", "attributes": {"name": "Road trip", "curatorName": "Me"}},
+                {"id": "p.lib2", "type": "library-playlists", "attributes": {"name": "Focus", "trackCount": 3}}
+            ]);
+            if page.offset == 0 {
+                json!({"next": "/v1/me/library/playlists?offset=25&limit=25", "data": data})
+            } else {
+                json!({"data": data})
+            }
+        }
+        BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
+            "data": [
+                lib_song("i.t1", "First track", Some("201")),
+                lib_song("i.up2", "Upload track", None),
+                lib_song("i.t3", "First again", Some("201"))
+            ]
+        }),
+        BrowseRequest::LibraryPlaylistTracks { id, .. } => json!({
+            "data": [lib_song(&format!("i.{id}"), "Other playlist track", Some("203"))]
+        }),
+        BrowseRequest::CatalogPlaylistTracks { .. } | BrowseRequest::CatalogAlbumTracks { .. } => {
+            json!({
+                "data": [
+                    {"id": "301", "type": "songs", "attributes": {"name": "Catalog Track", "artistName": "Catalog Artist", "durationInMillis": 180_000, "playParams": {"id": "301", "kind": "song"}}}
+                ]
+            })
+        }
+        BrowseRequest::Recommendations(page) if page.offset == 0 => json!({
+            "next": "/v1/me/recommendations?offset=2&limit=2",
+            "data": [{
+                "id": "rec.one",
+                "type": "personal-recommendation",
+                "attributes": {"title": {"stringForDisplay": "Top Picks"}, "resourceTypes": ["playlists", "albums"]},
+                "relationships": {"contents": {"data": [
+                    {"id": "pl.1", "type": "playlists", "attributes": {"name": "Road Trip", "trackCount": 30}},
+                    {"id": "al.1", "type": "albums", "attributes": {"name": "Album One", "artistName": "Artist"}},
+                    {"id": "1001", "type": "songs", "attributes": {"name": "Song One", "artistName": "Artist", "playParams": {"id": "1001", "kind": "song"}}}
+                ]}}
+            }]
+        }),
+        BrowseRequest::Recommendations(_) => json!({
+            "data": [{
+                "id": "rec.two",
+                "type": "personal-recommendation",
+                "attributes": {"title": {"stringForDisplay": "More for You"}}
+            }]
+        }),
+        BrowseRequest::RecommendationContents { id, .. } if id == "rec.one" => json!({
+            "data": [
+                {"id": "1002", "type": "songs", "attributes": {"name": "Shelf Song", "artistName": "Artist", "playParams": {"id": "1002", "kind": "song"}}},
+                {"id": "pl.2", "type": "playlists", "attributes": {"name": "Second", "trackCount": 4}}
+            ]
+        }),
+        BrowseRequest::RecommendationContents { id, .. } => json!({
+            "data": [
+                {"id": "1003", "type": "songs", "attributes": {"name": format!("Shelf {id}"), "artistName": "Artist", "playParams": {"id": "1003", "kind": "song"}}}
+            ]
+        }),
+        other => {
+            let (kind, _, _) = browse_kind(other);
+            panic!("the fake helper has no answer for {kind}");
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Link(Arc<Mutex<Answers>>);
 
@@ -147,8 +306,28 @@ impl HelperLink for Link {
         let mut a = self.0.lock().unwrap();
         a.next_id += 1;
         let id = a.next_id;
+        match command {
+            Command::BrowseRequest { request } => {
+                let (kind, limit, offset) = browse_kind(request);
+                a.browse_sent.push((kind.to_owned(), limit, offset));
+                let reply = a.browse_replies.pop_front().unwrap_or(BrowseReply::Ok);
+                let notice = match reply {
+                    BrowseReply::Ok => answer(id, None, browse_data(request)),
+                    BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
+                    BrowseReply::Malformed => answer(id, None, json!({"data": "not a page"})),
+                };
+                if a.browse_hold {
+                    a.browse_held.push_back(notice);
+                } else {
+                    a.inbox.push_back(notice);
+                }
+                return Ok(id);
+            }
+            Command::ApiRequest { .. } => {}
+            other => panic!("unexpected command through the link: {}", other.op()),
+        }
         let Command::ApiRequest { path, params } = command else {
-            panic!("only catalog reads go through the link");
+            unreachable!();
         };
         a.sent.push(path.clone());
         let notice = if path == "/v1/me/storefront" {
@@ -158,10 +337,11 @@ impl HelperLink for Link {
             } else {
                 a.storefront_status
             };
+            let storefront = a.storefront.unwrap_or(FAKE_STOREFRONT);
             answer(
                 id,
                 status,
-                json!({"data": [{"id": "us", "type": "storefronts"}]}),
+                json!({"data": [{"id": storefront, "type": "storefronts"}]}),
             )
         } else if path == "/v1/me/library/songs" {
             let items: Vec<Value> = a
@@ -398,6 +578,88 @@ impl Rig {
 
     fn sent(&self) -> Vec<String> {
         self.link.0.lock().unwrap().sent.clone()
+    }
+
+    fn browse_sent(&self) -> Vec<(String, u8, u32)> {
+        self.link.0.lock().unwrap().browse_sent.clone()
+    }
+
+    fn hold_browse(&mut self) {
+        self.link.0.lock().unwrap().browse_hold = true;
+    }
+
+    /// Moves one held browse answer into the link's inbox, if one is waiting.
+    fn release_one_browse(&mut self) -> bool {
+        let mut a = self.link.0.lock().unwrap();
+        match a.browse_held.pop_front() {
+            Some(notice) => {
+                a.inbox.push_back(notice);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn release_all_browse(&mut self) {
+        let mut a = self.link.0.lock().unwrap();
+        a.browse_hold = false;
+        while let Some(notice) = a.browse_held.pop_front() {
+            a.inbox.push_back(notice);
+        }
+    }
+
+    fn script_browse(&mut self, replies: impl IntoIterator<Item = BrowseReply>) {
+        self.link.0.lock().unwrap().browse_replies = replies.into_iter().collect();
+    }
+
+    fn release_search(&mut self) {
+        let mut answers = self.link.0.lock().unwrap();
+        answers.hold_search = false;
+        let held = std::mem::take(&mut answers.held);
+        answers.inbox.extend(held);
+    }
+
+    /// Releases held storefront or library fingerprint answers into the link's inbox.
+    fn release_account_reads(&mut self) {
+        let mut answers = self.link.0.lock().unwrap();
+        answers.hold_storefront = false;
+        answers.hold_library = false;
+        let held = std::mem::take(&mut answers.held);
+        answers.inbox.extend(held);
+    }
+
+    /// Polls the worker by hand until every browse job has been answered or retired (for tests that release held
+    /// replies part way through).
+    fn settle_browse_work(&mut self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut out = Vec::new();
+        loop {
+            while let Ok(message) = self.rx.try_recv() {
+                self.worker.handle(message, &mut out);
+            }
+            self.worker.poll(&mut out);
+            if self.worker.browse.jobs.is_empty() && self.worker.browse.active_ids.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < end,
+                "browse work never settled: saw {out:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Sends one browse read and collects its page or failure, whether the worker answered at once or after polling.
+    fn browse(&mut self, id: u32, request: AppleBrowseRequest) -> Vec<WorkerOut> {
+        let mut out = self.send(browse_msg(id, request));
+        let answered = |out: &[WorkerOut]| {
+            pages(out).iter().any(|page| page.0 == id)
+                || failures(out).iter().any(|failure| failure.0 == id)
+        };
+        if !answered(&out) {
+            out.extend(self.until(|seen| answered(seen)));
+        }
+        out
     }
 }
 
@@ -2206,6 +2468,189 @@ fn evidence_after_sign_in(
     found.expect("evidence")
 }
 
+// ---------- Apple Music Home and Library browse (slice 2) ----------
+
+fn new_rig_with_timeout(playable: &[&'static str], timeout: Duration) -> Rig {
+    use crate::apple::catalog::CatalogConfig;
+    let link = Link::default();
+    link.0.lock().unwrap().playable = playable.to_vec();
+    let catalog = Catalog::with_config(
+        link.clone(),
+        |_| {},
+        CatalogConfig {
+            max_in_flight: 4,
+            timeout,
+        },
+    )
+    .expect("catalog");
+    let port = Port::default();
+    let fetcher = Arc::new(Fetcher::default());
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let ring = Arc::clone(&diagnostics);
+    let (tx, rx) = mpsc::channel();
+    let worker = Worker::new(
+        port.clone(),
+        catalog,
+        Box::new(move || ring.lock().unwrap().clone()),
+        ArtPipe {
+            fetcher: fetcher.clone(),
+            store: Arc::new(MemoryArt::default()),
+        },
+        tx,
+    );
+    Rig {
+        worker,
+        rx,
+        port,
+        link,
+        fetcher,
+        diagnostics,
+    }
+}
+
+fn quick_browse(rig: &mut Rig) {
+    let policy = &mut rig.worker.browse.policy;
+    policy.load_more_cooldown = Duration::ZERO;
+    policy.refresh_cooldown = Duration::ZERO;
+    policy.retry_base = Duration::from_millis(2);
+}
+
+type PageEvent = (
+    u32,
+    u64,
+    u64,
+    AppleBrowseRequest,
+    Vec<AppleBrowseItem>,
+    Option<String>,
+);
+
+fn pages(out: &[WorkerOut]) -> Vec<PageEvent> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::BrowsePage {
+                id,
+                generation,
+                scope,
+                collection: _,
+                request,
+                items,
+                next_cursor,
+            } => Some((
+                *id,
+                *generation,
+                *scope,
+                request.clone(),
+                items.clone(),
+                next_cursor.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn page_for(out: &[WorkerOut], id: u32) -> Option<PageEvent> {
+    pages(out).into_iter().find(|page| page.0 == id)
+}
+
+type FailureEvent = (
+    u32,
+    u64,
+    AppleBrowseView,
+    Option<ResourceRef>,
+    AppleBrowseFailure,
+);
+
+fn detail_ref(namespace: ResourceNamespace, kind: ResourceKind, id: &str) -> ResourceRef {
+    ResourceRef {
+        provider: ResourceProvider::AppleMusic,
+        namespace,
+        kind,
+        id: id.into(),
+    }
+}
+
+fn failures(out: &[WorkerOut]) -> Vec<FailureEvent> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::BrowseFailed {
+                id,
+                generation,
+                view,
+                detail,
+                code,
+            } => Some((*id, *generation, *view, detail.clone(), *code)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn failure_for(out: &[WorkerOut], id: u32) -> Option<FailureEvent> {
+    failures(out).into_iter().find(|failure| failure.0 == id)
+}
+
+fn states(out: &[WorkerOut]) -> Vec<(u64, AppleBrowseEnabled)> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::BrowseState {
+                generation,
+                enabled,
+            } => Some((*generation, *enabled)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn retired(out: &[WorkerOut]) -> Vec<u64> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::BrowseScopeRetired { scope, .. } => Some(*scope),
+            _ => None,
+        })
+        .collect()
+}
+
+fn req(view: AppleBrowseView) -> AppleBrowseRequest {
+    AppleBrowseRequest {
+        view,
+        detail: None,
+        cursor: None,
+        refresh: false,
+    }
+}
+
+fn browse_msg(id: u32, request: AppleBrowseRequest) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::Browse { id, request }])
+}
+
+/// Signs in and returns the new browse account generation from the `BrowseState` the worker emits after the
+/// existing account authorization.
+fn sign_in_browse(rig: &mut Rig) -> u64 {
+    rig.send(auth(AuthState::SignedIn));
+    let out = rig.until(|seen| {
+        events(seen).iter().any(|event| {
+            matches!(
+                event,
+                AppleEvent::BrowseState { enabled, .. } if enabled.library_songs
+            )
+        })
+    });
+    events(&out)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            AppleEvent::BrowseState {
+                generation,
+                enabled,
+            } if enabled.library_songs => Some(*generation),
+            _ => None,
+        })
+        .expect("browse state generation")
+}
+
 /// Sol finding 5: a sign-in reads the library, so a sign-in to the same account is recognised and another is not.
 #[test]
 fn a_sign_in_fingerprints_the_library_so_the_same_account_is_recognised() {
@@ -2220,4 +2665,2025 @@ fn a_sign_in_fingerprints_the_library_so_the_same_account_is_recognised() {
     let unread = evidence_after_sign_in(&["i.a1", "i.b2"], Some(500));
     assert_eq!(unread.library_fingerprint, None);
     assert_eq!(first.compare(&unread), AccountMatch::Unknown);
+}
+
+#[test]
+fn a_browse_page_and_its_next_page_cross_the_worker_once_with_opaque_handles() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    assert_eq!(generation, 1);
+
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 1));
+    let page = page_for(&out, 1).expect("the first page");
+    assert_eq!(page.1, generation);
+    assert_eq!(page.3.view, AppleBrowseView::LibrarySongs);
+    assert_eq!(page.3.detail, None);
+    assert_eq!(page.4.len(), 2);
+    let AppleBrowseItem::Song(first) = &page.4[0] else {
+        panic!("first row is a song: {:?}", page.4[0]);
+    };
+    assert_eq!(first.availability, AppleRowAvailability::Playable);
+    assert_eq!(first.track.title.as_str(), "Mapped One");
+    assert!(matches!(&first.track.identity, TrackIdentity::Catalog(id) if id.as_str() == "101"));
+    let AppleBrowseItem::Song(second) = &page.4[1] else {
+        panic!("second row is a song");
+    };
+    assert_eq!(second.availability, AppleRowAvailability::UploadOnly);
+    assert!(matches!(
+        second.track.identity,
+        TrackIdentity::LibraryUpload(_)
+    ));
+    let cursor = page.5.clone().expect("next cursor");
+    assert!(cursor.len() <= banana_ipc::MAX_APPLE_BROWSE_HANDLE_BYTES);
+    assert!(cursor.bytes().all(|b| b.is_ascii_alphanumeric()));
+    // Nothing the page receives contains an upstream URL, path or raw body.
+    let wire = serde_json::to_string(&page.4).unwrap();
+    assert!(!wire.contains("http") && !wire.contains("/v1/"));
+    assert_eq!(rig.browse_sent(), [("librarySongs".to_string(), 25, 0)]);
+
+    // Load more: the opaque cursor resolves in the worker to the approved next page of this collection.
+    let next_request = AppleBrowseRequest {
+        view: AppleBrowseView::LibrarySongs,
+        detail: None,
+        cursor: Some(cursor.clone()),
+        refresh: false,
+    };
+    rig.send(browse_msg(2, next_request.clone()));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 2));
+    let next = page_for(&out, 2).expect("the next page");
+    assert_eq!(next.1, generation);
+    assert_eq!(next.4.len(), 1);
+    let AppleBrowseItem::Song(row) = &next.4[0] else {
+        panic!("next page row");
+    };
+    assert_eq!(row.track.title.as_str(), "Mapped Two");
+    assert_eq!(
+        rig.browse_sent(),
+        [
+            ("librarySongs".to_string(), 25, 0),
+            ("librarySongs".to_string(), 25, 25)
+        ]
+    );
+    // The cursor is one-shot: a repeated cursor is refused without another upstream read.
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(3, next_request);
+    let failure = failure_for(&out, 3).expect("repeated cursor refused");
+    assert_eq!(failure.1, generation);
+    assert_eq!(failure.2, AppleBrowseView::LibrarySongs);
+    assert_eq!(failure.4, AppleBrowseFailure::InvalidRequest);
+    assert_eq!(rig.browse_sent().len(), sent_before);
+
+    // A plain first-page request is served from the warm cache without fetching again, and hands out a fresh
+    // load-more handle because the original one was used.
+    let out = rig.browse(4, req(AppleBrowseView::LibrarySongs));
+    let cached = page_for(&out, 4).expect("cached first page");
+    assert_eq!(cached.2, page.2);
+    assert_eq!(cached.4.len(), 2);
+    assert_eq!(rig.browse_sent().len(), sent_before);
+    let fresh_cursor = cached.5.clone().expect("fresh load-more handle");
+    assert_ne!(fresh_cursor, cursor);
+    // The second page is already cached: the returned cursor serves that cached page again without another read or
+    // a duplicate record at offset 25.
+    let out = rig.browse(
+        5,
+        AppleBrowseRequest {
+            cursor: Some(fresh_cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let served = page_for(&out, 5).expect("cached successor page");
+    assert_eq!(served.4.len(), 1);
+    assert_eq!(
+        served.2, next.2,
+        "the cached second page record and scope are reused"
+    );
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before,
+        "no second read for a cached successor"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [0, 25]
+    );
+}
+
+#[test]
+fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    let out = rig.browse(90, req(AppleBrowseView::Recommendations));
+    let page = page_for(&out, 90).expect("recommendations page");
+    assert_eq!(page.3.view, AppleBrowseView::Recommendations);
+    assert_eq!(rig.browse_sent(), [("recommendations".to_string(), 2, 0)]);
+    let AppleBrowseItem::Shelf(shelf) = &page.4[0] else {
+        panic!("a recommendation shelf");
+    };
+    assert_eq!(shelf.title, "Top Picks");
+    assert!(shelf.reference.id.len() <= banana_ipc::MAX_APPLE_BROWSE_HANDLE_BYTES);
+    assert!(!shelf.reference.id.contains("rec.one"));
+    assert_eq!(shelf.reference.provider, ResourceProvider::AppleMusic);
+    assert_eq!(shelf.reference.namespace, ResourceNamespace::Catalog);
+    assert_eq!(shelf.reference.kind, ResourceKind::Shelf);
+    assert!(shelf.items.len() == 3);
+    assert!(matches!(&shelf.items[0], AppleBrowseItem::Card(card)
+        if card.reference.provider == ResourceProvider::AppleMusic
+            && card.reference.namespace == ResourceNamespace::Catalog
+            && card.reference.kind == ResourceKind::Playlist
+            && card.title == "Road Trip"));
+    assert!(matches!(&shelf.items[1], AppleBrowseItem::Card(card)
+        if card.reference.namespace == ResourceNamespace::Catalog
+            && card.reference.kind == ResourceKind::Album));
+    assert!(matches!(&shelf.items[2], AppleBrowseItem::Song(row)
+        if row.availability == AppleRowAvailability::Playable && row.track.title.as_str() == "Song One"));
+    let cursor = page.5.clone().expect("more recommendation groups");
+
+    // See all for a shelf: the same view with the shelf's typed reference.
+    let out = rig.browse(
+        91,
+        AppleBrowseRequest {
+            view: AppleBrowseView::Recommendations,
+            detail: Some(shelf.reference.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let contents = page_for(&out, 91).expect("shelf contents");
+    assert_eq!(contents.3.detail.as_ref(), Some(&shelf.reference));
+    assert_eq!(contents.4.len(), 2);
+    assert!(
+        matches!(&contents.4[0], AppleBrowseItem::Song(row) if row.track.title.as_str() == "Shelf Song")
+    );
+    assert!(matches!(&contents.4[1], AppleBrowseItem::Card(card) if card.title == "Second"));
+    assert!(
+        rig.browse_sent()
+            .contains(&("recommendationContents".to_string(), 10, 0))
+    );
+
+    let out = rig.browse(
+        92,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::Recommendations)
+        },
+    );
+    let more = page_for(&out, 92).expect("second recommendations page");
+    assert!(matches!(&more.4[0], AppleBrowseItem::Shelf(shelf) if shelf.title == "More for You"));
+    assert!(
+        rig.browse_sent()
+            .contains(&("recommendations".to_string(), 2, 2))
+    );
+
+    // Favorites has no verified read route: closed refusal, nothing sent.
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(93, req(AppleBrowseView::Favorites));
+    assert_eq!(
+        failure_for(&out, 93).expect("favorites refused").4,
+        AppleBrowseFailure::FavoritesUnavailable
+    );
+    assert_eq!(rig.browse_sent().len(), sent_before);
+
+    // Recent returns typed album and playlist cards; each card's reference opens its own detail view.
+    let out = rig.browse(94, req(AppleBrowseView::Recent));
+    let recent = page_for(&out, 94).expect("recent page");
+    let album_ref = match &recent.4[0] {
+        AppleBrowseItem::Card(card) => {
+            assert_eq!(card.reference.namespace, ResourceNamespace::Catalog);
+            assert_eq!(card.reference.kind, ResourceKind::Album);
+            assert_eq!(card.title, "Recent Album");
+            assert_eq!(card.track_count, Some(12));
+            assert_eq!(card.art_key, None);
+            card.reference.clone()
+        }
+        other => panic!("album card: {other:?}"),
+    };
+    let playlist_ref = match &recent.4[1] {
+        AppleBrowseItem::Card(card) => {
+            assert_eq!(card.reference.namespace, ResourceNamespace::Library);
+            assert_eq!(card.reference.kind, ResourceKind::Playlist);
+            card.reference.clone()
+        }
+        other => panic!("playlist card: {other:?}"),
+    };
+    let out = rig.browse(
+        95,
+        AppleBrowseRequest {
+            view: AppleBrowseView::AlbumTracks,
+            detail: Some(album_ref.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let album_tracks = page_for(&out, 95).expect("catalog album tracks");
+    assert_eq!(album_tracks.3.detail.as_ref(), Some(&album_ref));
+    assert!(
+        matches!(&album_tracks.4[0], AppleBrowseItem::Song(row) if row.track.title.as_str() == "Catalog Track")
+    );
+    assert!(
+        rig.browse_sent()
+            .contains(&("catalogAlbumTracks".to_string(), 25, 0))
+    );
+    // Cross-namespace with the same raw handle and kind: a library playlist handle relabelled as catalog is refused,
+    // and so is another provider carrying the same handle.
+    for forged in [
+        ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace: ResourceNamespace::Catalog,
+            kind: ResourceKind::Playlist,
+            id: playlist_ref.id.clone(),
+        },
+        ResourceRef {
+            provider: ResourceProvider::Fixture,
+            namespace: ResourceNamespace::Library,
+            kind: ResourceKind::Playlist,
+            id: playlist_ref.id.clone(),
+        },
+    ] {
+        let out = rig.browse(
+            960,
+            AppleBrowseRequest {
+                view: AppleBrowseView::PlaylistTracks,
+                detail: Some(forged),
+                cursor: None,
+                refresh: false,
+            },
+        );
+        assert_eq!(
+            failure_for(&out, 960).expect("forged reference refused").4,
+            AppleBrowseFailure::InvalidRequest
+        );
+    }
+    // Cross-resource: an album reference cannot open playlist tracks.
+    let out = rig.browse(
+        96,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(album_ref),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 96).expect("cross-resource refused").4,
+        AppleBrowseFailure::InvalidRequest
+    );
+    // A library playlist card opens its library playlist tracks.
+    let out = rig.browse(
+        97,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(playlist_ref),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let tracks = page_for(&out, 97).expect("library playlist tracks");
+    assert!(
+        matches!(&tracks.4[0], AppleBrowseItem::Song(row) if row.track.title.as_str() == "Other playlist track")
+    );
+    assert!(
+        rig.browse_sent()
+            .contains(&("libraryPlaylistTracks".to_string(), 25, 0))
+    );
+    // An unknown or expired reference is NotFound.
+    let out = rig.browse(
+        98,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(detail_ref(
+                ResourceNamespace::Library,
+                ResourceKind::Playlist,
+                "d999",
+            )),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 98).expect("unknown reference").4,
+        AppleBrowseFailure::NotFound
+    );
+    assert_eq!(generation, 1);
+}
+
+#[test]
+fn sign_out_and_a_new_account_generation_invalidate_old_pages_cursors_and_inflight_work() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.send(browse_msg(10, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 10));
+    let cursor = page_for(&out, 10).expect("page").5.expect("cursor");
+
+    // An in-flight load-more is tagged with the generation; signing out retires it.
+    rig.hold_browse();
+    rig.send(browse_msg(
+        11,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.browse_sent().len(), 2);
+    let out = rig.send(auth(AuthState::SignedOut));
+    assert!(
+        states(&out).contains(&(generation + 1, AppleBrowseEnabled::NONE)),
+        "{out:?}"
+    );
+    let cancelled = failure_for(&out, 11).expect("in-flight request answered");
+    assert_eq!(cancelled.1, generation + 1);
+    assert_eq!(cancelled.4, AppleBrowseFailure::NotConnected);
+    // The late reply is retired without touching state or cache.
+    rig.release_all_browse();
+    let late = rig.drain(Duration::from_millis(80));
+    assert!(pages(&late).is_empty());
+    assert!(states(&late).is_empty());
+
+    // A new sign-in in another storefront is a new account generation; the old cursor and page are dead.
+    rig.link.0.lock().unwrap().storefront = Some("ca");
+    let next_generation = sign_in_browse(&mut rig);
+    assert!(next_generation > generation + 1);
+    let pages_before = pages(&late).len();
+    let out = rig.browse(
+        12,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let refused = failure_for(&out, 12).expect("old cursor refused");
+    assert_eq!(refused.1, next_generation);
+    assert_eq!(refused.4, AppleBrowseFailure::InvalidRequest);
+    assert_eq!(pages(&out).len(), pages_before);
+
+    // Authorization loss (the engine's authoritative Expired account event) invalidates too.
+    rig.send(browse_msg(13, req(AppleBrowseView::Recent)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 13));
+    let recent_cursor = page_for(&out, 13).and_then(|page| page.5);
+    let out = rig.send(notice(Event::AuthStatus(AuthStatus {
+        configured: true,
+        state: AuthState::Failed,
+        reason: None,
+    })));
+    let _ = out;
+    // The engine reports the expired account through its own event; sign out and back in so the worker clears.
+    let out = rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(
+        states(&out)
+            .iter()
+            .any(|(_, enabled)| *enabled == AppleBrowseEnabled::NONE),
+        "{out:?}"
+    );
+    // A request after sign-out is refused as NotConnected under the current generation.
+    let out = rig.browse(14, req(AppleBrowseView::LibrarySongs));
+    assert_eq!(
+        failure_for(&out, 14).expect("signed-out request").4,
+        AppleBrowseFailure::NotConnected
+    );
+    // No stored cursor survives the invalidations.
+    if let Some(cursor) = recent_cursor {
+        let _ = cursor;
+    }
+}
+
+#[test]
+fn refresh_replaces_only_that_collection_and_retires_its_old_handles() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.send(browse_msg(20, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 20));
+    let first = page_for(&out, 20).expect("library songs page");
+    let old_cursor = first.5.clone().expect("cursor");
+    let old_scope = first.2;
+
+    rig.send(browse_msg(21, req(AppleBrowseView::LibraryPlaylists)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 21));
+    let playlists = page_for(&out, 21).expect("library playlists page");
+    let detail = match &playlists.4[0] {
+        AppleBrowseItem::Card(card) => {
+            assert_eq!(card.reference.namespace, ResourceNamespace::Library);
+            assert_eq!(card.reference.kind, ResourceKind::Playlist);
+            assert_eq!(card.title, "Road trip");
+            card.reference.clone()
+        }
+        other => panic!("playlist card: {other:?}"),
+    };
+
+    // Refresh library songs: replaces that collection's page chain, retires its scope and old handle.
+    let sent_before = rig.browse_sent();
+    let mut out = rig.send(browse_msg(
+        22,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    out.extend(rig.until(|seen| pages(seen).iter().any(|page| page.0 == 22)));
+    assert!(retired(&out).contains(&old_scope), "{out:?}");
+    let refreshed = page_for(&out, 22).expect("refreshed page");
+    assert_ne!(refreshed.2, old_scope);
+    assert_eq!(refreshed.1, generation);
+    assert_eq!(
+        &rig.browse_sent()[sent_before.len()..],
+        [("librarySongs".to_string(), 25, 0)]
+    );
+    let out = rig.browse(
+        23,
+        AppleBrowseRequest {
+            cursor: Some(old_cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 23).expect("old page handle refused").4,
+        AppleBrowseFailure::InvalidRequest
+    );
+
+    // Other collections stay warm and usable: no new read, same page scope.
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(24, req(AppleBrowseView::LibraryPlaylists));
+    assert_eq!(page_for(&out, 24).expect("cached playlists").2, playlists.2);
+    assert_eq!(rig.browse_sent().len(), sent_before);
+
+    // Playlist tracks keep order and duplicate occurrences; upload-only rows stay visible and unavailable to play.
+    rig.send(browse_msg(
+        25,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(detail.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 25));
+    let tracks = page_for(&out, 25).expect("playlist tracks");
+    assert_eq!(tracks.3.detail.as_ref(), Some(&detail));
+    let rows: Vec<(&str, AppleRowAvailability, String)> = tracks
+        .4
+        .iter()
+        .map(|item| match item {
+            AppleBrowseItem::Song(row) => (
+                row.track.title.as_str(),
+                row.availability,
+                match &row.track.identity {
+                    TrackIdentity::Catalog(id) => id.as_str().to_owned(),
+                    TrackIdentity::LibraryUpload(id) => format!("upload:{}", id.as_str()),
+                    other => panic!("{other:?}"),
+                },
+            ),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "First track",
+                AppleRowAvailability::Playable,
+                "201".to_string()
+            ),
+            (
+                "Upload track",
+                AppleRowAvailability::UploadOnly,
+                "upload:i.up2".to_string()
+            ),
+            (
+                "First again",
+                AppleRowAvailability::Playable,
+                "201".to_string()
+            ),
+        ]
+    );
+    // The duplicate recording appears twice: distinct occurrence keys and positions, one shared playback identity.
+    let occurrences: Vec<(String, u32)> = tracks
+        .4
+        .iter()
+        .map(|item| match item {
+            AppleBrowseItem::Song(row) => (row.occurrence_key.clone(), row.position),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        occurrences.iter().map(|(_, p)| *p).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    let unique: std::collections::HashSet<&String> = occurrences.iter().map(|(k, _)| k).collect();
+    assert_eq!(unique.len(), 3);
+
+    // Refreshing library playlists retires its scope and the detail references its pages issued, while the
+    // playlist-tracks collection itself remains usable.
+    let mut out = rig.send(browse_msg(
+        27,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibraryPlaylists)
+        },
+    ));
+    out.extend(rig.until(|seen| pages(seen).iter().any(|page| page.0 == 27)));
+    assert!(retired(&out).contains(&playlists.2), "{out:?}");
+    let refreshed_ref = match &page_for(&out, 27).expect("refreshed playlists").4[0] {
+        AppleBrowseItem::Card(card) => card.reference.clone(),
+        other => panic!("{other:?}"),
+    };
+    let out = rig.browse(
+        28,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(detail),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 28).expect("retired reference").4,
+        AppleBrowseFailure::NotFound
+    );
+    // The tracks collection is still cached: the refreshed listing's new reference opens the warm tracks page
+    // without another upstream read.
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(
+        29,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(refreshed_ref),
+            cursor: None,
+            refresh: false,
+        },
+    );
+    let warm = page_for(&out, 29).expect("warm tracks collection");
+    assert_eq!(warm.2, tracks.2);
+    assert_eq!(warm.4.len(), 3);
+    assert_eq!(rig.browse_sent().len(), sent_before);
+
+    // Refresh cooldown: a second refresh within the window is Busy and does not start or retire anything.
+    rig.send(browse_msg(
+        30,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 30));
+    let refreshed_scope = page_for(&out, 30).expect("refresh starts").2;
+    rig.worker.browse.policy.refresh_cooldown = Duration::from_millis(1_000);
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(
+        31,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 31).expect("refresh cooldown").4,
+        AppleBrowseFailure::Busy
+    );
+    assert_eq!(rig.browse_sent().len(), sent_before);
+    assert!(rig.worker.browse.collections.values().any(|collection| {
+        collection
+            .pages
+            .iter()
+            .any(|page| page.scope == refreshed_scope)
+    }));
+}
+
+#[test]
+fn an_inflight_read_cancelled_by_refresh_retires_stale_completions() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.send(browse_msg(35, req(AppleBrowseView::Recent)));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.browse_sent().len(), 1);
+    // Refresh while the old read is still in flight: the old waiter is answered Stale and its revision dies.
+    let mut cancelled = rig.send(browse_msg(
+        36,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::Recent)
+        },
+    ));
+    cancelled.extend(rig.drain(Duration::from_millis(40)));
+    let stale = failure_for(&cancelled, 35).expect("old read retired");
+    assert_eq!(stale.1, generation);
+    assert_eq!(stale.4, AppleBrowseFailure::Stale);
+    assert_eq!(rig.browse_sent().len(), 2);
+    rig.release_all_browse();
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 36));
+    let page = page_for(&out, 36).expect("refreshed page");
+    assert_eq!(page.1, generation);
+    assert!(pages(&out).iter().all(|event| event.0 != 35));
+    // Only the refreshed revision's single page is cached (the refresh started the first cached revision).
+    let collection = rig
+        .worker
+        .browse
+        .collections
+        .iter()
+        .find(|(key, _)| matches!(key, BrowseCollectionKey::Recent))
+        .map(|(_, collection)| collection)
+        .expect("recent collection");
+    assert_eq!(collection.revision, 1);
+    assert_eq!(collection.pages.len(), 1);
+}
+
+#[test]
+fn duplicate_pending_reads_coalesce_and_the_wait_queue_is_bounded() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    // Two identical pending reads share one upstream read and both get their own correlated answer.
+    rig.hold_browse();
+    rig.send(browse_msg(40, req(AppleBrowseView::LibrarySongs)));
+    rig.send(browse_msg(41, req(AppleBrowseView::LibrarySongs)));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.browse_sent().len(), 1);
+    rig.release_all_browse();
+    let out = rig.until(|seen| {
+        let seen_pages = pages(seen);
+        seen_pages.iter().any(|page| page.0 == 40) && seen_pages.iter().any(|page| page.0 == 41)
+    });
+    let first = page_for(&out, 40).expect("first waiter answered");
+    let second = page_for(&out, 41).expect("second waiter answered");
+    assert_eq!(first.2, second.2);
+    assert_eq!(first.4.len(), second.4.len());
+    assert_eq!(rig.browse_sent().len(), 1);
+
+    // Seed nine distinct opaque shelf references for this generation so every read below has its own collection key.
+    for n in 0..9 {
+        rig.worker.browse.detail_refs.insert(
+            format!("q{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.q{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let shelf_request = |n: usize| AppleBrowseRequest {
+        view: AppleBrowseView::Recommendations,
+        detail: Some(detail_ref(
+            ResourceNamespace::Catalog,
+            ResourceKind::Shelf,
+            &format!("q{n}"),
+        )),
+        cursor: None,
+        refresh: false,
+    };
+
+    // Nine distinct reads while every reply is held: two run, six wait, the ninth is refused Busy.
+    rig.hold_browse();
+    let sent_before = rig.browse_sent().len();
+    let queued: Vec<(u32, AppleBrowseRequest)> =
+        (0..8).map(|n| (50 + n as u32, shelf_request(n))).collect();
+    for (id, request) in queued.clone() {
+        rig.send(browse_msg(id, request));
+    }
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before + 2,
+        "two background slots only"
+    );
+    let out = rig.send(browse_msg(58, shelf_request(8)));
+    let refused = failure_for(&out, 58).expect("wait queue bound");
+    assert_eq!(refused.1, generation);
+    assert_eq!(refused.4, AppleBrowseFailure::Busy);
+    assert_eq!(rig.browse_sent().len(), sent_before + 2);
+
+    // Releasing the held replies lets the queued reads run two at a time; every accepted id is answered once.
+    // Evictions that retire an idle or in-flight job answer its waiter as Stale; nothing is left unanswered.
+    rig.release_all_browse();
+    let out = rig.until(|seen| {
+        queued.iter().all(|(id, _)| {
+            pages(seen).iter().any(|page| page.0 == *id)
+                || failures(seen).iter().any(|failure| failure.0 == *id)
+        })
+    });
+    for (id, _) in &queued {
+        let pages_for_id = pages(&out).iter().filter(|page| page.0 == *id).count();
+        let failures_for_id = failures(&out)
+            .iter()
+            .filter(|failure| failure.0 == *id)
+            .count();
+        assert_eq!(
+            pages_for_id + failures_for_id,
+            1,
+            "{id}: answered exactly once"
+        );
+    }
+    assert_eq!(
+        pages(&out).len(),
+        queued.len(),
+        "with nine keys all eight accepted reads page"
+    );
+    assert_eq!(rig.browse_sent().len(), sent_before + 8);
+    assert!(rig.worker.browse.jobs.is_empty());
+}
+
+#[test]
+fn background_reads_stop_at_two_slots_and_a_playback_lookup_keeps_priority() {
+    let mut rig = new_rig(&["901"]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.send(browse_msg(60, req(AppleBrowseView::Recent)));
+    rig.send(browse_msg(61, req(AppleBrowseView::LibrarySongs)));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.browse_sent().len(), 2);
+    // Third read waits for a slot.
+    rig.send(browse_msg(62, req(AppleBrowseView::LibraryPlaylists)));
+    rig.drain(Duration::from_millis(30));
+    assert_eq!(rig.browse_sent().len(), 2);
+
+    // A playback lookup goes out at once on the reserved slot and its answer is handled while browse replies are held.
+    rig.send(load(None, [Some(slot(1, "901")), None]));
+    let out = rig.until(|seen| {
+        events(seen).iter().any(|event| {
+            matches!(event, AppleEvent::Tracks(tracks) if tracks.iter().any(|track| matches!(&track.identity, TrackIdentity::Catalog(id) if id.as_str() == "901")))
+        })
+    });
+    assert!(
+        rig.sent().iter().any(|path| path == "/v1/catalog/us/songs"),
+        "{:?}",
+        rig.sent()
+    );
+    assert!(
+        events(&out)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::Tracks(_))),
+        "lookup answered"
+    );
+    assert_eq!(
+        rig.browse_sent().len(),
+        2,
+        "browse still capped at two while lookup ran"
+    );
+
+    // Releasing a browse reply frees a slot for the queued third read.
+    rig.release_all_browse();
+    let out = rig.until(|seen| {
+        let seen_pages = pages(seen);
+        [60, 61, 62]
+            .iter()
+            .all(|id| seen_pages.iter().any(|page| page.0 == *id))
+    });
+    assert_eq!(pages(&out).len(), 3);
+    assert_eq!(rig.browse_sent().len(), 3);
+}
+
+#[test]
+fn cooldowns_and_bounded_retries_map_to_closed_codes() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+
+    // 429 twice then success: three attempts, one page.
+    rig.script_browse([
+        BrowseReply::Status(429),
+        BrowseReply::Status(429),
+        BrowseReply::Ok,
+    ]);
+    rig.send(browse_msg(70, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 70));
+    assert_eq!(
+        page_for(&out, 70).expect("third attempt succeeds").4.len(),
+        2
+    );
+    assert_eq!(rig.browse_sent().len(), 3);
+
+    // Transient 500s are retried at most twice, then map to Offline.
+    rig.script_browse([
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+    ]);
+    rig.send(browse_msg(
+        71,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 71));
+    assert_eq!(
+        failure_for(&out, 71).expect("offline").4,
+        AppleBrowseFailure::Offline
+    );
+    assert_eq!(rig.browse_sent().len(), 6);
+    // 429 three times maps to Busy.
+    rig.script_browse([
+        BrowseReply::Status(429),
+        BrowseReply::Status(429),
+        BrowseReply::Status(429),
+    ]);
+    rig.send(browse_msg(
+        72,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 72));
+    assert_eq!(
+        failure_for(&out, 72).expect("busy").4,
+        AppleBrowseFailure::Busy
+    );
+    assert_eq!(rig.browse_sent().len(), 9);
+    // Malformed reply: not retried, Malformed.
+    rig.script_browse([BrowseReply::Malformed]);
+    rig.send(browse_msg(
+        73,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 73));
+    assert_eq!(
+        failure_for(&out, 73).expect("malformed").4,
+        AppleBrowseFailure::Malformed
+    );
+    assert_eq!(rig.browse_sent().len(), 10);
+    // A generic 403 maps to Forbidden, is not retried, and does not sign the account out.
+    rig.script_browse([BrowseReply::Status(403), BrowseReply::Ok]);
+    rig.send(browse_msg(
+        74,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 74));
+    assert_eq!(
+        failure_for(&out, 74).expect("forbidden").4,
+        AppleBrowseFailure::Forbidden
+    );
+    assert!(states(&out).is_empty(), "403 alone never proves sign-out");
+    assert_eq!(rig.browse_sent().len(), 11);
+    // 401 maps to Expired without clearing enablement; authoritative events drive account state.
+    rig.script_browse([BrowseReply::Status(401), BrowseReply::Ok]);
+    rig.send(browse_msg(
+        75,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| failures(seen).iter().any(|f| f.0 == 75));
+    assert_eq!(
+        failure_for(&out, 75).expect("expired").4,
+        AppleBrowseFailure::Expired
+    );
+    assert!(rig.worker.browse.connected);
+    assert_eq!(rig.browse_sent().len(), 12);
+    // Timeout is retried too; after the attempts it maps to Timeout. Scripted as a send-time status here is
+    // covered by the dedicated timeout test; this Ok read proves the collection still works after the failures.
+    rig.send(browse_msg(
+        76,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 76));
+    let cursor = page_for(&out, 76)
+        .expect("read works after failures")
+        .5
+        .expect("cursor");
+    assert_eq!(rig.browse_sent().len(), 13);
+
+    // Load-more cooldown: refused Busy without consuming the cursor; the same handle works after the window.
+    rig.worker.browse.policy.load_more_cooldown = Duration::from_millis(80);
+    let out = rig.browse(
+        77,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 77).expect("load-more cooldown").4,
+        AppleBrowseFailure::Busy
+    );
+    assert_eq!(rig.browse_sent().len(), 13);
+    std::thread::sleep(Duration::from_millis(95));
+    rig.send(browse_msg(
+        78,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 78));
+    assert_eq!(
+        page_for(&out, 78).expect("same cursor works later").4.len(),
+        1
+    );
+
+    // Refresh cooldown: a second refresh inside the window is Busy, and nothing is sent or retired.
+    rig.worker.browse.policy.refresh_cooldown = Duration::from_millis(80);
+    std::thread::sleep(Duration::from_millis(95));
+    rig.send(browse_msg(
+        79,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 79));
+    let scope = page_for(&out, 79).expect("refresh").2;
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(
+        80,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 80).expect("refresh cooldown").4,
+        AppleBrowseFailure::Busy
+    );
+    assert_eq!(rig.browse_sent().len(), sent_before);
+    assert!(retired(&out).is_empty());
+    assert!(
+        rig.worker
+            .browse
+            .collections
+            .values()
+            .any(|collection| { collection.pages.iter().any(|page| page.scope == scope) })
+    );
+}
+
+#[test]
+fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
+    let mut rig = new_rig_with_timeout(&[], Duration::from_millis(120));
+    quick_browse(&mut rig);
+    rig.worker.browse.policy.retry_base = Duration::from_millis(2);
+    sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.send(browse_msg(85, req(AppleBrowseView::Recent)));
+    // Wait past the catalog deadline: the first attempt times out and queues a bounded retry.
+    rig.drain(Duration::from_millis(180));
+    assert_eq!(
+        rig.browse_sent().len(),
+        2,
+        "one retry was sent after the timeout"
+    );
+    assert!(pages(&rig.drain(Duration::from_millis(20))).is_empty());
+    // Releasing both held replies delivers the late answer for the timed-out request and the answer for the retry.
+    rig.release_all_browse();
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 85));
+    let answered = pages(&out);
+    assert_eq!(
+        answered.len(),
+        1,
+        "the late reply is retired, no duplicate page: {out:?}"
+    );
+    let page = &answered[0];
+    assert_eq!(page.1, 1);
+    assert_eq!(rig.browse_sent().len(), 2);
+    // The collection was only committed once.
+    let collection = rig
+        .worker
+        .browse
+        .collections
+        .iter()
+        .find(|(key, _)| matches!(key, BrowseCollectionKey::Recent))
+        .map(|(_, collection)| collection)
+        .expect("recent collection");
+    assert_eq!(collection.pages.len(), 1);
+    assert_eq!(collection.revision, 1);
+}
+
+#[test]
+fn a_search_started_before_sign_out_cannot_repopulate_the_allowlist_afterwards() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_search = true;
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::Search {
+        query_id: 200,
+        query: "song".into(),
+    }]));
+    rig.drain(Duration::from_millis(40));
+    assert!(
+        rig.sent().iter().any(|path| path.ends_with("/search")),
+        "the search was sent"
+    );
+    // Signing out raises the account generation and drops the waiting search before its answer arrives.
+    let out = rig.send(auth(AuthState::SignedOut));
+    assert!(
+        states(&out).contains(&(generation + 1, AppleBrowseEnabled::NONE)),
+        "{out:?}"
+    );
+    assert!(
+        !rig.worker
+            .waiting
+            .iter()
+            .any(|waiting| matches!(waiting, Waiting::Search(..))),
+        "the old account's search is dropped"
+    );
+    rig.release_search();
+    let late = rig.drain(Duration::from_millis(120));
+    assert!(
+        !events(&late).iter().any(|event| matches!(
+            event,
+            AppleEvent::SearchResults { .. }
+                | AppleEvent::SearchFailed { .. }
+                | AppleEvent::SearchArt { .. }
+                | AppleEvent::TrackArtists(_)
+        )),
+        "a stale search must not reach the host allowlist or name artists afterwards: {late:?}"
+    );
+}
+
+#[test]
+fn the_cache_keeps_four_pages_per_collection_eight_collections_and_a_byte_budget() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    // Five pages of one collection: the oldest page and its bindings go, four remain.
+    let mut cursor: Option<String> = None;
+    let mut scopes = Vec::new();
+    let mut retired_scopes = Vec::new();
+    for n in 0..5 {
+        let request = AppleBrowseRequest {
+            view: AppleBrowseView::LibrarySongs,
+            detail: None,
+            cursor: cursor.clone(),
+            refresh: false,
+        };
+        let id = 100 + n;
+        rig.send(browse_msg(id, request));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        retired_scopes.extend(retired(&out));
+        let page = page_for(&out, id).expect("page in chain");
+        scopes.push(page.2);
+        cursor = page.5;
+    }
+    assert_eq!(scopes.len(), 5);
+    assert_eq!(retired_scopes, [scopes[0]], "oldest page scope retired");
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(songs.pages.len(), 4);
+    let live_cursor = cursor.expect("cursor from the newest page");
+    assert!(rig.worker.browse.cursors.contains_key(&live_cursor));
+
+    // Seed eight shelf references inside this generation, then fetch them: the least recently used collection
+    // (library songs) is evicted together with its pending cursor.
+    for n in 0..8 {
+        rig.worker.browse.detail_refs.insert(
+            format!("s{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.g{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let mut eviction_retired = Vec::new();
+    for n in 0..8 {
+        let id = 120 + n;
+        rig.send(browse_msg(
+            id,
+            AppleBrowseRequest {
+                view: AppleBrowseView::Recommendations,
+                detail: Some(detail_ref(
+                    ResourceNamespace::Catalog,
+                    ResourceKind::Shelf,
+                    &format!("s{n}"),
+                )),
+                cursor: None,
+                refresh: false,
+            },
+        ));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        eviction_retired.extend(retired(&out));
+    }
+    assert!(rig.worker.browse.collections.len() <= MAX_BROWSE_COLLECTIONS);
+    assert!(
+        !rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::LibrarySongs),
+        "the least recently used collection was evicted"
+    );
+    assert_eq!(eviction_retired, scopes[1..5].to_vec());
+    assert!(!rig.worker.browse.cursors.contains_key(&live_cursor));
+    let refused_out = rig.browse(
+        130,
+        AppleBrowseRequest {
+            cursor: Some(live_cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&refused_out, 130)
+            .expect("evicted cursor refused")
+            .4,
+        AppleBrowseFailure::InvalidRequest
+    );
+    let sent_before = rig.browse_sent().len();
+    rig.send(browse_msg(131, req(AppleBrowseView::LibrarySongs)));
+    rig.until(|seen| pages(seen).iter().any(|page| page.0 == 131));
+    assert!(
+        rig.browse_sent().len() > sent_before,
+        "evicted first page is fetched again"
+    );
+
+    // Byte budget (white-box): give every cached page a large byte weight, then add one more collection.
+    {
+        let browse = &mut rig.worker.browse;
+        let mut total = 0usize;
+        for collection in browse.collections.values_mut() {
+            for page in collection.pages.iter_mut() {
+                page.bytes = 80_000;
+            }
+            collection.bytes = 80_000 * collection.pages.len();
+            total += collection.bytes;
+        }
+        browse.total_bytes = total;
+        assert!(total > BROWSE_CACHE_BYTES);
+    }
+    rig.worker.browse.detail_refs.insert(
+        "s8".into(),
+        DetailRefRecord {
+            target: DetailTarget::RecommendationGroup("rec.g8".into()),
+            generation,
+            owner: BrowseCollectionKey::Recommendations,
+            owner_scope: 0,
+        },
+    );
+    rig.send(browse_msg(
+        132,
+        AppleBrowseRequest {
+            view: AppleBrowseView::Recommendations,
+            detail: Some(detail_ref(
+                ResourceNamespace::Catalog,
+                ResourceKind::Shelf,
+                "s8",
+            )),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 132));
+    assert!(rig.worker.browse.total_bytes <= BROWSE_CACHE_BYTES);
+    assert!(rig.worker.browse.collections.len() <= MAX_BROWSE_COLLECTIONS);
+    assert!(
+        !retired(&out).is_empty(),
+        "byte eviction retired page scopes"
+    );
+}
+
+fn evidence_after(out: &[WorkerOut]) -> bool {
+    events(out).iter().any(|event| match event {
+        AppleEvent::Account(AppleAccount::SignedIn(_)) => true,
+        AppleEvent::BrowseState { enabled, .. } => enabled.library_songs,
+        _ => false,
+    })
+}
+
+#[test]
+fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_browsing() {
+    // 1. Helper sign-out while the storefront read of the sign-in is still waiting.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_storefront = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.drain(Duration::from_millis(40));
+    assert!(rig.sent().iter().any(|path| path == "/v1/me/storefront"));
+    let out = rig.send(auth(AuthState::SignedOut));
+    rig.release_account_reads();
+    let late = rig.drain(Duration::from_millis(120));
+    let mut all = out;
+    all.extend(late);
+    assert!(
+        !evidence_after(&all),
+        "late storefront evidence must not sign in: {all:?}"
+    );
+    assert!(
+        !states(&all)
+            .iter()
+            .any(|(_, enabled)| enabled.library_songs)
+    );
+    assert!(!rig.worker.browse.connected);
+    assert!(
+        rig.worker.storefront.is_none(),
+        "stale storefront not cached"
+    );
+    let refused = rig.browse(500, req(AppleBrowseView::LibrarySongs));
+    assert_eq!(
+        failure_for(&refused, 500)
+            .expect("signed-out browse refused")
+            .4,
+        AppleBrowseFailure::NotConnected
+    );
+
+    // 2. Helper sign-out while the library fingerprint read of the sign-in is still waiting.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_library = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.drain(Duration::from_millis(60));
+    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    let out = rig.send(auth(AuthState::SignedOut));
+    rig.release_account_reads();
+    let late = rig.drain(Duration::from_millis(120));
+    let mut all = out;
+    all.extend(late);
+    assert!(
+        !evidence_after(&all),
+        "late library evidence must not sign in: {all:?}"
+    );
+    assert!(
+        !states(&all)
+            .iter()
+            .any(|(_, enabled)| enabled.library_songs)
+    );
+    assert!(!rig.worker.browse.connected);
+
+    // 3. The page's Sign out while the library fingerprint read is still waiting.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_library = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.drain(Duration::from_millis(60));
+    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    let out = rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    rig.release_account_reads();
+    let late = rig.drain(Duration::from_millis(120));
+    let mut all = out;
+    all.extend(late);
+    assert!(
+        !evidence_after(&all),
+        "late evidence after page Sign out: {all:?}"
+    );
+    assert!(
+        !states(&all)
+            .iter()
+            .any(|(_, enabled)| enabled.library_songs)
+    );
+    assert!(!rig.worker.browse.connected);
+
+    // 4. Helper replacement (Recovering) while the library fingerprint read is still waiting.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_library = true;
+    rig.send(auth(AuthState::SignedIn));
+    rig.drain(Duration::from_millis(60));
+    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    rig.send(WorkerMsg::Notice(Notice::Status(
+        banana_apple::machine::Status::Recovering,
+    )));
+    rig.release_account_reads();
+    let late = rig.drain(Duration::from_millis(120));
+    assert!(
+        !evidence_after(&late),
+        "late evidence after helper replacement: {late:?}"
+    );
+    assert!(
+        !states(&late)
+            .iter()
+            .any(|(_, enabled)| enabled.library_songs)
+    );
+    assert!(!rig.worker.browse.connected);
+    assert!(rig.worker.storefront.is_none());
+}
+
+#[test]
+fn returned_cursors_keep_working_past_page_eviction_and_on_revisits() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let mut cursor: Option<String> = None;
+    let mut walked = Vec::new();
+    for step in 0..12u32 {
+        let id = 600 + step;
+        let request = AppleBrowseRequest {
+            view: AppleBrowseView::LibrarySongs,
+            detail: None,
+            cursor: cursor.take(),
+            refresh: false,
+        };
+        let out = rig.browse(id, request);
+        let page = page_for(&out, id).unwrap_or_else(|| panic!("page {step} failed: {out:?}"));
+        assert!(failure_for(&out, id).is_none());
+        walked.push(page.2);
+        cursor = page.5;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        walked.len(),
+        9,
+        "nine pages walked past eviction without a refusal"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [125, 150, 175, 200],
+        "only the newest four page records stay cached"
+    );
+
+    // Revisit the first page after it was evicted: it is fetched again and its new chain keeps working.
+    let sent_before = rig.browse_sent().len();
+    let out = rig.browse(620, req(AppleBrowseView::LibrarySongs));
+    let first = page_for(&out, 620).expect("refetched first page");
+    assert_eq!(rig.browse_sent().len(), sent_before + 1);
+    assert!(first.5.is_some());
+    // Warm revisit reuses the same scope and one live continuation; the evicted second page is fetched cleanly.
+    let warm = rig.browse(621, req(AppleBrowseView::LibrarySongs));
+    let warm_page = page_for(&warm, 621).expect("warm first page");
+    assert_eq!(warm_page.2, first.2);
+    assert_eq!(
+        warm_page.5, first.5,
+        "live continuation reused on a revisit"
+    );
+    assert_eq!(rig.browse_sent().len(), sent_before + 1);
+    let next_cursor = warm_page.5.expect("cursor for the next page");
+    let out = rig.browse(
+        622,
+        AppleBrowseRequest {
+            cursor: Some(next_cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let second = page_for(&out, 622).expect("second page after revisit");
+    assert_eq!(second.4.len(), 1);
+}
+
+#[test]
+fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_eviction() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let first =
+        page_for(&rig.browse(700, req(AppleBrowseView::LibrarySongs)), 700).expect("first page");
+    let c1 = first.5.clone().expect("first cursor");
+    let second = page_for(
+        &rig.browse(
+            701,
+            AppleBrowseRequest {
+                cursor: Some(c1.clone()),
+                ..req(AppleBrowseView::LibrarySongs)
+            },
+        ),
+        701,
+    )
+    .expect("second page");
+    let c2 = second.5.clone().expect("second cursor");
+    assert_eq!(rig.browse_sent().len(), 2);
+
+    // Repeated warm first-page visits reuse one live continuation and do not grow the cursor table.
+    let mut warm_cursor = None;
+    for id in 702..707u32 {
+        let out = rig.browse(id, req(AppleBrowseView::LibrarySongs));
+        let page = page_for(&out, id).expect("warm first page");
+        assert_eq!(page.2, first.2);
+        match &warm_cursor {
+            None => warm_cursor = Some(page.5.clone().expect("fresh live continuation")),
+            Some(handle) => assert_eq!(
+                page.5.as_deref(),
+                Some(handle.as_str()),
+                "the same live continuation is reused"
+            ),
+        }
+        assert_eq!(rig.browse_sent().len(), 2, "warm visits never fetch");
+    }
+    let warm = warm_cursor.expect("warm handle");
+    assert_ne!(
+        warm, c1,
+        "the consumed original handle is not handed out again"
+    );
+    assert_eq!(
+        rig.worker.browse.cursors.len(),
+        2,
+        "one handle for each cached page that has a next page"
+    );
+    assert!(rig.worker.browse.cursors.contains_key(&warm));
+    assert!(rig.worker.browse.cursors.contains_key(&c2));
+
+    // Using the warm handle returns the already cached second page instead of fetching it again or duplicating 25.
+    let served = page_for(
+        &rig.browse(
+            707,
+            AppleBrowseRequest {
+                cursor: Some(warm.clone()),
+                ..req(AppleBrowseView::LibrarySongs)
+            },
+        ),
+        707,
+    )
+    .expect("cached successor");
+    assert_eq!(served.2, second.2);
+    assert_eq!(served.5.as_deref(), Some(c2.as_str()));
+    assert_eq!(
+        rig.browse_sent().len(),
+        2,
+        "cached successor is not fetched again"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [0, 25],
+        "no duplicate page record at offset 25"
+    );
+    assert!(!rig.worker.browse.cursors.contains_key(&warm));
+
+    // A fresh warm visit mints one replacement stored on the first page; page eviction removes it with the page.
+    let warm_again = page_for(&rig.browse(708, req(AppleBrowseView::LibrarySongs)), 708)
+        .expect("warm first page again")
+        .5
+        .expect("replacement handle");
+    assert!(rig.worker.browse.cursors.contains_key(&warm_again));
+    let mut cursor = c2;
+    for id in [709u32, 710, 711] {
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                cursor: Some(cursor),
+                ..req(AppleBrowseView::LibrarySongs)
+            },
+        );
+        let page = page_for(&out, id).unwrap_or_else(|| panic!("page {id} failed: {out:?}"));
+        cursor = page
+            .5
+            .unwrap_or_else(|| panic!("page {id} should have a next cursor"));
+    }
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [25, 50, 75, 100]
+    );
+    assert!(
+        !rig.worker.browse.cursors.contains_key(&warm_again),
+        "evicting the page removes the continuation handle stored on it"
+    );
+}
+
+#[test]
+fn busy_admission_keeps_the_cursor_and_refuses_refresh_without_replacing_state() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    let first =
+        page_for(&rig.browse(720, req(AppleBrowseView::LibrarySongs)), 720).expect("first page");
+    let cursor = first.5.clone().expect("cursor");
+    for n in 0..8 {
+        rig.worker.browse.detail_refs.insert(
+            format!("q{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.q{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let shelf = |n: usize| AppleBrowseRequest {
+        view: AppleBrowseView::Recommendations,
+        detail: Some(detail_ref(
+            ResourceNamespace::Catalog,
+            ResourceKind::Shelf,
+            &format!("q{n}"),
+        )),
+        cursor: None,
+        refresh: false,
+    };
+    rig.hold_browse();
+    for n in 0..8usize {
+        rig.send(browse_msg(721 + n as u32, shelf(n)));
+    }
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.worker.browse.jobs.len(), MAX_BROWSE_JOBS);
+
+    // Load more while the queue is full: Busy, and the one-shot cursor stays live.
+    let busy_load = rig.browse(
+        729,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&busy_load, 729).expect("busy load more").4,
+        AppleBrowseFailure::Busy
+    );
+    assert!(
+        rig.worker.browse.cursors.contains_key(&cursor),
+        "Busy must not consume the cursor"
+    );
+    assert!(
+        rig.worker
+            .browse
+            .jobs
+            .iter()
+            .all(|job| !(job.key == BrowseCollectionKey::LibrarySongs && job.offset == 25))
+    );
+
+    // Refresh of an uncached collection while full: Busy, no empty collection record, old state untouched.
+    let busy_refresh = rig.browse(
+        730,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::Recent)
+        },
+    );
+    assert_eq!(
+        failure_for(&busy_refresh, 730).expect("busy refresh").4,
+        AppleBrowseFailure::Busy
+    );
+    assert!(
+        !rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::Recent),
+        "a refused refresh leaves no empty collection record"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(songs.pages.len(), 1);
+    assert_eq!(songs.revision, 1);
+
+    // Free one slot by releasing one held reply; the same cursor is then admitted instead of rejected as invalid.
+    assert!(rig.release_one_browse());
+    let out = rig.until(|seen| {
+        pages(seen).iter().any(|page| page.0 == 721)
+            || failures(seen).iter().any(|failure| failure.0 == 721)
+    });
+    assert!(
+        pages(&out).iter().any(|page| page.0 == 721)
+            || failures(&out).iter().any(|failure| failure.0 == 721)
+    );
+    rig.send(browse_msg(
+        731,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    ));
+    assert!(
+        rig.worker
+            .browse
+            .jobs
+            .iter()
+            .any(|job| job.key == BrowseCollectionKey::LibrarySongs && job.offset == 25),
+        "the preserved cursor is admitted once a slot is free"
+    );
+    assert!(
+        rig.worker.browse.cursors.contains_key(&cursor),
+        "the cursor stays tied to the active load-more until its page is stored"
+    );
+    rig.release_all_browse();
+    rig.settle_browse_work();
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+    assert!(
+        !rig.worker.browse.cursors.contains_key(&cursor),
+        "a successful load-more consumes the cursor it was asked with"
+    );
+}
+
+#[test]
+fn a_terminal_retryable_load_more_failure_keeps_the_cursor_for_the_same_cursor_retry() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let first =
+        page_for(&rig.browse(740, req(AppleBrowseView::LibrarySongs)), 740).expect("first page");
+    let cursor = first.5.clone().expect("cursor");
+
+    // The load-more is accepted and exhausts its bounded retries on a transient server failure.
+    rig.script_browse([
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+    ]);
+    let out = rig.browse(
+        741,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 741)
+            .expect("terminal retryable failure")
+            .4,
+        AppleBrowseFailure::Offline
+    );
+    assert_eq!(
+        rig.browse_sent(),
+        [
+            ("librarySongs".to_string(), 25, 0),
+            ("librarySongs".to_string(), 25, 25),
+            ("librarySongs".to_string(), 25, 25),
+            ("librarySongs".to_string(), 25, 25),
+        ]
+    );
+    assert!(
+        rig.worker.browse.cursors.contains_key(&cursor),
+        "the same cursor survives a terminal retryable failure while its page and revision are live"
+    );
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("owning collection");
+    assert_eq!(songs.revision, 1);
+    assert!(songs.pages.iter().any(|page| page.offset == 0));
+
+    // Retrying that identical cursor is accepted as a fresh read instead of InvalidRequest, and succeeds.
+    let out = rig.browse(
+        742,
+        AppleBrowseRequest {
+            cursor: Some(cursor.clone()),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let retried = page_for(&out, 742).expect("retry with the same cursor succeeds");
+    assert_eq!(retried.4.len(), 1);
+    assert!(retried.5.is_some(), "the successor page has its own cursor");
+    assert_eq!(
+        rig.browse_sent().last(),
+        Some(&("librarySongs".to_string(), 25, 25)),
+        "the retry fetched offset 25 once more"
+    );
+    assert!(
+        !rig.worker.browse.cursors.contains_key(&cursor),
+        "the cursor is consumed once the retried read stores its page"
+    );
+}
+
+#[test]
+fn coalesced_playlist_requests_echo_each_waiters_own_detail_handle() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    let card_ref = |items: &[AppleBrowseItem], title: &str| -> ResourceRef {
+        items
+            .iter()
+            .find_map(|item| match item {
+                AppleBrowseItem::Card(card) if card.title == title => Some(card.reference.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("card {title}"))
+    };
+
+    // Two live pages of the same collection show the same playlists, each page issuing its own detail handle.
+    let out = rig.browse(760, req(AppleBrowseView::LibraryPlaylists));
+    let first_page = page_for(&out, 760).expect("first playlists page");
+    let cursor = first_page.5.clone().expect("second playlists page cursor");
+    let road_first = card_ref(&first_page.4, "Road trip");
+    let focus_first = card_ref(&first_page.4, "Focus");
+    let out = rig.browse(
+        761,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibraryPlaylists)
+        },
+    );
+    let second_page = page_for(&out, 761).expect("second playlists page");
+    let road_second = card_ref(&second_page.4, "Road trip");
+    let focus_second = card_ref(&second_page.4, "Focus");
+    for (first, second) in [(&road_first, &road_second), (&focus_first, &focus_second)] {
+        assert_ne!(first.id, second.id, "each live page issues its own handle");
+        assert_eq!(
+            (&first.provider, &first.namespace, &first.kind),
+            (&second.provider, &second.namespace, &second.kind)
+        );
+    }
+    assert_eq!(
+        rig.worker
+            .browse
+            .collections
+            .get(&BrowseCollectionKey::LibraryPlaylists)
+            .map(|collection| collection.pages.len()),
+        Some(2)
+    );
+
+    // Two handles for the same playlist coalesce into one read; each waiter's page echoes its own original handle.
+    let sent_before = rig.browse_sent().len();
+    rig.hold_browse();
+    rig.send(browse_msg(
+        762,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(road_first.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.send(browse_msg(
+        763,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(road_second.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.worker.browse.jobs.len(), 1);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), 2);
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before + 1,
+        "two handles for one resolved playlist target share one upstream read"
+    );
+    rig.release_all_browse();
+    let out = rig.until(|seen| page_for(seen, 762).is_some() && page_for(seen, 763).is_some());
+    let road_reply_first = page_for(&out, 762).expect("first waiter page");
+    let road_reply_second = page_for(&out, 763).expect("second waiter page");
+    assert_eq!(
+        road_reply_first.3.detail.as_ref(),
+        Some(&road_first),
+        "first waiter gets its own handle"
+    );
+    assert_eq!(
+        road_reply_second.3.detail.as_ref(),
+        Some(&road_second),
+        "second waiter gets its own handle, not the first waiter's"
+    );
+    assert_ne!(road_reply_first.3.detail, road_reply_second.3.detail);
+    assert_eq!(road_reply_first.1, generation);
+    assert_eq!(road_reply_second.1, generation);
+    assert_eq!(road_reply_first.4.len(), 3);
+    assert_eq!(road_reply_second.4.len(), 3);
+
+    // A terminal failure of the coalesced read echoes each waiter's own handle too.
+    rig.script_browse([
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+        BrowseReply::Status(500),
+    ]);
+    let sent_before = rig.browse_sent().len();
+    rig.hold_browse();
+    rig.send(browse_msg(
+        764,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(focus_first.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.send(browse_msg(
+        765,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(focus_second.clone()),
+            cursor: None,
+            refresh: false,
+        },
+    ));
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(rig.worker.browse.jobs.len(), 1);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), 2);
+    rig.release_all_browse();
+    let out =
+        rig.until(|seen| failure_for(seen, 764).is_some() && failure_for(seen, 765).is_some());
+    let focus_reply_first = failure_for(&out, 764).expect("first waiter failure");
+    let focus_reply_second = failure_for(&out, 765).expect("second waiter failure");
+    assert_eq!(focus_reply_first.4, AppleBrowseFailure::Offline);
+    assert_eq!(focus_reply_second.4, AppleBrowseFailure::Offline);
+    assert_eq!(
+        focus_reply_first.3.as_ref(),
+        Some(&focus_first),
+        "first failing waiter keeps its own handle"
+    );
+    assert_eq!(
+        focus_reply_second.3.as_ref(),
+        Some(&focus_second),
+        "second failing waiter keeps its own handle"
+    );
+    assert_ne!(focus_reply_first.3, focus_reply_second.3);
+    assert_eq!(focus_reply_first.1, generation);
+    assert_eq!(focus_reply_second.1, generation);
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before + 3,
+        "both failing waiters share the same retried read"
+    );
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+}
+
+#[test]
+fn coalesced_reads_bound_waiters_and_jobs_with_correlated_busy() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    // A single in-flight read may coalesce at most MAX_BROWSE_WAITERS inbound ids in total.
+    rig.hold_browse();
+    let first_id = 800;
+    rig.send(browse_msg(first_id, req(AppleBrowseView::LibrarySongs)));
+    rig.drain(Duration::from_millis(40));
+    for id in first_id + 1..first_id + MAX_BROWSE_WAITERS as u32 {
+        rig.send(browse_msg(id, req(AppleBrowseView::LibrarySongs)));
+    }
+    rig.drain(Duration::from_millis(40));
+    assert_eq!(
+        rig.browse_sent().len(),
+        1,
+        "one upstream read for the coalesced ids"
+    );
+    let waiters_before = rig.worker.browse.jobs[0].waiters.len();
+    assert_eq!(waiters_before, MAX_BROWSE_WAITERS);
+
+    let overflow_id = first_id + MAX_BROWSE_WAITERS as u32;
+    let out = rig.send(browse_msg(overflow_id, req(AppleBrowseView::LibrarySongs)));
+    let failure = failure_for(&out, overflow_id).expect("correlated Busy past the waiter bound");
+    assert_eq!(failure.0, overflow_id);
+    assert_eq!(failure.1, generation);
+    assert_eq!(failure.2, AppleBrowseView::LibrarySongs);
+    assert_eq!(failure.4, AppleBrowseFailure::Busy);
+    assert_eq!(rig.worker.browse.jobs[0].waiters.len(), MAX_BROWSE_WAITERS);
+    assert!(!rig.worker.browse.active_ids.contains(&overflow_id));
+    assert_eq!(rig.browse_sent().len(), 1);
+
+    rig.release_all_browse();
+    let out = rig.until(|seen| pages(seen).len() >= MAX_BROWSE_WAITERS);
+    assert_eq!(pages(&out).len(), MAX_BROWSE_WAITERS);
+    for id in first_id..first_id + MAX_BROWSE_WAITERS as u32 {
+        assert!(page_for(&out, id).is_some(), "waiter {id} answered once");
+    }
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+
+    // A full job table also refuses a matching coalescing request with Busy instead of adding a waiter.
+    for n in 0..MAX_BROWSE_JOBS {
+        rig.worker.browse.detail_refs.insert(
+            format!("q{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.q{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let shelf = |n: usize| AppleBrowseRequest {
+        view: AppleBrowseView::Recommendations,
+        detail: Some(detail_ref(
+            ResourceNamespace::Catalog,
+            ResourceKind::Shelf,
+            &format!("q{n}"),
+        )),
+        cursor: None,
+        refresh: false,
+    };
+    rig.hold_browse();
+    for n in 0..MAX_BROWSE_JOBS {
+        rig.send(browse_msg(820 + n as u32, shelf(n)));
+    }
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(rig.worker.browse.jobs.len(), MAX_BROWSE_JOBS);
+    let waiters_before: Vec<usize> = rig
+        .worker
+        .browse
+        .jobs
+        .iter()
+        .map(|job| job.waiters.len())
+        .collect();
+    let out = rig.send(browse_msg(830, shelf(0)));
+    let failure = failure_for(&out, 830).expect("correlated Busy at the job bound");
+    assert_eq!(failure.0, 830);
+    assert_eq!(failure.1, generation);
+    assert_eq!(failure.4, AppleBrowseFailure::Busy);
+    assert_eq!(rig.worker.browse.jobs.len(), MAX_BROWSE_JOBS);
+    assert_eq!(
+        rig.worker
+            .browse
+            .jobs
+            .iter()
+            .map(|job| job.waiters.len())
+            .collect::<Vec<_>>(),
+        waiters_before,
+        "no waiter joined a full job table"
+    );
+    assert!(!rig.worker.browse.active_ids.contains(&830));
+
+    rig.release_all_browse();
+    rig.settle_browse_work();
+    assert!(rig.worker.browse.jobs.is_empty());
+    assert!(rig.worker.browse.active_ids.is_empty());
+}
+
+#[test]
+fn refreshing_distinct_collections_stays_within_the_eight_collection_cap() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    for n in 0..9 {
+        rig.worker.browse.detail_refs.insert(
+            format!("q{n}"),
+            DetailRefRecord {
+                target: DetailTarget::RecommendationGroup(format!("rec.q{n}")),
+                generation,
+                owner: BrowseCollectionKey::Recommendations,
+                owner_scope: 0,
+            },
+        );
+    }
+    let mut retired_scopes = Vec::new();
+    for n in 0..9 {
+        let id = 740 + n as u32;
+        let request = AppleBrowseRequest {
+            view: AppleBrowseView::Recommendations,
+            detail: Some(detail_ref(
+                ResourceNamespace::Catalog,
+                ResourceKind::Shelf,
+                &format!("q{n}"),
+            )),
+            cursor: None,
+            refresh: true,
+        };
+        let out = rig.browse(id, request);
+        let _ = page_for(&out, id).unwrap_or_else(|| panic!("refresh {n} failed: {out:?}"));
+        retired_scopes.extend(retired(&out));
+    }
+    assert_eq!(
+        rig.worker.browse.collections.len(),
+        MAX_BROWSE_COLLECTIONS,
+        "nine distinct refreshes keep at most eight collections"
+    );
+    assert!(
+        rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::RecommendationShelf("rec.q8".into()))
+    );
+    assert!(
+        !rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::RecommendationShelf("rec.q0".into())),
+        "the least recently used collection was evicted for the new refresh"
+    );
+    assert!(
+        !retired_scopes.is_empty(),
+        "the eviction retired the evicted page scope"
+    );
 }

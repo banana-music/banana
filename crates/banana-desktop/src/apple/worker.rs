@@ -1,4 +1,4 @@
-//! The Apple worker: one thread that owns the Apple engine and the catalog. It takes the router's Apple requests and the
+﻿//! The Apple worker: one thread that owns the Apple engine and the catalog. It takes the router's Apple requests and the
 //! helper's notices, and hands Apple events and log lines back to the core thread.
 //!
 //! * Player commands go to the [`AppleEngine`]; its upcoming-item lookups and the page's searches go to the [`Catalog`],
@@ -26,17 +26,26 @@ use super::catalog::{
 };
 use super::engine::{AppleEngine, EngineOut, HelperPort};
 use crate::art::{ArtKind, Held, MemoryArt};
-use banana_api::apple_json::{AppleArtist, AppleSong, ArtworkTemplate, SongList};
+use banana_api::apple_json::{
+    self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack,
+    LibraryPlaylistsPage, LibrarySong, LibrarySongsPage, RecommendationsPage, SongList, TrackPage,
+};
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
 use banana_apple::supervisor::Notice;
 use banana_core::account::AccountEvidence;
-use banana_core::ids::{CatalogId, EntryId, StorefrontId, TrackIdentity};
+use banana_core::ids::{CatalogId, EntryId, LibraryId, SourceId, StorefrontId, TrackIdentity};
 use banana_core::player::WindowRev;
-use banana_core::track::TrackMeta;
+use banana_core::track::{PlainText, TrackMeta};
 use banana_host::{AppleAccount, AppleEvent, AppleRequest};
-use banana_ipc::{AppleAlbum, AppleArtistFailure, ArtistArtKind};
+use banana_ipc::{
+    AppleAlbum, AppleArtistFailure, AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure,
+    AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf, AppleBrowseSongRow, AppleBrowseView,
+    AppleRowAvailability, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
+    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace,
+    ResourceProvider, ResourceRef,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -168,6 +177,343 @@ enum AfterStorefront {
     Search(u32, String),
     Artist(u32, CatalogId),
     Lookup(u32, WindowRev, Vec<(EntryId, String)>),
+    Browse(u32, AppleBrowseRequest),
+}
+
+// ---------- Apple Music Home and Library browse (slice 2) ----------
+
+/// Initial memory-only budgets. At most eight collections, four page records per collection, and a byte budget shared
+/// across all cached pages.
+pub(crate) const MAX_BROWSE_COLLECTIONS: usize = 8;
+pub(crate) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = 4;
+pub(crate) const BROWSE_CACHE_BYTES: usize = 512 * 1024;
+/// Background collection reads use at most two of the four shared catalog slots.
+pub(crate) const MAX_BROWSE_IN_FLIGHT: usize = 2;
+/// Most accepted browse jobs waiting for a slot or coalesced at once.
+pub(crate) const MAX_BROWSE_JOBS: usize = 8;
+/// Most waiters one pending browse read may coalesce, including the request that started it.
+pub(crate) const MAX_BROWSE_WAITERS: usize = 8;
+/// Default page size; clamped to each endpoint's own limit before it is sent.
+pub(crate) const BROWSE_PAGE_ROWS: usize = 25;
+/// Attempts per page request: the first try and at most two retries.
+pub(crate) const BROWSE_MAX_ATTEMPTS: u8 = 3;
+
+/// Timings a worker uses for browse cooldowns and retry backoff. Tests shorten these; production keeps the defaults.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BrowsePolicy {
+    pub(crate) load_more_cooldown: Duration,
+    pub(crate) refresh_cooldown: Duration,
+    pub(crate) retry_base: Duration,
+    pub(crate) max_attempts: u8,
+}
+
+impl Default for BrowsePolicy {
+    fn default() -> Self {
+        Self {
+            load_more_cooldown: Duration::from_millis(250),
+            refresh_cooldown: Duration::from_millis(1_000),
+            retry_base: Duration::from_millis(100),
+            max_attempts: BROWSE_MAX_ATTEMPTS,
+        }
+    }
+}
+
+/// What a host-issued opaque detail reference points at in the worker. Built only from validated parser ids.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum DetailTarget {
+    LibraryPlaylist(String),
+    CatalogPlaylist(String),
+    LibraryAlbum(String),
+    CatalogAlbum(String),
+    RecommendationGroup(String),
+}
+
+impl DetailTarget {
+    /// The view that may read this target. Any other view naming the reference is rejected as cross-resource.
+    fn view(&self) -> AppleBrowseView {
+        match self {
+            Self::LibraryPlaylist(_) | Self::CatalogPlaylist(_) => AppleBrowseView::PlaylistTracks,
+            Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
+            Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
+        }
+    }
+
+    /// The provider, namespace and kind a typed reference to this target carries. Library and catalog namespaces
+    /// stay distinct even when the resource kind and raw ID text are the same.
+    fn reference_kind(&self) -> (ResourceNamespace, ResourceKind) {
+        match self {
+            Self::LibraryPlaylist(_) => (ResourceNamespace::Library, ResourceKind::Playlist),
+            Self::CatalogPlaylist(_) => (ResourceNamespace::Catalog, ResourceKind::Playlist),
+            Self::LibraryAlbum(_) => (ResourceNamespace::Library, ResourceKind::Album),
+            Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
+            Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
+        }
+    }
+
+    fn reference(&self, handle: &str) -> ResourceRef {
+        let (namespace, kind) = self.reference_kind();
+        ResourceRef {
+            provider: ResourceProvider::AppleMusic,
+            namespace,
+            kind,
+            id: handle.to_owned(),
+        }
+    }
+}
+
+/// One collection a page chain belongs to. Refresh replaces only the chain of its own key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BrowseCollectionKey {
+    Recommendations,
+    RecommendationShelf(String),
+    Recent,
+    LibrarySongs,
+    LibraryPlaylists,
+    Tracks(DetailTarget),
+}
+
+/// A detail reference issued by the worker, tied to the account generation and the collection that showed the card.
+#[derive(Clone, Debug)]
+struct DetailRefRecord {
+    target: DetailTarget,
+    generation: u64,
+    owner: BrowseCollectionKey,
+    owner_scope: u64,
+}
+
+/// A cursor issued with a page. Kept in the worker, tied to endpoint/collection/revision/offset/storefront/generation.
+/// The continuation position is the page's own `offset`, independent of how many page records the cache holds now.
+#[derive(Clone, Debug)]
+struct CursorRecord {
+    generation: u64,
+    key: BrowseCollectionKey,
+    revision: u64,
+    offset: u32,
+    storefront: String,
+}
+
+/// One cached page record and the opaque cursor that leads to the next page.
+#[derive(Clone, Debug)]
+struct CachedPage {
+    offset: u32,
+    items: Vec<AppleBrowseItem>,
+    next_cursor: Option<String>,
+    next_offset: Option<u32>,
+    scope: u64,
+    bytes: usize,
+}
+
+/// The worker's memory-only state for one collection.
+#[derive(Clone, Debug)]
+struct CollectionRecord {
+    /// Opaque provider collection key number, stable across refresh of the same collection key.
+    id: u64,
+    generation: u64,
+    revision: u64,
+    pages: VecDeque<CachedPage>,
+    bytes: usize,
+    last_loaded_at: Option<Duration>,
+    last_refresh_at: Option<Duration>,
+    last_used: u64,
+}
+
+impl CollectionRecord {
+    fn new(generation: u64, revision: u64, id: u64) -> Self {
+        Self {
+            id,
+            generation,
+            revision,
+            pages: VecDeque::new(),
+            bytes: 0,
+            last_loaded_at: None,
+            last_refresh_at: None,
+            last_used: 0,
+        }
+    }
+
+    fn scope(&self) -> CollectionScope {
+        CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: format!("c{}", self.id),
+            revision: self.revision,
+        }
+    }
+}
+
+/// The typed result of one browse read.
+enum BrowseOutcome {
+    Recommendations(RecommendationsPage),
+    Mixed(BrowsePage),
+    LibrarySongs(LibrarySongsPage),
+    LibraryPlaylists(LibraryPlaylistsPage),
+    Tracks(TrackPage),
+}
+
+/// One in-flight or queued browse read. `waiters` are the coalesced inbound ids that all receive the page.
+enum BrowsePending {
+    Recommendations(Pending<RecommendationsPage>),
+    RecommendationContents(Pending<BrowsePage>),
+    RecentPlayed(Pending<BrowsePage>),
+    LibrarySongs(Pending<LibrarySongsPage>),
+    LibraryPlaylists(Pending<LibraryPlaylistsPage>),
+    Tracks(Pending<TrackPage>),
+}
+
+impl BrowsePending {
+    fn try_result(&self) -> Option<Result<BrowseOutcome, CatalogError>> {
+        match self {
+            Self::Recommendations(p) => p
+                .try_result()
+                .map(|r| r.map(BrowseOutcome::Recommendations)),
+            Self::RecommendationContents(p) | Self::RecentPlayed(p) => {
+                p.try_result().map(|r| r.map(BrowseOutcome::Mixed))
+            }
+            Self::LibrarySongs(p) => p.try_result().map(|r| r.map(BrowseOutcome::LibrarySongs)),
+            Self::LibraryPlaylists(p) => p
+                .try_result()
+                .map(|r| r.map(BrowseOutcome::LibraryPlaylists)),
+            Self::Tracks(p) => p.try_result().map(|r| r.map(BrowseOutcome::Tracks)),
+        }
+    }
+}
+
+/// One coalesced request waiting on a browse job. Each waiter keeps its own detail reference so a reply echoes the
+/// exact handle that request carried even when another page's handle resolves to the same target.
+#[derive(Clone, Debug)]
+struct BrowseWaiter {
+    id: u32,
+    detail: Option<ResourceRef>,
+}
+
+struct BrowseJob {
+    /// The active request id: the first inbound id that started this read. A late completion must still match it.
+    active_id: u32,
+    waiters: Vec<BrowseWaiter>,
+    template: AppleBrowseRequest,
+    refresh: bool,
+    generation: u64,
+    key: BrowseCollectionKey,
+    revision: u64,
+    scope: u64,
+    offset: u32,
+    limit: u8,
+    attempt: u8,
+    pending: Option<BrowsePending>,
+    in_flight: bool,
+    not_before: Duration,
+}
+
+/// All browse state of the worker. Memory-only and cleared on every account generation change.
+struct Browse {
+    generation: u64,
+    connected: bool,
+    evidence: Option<AccountEvidence>,
+    collections: HashMap<BrowseCollectionKey, CollectionRecord>,
+    cursors: HashMap<String, CursorRecord>,
+    detail_refs: HashMap<String, DetailRefRecord>,
+    targets: HashMap<DetailTarget, String>,
+    jobs: Vec<BrowseJob>,
+    /// Inbound ids still waiting for an answer from an active job.
+    active_ids: HashSet<u32>,
+    next_handle: u64,
+    next_scope: u64,
+    next_collection_id: u64,
+    total_bytes: usize,
+    lru_tick: u64,
+    policy: BrowsePolicy,
+}
+
+impl Default for Browse {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            connected: false,
+            evidence: None,
+            collections: HashMap::new(),
+            cursors: HashMap::new(),
+            detail_refs: HashMap::new(),
+            targets: HashMap::new(),
+            jobs: Vec::new(),
+            active_ids: HashSet::new(),
+            next_handle: 1,
+            next_scope: 1,
+            next_collection_id: 1,
+            total_bytes: 0,
+            lru_tick: 0,
+            policy: BrowsePolicy::default(),
+        }
+    }
+}
+
+impl Browse {
+    fn enabled(&self) -> AppleBrowseEnabled {
+        if self.connected {
+            AppleBrowseEnabled::CONNECTED
+        } else {
+            AppleBrowseEnabled::NONE
+        }
+    }
+
+    fn handle(&mut self, prefix: &str) -> String {
+        let n = self.next_handle;
+        self.next_handle += 1;
+        format!("{prefix}{n}")
+    }
+
+    fn scope(&mut self) -> u64 {
+        let n = self.next_scope;
+        self.next_scope += 1;
+        n
+    }
+
+    fn collection_id(&mut self) -> u64 {
+        let n = self.next_collection_id;
+        self.next_collection_id += 1;
+        n
+    }
+
+    fn touch(&mut self, key: &BrowseCollectionKey) {
+        let tick = self.lru_tick + 1;
+        self.lru_tick = tick;
+        if let Some(c) = self.collections.get_mut(key) {
+            c.last_used = tick;
+        }
+    }
+
+    /// Drops every cursor, detail reference and page of a collection (its scopes are returned so the caller can tell the
+    /// host to retire their allowlist entries).
+    fn clear_collection(&mut self, key: &BrowseCollectionKey) -> Vec<u64> {
+        let Some(mut collection) = self.collections.remove(key) else {
+            return Vec::new();
+        };
+        let mut scopes = Vec::new();
+        while let Some(page) = collection.pages.pop_front() {
+            scopes.push(page.scope);
+            self.total_bytes = self.total_bytes.saturating_sub(page.bytes);
+            if let Some(cursor) = &page.next_cursor {
+                self.cursors.remove(cursor);
+            }
+            self.drop_detail_refs(key, page.scope);
+        }
+        self.cursors.retain(|_, c| &c.key != key);
+        scopes
+    }
+
+    fn drop_detail_refs(&mut self, owner: &BrowseCollectionKey, owner_scope: u64) {
+        let stale: Vec<String> = self
+            .detail_refs
+            .iter()
+            .filter(|(_, r)| &r.owner == owner && r.owner_scope == owner_scope)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in stale {
+            if let Some(record) = self.detail_refs.remove(&name)
+                && self.targets.get(&record.target) == Some(&name)
+            {
+                self.targets.remove(&record.target);
+            }
+        }
+    }
 }
 
 pub(crate) struct Worker<P: HelperPort> {
@@ -196,10 +542,13 @@ pub(crate) struct Worker<P: HelperPort> {
     fail_spawn: Vec<&'static str>,
     storefront: Option<StorefrontId>,
     waiting: Vec<Waiting>,
-    /// Changes whenever the account may have changed (sign out, a new sign-in): playback lookups carry it.
+    /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
+    /// replacement). Playback lookups, storefront evidence reads, searches, artist pages and browse state all carry
+    /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
     clock: Instant,
+    browse: Browse,
 }
 
 /// The lines of `new` that come after what `old` already showed: the ring only grows at its end and drops its oldest lines.
@@ -289,6 +638,7 @@ impl<P: HelperPort> Worker<P> {
             account_gen: 0,
             signed_in: false,
             clock: Instant::now(),
+            browse: Browse::default(),
         }
     }
 
@@ -365,6 +715,8 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.settle_browse(out);
+        self.drive_browse(out);
     }
 
     fn request(&mut self, request: AppleRequest, out: &mut Vec<WorkerOut>) {
@@ -379,7 +731,9 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::SignOut => {
                 self.forget_account_work();
+                self.signed_in = false;
                 self.send(&HelperCommand::SignOut, out);
+                self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
             }
             AppleRequest::Retry => {
                 let engine_out = self.engine.retry(&mut self.port);
@@ -387,6 +741,13 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::Search { query_id, query } => {
                 self.with_storefront(AfterStorefront::Search(query_id, query), out);
+            }
+            AppleRequest::Browse { id, request } => {
+                if self.storefront.is_some() {
+                    self.browse_start(id, request, out);
+                } else {
+                    self.with_storefront(AfterStorefront::Browse(id, request), out);
+                }
             }
             AppleRequest::Artist { request, artist } => {
                 self.with_storefront(AfterStorefront::Artist(request, artist), out);
@@ -411,8 +772,10 @@ impl<P: HelperPort> Worker<P> {
     /// lookups) and the account's own reads go on.
     fn drop_old_account_work(&mut self) {
         // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
-        // told apart by this number, since the engine may still be waiting for the item and asks again.
+        // told apart by this number, since the engine may still be waiting for the item and asks again. Browse state
+        // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
         self.account_gen = self.account_gen.wrapping_add(1);
+        self.browse.generation = u64::from(self.account_gen);
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -436,6 +799,12 @@ impl<P: HelperPort> Worker<P> {
         match &notice {
             Notice::Status(Status::Recovering | Status::Unavailable(_)) => {
                 self.drain_diagnostics(out);
+                // The helper is being replaced or restarted: nothing read from the previous one may be reused. The
+                // account generation rises and old evidence reads, searches, artist pages, lookups and browse state
+                // are retired together.
+                self.forget_account_work();
+                self.signed_in = false;
+                self.invalidate_browse(AppleBrowseFailure::Expired, out);
             }
             Notice::Event(received) => match &received.event {
                 Event::AuthStatus(auth) => {
@@ -444,12 +813,15 @@ impl<P: HelperPort> Worker<P> {
                         // A new sign-in may be another account: read its storefront for the evidence.
                         self.storefront = None;
                         self.drop_old_account_work();
+                        self.invalidate_browse(AppleBrowseFailure::Stale, out);
                         self.with_storefront(AfterStorefront::Account, out);
                     }
                     // A sign-out the helper reports ends the account as much as the page's Sign out does. Also when the worker
                     // took the account for signed out already (an expired authorization), since the router wipes it either way.
                     if auth.state == AuthState::SignedOut {
                         self.forget_account_work();
+                        self.signed_in = false;
+                        self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
                     }
                     if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
                         self.signed_in = signed_in;
@@ -697,7 +1069,11 @@ impl<P: HelperPort> Worker<P> {
                     // After an expired authorization the next sign-in reads the evidence again, so the router can
                     // confirm the same account and resume.
                     if event == AppleEvent::Account(AppleAccount::Expired) {
+                        // Definitive authorization loss: the account generation rises and every read of the old
+                        // authorization (evidence, searches, artist pages, lookups, browse state) is retired.
+                        self.forget_account_work();
                         self.signed_in = false;
+                        self.invalidate_browse(AppleBrowseFailure::Expired, out);
                     }
                     out.push(WorkerOut::Event(event));
                 }
@@ -712,8 +1088,11 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Runs `then` now when the storefront is known, or after a storefront read.
+    /// Runs `then` now when the storefront is known, or after a storefront read. Storefront reads are tagged with
+    /// the account generation they were asked in so a read overtaken by a sign-out, account change, expired
+    /// authorization or helper replacement is retired.
     fn with_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
+        let generation = self.account_gen;
         let storefront = match (&then, &self.storefront) {
             (AfterStorefront::Account, _) | (_, None) => None,
             (_, Some(storefront)) => Some(storefront.clone()),
@@ -723,9 +1102,9 @@ impl<P: HelperPort> Worker<P> {
             None => match self.catalog.storefront() {
                 Ok(pending) => {
                     self.waiting
-                        .push(Waiting::Storefront(self.account_gen, pending, then));
+                        .push(Waiting::Storefront(generation, pending, then));
                 }
-                Err(error) => self.storefront_failed(then, &error, out),
+                Err(error) => self.storefront_failed(generation, then, &error, out),
             },
         }
     }
@@ -786,15 +1165,43 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
             }
+            AfterStorefront::Browse(id, request) => {
+                self.browse_start(id, request, out);
+            }
+        }
+    }
+
+    /// A storefront read overtaken by an account change. Its answer is not cached and no account evidence comes
+    /// from it. A playback lookup is sent back to the engine to retry; a browse read of the old account is closed
+    /// calmly. Searches and artist pages were already dropped with the account.
+    fn stale_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
+        match then {
+            AfterStorefront::Account
+            | AfterStorefront::Search(_, _)
+            | AfterStorefront::Artist(_, _) => {}
+            AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
+            AfterStorefront::Browse(id, request) => {
+                let code = if self.browse.connected {
+                    AppleBrowseFailure::Stale
+                } else {
+                    AppleBrowseFailure::NotConnected
+                };
+                out.push(self.browse_failed(id, request.view, request.detail, code));
+            }
         }
     }
 
     fn storefront_failed(
         &mut self,
+        generation: u32,
         then: AfterStorefront,
         error: &CatalogError,
         out: &mut Vec<WorkerOut>,
     ) {
+        if generation != self.account_gen {
+            self.stale_storefront(then, out);
+            return;
+        }
         out.push(WorkerOut::Log(format!(
             "apple storefront read failed: {}",
             error_name(error)
@@ -809,14 +1216,16 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
             AfterStorefront::Artist(request, _) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
-        }
-    }
-
-    /// A storefront read that an account change outdated. A playback lookup behind it may be asked again by the engine; a
-    /// search or artist read was dropped with the account, and the evidence of a sign-in is read again by the new sign-in.
-    fn stale_storefront(&mut self, then: AfterStorefront) {
-        if let AfterStorefront::Lookup(_, _, items) = then {
-            self.lookup_failed(&items);
+            AfterStorefront::Browse(id, request) => {
+                let code = match error {
+                    CatalogError::Unauthorized => AppleBrowseFailure::Expired,
+                    CatalogError::RateLimited
+                    | CatalogError::TooManyInFlight
+                    | CatalogError::Busy => AppleBrowseFailure::Busy,
+                    _ => AppleBrowseFailure::Offline,
+                };
+                out.push(self.browse_failed(id, request.view, request.detail, code));
+            }
         }
     }
 
@@ -841,12 +1250,22 @@ impl<P: HelperPort> Worker<P> {
                 error_name(error)
             )));
         }
+        let evidence = AccountEvidence {
+            storefront: storefront.clone(),
+            library_fingerprint,
+        };
+        // A fresh authorization always starts a new browse account generation: it may be another account, another
+        // storefront, or the same account after an authorization loss or helper replacement. Old reads are retired.
+        let cancelled = self.reset_browse();
+        self.browse.evidence = Some(evidence.clone());
+        self.browse.connected = true;
         out.push(WorkerOut::Event(AppleEvent::Account(
-            AppleAccount::SignedIn(Some(AccountEvidence {
-                storefront: storefront.clone(),
-                library_fingerprint,
-            })),
+            AppleAccount::SignedIn(Some(evidence)),
         )));
+        out.push(self.browse_state_event());
+        for job in cancelled {
+            self.emit_browse_failures(job, AppleBrowseFailure::Stale, out);
+        }
     }
 
     fn artist_failed(request: u32, error: &CatalogError) -> WorkerOut {
@@ -894,6 +1313,1308 @@ impl<P: HelperPort> Worker<P> {
         })
     }
 
+    // ---------- Apple Music Home and Library browse (slice 2) ----------
+
+    fn browse_state_event(&self) -> WorkerOut {
+        WorkerOut::Event(AppleEvent::BrowseState {
+            generation: self.browse.generation,
+            enabled: self.browse.enabled(),
+        })
+    }
+
+    fn browse_failed(
+        &self,
+        id: u32,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        code: AppleBrowseFailure,
+    ) -> WorkerOut {
+        WorkerOut::Event(AppleEvent::BrowseFailed {
+            id,
+            generation: self.browse.generation,
+            view,
+            detail,
+            code,
+        })
+    }
+
+    /// Starts a new account generation: bumps it and drops every read, cursor, detail reference and row binding.
+    /// Returns the jobs whose waiters need an answer.
+    fn reset_browse(&mut self) -> Vec<BrowseJob> {
+        // The browse generation mirrors the worker's single account generation; it is advanced by the account
+        // transition (sign-out, new sign-in, expired auth, helper replacement), never by a browse read itself.
+        self.browse.generation = u64::from(self.account_gen);
+        self.browse.connected = false;
+        self.browse.evidence = None;
+        let jobs = std::mem::take(&mut self.browse.jobs);
+        self.browse.collections.clear();
+        self.browse.cursors.clear();
+        self.browse.detail_refs.clear();
+        self.browse.targets.clear();
+        self.browse.active_ids.clear();
+        self.browse.total_bytes = 0;
+        jobs
+    }
+
+    /// Invalidates reads for the current account (sign-out, authorization loss, helper replacement) and tells the
+    /// host the new generation with every collection disabled.
+    fn invalidate_browse(&mut self, code: AppleBrowseFailure, out: &mut Vec<WorkerOut>) {
+        let active = self.browse.connected
+            || !self.browse.collections.is_empty()
+            || !self.browse.jobs.is_empty()
+            || !self.browse.detail_refs.is_empty()
+            || !self.browse.cursors.is_empty();
+        if !active && self.browse.generation != 0 {
+            return;
+        }
+        let jobs = self.reset_browse();
+        out.push(self.browse_state_event());
+        for job in jobs {
+            self.emit_browse_failures(job, code, out);
+        }
+    }
+
+    /// Answers every waiter of a retired job with the closed code. A job is removed before this is called, so every
+    /// waiter still listed in it is answered exactly once with its own original detail reference.
+    fn emit_browse_failures(
+        &mut self,
+        job: BrowseJob,
+        code: AppleBrowseFailure,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        for waiter in job.waiters {
+            self.browse.active_ids.remove(&waiter.id);
+            out.push(WorkerOut::Event(AppleEvent::BrowseFailed {
+                id: waiter.id,
+                generation: self.browse.generation,
+                view: job.template.view,
+                detail: waiter.detail,
+                code,
+            }));
+        }
+    }
+
+    /// Retires every in-flight or queued read of one collection, for example when a refresh replaces its page chain.
+    fn cancel_jobs_for_key(
+        &mut self,
+        key: &BrowseCollectionKey,
+        code: AppleBrowseFailure,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let generation = self.browse.generation;
+        let jobs = std::mem::take(&mut self.browse.jobs);
+        let (matching, kept): (Vec<_>, Vec<_>) = jobs
+            .into_iter()
+            .partition(|job| &job.key == key && job.generation == generation);
+        self.browse.jobs = kept;
+        for job in matching {
+            self.emit_browse_failures(job, code, out);
+        }
+    }
+
+    fn browse_in_flight(&self) -> usize {
+        self.browse.jobs.iter().filter(|job| job.in_flight).count()
+    }
+
+    /// One `appleBrowse` request: validates scope, coalesces identical pending reads, applies cooldowns and queues a
+    /// bounded job. No upstream path, id or URL from the page is ever used.
+    fn browse_start(&mut self, id: u32, request: AppleBrowseRequest, out: &mut Vec<WorkerOut>) {
+        if request.validate().is_err() {
+            out.push(self.browse_failed(
+                id,
+                request.view,
+                request.detail,
+                AppleBrowseFailure::InvalidRequest,
+            ));
+            return;
+        }
+        if !self.browse.connected {
+            out.push(self.browse_failed(
+                id,
+                request.view,
+                request.detail,
+                AppleBrowseFailure::NotConnected,
+            ));
+            return;
+        }
+        if !self.browse.enabled().is_enabled(request.view) {
+            let code = if request.view == AppleBrowseView::Favorites {
+                AppleBrowseFailure::FavoritesUnavailable
+            } else {
+                AppleBrowseFailure::Unavailable
+            };
+            out.push(self.browse_failed(id, request.view, request.detail, code));
+            return;
+        }
+        let Some(storefront) = self.storefront.clone() else {
+            out.push(self.browse_failed(
+                id,
+                request.view,
+                request.detail,
+                AppleBrowseFailure::Offline,
+            ));
+            return;
+        };
+        let generation = self.browse.generation;
+        let mut target: Option<DetailTarget> = None;
+        if let Some(detail) = &request.detail {
+            if detail.provider != ResourceProvider::AppleMusic {
+                // Cross-provider: this adapter only resolves Apple Music references.
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            }
+            let Some(record) = self.browse.detail_refs.get(&detail.id) else {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::NotFound,
+                ));
+                return;
+            };
+            if record.generation != generation {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::NotFound,
+                ));
+                return;
+            }
+            // Provider, namespace, kind and handle must all match the reference the worker issued for this target:
+            // a playlist reference cannot open album tracks, and a library namespace cannot open a catalog item.
+            if record.target.reference(&detail.id) != *detail
+                || record.target.view() != request.view
+            {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            }
+            target = Some(record.target.clone());
+        }
+        if matches!(
+            request.view,
+            AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks
+        ) && target.is_none()
+        {
+            out.push(self.browse_failed(
+                id,
+                request.view,
+                request.detail,
+                AppleBrowseFailure::InvalidRequest,
+            ));
+            return;
+        }
+        let key = match (request.view, &target) {
+            (AppleBrowseView::Recommendations, None) => BrowseCollectionKey::Recommendations,
+            (AppleBrowseView::Recommendations, Some(DetailTarget::RecommendationGroup(group))) => {
+                BrowseCollectionKey::RecommendationShelf(group.clone())
+            }
+            (AppleBrowseView::Recent, None) => BrowseCollectionKey::Recent,
+            (AppleBrowseView::LibrarySongs, None) => BrowseCollectionKey::LibrarySongs,
+            (AppleBrowseView::LibraryPlaylists, None) => BrowseCollectionKey::LibraryPlaylists,
+            (AppleBrowseView::PlaylistTracks | AppleBrowseView::AlbumTracks, Some(target))
+                if target.view() == request.view =>
+            {
+                BrowseCollectionKey::Tracks(target.clone())
+            }
+            _ => {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            }
+        };
+        let now = self.now();
+        let current_revision = self
+            .browse
+            .collections
+            .get(&key)
+            .map(|collection| collection.revision)
+            .unwrap_or(0);
+
+        // Load more: the cursor is a one-shot worker-owned handle tied to endpoint, collection, revision, storefront
+        // and account generation. Refresh never carries a cursor (checked by `validate`).
+        if let Some(cursor_handle) = &request.cursor {
+            let Some(cursor) = self.browse.cursors.get(cursor_handle).cloned() else {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            };
+            let Some((collection_revision, last_loaded_at)) = self
+                .browse
+                .collections
+                .get(&key)
+                .map(|collection| (collection.revision, collection.last_loaded_at))
+            else {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            };
+            if cursor.generation != generation
+                || cursor.key != key
+                || cursor.revision != collection_revision
+                || cursor.storefront != storefront.as_str()
+            {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            }
+            if self.coalesce_browse(
+                id,
+                &key,
+                generation,
+                collection_revision,
+                cursor.offset,
+                false,
+                request.view,
+                request.detail.clone(),
+                out,
+            ) {
+                return;
+            }
+            if last_loaded_at
+                .is_some_and(|at| now.saturating_sub(at) < self.browse.policy.load_more_cooldown)
+            {
+                // The cursor is not consumed by a cooldown refusal, so the page may ask again later.
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::Busy,
+                ));
+                return;
+            }
+            // The successor page may already be cached (for example after returning to the first page): return that
+            // page record and its scope instead of fetching it again or appending a duplicate at the same offset.
+            let successor_cached = self.browse.collections.get(&key).is_some_and(|collection| {
+                collection
+                    .pages
+                    .iter()
+                    .any(|page| page.offset == cursor.offset)
+            });
+            if successor_cached {
+                self.browse.cursors.remove(cursor_handle);
+                let served = self.serve_cached_browse_page(
+                    id,
+                    request.view,
+                    request.detail.clone(),
+                    &key,
+                    cursor.offset,
+                    storefront.as_str(),
+                    out,
+                );
+                debug_assert!(served, "the cached successor was found just above");
+                return;
+            }
+            // Admission comes before anything changes: a full wait queue refuses Busy and leaves the handle live.
+            // The cursor stays tied to this active read and is consumed only when its successor page is stored, so a
+            // terminal retryable failure leaves the owning page's handle usable for another try.
+            if !self.admit_browse_job(id, request.view, request.detail.clone(), out) {
+                return;
+            }
+            self.push_browse_job(
+                id,
+                request,
+                key,
+                generation,
+                collection_revision,
+                cursor.offset,
+                false,
+                out,
+            );
+            return;
+        }
+
+        if request.refresh {
+            if self.coalesce_browse(
+                id,
+                &key,
+                generation,
+                current_revision,
+                0,
+                true,
+                request.view,
+                request.detail.clone(),
+                out,
+            ) {
+                return;
+            }
+            if let Some(collection) = self.browse.collections.get(&key)
+                && collection
+                    .last_refresh_at
+                    .is_some_and(|at| now.saturating_sub(at) < self.browse.policy.refresh_cooldown)
+            {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::Busy,
+                ));
+                return;
+            }
+            // Admission comes before any state is replaced: a refused refresh leaves the old page chain, its handles
+            // and no empty collection record behind.
+            if !self.admit_browse_job(id, request.view, request.detail.clone(), out) {
+                return;
+            }
+            // Refresh replaces only this collection's page chain: every old page handle and page binding of this
+            // collection dies, while other collections and the local page stay usable. The collection key stays
+            // the same and its revision rises.
+            let collection_id = match self.browse.collections.get(&key) {
+                Some(collection) => collection.id,
+                None => self.browse.collection_id(),
+            };
+            let old_scopes = self.browse.clear_collection(&key);
+            for scope in old_scopes {
+                out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
+                    generation,
+                    scope,
+                }));
+            }
+            self.cancel_jobs_for_key(&key, AppleBrowseFailure::Stale, out);
+            // A refresh of a collection that is not cached yet takes a new collection slot, so the same eight
+            // collection cap applies as for a first page.
+            if !self.browse.collections.contains_key(&key) {
+                self.make_room_for_collection(&key, out);
+            }
+            let revision = current_revision + 1;
+            let mut collection = CollectionRecord::new(generation, revision, collection_id);
+            collection.last_refresh_at = Some(now);
+            collection.last_used = self.browse.lru_tick + 1;
+            self.browse.lru_tick += 1;
+            self.browse.collections.insert(key.clone(), collection);
+            self.push_browse_job(id, request, key, generation, revision, 0, true, out);
+            return;
+        }
+
+        // A plain first-page request reuses a cached first page without fetching again (Back over a warm cache).
+        if self.serve_cached_browse_page(
+            id,
+            request.view,
+            request.detail.clone(),
+            &key,
+            0,
+            storefront.as_str(),
+            out,
+        ) {
+            return;
+        }
+        if self.coalesce_browse(
+            id,
+            &key,
+            generation,
+            current_revision,
+            0,
+            false,
+            request.view,
+            request.detail.clone(),
+            out,
+        ) {
+            return;
+        }
+        self.enqueue_browse_job(
+            id,
+            request,
+            key,
+            generation,
+            current_revision,
+            0,
+            false,
+            out,
+        );
+    }
+
+    /// Returns one cached page record for this collection, without fetching it again. Its continuation handle is the
+    /// single live handle stored on the page record, so repeated visits reuse it and page eviction removes it with the
+    /// page.
+    #[allow(clippy::too_many_arguments)]
+    fn serve_cached_browse_page(
+        &mut self,
+        id: u32,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        key: &BrowseCollectionKey,
+        offset: u32,
+        storefront: &str,
+        out: &mut Vec<WorkerOut>,
+    ) -> bool {
+        let Some((page, collection_scope)) =
+            self.browse.collections.get(key).and_then(|collection| {
+                collection
+                    .pages
+                    .iter()
+                    .find(|page| page.offset == offset)
+                    .cloned()
+                    .map(|page| (page, collection.scope()))
+            })
+        else {
+            return false;
+        };
+        self.browse.touch(key);
+        let next_cursor = self.ensure_page_continuation(key, &collection_scope, offset, storefront);
+        out.push(WorkerOut::Event(AppleEvent::BrowsePage {
+            id,
+            generation: self.browse.generation,
+            scope: page.scope,
+            collection: collection_scope,
+            request: AppleBrowseRequest {
+                view,
+                detail,
+                cursor: None,
+                refresh: false,
+            },
+            items: page.items,
+            next_cursor,
+        }));
+        true
+    }
+
+    /// Makes sure a cached page has one live continuation handle for its next page, stored on the page record and in
+    /// the cursor table under the same name. A consumed or missing handle is replaced by one that is tracked by the
+    /// page, so repeated warm visits do not mint untracked handles and page eviction drops the handle with the page.
+    fn ensure_page_continuation(
+        &mut self,
+        key: &BrowseCollectionKey,
+        collection_scope: &CollectionScope,
+        page_offset: u32,
+        storefront: &str,
+    ) -> Option<String> {
+        let (stored_handle, next_offset) = {
+            let collection = self.browse.collections.get(key)?;
+            let page = collection
+                .pages
+                .iter()
+                .find(|page| page.offset == page_offset)?;
+            (
+                page.next_cursor.clone(),
+                page.next_offset.filter(|offset| *offset > page.offset),
+            )
+        };
+        let expected_offset = next_offset?;
+        let generation = self.browse.generation;
+        let revision = collection_scope.revision;
+        let stored_live = stored_handle.filter(|handle| {
+            self.browse.cursors.get(handle).is_some_and(|cursor| {
+                cursor.generation == generation
+                    && &cursor.key == key
+                    && cursor.revision == revision
+                    && cursor.offset == expected_offset
+                    && cursor.storefront == storefront
+            })
+        });
+        let handle = if let Some(handle) = stored_live {
+            handle
+        } else if let Some((existing, _)) = self.browse.cursors.iter().find(|(_, cursor)| {
+            cursor.generation == generation
+                && &cursor.key == key
+                && cursor.revision == revision
+                && cursor.offset == expected_offset
+                && cursor.storefront == storefront
+        }) {
+            // Reuse the one live continuation for this next page if one already exists.
+            existing.clone()
+        } else {
+            let handle = self.browse.handle("k");
+            self.browse.cursors.insert(
+                handle.clone(),
+                CursorRecord {
+                    generation,
+                    key: key.clone(),
+                    revision,
+                    offset: expected_offset,
+                    storefront: storefront.to_owned(),
+                },
+            );
+            handle
+        };
+        // The page record owns the live handle, so retiring the page removes exactly this handle.
+        if let Some(collection) = self.browse.collections.get_mut(key)
+            && let Some(page) = collection
+                .pages
+                .iter_mut()
+                .find(|page| page.offset == page_offset)
+        {
+            page.next_cursor = Some(handle.clone());
+        }
+        Some(handle)
+    }
+
+    /// Admits a new browse job into the bounded wait queue before any cursor is consumed or page chain replaced.
+    fn admit_browse_job(
+        &mut self,
+        id: u32,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        out: &mut Vec<WorkerOut>,
+    ) -> bool {
+        if self.browse.jobs.len() >= MAX_BROWSE_JOBS {
+            out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
+            return false;
+        }
+        true
+    }
+
+    /// Makes room for `keep` as a new collection under the shared eight-collection cap, evicting the least recently
+    /// used other collections (with their scopes, cursors and bindings) first.
+    fn make_room_for_collection(&mut self, keep: &BrowseCollectionKey, out: &mut Vec<WorkerOut>) {
+        while self.browse.collections.len() >= MAX_BROWSE_COLLECTIONS {
+            let Some(victim) = self
+                .browse
+                .collections
+                .iter()
+                .filter(|(key, _)| *key != keep)
+                .min_by_key(|(_, collection)| collection.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove_collection(&victim, out);
+        }
+    }
+
+    /// Joins an identical pending read: same generation, collection, revision, offset and refresh intent. Both the
+    /// job table and each job's waiter list are bounded; a coalescing request past either bound gets a correlated Busy
+    /// reply and changes no state.
+    #[allow(clippy::too_many_arguments)]
+    fn coalesce_browse(
+        &mut self,
+        id: u32,
+        key: &BrowseCollectionKey,
+        generation: u64,
+        revision: u64,
+        offset: u32,
+        refresh: bool,
+        view: AppleBrowseView,
+        detail: Option<ResourceRef>,
+        out: &mut Vec<WorkerOut>,
+    ) -> bool {
+        if self.browse.jobs.len() >= MAX_BROWSE_JOBS {
+            out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
+            return true;
+        }
+        let matching = self.browse.jobs.iter().position(|job| {
+            job.generation == generation
+                && &job.key == key
+                && job.revision == revision
+                && job.offset == offset
+                && job.refresh == refresh
+        });
+        let Some(index) = matching else {
+            return false;
+        };
+        if self.browse.jobs[index].waiters.len() >= MAX_BROWSE_WAITERS {
+            out.push(self.browse_failed(id, view, detail, AppleBrowseFailure::Busy));
+            return true;
+        }
+        if !self.browse.jobs[index]
+            .waiters
+            .iter()
+            .any(|waiter| waiter.id == id)
+        {
+            self.browse.jobs[index]
+                .waiters
+                .push(BrowseWaiter { id, detail });
+        }
+        self.browse.active_ids.insert(id);
+        true
+    }
+
+    /// Admits and queues a browse job for a first page. Nothing has been consumed or replaced at this point, so a
+    /// Busy refusal leaves the worker state untouched.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_browse_job(
+        &mut self,
+        id: u32,
+        request: AppleBrowseRequest,
+        key: BrowseCollectionKey,
+        generation: u64,
+        revision: u64,
+        offset: u32,
+        refresh: bool,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if !self.admit_browse_job(id, request.view, request.detail.clone(), out) {
+            return;
+        }
+        self.push_browse_job(id, request, key, generation, revision, offset, refresh, out);
+    }
+
+    /// Queues an already admitted browse job.
+    #[allow(clippy::too_many_arguments)]
+    fn push_browse_job(
+        &mut self,
+        id: u32,
+        request: AppleBrowseRequest,
+        key: BrowseCollectionKey,
+        generation: u64,
+        revision: u64,
+        offset: u32,
+        refresh: bool,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let limit = browse_limit(&key);
+        let scope = self.browse.scope();
+        self.browse.active_ids.insert(id);
+        let detail = request.detail.clone();
+        self.browse.jobs.push(BrowseJob {
+            active_id: id,
+            waiters: vec![BrowseWaiter { id, detail }],
+            template: request,
+            refresh,
+            generation,
+            key,
+            revision,
+            scope,
+            offset,
+            limit,
+            attempt: 1,
+            pending: None,
+            in_flight: false,
+            not_before: self.now(),
+        });
+        self.drive_browse(out);
+    }
+
+    /// Starts queued browse jobs while fewer than two are in flight and the shared catalog has at least two of its four
+    /// slots free for playback lookups and sign-in evidence. Backoff retries become eligible when `not_before` passes.
+    fn drive_browse(&mut self, out: &mut Vec<WorkerOut>) {
+        loop {
+            if self.browse_in_flight() >= MAX_BROWSE_IN_FLIGHT || self.catalog.in_flight() >= 2 {
+                break;
+            }
+            let now = self.now();
+            let Some(index) =
+                self.browse.jobs.iter().position(|job| {
+                    !job.in_flight && job.pending.is_none() && job.not_before <= now
+                })
+            else {
+                break;
+            };
+            let generation = self.browse.generation;
+            let (key, revision, offset, limit, job_generation) = {
+                let job = &self.browse.jobs[index];
+                (
+                    job.key.clone(),
+                    job.revision,
+                    job.offset,
+                    job.limit,
+                    job.generation,
+                )
+            };
+            let revision_now = self
+                .browse
+                .collections
+                .get(&key)
+                .map(|collection| collection.revision)
+                .unwrap_or(0);
+            if job_generation != generation || revision_now != revision {
+                let job = self.browse.jobs.remove(index);
+                self.emit_browse_failures(job, AppleBrowseFailure::Stale, out);
+                continue;
+            }
+            match self.submit_browse(&key, offset, limit) {
+                Ok(pending) => {
+                    let job = &mut self.browse.jobs[index];
+                    job.pending = Some(pending);
+                    job.in_flight = true;
+                }
+                Err(error) => {
+                    let job = self.browse.jobs.remove(index);
+                    self.browse_retry_or_fail(job, &error, out);
+                }
+            }
+        }
+    }
+
+    /// Submits one typed browse read through the single existing catalog drain and correlation.
+    fn submit_browse(
+        &self,
+        key: &BrowseCollectionKey,
+        offset: u32,
+        limit: u8,
+    ) -> Result<BrowsePending, CatalogError> {
+        match key {
+            BrowseCollectionKey::Recommendations => self
+                .catalog
+                .recommendations(limit, offset, None)
+                .map(BrowsePending::Recommendations),
+            BrowseCollectionKey::RecommendationShelf(id) => {
+                let id = SourceId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                self.catalog
+                    .recommendation_contents(&id, limit, offset, None)
+                    .map(BrowsePending::RecommendationContents)
+            }
+            BrowseCollectionKey::Recent => self
+                .catalog
+                .recent_played(limit, offset, None)
+                .map(BrowsePending::RecentPlayed),
+            BrowseCollectionKey::LibrarySongs => self
+                .catalog
+                .library_songs(limit, offset, None)
+                .map(BrowsePending::LibrarySongs),
+            BrowseCollectionKey::LibraryPlaylists => self
+                .catalog
+                .library_playlists(limit, offset, None)
+                .map(BrowsePending::LibraryPlaylists),
+            BrowseCollectionKey::Tracks(target) => match target {
+                DetailTarget::LibraryPlaylist(id) => {
+                    let id =
+                        LibraryId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .library_playlist_tracks(&id, limit, offset, None)
+                        .map(BrowsePending::Tracks)
+                }
+                DetailTarget::CatalogPlaylist(id) => {
+                    let storefront = self
+                        .storefront
+                        .as_ref()
+                        .ok_or(CatalogError::InvalidRequest)?;
+                    let id = SourceId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .catalog_playlist_tracks(storefront, &id, limit, offset, None)
+                        .map(BrowsePending::Tracks)
+                }
+                DetailTarget::LibraryAlbum(id) => {
+                    let id =
+                        LibraryId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .library_album_tracks(&id, limit, offset, None)
+                        .map(BrowsePending::Tracks)
+                }
+                DetailTarget::CatalogAlbum(id) => {
+                    let storefront = self
+                        .storefront
+                        .as_ref()
+                        .ok_or(CatalogError::InvalidRequest)?;
+                    let id = SourceId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?;
+                    self.catalog
+                        .catalog_album_tracks(storefront, &id, limit, offset, None)
+                        .map(BrowsePending::Tracks)
+                }
+                DetailTarget::RecommendationGroup(_) => Err(CatalogError::InvalidRequest),
+            },
+        }
+    }
+
+    /// Collects finished browse reads. A completion only counts while its generation, active request id and collection
+    /// revision still match; a late answer after a timeout, refresh or account change is retired silently.
+    fn settle_browse(&mut self, out: &mut Vec<WorkerOut>) {
+        let mut index = 0;
+        while index < self.browse.jobs.len() {
+            let outcome = match &self.browse.jobs[index].pending {
+                Some(pending) => pending.try_result(),
+                None => None,
+            };
+            let Some(result) = outcome else {
+                index += 1;
+                continue;
+            };
+            let mut job = self.browse.jobs.remove(index);
+            job.pending = None;
+            job.in_flight = false;
+            self.complete_browse_job(job, result, out);
+        }
+    }
+
+    fn complete_browse_job(
+        &mut self,
+        job: BrowseJob,
+        result: Result<BrowseOutcome, CatalogError>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let now = self.now();
+        let generation = self.browse.generation;
+        let revision_matches = match job.revision {
+            0 => !self.browse.collections.contains_key(&job.key),
+            revision => self
+                .browse
+                .collections
+                .get(&job.key)
+                .is_some_and(|collection| collection.revision == revision),
+        };
+        if job.generation != generation
+            || !self.browse.active_ids.contains(&job.active_id)
+            || !revision_matches
+        {
+            // Stale completion: visible state, cache, allowlists and artwork stay untouched.
+            return;
+        }
+        match result {
+            Err(error) => self.browse_retry_or_fail(job, &error, out),
+            Ok(outcome) => self.browse_commit(job, outcome, out, now),
+        }
+    }
+
+    /// Bounded retry with backoff and jitter for 429 and transient failures (at most two retries). Anything else, or
+    /// the last failed attempt, answers every waiter with a closed error code.
+    fn browse_retry_or_fail(
+        &mut self,
+        mut job: BrowseJob,
+        error: &CatalogError,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let max_attempts = self.browse.policy.max_attempts.max(1);
+        if browse_retryable(error) && job.attempt < max_attempts {
+            job.attempt += 1;
+            job.in_flight = false;
+            job.pending = None;
+            job.not_before = self.now()
+                + browse_backoff(
+                    self.browse.policy.retry_base,
+                    job.attempt,
+                    *error == CatalogError::RateLimited,
+                    job.active_id,
+                    job.generation,
+                );
+            self.browse.jobs.push(job);
+            return;
+        }
+        self.emit_browse_failures(job, map_browse_error(error), out);
+    }
+
+    /// Stores one successful page, issues its opaque next cursor, enforces the bounded cache and answers waiters.
+    fn browse_commit(
+        &mut self,
+        job: BrowseJob,
+        outcome: BrowseOutcome,
+        out: &mut Vec<WorkerOut>,
+        now: Duration,
+    ) {
+        if job.revision == 0 && !self.browse.collections.contains_key(&job.key) {
+            // Make room for the new collection before it is created.
+            self.make_room_for_collection(&job.key, out);
+            let id = self.browse.collection_id();
+            let mut collection = CollectionRecord::new(job.generation, 1, id);
+            collection.last_used = self.browse.lru_tick + 1;
+            self.browse.lru_tick += 1;
+            self.browse.collections.insert(job.key.clone(), collection);
+        }
+        let revision = self
+            .browse
+            .collections
+            .get(&job.key)
+            .map(|collection| collection.revision)
+            .unwrap_or(1);
+        let next_offset = outcome_next_offset(&outcome);
+        let items = self.browse_items(&job, outcome);
+        let mut items = items;
+        items.truncate(MAX_APPLE_BROWSE_ROWS);
+        let storefront = self
+            .storefront
+            .as_ref()
+            .map(|storefront| storefront.as_str().to_owned())
+            .unwrap_or_default();
+        let bytes = serde_json::to_vec(&items)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        // One page record per offset: a duplicate at the same offset replaces the old record and retires its scope.
+        let mut replaced = Vec::new();
+        if let Some(collection) = self.browse.collections.get_mut(&job.key) {
+            let mut index = 0;
+            while index < collection.pages.len() {
+                if collection.pages[index].offset == job.offset {
+                    if let Some(page) = collection.pages.remove(index) {
+                        replaced.push(page);
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+        }
+        for page in &replaced {
+            self.retire_page(&job.key, page, out);
+        }
+        if let Some(collection) = self.browse.collections.get_mut(&job.key) {
+            collection.pages.push_back(CachedPage {
+                offset: job.offset,
+                items: items.clone(),
+                next_cursor: None,
+                next_offset,
+                scope: job.scope,
+                bytes,
+            });
+            collection.bytes += bytes;
+            collection.last_loaded_at = Some(now);
+        }
+        self.browse.total_bytes += bytes;
+        self.browse.touch(&job.key);
+
+        // At most four page records per collection: the oldest page and its cursor and bindings go first.
+        loop {
+            let overflow = self
+                .browse
+                .collections
+                .get(&job.key)
+                .is_some_and(|collection| collection.pages.len() > MAX_BROWSE_PAGES_PER_COLLECTION);
+            if !overflow {
+                break;
+            }
+            let popped = self
+                .browse
+                .collections
+                .get_mut(&job.key)
+                .and_then(|collection| collection.pages.pop_front());
+            if let Some(page) = popped {
+                self.retire_page(&job.key, &page, out);
+            }
+        }
+        self.enforce_browse_byte_budget(&job.key, out);
+
+        let collection_scope = self
+            .browse
+            .collections
+            .get(&job.key)
+            .map(CollectionRecord::scope)
+            .unwrap_or(CollectionScope {
+                provider: ResourceProvider::AppleMusic,
+                key: String::new(),
+                revision,
+            });
+        let still_cached = self
+            .browse
+            .collections
+            .get(&job.key)
+            .is_some_and(|collection| collection.pages.iter().any(|page| page.scope == job.scope));
+        // The continuation handle is minted only after the page is safely cached and is stored on the page record,
+        // so it is one live handle and page eviction removes it with the page.
+        let reply_cursor = if still_cached {
+            self.ensure_page_continuation(&job.key, &collection_scope, job.offset, &storefront)
+        } else {
+            None
+        };
+        // A load-more that reached a stored page consumes the cursor that led to it. A failed read never reaches
+        // here, so its originating cursor stays tied to the still-live owning page and revision for a later retry.
+        if let Some(handle) = &job.template.cursor {
+            let owned = self.browse.cursors.get(handle).is_some_and(|cursor| {
+                cursor.generation == job.generation
+                    && cursor.key == job.key
+                    && cursor.revision == job.revision
+                    && cursor.offset == job.offset
+            });
+            if owned {
+                self.browse.cursors.remove(handle);
+            }
+        }
+        for waiter in job.waiters {
+            if !self.browse.active_ids.remove(&waiter.id) {
+                continue;
+            }
+            out.push(WorkerOut::Event(AppleEvent::BrowsePage {
+                id: waiter.id,
+                generation: job.generation,
+                scope: job.scope,
+                collection: collection_scope.clone(),
+                request: AppleBrowseRequest {
+                    view: job.template.view,
+                    detail: waiter.detail,
+                    cursor: None,
+                    refresh: job.refresh,
+                },
+                items: items.clone(),
+                next_cursor: reply_cursor.clone(),
+            }));
+        }
+    }
+
+    /// Drops one evicted page's bytes, cursor and detail references and retires its host allowlist scope.
+    fn retire_page(
+        &mut self,
+        key: &BrowseCollectionKey,
+        page: &CachedPage,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        self.browse.total_bytes = self.browse.total_bytes.saturating_sub(page.bytes);
+        if let Some(collection) = self.browse.collections.get_mut(key) {
+            collection.bytes = collection.bytes.saturating_sub(page.bytes);
+        }
+        if let Some(cursor) = &page.next_cursor {
+            self.browse.cursors.remove(cursor);
+        }
+        self.browse.drop_detail_refs(key, page.scope);
+        out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
+            generation: self.browse.generation,
+            scope: page.scope,
+        }));
+    }
+
+    /// Removes one collection with every scope, cursor and detail reference it owns, and answers any job still waiting
+    /// on it as Stale (eviction must never leave a page request unanswered).
+    fn remove_collection(&mut self, key: &BrowseCollectionKey, out: &mut Vec<WorkerOut>) {
+        let scopes = self.browse.clear_collection(key);
+        for scope in scopes {
+            out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
+                generation: self.browse.generation,
+                scope,
+            }));
+        }
+        self.cancel_jobs_for_key(key, AppleBrowseFailure::Stale, out);
+    }
+
+    /// Enforces the shared byte budget by evicting the least recently used pages first. Cursors and bindings go with
+    /// their page. A page larger than the whole budget is answered but not cached (no cursor is returned).
+    fn enforce_browse_byte_budget(&mut self, keep: &BrowseCollectionKey, out: &mut Vec<WorkerOut>) {
+        while self.browse.total_bytes > BROWSE_CACHE_BYTES {
+            let Some(victim) = self
+                .browse
+                .collections
+                .iter()
+                .filter(|(_, collection)| !collection.pages.is_empty())
+                .min_by_key(|(_, collection)| collection.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            let multi_page = self
+                .browse
+                .collections
+                .get(&victim)
+                .is_some_and(|collection| collection.pages.len() > 1);
+            if multi_page {
+                let popped = self
+                    .browse
+                    .collections
+                    .get_mut(&victim)
+                    .and_then(|collection| collection.pages.pop_front());
+                if let Some(page) = popped {
+                    self.retire_page(&victim, &page, out);
+                }
+            } else {
+                // A single-page collection that is not the page just written may still have older pages; the page
+                // just written is only dropped when it alone exceeds the budget.
+                let _ = keep;
+                self.remove_collection(&victim, out);
+            }
+        }
+    }
+
+    fn browse_detail_ref(&mut self, job: &BrowseJob, target: DetailTarget) -> String {
+        if let Some(existing) = self.browse.targets.get(&target)
+            && let Some(record) = self.browse.detail_refs.get(existing)
+            && record.generation == job.generation
+            && record.owner == job.key
+            && record.owner_scope == job.scope
+        {
+            return existing.clone();
+        }
+        let reference = self.browse.handle("d");
+        self.browse.detail_refs.insert(
+            reference.clone(),
+            DetailRefRecord {
+                target: target.clone(),
+                generation: job.generation,
+                owner: job.key.clone(),
+                owner_scope: job.scope,
+            },
+        );
+        self.browse.targets.insert(target, reference.clone());
+        reference
+    }
+
+    fn browse_song_row(
+        &self,
+        job: &BrowseJob,
+        index: &mut usize,
+        track: TrackMeta,
+        availability: AppleRowAvailability,
+    ) -> AppleBrowseItem {
+        use banana_ipc::MAX_APPLE_ROW_TEXT_BYTES;
+        let n = *index;
+        *index += 1;
+        // Rows carry only bounded display text so a full page always fits one desktop frame.
+        let clip = |text: &PlainText| {
+            PlainText::sanitize(&bounded_text(text.as_str(), MAX_APPLE_ROW_TEXT_BYTES))
+        };
+        let track = TrackMeta {
+            title: clip(&track.title),
+            artist: clip(&track.artist),
+            album: track.album.as_ref().map(clip),
+            ..track
+        };
+        AppleBrowseItem::Song(AppleBrowseSongRow {
+            occurrence_key: format!("w{}-{}-{n}", job.generation, job.scope),
+            position: job.offset.saturating_add(n as u32),
+            track,
+            availability,
+        })
+    }
+
+    /// One album or playlist card: typed reference (provider, namespace, kind, opaque handle) and bounded text.
+    fn browse_card(
+        &mut self,
+        job: &BrowseJob,
+        target: DetailTarget,
+        title: &str,
+        subtitle: Option<&str>,
+        track_count: Option<u32>,
+    ) -> AppleBrowseItem {
+        let handle = self.browse_detail_ref(job, target.clone());
+        AppleBrowseItem::Card(AppleBrowseCard {
+            reference: target.reference(&handle),
+            title: bounded_text(title, MAX_APPLE_CARD_TEXT_BYTES),
+            subtitle: subtitle
+                .map(|text| bounded_text(text, MAX_APPLE_CARD_TEXT_BYTES))
+                .filter(|text| !text.is_empty()),
+            track_count,
+            art_key: None,
+        })
+    }
+
+    fn library_song_availability(song: &LibrarySong) -> AppleRowAvailability {
+        match song.track.identity {
+            TrackIdentity::Catalog(_) => AppleRowAvailability::Playable,
+            TrackIdentity::LibraryUpload(_) => AppleRowAvailability::UploadOnly,
+            _ => AppleRowAvailability::Unavailable,
+        }
+    }
+
+    fn browse_mixed_item(
+        &mut self,
+        job: &BrowseJob,
+        item: BrowseItem,
+        row_index: &mut usize,
+    ) -> Option<AppleBrowseItem> {
+        Some(match item {
+            BrowseItem::Song(song) => {
+                self.browse_song_row(job, row_index, song.track, AppleRowAvailability::Playable)
+            }
+            BrowseItem::LibrarySong(song) => {
+                let availability = Self::library_song_availability(&song);
+                self.browse_song_row(job, row_index, song.track, availability)
+            }
+            BrowseItem::Album(album) => self.browse_card(
+                job,
+                DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
+                album.title.as_str(),
+                album.artist.as_ref().map(|artist| artist.as_str()),
+                album.track_count,
+            ),
+            BrowseItem::LibraryAlbum(album) => self.browse_card(
+                job,
+                DetailTarget::LibraryAlbum(album.library_id.as_str().to_owned()),
+                album.title.as_str(),
+                album.artist.as_ref().map(|artist| artist.as_str()),
+                album.track_count,
+            ),
+            BrowseItem::Playlist(playlist) => self.browse_card(
+                job,
+                DetailTarget::CatalogPlaylist(playlist.id.as_str().to_owned()),
+                playlist.title.as_str(),
+                playlist.curator.as_ref().map(|curator| curator.as_str()),
+                playlist.track_count,
+            ),
+            BrowseItem::LibraryPlaylist(playlist) => self.browse_card(
+                job,
+                DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
+                playlist.title.as_str(),
+                playlist.curator.as_ref().map(|curator| curator.as_str()),
+                playlist.track_count,
+            ),
+        })
+    }
+
+    /// Converts one typed read result into bounded IPC rows, cards and shelves. Row keys are scoped to this account
+    /// generation and page record; detail references stay opaque.
+    fn browse_items(&mut self, job: &BrowseJob, outcome: BrowseOutcome) -> Vec<AppleBrowseItem> {
+        let mut items = Vec::new();
+        let mut row_index = 0usize;
+        match outcome {
+            BrowseOutcome::Recommendations(page) => {
+                for group in page.groups {
+                    let target = DetailTarget::RecommendationGroup(group.id.as_str().to_owned());
+                    let handle = self.browse_detail_ref(job, target.clone());
+                    let mut nested = Vec::new();
+                    for item in group.items.into_iter().take(MAX_APPLE_SHELF_ITEMS) {
+                        if let Some(item) = self.browse_mixed_item(job, item, &mut row_index) {
+                            nested.push(item);
+                        }
+                    }
+                    items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+                        reference: target.reference(&handle),
+                        title: bounded_text(group.title.as_str(), MAX_APPLE_CARD_TEXT_BYTES),
+                        items: nested,
+                    }));
+                    if items.len() >= MAX_APPLE_BROWSE_ROWS {
+                        break;
+                    }
+                }
+            }
+            BrowseOutcome::Mixed(page) => {
+                for item in page.items {
+                    if items.len() >= MAX_APPLE_BROWSE_ROWS {
+                        break;
+                    }
+                    if let Some(item) = self.browse_mixed_item(job, item, &mut row_index) {
+                        items.push(item);
+                    }
+                }
+            }
+            BrowseOutcome::LibrarySongs(page) => {
+                for song in page.songs.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    let availability = Self::library_song_availability(&song);
+                    items.push(self.browse_song_row(job, &mut row_index, song.track, availability));
+                }
+            }
+            BrowseOutcome::LibraryPlaylists(page) => {
+                for playlist in page.playlists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    items.push(self.browse_card(
+                        job,
+                        DetailTarget::LibraryPlaylist(playlist.library_id.as_str().to_owned()),
+                        playlist.title.as_str(),
+                        playlist.curator.as_ref().map(|curator| curator.as_str()),
+                        playlist.track_count,
+                    ));
+                }
+            }
+            BrowseOutcome::Tracks(page) => {
+                for track in page.tracks.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
+                    match track {
+                        BrowseTrack::Catalog(song) => items.push(self.browse_song_row(
+                            job,
+                            &mut row_index,
+                            song.track,
+                            AppleRowAvailability::Playable,
+                        )),
+                        BrowseTrack::Library(song) => {
+                            let availability = Self::library_song_availability(&song);
+                            items.push(self.browse_song_row(
+                                job,
+                                &mut row_index,
+                                song.track,
+                                availability,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        items
+    }
+
     fn settle(&mut self, waiting: Waiting, out: &mut Vec<WorkerOut>) {
         match waiting {
             Waiting::Storefront(generation, pending, then) => match pending.try_result() {
@@ -901,12 +2622,12 @@ impl<P: HelperPort> Worker<P> {
                     .waiting
                     .push(Waiting::Storefront(generation, pending, then)),
                 // The read of an earlier account: its storefront is not kept, and nothing is asked or said for it.
-                Some(_) if generation != self.account_gen => self.stale_storefront(then),
+                Some(_) if generation != self.account_gen => self.stale_storefront(then, out),
                 Some(Ok(storefront)) => {
                     self.storefront = Some(storefront.clone());
                     self.after_storefront(&storefront, then, out);
                 }
-                Some(Err(error)) => self.storefront_failed(then, &error, out),
+                Some(Err(error)) => self.storefront_failed(generation, then, &error, out),
             },
             Waiting::Library(storefront, pending) => match pending.try_result() {
                 None => self.waiting.push(Waiting::Library(storefront, pending)),
@@ -1024,6 +2745,116 @@ impl<P: HelperPort> Worker<P> {
                 }
             },
         }
+    }
+}
+
+/// Page size for one collection: the shared default of 25, clamped to each endpoint's own limit.
+fn browse_limit(key: &BrowseCollectionKey) -> u8 {
+    let rows = BROWSE_PAGE_ROWS as u8;
+    match key {
+        BrowseCollectionKey::Recommendations => apple_json::RECOMMENDATIONS_LIMIT.min(rows),
+        BrowseCollectionKey::RecommendationShelf(_) => {
+            apple_json::RECOMMENDATION_CONTENTS_LIMIT.min(rows)
+        }
+        BrowseCollectionKey::Recent => apple_json::RECENT_PLAYED_LIMIT.min(rows),
+        BrowseCollectionKey::LibrarySongs => apple_json::LIBRARY_SONGS_LIMIT.min(rows),
+        BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
+        BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
+    }
+}
+
+/// A failure asking again after a short backoff can fix: 429 and transient helper, timeout and server failures.
+fn browse_retryable(error: &CatalogError) -> bool {
+    matches!(
+        error,
+        CatalogError::RateLimited
+            | CatalogError::Timeout
+            | CatalogError::Server
+            | CatalogError::Failed
+            | CatalogError::NotReady
+            | CatalogError::Unwritable
+            | CatalogError::TooManyInFlight
+            | CatalogError::Busy
+    )
+}
+
+/// Maps a catalog failure to the closed code set the page sees. No raw helper text leaves the worker.
+fn map_browse_error(error: &CatalogError) -> AppleBrowseFailure {
+    match error {
+        CatalogError::Timeout => AppleBrowseFailure::Timeout,
+        CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited => {
+            AppleBrowseFailure::Busy
+        }
+        CatalogError::NotReady
+        | CatalogError::Unwritable
+        | CatalogError::Stopped
+        | CatalogError::Server
+        | CatalogError::Failed
+        | CatalogError::Helper(_) => AppleBrowseFailure::Offline,
+        CatalogError::Forbidden => AppleBrowseFailure::Forbidden,
+        CatalogError::Unauthorized => AppleBrowseFailure::Expired,
+        CatalogError::NotFound => AppleBrowseFailure::NotFound,
+        CatalogError::InvalidRequest | CatalogError::RequestBlocked => {
+            AppleBrowseFailure::InvalidRequest
+        }
+        CatalogError::ResponseFiltered | CatalogError::ResponseTooLarge | CatalogError::Decode => {
+            AppleBrowseFailure::Malformed
+        }
+    }
+}
+
+/// Exponential backoff for the given attempt (2 or 3) with deterministic jitter. A rate limit doubles the base delay.
+/// The helper protocol exposes no trustworthy retry delay, so the delay is always chosen locally and bounded.
+fn browse_backoff(
+    base: Duration,
+    attempt: u8,
+    rate_limited: bool,
+    active_id: u32,
+    generation: u64,
+) -> Duration {
+    let step = attempt.saturating_sub(2).min(4);
+    let mut scale = 1u32 << step;
+    if rate_limited {
+        scale = scale.saturating_mul(2);
+    }
+    let delay = base.saturating_mul(scale).min(Duration::from_secs(2));
+    let base_ms = delay.as_millis() as u64;
+    // SplitMix64 over the request identity gives a stable jitter in [0, base/2].
+    let mut x = (u64::from(active_id) << 32)
+        ^ generation.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ u64::from(attempt);
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let jitter = if base_ms == 0 {
+        0
+    } else {
+        z % (base_ms / 2 + 1)
+    };
+    delay.saturating_add(Duration::from_millis(jitter))
+}
+
+/// A bounded copy of display text on a character boundary.
+fn bounded_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
+    match outcome {
+        BrowseOutcome::Recommendations(page) => page.next_offset,
+        BrowseOutcome::Mixed(page) => page.next_offset,
+        BrowseOutcome::LibrarySongs(page) => page.next_offset,
+        BrowseOutcome::LibraryPlaylists(page) => page.next_offset,
+        BrowseOutcome::Tracks(page) => page.next_offset,
     }
 }
 
