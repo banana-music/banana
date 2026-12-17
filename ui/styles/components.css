@@ -302,6 +302,45 @@ button.byline:hover{background:var(--hover)}
 .toast button{font-weight:600;padding:6px 12px;border-radius:8px;border:1px solid var(--b2)}
 .toast button:hover{background:var(--hover2)}
 
+/* Apple Music on Home: one source heading per section (Apple Music, then On this PC), shelves under it at the usual
+   shelf size, the card More button, static loading placeholders and the calm failure lines. Yellow stays the action colour. */
+.src{margin-top:56px}
+.src:first-of-type{margin-top:0}
+.srchead{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}
+.srchead h2{font-size:30px;line-height:1.15}
+.srchead+.sec{margin-top:0}
+.sechead h3{font-size:24px;font-weight:700}
+.hero h3{font-size:48px;line-height:1.1;margin:7px 0 8px}
+.cardmore{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast)}
+.cardmore svg{width:18px;height:18px}
+.cardmore:hover{background:var(--s5)}
+.card:hover .cardmore,.card:focus-within .cardmore,.cardmore[aria-expanded="true"]{opacity:1}
+.card .open .hoverplay{pointer-events:none}
+.card:hover .open .hoverplay,.card .open:focus-visible .hoverplay{opacity:1;transform:none}
+.acard.off .open{cursor:default}
+.acard.off .hoverplay{opacity:1;transform:none;background:var(--s5);color:var(--text2);box-shadow:none}
+.card .s.note{color:var(--text-soft)}
+.skel .art{aspect-ratio:1;border-radius:10px;width:100%;background:var(--s4)}
+.skel .t,.skel .s{height:12px;border-radius:6px;background:var(--s4);margin-top:13px;width:72%}
+.skel .s{margin-top:8px;width:46%;height:10px}
+.agrid{row-gap:28px}
+.amsg,.amore{display:flex;align-items:center;flex-wrap:wrap;gap:12px 16px;margin-top:20px;font-size:14px;color:var(--text2)}
+.amsg p,.amore p{margin:0}
+.amore{justify-content:center;margin-top:28px}
+.sechead+.amsg{margin-top:0}
+.pagehead .eyebrow{font-size:14px;font-weight:500;color:var(--text2);margin-bottom:6px}
+.tt tr.off .tl{color:var(--text2)}
+.tt .ar.note{color:var(--text-soft)}
+.tt .lk .iconbtn{opacity:0}
+.tt tr:hover .lk .iconbtn,.tt tr:focus-within .lk .iconbtn,.tt .lk .iconbtn[aria-expanded="true"]{opacity:1}
+.askrows{display:flex;flex-direction:column;gap:0}
+.askrow{display:flex;align-items:center;gap:14px;height:64px;padding-left:80px;border-radius:8px}
+.askrow:nth-child(odd){background:var(--s2)}
+.askrow .art{width:44px;height:44px;border-radius:6px;background:var(--s4)}
+.askrow .t{height:12px;width:36%;border-radius:6px;background:var(--s4)}
+/* No hover on touch screens: the card controls stay in view, so they work without it. */
+@media (hover:none){.card .hoverplay,.cardmore,.tt .lk .iconbtn{opacity:1;transform:none}}
+
 /* Former inline style attributes. The page sets no style attributes (CSP style-src 'self'), so these
    carry the same declarations; !important keeps the precedence an inline style had. */
 .db{display:block!important}

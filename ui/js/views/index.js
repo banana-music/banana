@@ -1,4 +1,5 @@
 import {ensureAppleSearch} from '../apple.js';
+import {clearReg, ensureHome} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -7,6 +8,7 @@ import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
+import {viewAppleList} from './appleBrowse.js';
 import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
@@ -15,11 +17,29 @@ import {viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
 
+/* The control that has focus inside the view, by its data-fk key: a redraw (an answer arriving, a resize, a refresh) draws
+   the same control again and focus goes back to it. A control without a data-fk key falls back to focus.js, which finds it by
+   what it says it is. */
+function fkOf(v) {
+ const a = document.activeElement;
+ if (!a || typeof v.contains !== 'function' || !v.contains(a) || !a.dataset) return null;
+ return a.dataset.fk || null;
+}
+function restoreFk(v, fk) {
+ if (!fk || typeof v.querySelector !== 'function') return false;
+ const el = v.querySelector('[data-fk="' + CSS.escape(fk) + '"]');
+ if (!el || typeof el.focus !== 'function') return false;
+ el.focus({preventScroll: true});
+ return true;
+}
+
 export function renderView(opts = {}) {
- ctxs.clear(); measureCols();
+ ctxs.clear(); clearReg(); measureCols();
  const v = $('#view');
+ const fk = fkOf(v);
  let html;
  switch (route.name) {
+  case 'appleList': html = viewAppleList(route); break;
   case 'library': html = viewLibrary(); break;
   case 'liked': html = viewLiked(); break;
   case 'album': html = viewAlbum(route.id); break;
@@ -27,18 +47,19 @@ export function renderView(opts = {}) {
   case 'artist': html = viewArtist(route.id); break;
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
   case 'search': ensureAppleSearch(route.q, !opts.keepFocus); html = viewSearch(route.q || ''); break;
-  default: html = viewHome();
+  default: ensureHome(); html = viewHome();
  }
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  v.innerHTML = html;
+ const kept = restoreFk(v, fk);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then.
  const sampled = img => { sampleImage(img); if (route.name === 'appleArtist') tintAppleArtist(route.id); };
  $$('img[data-tint-src]', v).forEach(img => { if (img.complete) sampled(img); else img.addEventListener('load', () => { sampled(img); }, {once: true}); });
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
- if (focused) restoreFocus(v, focused);
+ if (focused && !kept) restoreFocus(v, focused);
  renderNav(); renderPlaylists(); markPlaying();
 }
 

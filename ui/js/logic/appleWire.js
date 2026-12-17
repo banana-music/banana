@@ -17,8 +17,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -165,6 +165,130 @@ export function cleanArtistArt(p) {
 export function cleanArtistFailed(p) {
  if (!record(p) || !u32(p.request)) return null;
  return {request: p.request, code: ARTIST_FAILURES.includes(p.code) ? p.code : 'appleUnavailable'};
+}
+
+/* ---------- Home and Library browse (PR #68 contract) ----------
+   Page to host:
+     appleBrowse {view, detail?, cursor?, refresh}   view is one of BROWSE_VIEWS; detail is a typed reference the host issued
+                                                    (provider appleMusic, namespace catalog|library, kind album|playlist|shelf,
+                                                    id an opaque handle); cursor is an opaque handle from next_cursor; refresh
+                                                    is always present and never true together with a cursor
+   Host to page:
+     appleBrowseState {provider, generation, enabled}          enabled has one flag per view; generation rises when the account
+                                                                or storefront changes and every older page and handle is void
+     appleBrowsePage {id, provider, generation, view, detail?, collection, items, next_cursor?}
+                                                                id is the appleBrowse message id; at most 25 items, each a song
+                                                                row, a card or a shelf of at most 10 song rows and cards
+     appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
+   No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only echoes back. */
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks'];
+export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
+export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
+export const REF_NAMESPACES = ['catalog', 'library'];
+export const REF_KINDS = ['album', 'playlist', 'shelf'];
+export const MAX_BROWSE_ROWS = 25;
+export const MAX_SHELF_ITEMS = 10;
+export const MAX_HANDLE_BYTES = 64;
+export const MAX_CARD_TEXT = 512;
+export const MAX_ROW_TEXT = 256;
+export const HANDLE = /^[A-Za-z0-9_-]{1,64}$/;
+const handle = v => typeof v === 'string' && HANDLE.test(v);
+const gen = v => Number.isSafeInteger(v) && v >= 0;
+const clip = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+
+/* A typed reference the host issued, or null. Only an Apple Music reference of a kind the page can open is kept; the four
+   fields are copied, so an extra field never travels back to the host. */
+export function cleanRef(r) {
+ if (!record(r) || r.provider !== 'appleMusic' || !REF_NAMESPACES.includes(r.namespace) || !REF_KINDS.includes(r.kind) || !handle(r.id)) return null;
+ return {provider: 'appleMusic', namespace: r.namespace, kind: r.kind, id: r.id};
+}
+export const refKey = r => r ? r.namespace + '.' + r.kind + '.' + r.id : '';
+export const sameRef = (a, b) => (!a && !b) || (!!a && !!b && refKey(a) === refKey(b));
+
+/* The exact appleBrowse payload, or null when the shape would be refused. The host checks it again. */
+export function browsePayload(view, detail = null, cursor = null, refresh = false) {
+ if (!BROWSE_VIEWS.includes(view)) return null;
+ const ref = detail ? cleanRef(detail) : null;
+ if (detail && !ref) return null;
+ if ((view === 'playlistTracks' || view === 'albumTracks') && !ref) return null;
+ if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks') return null;
+ if (cursor !== null && (!handle(cursor) || refresh)) return null;
+ const p = {view};
+ if (ref) p.detail = ref;
+ if (cursor !== null) p.cursor = cursor;
+ p.refresh = !!refresh;
+ return p;
+}
+
+/* Which collections the account may read, or null when the message is not a browse state. */
+export function cleanBrowseState(p) {
+ if (!record(p) || p.provider !== 'appleMusic' || !gen(p.generation) || !record(p.enabled)) return null;
+ const enabled = {};
+ for (const v of BROWSE_VIEWS) enabled[v] = p.enabled[v] === true;
+ return {generation: p.generation, enabled};
+}
+
+/* One song row: plain track metadata with an Apple identity, its availability, a scoped occurrence key and its position. */
+function cleanRow(t) {
+ if (!record(t) || !handle(t.occurrenceKey) || !u32(t.position) || !ROW_AVAILABILITY.includes(t.availability) || !record(t.track)) return null;
+ const tr = t.track, identity = cleanIdentity(tr.identity);
+ if (!identity || (identity.catalog === undefined && identity.libraryUpload === undefined)) return null;
+ const title = clip(tr.title, MAX_ROW_TEXT).trim();
+ if (!title) return null;
+ // Only a catalog song can be playable: the page never offers Play for an upload, whatever the row says.
+ const availability = identity.catalog === undefined && t.availability === 'playable' ? 'uploadOnly' : t.availability;
+ const ms = Number.isFinite(tr.durationMs) ? Math.round(tr.durationMs) : 0;
+ return {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
+}
+function cleanCard(c) {
+ const ref = record(c) ? cleanRef(c.reference) : null;
+ if (!ref || ref.kind === 'shelf') return null;
+ const title = clip(c.title, MAX_CARD_TEXT).trim();
+ if (!title) return null;
+ const sub = clip(c.subtitle, MAX_CARD_TEXT).trim();
+ return {kind: 'card', ref, title, subtitle: sub || null, trackCount: u32(c.trackCount) && c.trackCount > 0 && c.trackCount < 100000 ? c.trackCount : null};
+}
+/* A shelf keeps its title as Apple gave it (possibly empty: the page then does not name it) and at most MAX_SHELF_ITEMS song
+   rows and cards. A shelf never nests another shelf. */
+function cleanShelf(s) {
+ const ref = record(s) ? cleanRef(s.reference) : null;
+ if (!ref || ref.kind !== 'shelf') return null;
+ const items = [];
+ for (const it of (Array.isArray(s.items) ? s.items : []).slice(0, MAX_SHELF_ITEMS)) {
+  const x = record(it) ? (it.kind === 'song' ? cleanRow(it) : it.kind === 'card' ? cleanCard(it) : null) : null;
+  if (x) items.push(x);
+ }
+ return {kind: 'shelf', ref, title: clip(s.title, MAX_CARD_TEXT).trim(), items};
+}
+export function cleanBrowseItems(list) {
+ const out = [];
+ for (const it of (Array.isArray(list) ? list : []).slice(0, MAX_BROWSE_ROWS)) {
+  if (!record(it)) continue;
+  const x = it.kind === 'song' ? cleanRow(it) : it.kind === 'card' ? cleanCard(it) : it.kind === 'shelf' ? cleanShelf(it) : null;
+  if (x) out.push(x);
+ }
+ return out;
+}
+const scopeOf = p => {
+ if (!u32(p.id) || p.provider !== 'appleMusic' || !gen(p.generation) || !BROWSE_VIEWS.includes(p.view)) return null;
+ let detail = null;
+ if (p.detail !== undefined && p.detail !== null) { detail = cleanRef(p.detail); if (!detail) return null; }
+ return {id: p.id, generation: p.generation, view: p.view, detail};
+};
+/* One page, or null. A bad item is dropped and the rest stays; a bad cursor means there is no verified next page. */
+export function cleanBrowsePage(p) {
+ if (!record(p)) return null;
+ const s = scopeOf(p);
+ if (!s) return null;
+ const c = p.collection;
+ if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
+ return {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+}
+/* A failed page: its scope and a known code. An unknown code still ends the request, as unavailable. */
+export function cleanBrowseFailed(p) {
+ if (!record(p)) return null;
+ const s = scopeOf(p);
+ return s ? {...s, code: BROWSE_FAILURES.includes(p.code) ? p.code : 'unavailable'} : null;
 }
 
 /* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */

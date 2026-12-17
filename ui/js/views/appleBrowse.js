@@ -1,0 +1,198 @@
+import {AP} from '../apple.js';
+import {HOME_FEEDS, announceLoading, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {BROWSE_LINES as W, browseError} from '../logic/appleText.js';
+import {refKey} from '../logic/appleWire.js';
+import {fallbackCover} from '../logic/color.js';
+import {fmt, plural} from '../logic/util.js';
+import {S} from '../state.js';
+import {artHtml, songCover} from '../ui/art.js';
+import {esc} from '../ui/dom.js';
+import {BARS, icon} from '../ui/icons.js';
+import {setTint, shelfCols} from './shared.js';
+
+/* ---------- Apple Music on Home and its list pages ----------
+   Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(); artwork is Banana's own
+   deterministic cover, so no remote image ever loads. Controls carry data-ai (the registry token the click resolves) and
+   data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). */
+
+const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover(it.title + '\u0000' + (it.subtitle || ''))};
+const subOf = it => it.kind === 'song' ? it.track.artist : it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
+let noteN = 0;
+
+/* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
+   the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
+   card, with Play turned off and the reason next to it. */
+export function appleCard(it, entry, fk) {
+ const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
+ const x = reg({item: it, entry});
+ const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
+ if (it.kind === 'song' && it.availability !== 'playable') {
+  const id = 'acn' + (++noteN);
+  return '<div class="card acard off"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button><span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
+ }
+ if (it.kind === 'song') {
+  return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+ }
+ return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artHtml(coverOf(it)) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+}
+
+/* Static placeholders that hold a shelf's footprint while it loads; hidden from assistive tech (the region says it is loading). */
+export const skeletonCards = n => Array.from({length: n}, () => '<div class="card skel"><span class="art"></span><span class="t"></span><span class="s"></span></div>').join('');
+const skeletonShelf = (id, title) => '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + shelfCols + '" aria-hidden="true">' + skeletonCards(shelfCols) + '</div></section>';
+
+/* A failure line with the action that fits it: Retry scoped to the failed feeds, or Settings for an expired sign in. */
+function failureHtml(entries, line) {
+ const kind = browseError(entries[0].error);
+ if (kind === 'expired') return '<div class="amsg"><p role="status">' + esc(W.reconnect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
+ const x = reg({entries});
+ return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
+}
+
+const shelfId = n => 'ash' + n;
+function shelfHtml(n, key, title, items, entry, see) {
+ const id = shelfId(n), preview = items.slice(0, shelfCols);
+ let head = '<h3 id="' + id + '">' + esc(title) + '</h3>';
+ if (see) {
+  const x = reg({see});
+  head += '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + x + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>';
+ }
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf" data-cols="' + shelfCols + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
+}
+
+const supported = it => it.kind === 'song' || it.kind === 'card';
+const usable = g => g.kind === 'shelf' && g.items.some(supported);
+export const isHeavyRotation = g => /^heavy rotation$/i.test(g.title.trim());
+
+/* The Home shelves from the two feeds, in the plan's order: Top picks (the first recommendation group with supported items, in
+   Apple's order), Recently played (history, newest first, as Apple returns it), Heavy rotation (only when Apple supplies that
+   group, and never a second time when it is the Top picks group), then up to two more named recommendation groups, with items
+   already shown above left out and a group that would be left empty skipped. Titles of those groups are Apple's own: the page
+   never makes up a genre or category. */
+export function homeShelves() {
+ const rec = colOf('recommendations'), recent = colOf('recent');
+ const out = [];
+ const groups = rec && rec.state === 'done' ? rec.items.filter(usable) : [];
+ const top = groups[0] || null;
+ const heavy = groups.find(g => g !== top && isHeavyRotation(g)) || null;
+ const shown = new Set();
+ const mark = items => { for (const it of items.slice(0, shelfCols)) shown.add(itemKey(it, false)); };
+ const groupSee = (g, title) => g.items.filter(supported).length > shelfCols && viewOn('recommendations') ? {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref)} : null;
+ if (top) { const items = top.items.filter(supported); out.push({key: 'tp', title: W.topPicks, items, entry: rec, see: groupSee(top, W.topPicks)}); mark(items); }
+ if (recent && recent.state === 'done' && recent.items.length) {
+  const items = recent.items.filter(supported);
+  if (items.length) { out.push({key: 'rp', title: W.recent, items, entry: recent, see: items.length > shelfCols || recent.cursor ? {view: 'recent', ref: null, title: W.recent, label: 'recently played', key: 'recent'} : null}); mark(items); }
+ }
+ if (heavy) { const items = heavy.items.filter(supported); out.push({key: 'hr', title: heavy.title, items, entry: rec, see: groupSee(heavy, heavy.title)}); mark(items); }
+ let more = 0;
+ for (const g of groups) {
+  if (more >= 2) break;
+  if (g === top || g === heavy || !g.title) continue;
+  const items = g.items.filter(it => supported(it) && !shown.has(itemKey(it, false)));
+  if (!items.length) continue;
+  out.push({key: 'g' + refKey(g.ref), title: g.title, items, entry: rec, see: groupSee(g, g.title)});
+  mark(items); more++;
+ }
+ return out;
+}
+
+/* The Apple Music section of a connected Home. Feeds load on their own: a finished feed shows while the other still loads. */
+export function appleHomeHtml() {
+ if (!homeOn()) return '';
+ noteN = 0;
+ const feeds = HOME_FEEDS.filter(viewOn).map(v => colOf(v) || ensureCol(v)).filter(Boolean);
+ const loading = feeds.filter(e => e.state === 'loading' || e.state === 'idle');
+ const failed = feeds.filter(e => e.state === 'failed');
+ let body = '';
+ const shelves = homeShelves();
+ // Each feed keeps its place: Top picks first, then Recently played, then the other recommendation groups. A feed still
+ // loading reserves its shelf (Top picks stands for the groups that come with it); a failed one keeps its heading with the
+ // reason and a Retry for that feed only. The same failure on every feed is said once.
+ const same = failed.length > 1 && failed.length === feeds.length && failed.every(e => browseError(e.error) === browseError(failed[0].error));
+ if (same) body += failureHtml(failed, W.shelfFailed);
+ let n = 0;
+ const slot = (view, key, title) => {
+  const e = feeds.find(x => x.view === view);
+  if (!e) return;
+  if (e.state === 'loading' || e.state === 'idle') { body += skeletonShelf('ashk' + view, title); return; }
+  if (e.state === 'failed') { if (!same) body += '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'; return; }
+  const s = shelves.find(x => x.key === key);
+  if (s) body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
+ };
+ slot('recommendations', 'tp', W.topPicks);
+ slot('recent', 'rp', W.recent);
+ for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
+ if (loading.length) announceLoading('home');
+ if (!shelves.length && !loading.length && !failed.length) body += '<p class="scmsg">' + esc(W.allEmpty) + '</p>';
+ return '<section class="src" aria-labelledby="src-apple"' + (loading.length ? ' aria-busy="true"' : '') + '><div class="srchead"><h2 id="src-apple">' + esc(W.section) + '</h2></div>' + body + '</section>';
+}
+
+/* Signed out with Apple Music available to set up: one line under the local music, and the way to the Settings card. */
+export function appleConnectHtml() {
+ if (!AP.status || AP.status.state !== 'signedOut') return '';
+ return '<section class="sec" aria-labelledby="src-apple"><div class="sechead"><h2 id="src-apple">' + esc(W.section) + '</h2></div><div class="amsg"><p>' + esc(W.connect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div></section>';
+}
+
+/* ---------- The list page: a full shelf, Recently played, or an album or playlist ---------- */
+const isTracks = view => view === 'playlistTracks' || view === 'albumTracks' || view === 'librarySongs';
+
+function rowHtml(it, i, entry, title) {
+ const t = esc(it.track.title), playable = it.availability === 'playable';
+ const playing = playable && S.cur && S.cur.song === it.sid;
+ const x = reg({item: it, entry, title});
+ const id = 'arn' + i;
+ const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
+ return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
+  '<td class="n"><span class="num">' + (i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
+  '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + esc(it.track.artist) + '</div>' + note + '</div></div></td>' +
+  '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
+  '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
+  '<td class="lk">' + (playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '') + '</td></tr>';
+}
+function tableHtml(entry, title) {
+ return '<table class="tt covers atable" aria-label="' + esc(title) + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th><th class="al" scope="col">Album</th><th class="tm" scope="col">Time</th><th class="lk"><span class="sr">More</span></th></tr></thead><tbody>' + entry.items.map((it, i) => it.kind === 'song' ? rowHtml(it, i, entry, title) : '').join('') + '</tbody></table>';
+}
+function gridHtml(entry) {
+ return '<div class="shelf agrid" data-cols="' + shelfCols + '">' + entry.items.map((it, i) => appleCard(it, entry, 'i' + i)).join('') + '</div>';
+}
+function countLine(entry) {
+ const songs = entry.items.every(it => it.kind === 'song');
+ const n = entry.items.length, noun = songs ? ['song', 'songs'] : ['item', 'items'];
+ return entry.cursor ? plural(n, noun[0], noun[1]) + ' shown' : plural(n, noun[0], noun[1]);
+}
+
+export function viewAppleList(r) {
+ setTint(null);
+ noteN = 0;
+ const entry = ensureCol(r.view, r.ref);
+ const title = r.title || W.section;
+ const eyebrow = r.ref && r.ref.kind === 'album' ? 'Apple Music album' : r.ref && r.ref.kind === 'playlist' ? 'Apple Music playlist' : 'Apple Music';
+ if (!entry) return '<div class="pagehead"><div><div class="eyebrow">' + esc(eyebrow) + '</div><h1>' + esc(title) + '</h1></div></div><div class="empty"><p>' + esc(W.gone) + '</p></div>';
+ const tracks = isTracks(r.view) || (entry.items.length > 0 && entry.items.every(it => it.kind === 'song'));
+ const loaded = entry.state === 'done';
+ const playable = loaded && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
+ let acts = '';
+ if (playable && tracks) {
+  const x = reg({entry, title});
+  const partial = entry.cursor !== null;
+  acts = '<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(partial ? W.playLoaded : W.play) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(partial ? W.shuffleLoaded : W.shuffle) + '</button></div>';
+ }
+ const meta = [r.sub, loaded && entry.items.length ? countLine(entry) : ''].filter(Boolean).map(esc).join(' · ');
+ let html = '<div class="pagehead"><div><div class="eyebrow">' + esc(eyebrow) + '</div><h1>' + esc(title) + '</h1>' + (meta ? '<div class="meta">' + meta + '</div>' : '') + '</div>' + acts + '</div>';
+ if (entry.state === 'loading' || entry.state === 'idle') {
+  announceLoading(entry.key);
+  html += '<div aria-busy="true">' + (tracks ? '<div class="askrows" aria-hidden="true">' + Array.from({length: 8}, () => '<div class="askrow"><span class="art"></span><span class="t"></span></div>').join('') + '</div>' : '<div class="shelf agrid" data-cols="' + shelfCols + '" aria-hidden="true">' + skeletonCards(shelfCols * 2) + '</div>') + '</div>';
+  return html;
+ }
+ if (entry.state === 'failed') return html + failureHtml([entry], W.listFailed(title));
+ if (!entry.items.length) return html + '<div class="empty"><p>' + esc(W.empty) + '</p></div>';
+ html += tracks ? tableHtml(entry, title) : gridHtml(entry);
+ if (entry.more === 'failed') {
+  const x = reg({entries: [entry]});
+  html += '<div class="amore"><p role="status">' + esc(browseError(entry.moreError) === 'offline' ? W.offline : W.listFailed(title)) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="lm">' + esc(W.retry) + '</button></div>';
+ } else if (entry.cursor !== null) {
+  const x = reg({entry});
+  const busy = entry.more === 'loading';
+  html += '<div class="amore"><button class="btn ghost" data-act="appleLoadMore" data-ai="' + x + '" data-fk="lm"' + (busy ? ' aria-disabled="true" aria-busy="true"' : '') + '>' + esc(busy ? W.loadingMore : W.loadMore) + '</button></div>';
+ }
+ return html;
+}

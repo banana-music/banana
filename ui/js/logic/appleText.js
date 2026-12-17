@@ -71,6 +71,41 @@ export const ARTIST_LINES = {
  following: 'Following'
 };
 
+/* Home and the Apple Music list pages. */
+export const BROWSE_LINES = {
+ section: 'Apple Music',
+ local: 'On this PC',
+ home: 'Home',
+ topPicks: 'Top picks for you',
+ recent: 'Recently played',
+ connect: 'Connect Apple Music to see your recommendations and library.',
+ openSettings: 'Open Settings',
+ loading: 'Loading Apple Music',
+ allEmpty: 'No Apple Music recommendations yet.',
+ shelfFailed: 'Couldn\'t load this shelf.',
+ listFailed: t => 'Couldn\'t load ' + t + '.',
+ offline: 'You\'re offline. Apple Music playback needs a connection.',
+ reconnect: 'Reconnect Apple Music in Settings.',
+ retry: 'Retry',
+ seeAll: 'See all',
+ loadMore: 'Load more',
+ loadingMore: 'Loading more…',
+ cantPlay: 'This song can\'t play in Banana.',
+ cantPlayShort: 'Can\'t play in Banana',
+ nothingPlayable: t => 'Nothing in ' + t + ' can play in Banana.',
+ empty: 'Nothing here yet.',
+ addFolders: 'Add music folders',
+ noLocal: 'No music from this PC yet.',
+ addToQueue: 'Add to queue',
+ play: 'Play',
+ playLoaded: 'Play loaded songs',
+ shuffleLoaded: 'Shuffle loaded songs',
+ shuffle: 'Shuffle',
+ gone: 'This Apple Music page is no longer available.'
+};
+/* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
+export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : 'failed';
+
 /* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
    page leaves them on its normal error path. */
 export const ERROR_TOASTS = {

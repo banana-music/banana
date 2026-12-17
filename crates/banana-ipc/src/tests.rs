@@ -663,6 +663,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleRetry,
         OpName::AppleSearch,
         OpName::AppleArtist,
+        OpName::AppleBrowse,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -676,7 +677,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 35);
+    assert_eq!(actual.len(), 36);
     assert_eq!(
         actual
             .into_iter()

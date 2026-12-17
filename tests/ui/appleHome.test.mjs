@@ -1,0 +1,507 @@
+// Apple Music on Home and its list pages: the appleBrowse wire, the Apple section before On this PC, shelf order and
+// de-duplication, loading, empty, failed, offline and expired states, See all and Load more, card and row actions through
+// the existing queue path, sign-out and account changes, escaping, artwork fallback, focus and layout guards. All host
+// data here is synthetic.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { installEnv } from './env.mjs';
+
+const env = installEnv();
+globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
+const { onBridge } = await import('../../ui/js/host.js');
+const { S, Lib, song, loadLibrary } = await import('../../ui/js/state.js');
+const { DEMO } = await import('../../ui/js/demo.js');
+loadLibrary(DEMO);
+const wire = await import('../../ui/js/logic/appleWire.js');
+const words = await import('../../ui/js/logic/appleText.js');
+const browse = await import('../../ui/js/appleBrowse.js');
+const { AB, browseAct, browseRowPlay } = browse;
+const { homeShelves, isHeavyRotation } = await import('../../ui/js/views/appleBrowse.js');
+const router = await import('../../ui/js/router.js');
+const { setRoute, go, back, backStack, routeValid } = router;
+const { renderView } = await import('../../ui/js/views/index.js');
+const shared = await import('../../ui/js/views/shared.js');
+const { viewHome } = await import('../../ui/js/views/home.js');
+
+const W = words.BROWSE_LINES;
+const BAD = '"><img src=x onerror=alert(1)>';
+const ESCAPED = '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;';
+const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
+const view = () => env.el('#view').innerHTML;
+env.el('#view').clientWidth = 1340;
+
+let nextId = 900;
+const sentLog = [];
+window.banana.appleBrowse = payload => { const id = ++nextId; env.calls.push(['appleBrowse', payload]); sentLog.push([id, payload]); return id; };
+const browses = () => env.calls.filter(c => c[0] === 'appleBrowse').map(c => c[1]);
+const lastId = view => { for (let i = sentLog.length - 1; i >= 0; i--) if (sentLog[i][1].view === view) return sentLog[i][0]; return null; };
+
+const ALL = { recommendations: true, recent: true, librarySongs: true, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true };
+let GEN = 1;
+const status = state => onBridge({ op: 'appleStatus', payload: { state } });
+const bstate = (generation = GEN, enabled = ALL) => onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation, enabled } });
+const ref = (kind, id, namespace = 'catalog') => ({ provider: 'appleMusic', namespace, kind, id });
+const track = (n, extra = {}) => ({ identity: { catalog: 'c' + n }, libraryId: null, title: 'Song ' + n, artist: 'Artist ' + n, album: 'Album ' + n, durationMs: 200000, ...extra });
+const row = (n, extra = {}) => ({ kind: 'song', occurrenceKey: 'w1-1-' + n, position: n, track: track(n), availability: 'playable', ...extra });
+const card = (id, title = 'Album ' + id, extra = {}) => ({ kind: 'card', reference: ref('album', id), title, subtitle: 'Curator ' + id, trackCount: 12, ...extra });
+const plCard = (id, title = 'Playlist ' + id) => ({ kind: 'card', reference: ref('playlist', id, 'library'), title, subtitle: 'Made for you' });
+const shelf = (id, title, items) => ({ kind: 'shelf', reference: ref('shelf', id), title, items });
+const page = (id, view, items, extra = {}) => onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: GEN, view, collection: { provider: 'appleMusic', key: 'k' + id, revision: 0 }, items, ...extra } });
+const failed = (id, view, code, extra = {}) => onBridge({ op: 'appleBrowseFailed', payload: { id, provider: 'appleMusic', generation: GEN, view, code, ...extra } });
+const h3s = html => [...html.matchAll(/<h3 id="ash\d+">([^<]*)<\/h3>/g)].map(m => m[1]);
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tok = (act, label) => { const m = new RegExp('data-act="' + act + '" data-ai="(a\\d+)"[^>]*aria-label="' + escRe(label) + '"').exec(view()); assert.ok(m, act + ' ' + label + ' is drawn'); return m[1]; };
+const el = (ai, expanded = 'false') => ({ dataset: { ai }, getAttribute: () => expanded, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), setAttribute() {}, focus() {} });
+const act = (name, label) => browseAct(name, el(tok(name, label)));
+
+/* A fresh connected Home: a new generation, both feeds asked once. */
+function connect() {
+  setRoute({ name: 'home' });
+  status('unavailable');
+  status('connected');
+  GEN++;
+  env.take(); sentLog.length = 0;
+  bstate();
+  renderView({ keepFocus: true });
+  return { rec: lastId('recommendations'), recent: lastId('recent') };
+}
+const REC = () => [
+  shelf('g0', 'Nothing usable', []),
+  shelf('g1', 'Made for you', [card('a1'), plCard('p1'), row(1), card('a2'), card('a3'), card('a4'), card('a5')]),
+  shelf('g2', 'Heavy Rotation', [card('a1'), card('h1')]),
+  shelf('g3', 'Chill', [card('a2'), card('x1')]),
+  shelf('g4', '', [card('n1')]),
+  shelf('g5', 'Rock', [card('a3'), card('r1')]),
+  shelf('g6', 'Third extra', [card('t1')])
+];
+
+// ---------- the wire ----------
+
+test('the browse payload is exact and refuses shapes the host would refuse', () => {
+  assert.deepEqual(wire.browsePayload('recommendations'), { view: 'recommendations', refresh: false });
+  assert.deepEqual(wire.browsePayload('albumTracks', ref('album', 'd4'), null, true), { view: 'albumTracks', detail: ref('album', 'd4'), refresh: true });
+  assert.deepEqual(wire.browsePayload('recent', null, 'k3'), { view: 'recent', cursor: 'k3', refresh: false });
+  assert.deepEqual(Object.keys(wire.browsePayload('playlistTracks', { ...ref('playlist', 'd7', 'library'), url: 'x' }, 'k1')), ['view', 'detail', 'cursor', 'refresh']);
+  assert.deepEqual(wire.browsePayload('playlistTracks', { ...ref('playlist', 'd7', 'library'), url: 'x' }).detail, ref('playlist', 'd7', 'library'), 'extra fields never travel back');
+  for (const bad of [
+    ['nowPlaying'], ['playlistTracks'], ['recent', ref('album', 'd1')], ['recent', null, 'k1', true], ['recent', null, 'https://x/y'],
+    ['albumTracks', ref('album', 'd 1')], ['albumTracks', ref('song', 'd1')], ['albumTracks', { ...ref('album', 'd1'), namespace: 'local' }],
+    ['recent', null, 'x'.repeat(65)], ['albumTracks', { ...ref('album', 'd1'), provider: 'fixture' }]
+  ]) assert.equal(wire.browsePayload(...bad), null, JSON.stringify(bad));
+});
+
+test('browse messages are kept only in their exact shape, bounded, with hostile text left as text', () => {
+  assert.equal(wire.cleanBrowseState({ provider: 'appleMusic', generation: -1, enabled: ALL }), null);
+  assert.equal(wire.cleanBrowseState({ provider: 'fixture', generation: 1, enabled: ALL }), null);
+  assert.deepEqual(wire.cleanBrowseState({ provider: 'appleMusic', generation: 2, enabled: { recent: true, recommendations: 'yes', extra: true } }).enabled, { recommendations: false, recent: true, librarySongs: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false });
+  const base = { id: 3, provider: 'appleMusic', generation: 2, view: 'recent', collection: { provider: 'appleMusic', key: 'c1', revision: 0 } };
+  const p = wire.cleanBrowsePage({ ...base, items: [
+    row(1), row(2, { availability: 'bogus' }), { ...row(3), track: { ...track(3), identity: { local: 'l.' + '0'.repeat(32) } } },
+    { ...row(4), track: track(4, { identity: { libraryUpload: 'i.4' } }) }, { ...row(5), occurrenceKey: 'a b' },
+    card('d1', BAD), card('d2', '   '), { ...card('d3'), reference: { ...ref('album', 'd3'), id: 'https://evil.test/' } },
+    shelf('s1', BAD, [row(6), shelf('s2', 'nested', []), card('d4')]), { kind: 'video' }, null
+  ], next_cursor: 'k 9' });
+  assert.deepEqual(p.items.map(i => i.kind), ['song', 'song', 'card', 'shelf']);
+  assert.equal(p.items[1].availability, 'uploadOnly', 'an upload is never playable, whatever the row says');
+  assert.equal(p.items[2].title, BAD, 'text stays as text; it is escaped when drawn');
+  assert.deepEqual(p.items[3].items.map(i => i.kind), ['song', 'card'], 'a shelf never nests a shelf');
+  assert.equal(p.cursor, null, 'a malformed cursor is no verified next page');
+  const many = wire.cleanBrowsePage({ ...base, items: Array.from({ length: 40 }, (_, n) => row(n)), next_cursor: 'k9' });
+  assert.equal(many.items.length, wire.MAX_BROWSE_ROWS);
+  assert.equal(many.cursor, 'k9');
+  const longShelf = wire.cleanBrowseItems([shelf('s', 'Long', Array.from({ length: 20 }, (_, n) => card('z' + n)))]);
+  assert.equal(longShelf[0].items.length, wire.MAX_SHELF_ITEMS);
+  assert.equal(wire.cleanBrowsePage({ ...base, provider: 'fixture', items: [] }), null);
+  assert.equal(wire.cleanBrowsePage({ ...base, detail: ref('album', 'bad id'), items: [] }), null);
+  assert.equal(wire.cleanBrowsePage({ ...base, collection: { provider: 'appleMusic', key: '', revision: 0 }, items: [] }), null);
+  assert.equal(wire.cleanBrowseFailed({ ...base, code: 'somethingNew' }).code, 'unavailable');
+  assert.equal(wire.cleanBrowseFailed({ ...base, code: 'offline' }).code, 'offline');
+  assert.equal(wire.cleanBrowseFailed({ ...base, id: -1, code: 'offline' }), null);
+});
+
+// ---------- before a confirmed connection ----------
+
+test('without Apple Music, Home is the local page and nothing is asked', () => {
+  setRoute({ name: 'home' });
+  env.take();
+  renderView({ keepFocus: true });
+  assert.doesNotMatch(view(), /Apple Music|data-act="apple|class="src"/);
+  assert.match(view(), /<h2>Jump back in<\/h2>/, 'local headings unchanged');
+  assert.deepEqual(browses(), []);
+});
+
+test('signed out, Home shows local music first, then the way to connect in Settings', () => {
+  setRoute({ name: 'home' });
+  status('signedOut');
+  renderView({ keepFocus: true });
+  const html = view();
+  assert.ok(html.indexOf('Jump back in') < html.indexOf(W.connect), 'local music comes first');
+  assert.match(html, /<p>Connect Apple Music to see your recommendations and library\.<\/p><button class="btn ghost" data-act="appleSettings"[^>]*>Open Settings<\/button>/);
+  assert.deepEqual(browses(), [], 'no Apple data is asked for before the account is confirmed');
+  // Connected but no browse state yet: no section, no request, no private data.
+  status('connected');
+  renderView({ keepFocus: true });
+  assert.doesNotMatch(view(), /class="src"|Connect Apple Music/);
+  assert.deepEqual(browses(), []);
+});
+
+// ---------- loading and shelves ----------
+
+test('a confirmed account puts Apple Music first, asks each feed once and shows static placeholders', () => {
+  connect();
+  const sent = browses();
+  assert.deepEqual(sent, [{ view: 'recommendations', refresh: false }, { view: 'recent', refresh: false }]);
+  renderView({ keepFocus: true });
+  assert.equal(browses().length, 2, 'a redraw never asks again');
+  const html = view();
+  assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple">Apple Music<\/h2><\/div>/);
+  assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
+  assert.equal((html.match(/class="card skel"/g) || []).length, 12, 'two shelves of six placeholders');
+  assert.match(html, /<div class="shelf" data-cols="6" aria-hidden="true">/);
+  assert.equal(env.el('#announce').textContent, W.loading, 'loading is said once');
+  env.el('#announce').textContent = 'other';
+  renderView({ keepFocus: true });
+  assert.equal(env.el('#announce').textContent, 'other', 'and not again on a redraw');
+  // Local sections stay, under On this PC, one level down.
+  assert.match(html, /<h2 id="src-local">On this PC<\/h2>/);
+  for (const h of ['Jump back in', 'Recently added', 'Artists you play most', 'Your playlists']) assert.match(html, new RegExp('<h3>' + h + '</h3>'), h);
+  assert.match(html, /<div class="hero"><div class="copy"><div class="eyebrow">Your playlist<\/div><h3>/);
+  assert.equal((html.match(/<h1\b/g) || []).length, 1, 'one page heading');
+});
+
+test('each feed shows as soon as it arrives; shelves follow the plan order and Apple titles', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [row(1), card('a9', 'Recent album'), row(2)]);
+  let html = view();
+  assert.deepEqual(h3s(html), ['Recently played']);
+  assert.match(html, /<h3 id="ashkrecommendations">Top picks for you<\/h3>/, 'the other feed still holds its place');
+  page(rec, 'recommendations', REC());
+  html = view();
+  // Top picks is the first group with supported items; the empty first group is skipped. Heavy Rotation comes from Apple;
+  // two more named groups follow, the untitled one is skipped and the third extra is not shown.
+  assert.deepEqual(h3s(html), ['Top picks for you', 'Recently played', 'Heavy Rotation', 'Chill', 'Rock']);
+  assert.doesNotMatch(html, /Third extra|Nothing usable|class="card skel"/);
+  assert.doesNotMatch(html, /aria-busy/);
+  const shelves = homeShelves();
+  assert.deepEqual(shelves[2].items.map(i => i.ref.id), ['a1', 'h1'], 'Heavy rotation keeps Apple\'s items');
+  assert.deepEqual(shelves[3].items.map(i => i.ref.id), ['x1'], 'an item already shown above is left out');
+  assert.deepEqual(shelves[4].items.map(i => i.ref.id), ['r1']);
+  // Top picks keeps Apple's order and its first six items.
+  assert.deepEqual(shelves[0].items.slice(0, 6).map(i => i.kind === 'song' ? i.track.title : i.ref.id), ['a1', 'p1', 'Song 1', 'a2', 'a3', 'a4']);
+  assert.match(html, /<button class="linkbtn" data-act="appleSeeAll" data-ai="a\d+" data-fk="see:catalog.shelf.g1" aria-label="See all Top picks for you">See all<\/button>/);
+  assert.doesNotMatch(html, /aria-label="See all Heavy Rotation"/, 'no See all without more items or a next page');
+});
+
+test('a Heavy Rotation group that is Top picks shows once; genres only come from Apple group names', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', []);
+  page(rec, 'recommendations', [shelf('g1', 'Heavy Rotation', [card('a1')]), shelf('g2', 'Jazz', [card('j1')]), shelf('g3', 'Heavy rotation', [card('h2')])]);
+  const titles = h3s(view());
+  assert.deepEqual(titles, ['Top picks for you', 'Heavy rotation', 'Jazz']);
+  assert.equal(isHeavyRotation({ title: ' heavy ROTATION ' }), true);
+  // No shelf title is made up: every Apple shelf heading is one Apple sent, or one of the two fixed feed names.
+  for (const t of titles) assert.ok([W.topPicks, W.recent, 'Heavy rotation', 'Jazz'].includes(t), t);
+  assert.doesNotMatch(view(), /Genre|Pop|Rock/);
+});
+
+test('empty shelves are left out, and an account with nothing at all says so once', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', []);
+  page(rec, 'recommendations', [shelf('g1', 'Empty', [])]);
+  const html = view();
+  assert.deepEqual(h3s(html), []);
+  assert.equal((html.match(/No Apple Music recommendations yet\./g) || []).length, 1);
+  assert.match(html, /<h2 id="src-local">On this PC<\/h2>/, 'local music stays');
+});
+
+test('a failed feed keeps the other shelves and offers Retry for that feed only', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [row(1), row(2)]);
+  failed(rec, 'recommendations', 'busy');
+  let html = view();
+  assert.deepEqual(h3s(html), ['Recently played']);
+  assert.match(html, /<section class="sec" aria-labelledby="ashfrecommendations"><div class="sechead"><h3 id="ashfrecommendations">Top picks for you<\/h3><\/div><div class="amsg"><p role="status">Couldn&#39;t load this shelf\.<\/p><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="retry:recommendations">Retry<\/button><\/div><\/section>/);
+  assert.ok(html.indexOf('ashfrecommendations') < html.indexOf('>Recently played<'), 'the failed feed keeps its place');
+  env.take();
+  const ai = /data-act="browseRetry" data-ai="(a\d+)"/.exec(html)[1];
+  browseAct('browseRetry', el(ai));
+  assert.deepEqual(browses(), [{ view: 'recommendations', refresh: false }], 'only the failed feed is asked again');
+  html = view();
+  assert.match(html, /<h3 id="ashkrecommendations">Top picks for you<\/h3>/);
+  assert.deepEqual(h3s(html), ['Recently played'], 'the loaded shelf stays while the retry runs');
+  // A timeout is a failure too.
+  const timers = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+  try { connect(); } finally { globalThis.setTimeout = real; }
+  assert.deepEqual(timers.map(t => t[1]), [browse.BROWSE_TIMEOUT_MS, browse.BROWSE_TIMEOUT_MS]);
+  timers[0][0]();
+  assert.match(view(), /Couldn&#39;t load this shelf\./);
+});
+
+test('offline says so once with Retry for both feeds; an expired sign in goes to Settings', () => {
+  let { rec, recent } = connect();
+  failed(rec, 'recommendations', 'offline');
+  failed(recent, 'recent', 'offline');
+  let html = view();
+  assert.equal((html.match(/You&#39;re offline\. Apple Music playback needs a connection\./g) || []).length, 1);
+  assert.match(html, /data-fk="retry:recommendations\+recent">Retry/);
+  env.take();
+  browseAct('browseRetry', el(/data-act="browseRetry" data-ai="(a\d+)"/.exec(html)[1]));
+  assert.deepEqual(browses().map(b => b.view), ['recommendations', 'recent']);
+  ({ rec, recent } = connect());
+  failed(rec, 'recommendations', 'expired');
+  failed(recent, 'recent', 'expired');
+  html = view();
+  assert.match(html, /<p role="status">Reconnect Apple Music in Settings\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button>/);
+  assert.doesNotMatch(html, /browseRetry/);
+});
+
+// ---------- See all, list pages and Load more ----------
+
+test('See all opens the full shelf in the same order, and Back returns to Home', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', Array.from({ length: 3 }, (_, n) => row(n)), { next_cursor: 'k2' });
+  page(rec, 'recommendations', REC());
+  assert.match(view(), /aria-label="See all recently played">See all/);
+  env.take();
+  act('appleSeeAll', 'See all Top picks for you');
+  assert.equal(router.route.name, 'appleList');
+  assert.deepEqual(browses(), [{ view: 'recommendations', detail: ref('shelf', 'g1'), refresh: false }], 'the shelf is read by its typed reference');
+  assert.match(view(), /<div class="eyebrow">Apple Music<\/div><h1>Top picks for you<\/h1>/);
+  page(lastId('recommendations'), 'recommendations', [card('a1'), plCard('p1'), row(1), card('a2'), card('a3'), card('a4'), card('a5'), card('a6')], { detail: ref('shelf', 'g1') });
+  const html = view();
+  assert.match(html, /<div class="shelf agrid" data-cols="6">/);
+  assert.deepEqual([...html.matchAll(/aria-label="(?:Open|Play) ([^"]+)"/g)].map(m => m[1]).filter((x, i, a) => a.indexOf(x) === i), ['Album a1', 'Playlist p1', 'Song 1', 'Album a2', 'Album a3', 'Album a4', 'Album a5', 'Album a6']);
+  back();
+  assert.equal(router.route.name, 'home');
+  // Recently played reuses the Home feed: no new request, and its cursor gives Load more.
+  env.take();
+  act('appleSeeAll', 'See all recently played');
+  assert.deepEqual(browses(), []);
+  assert.match(view(), /<div class="meta">3 songs shown<\/div>/);
+  assert.match(view(), /data-act="appleLoadMore"[^>]*data-fk="lm">Load more<\/button>/);
+});
+
+test('Load more asks once, adds only new rows, says how many and moves focus to the first one', () => {
+  const { recent } = connect();
+  page(recent, 'recent', [row(1), row(2)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  env.take();
+  const ai = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
+  browseAct('appleLoadMore', el(ai));
+  assert.deepEqual(browses(), [{ view: 'recent', cursor: 'k2', refresh: false }]);
+  assert.match(view(), /aria-disabled="true" aria-busy="true">Loading more…<\/button>/, 'the button stays focusable while it waits');
+  browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+  assert.equal(browses().length, 1, 'no double request');
+  // Focus moves to the first new row once it is drawn.
+  const v = env.el('#view');
+  const focused = [];
+  const realQS = v.querySelector;
+  v.querySelector = sel => ({ focus: () => focused.push(sel) });
+  page(lastId('recent'), 'recent', [row(2), row(3), row(2)], { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 0 } });
+  v.querySelector = realQS;
+  assert.deepEqual(focused, ['[data-fk="i2"]']);
+  assert.equal(env.el('#announce').textContent, '1 item added');
+  const html = view();
+  assert.equal((html.match(/data-act="applePlayRow"/g) || []).length, 3, 'a repeated recording is not added twice');
+  assert.doesNotMatch(html, /appleLoadMore/, 'no further page was verified');
+});
+
+test('a failed Load more keeps the rows and leaves focus on Retry', () => {
+  const { recent } = connect();
+  page(recent, 'recent', [row(1)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+  failed(lastId('recent'), 'recent', 'busy');
+  const html = view();
+  assert.match(html, /aria-label="Play Song 1"/);
+  assert.match(html, /<div class="amore"><p role="status">Couldn&#39;t load Recently played\.<\/p><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="lm">Retry<\/button><\/div>/, 'Retry takes the Load more focus key');
+  env.take();
+  browseAct('browseRetry', el(/data-act="browseRetry" data-ai="(a\d+)"/.exec(html)[1]));
+  assert.deepEqual(browses(), [{ view: 'recent', cursor: 'k2', refresh: false }]);
+});
+
+test('a redraw puts focus back on the same control', () => {
+  const { recent } = connect();
+  page(recent, 'recent', [row(1)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  const v = env.el('#view'), active = { dataset: { fk: 'lm' } }, focused = [];
+  document.activeElement = active;
+  v.contains = a => a === active;
+  v.querySelector = sel => ({ focus: () => focused.push(sel) });
+  try { renderView({ keepFocus: true }); } finally { document.activeElement = null; delete v.contains; delete v.querySelector; }
+  assert.deepEqual(focused, ['[data-fk="lm"]']);
+});
+
+// ---------- card and row actions ----------
+
+test('cards: albums open their page, Play reads the tracks then queues only playable songs, songs play directly', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [row(1), row(7, { availability: 'uploadOnly', track: track(7, { identity: { libraryUpload: 'i.7' } }) })]);
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('a1', 'First album')])]);
+  let html = view();
+  // A song card has one Play control and a More menu.
+  assert.match(html, /<button class="open" data-act="applePlay" data-ai="a\d+" data-fk="rp:sc:c1:o" aria-label="Play Song 1"><span class="art[^"]*">[^]*?<\/span><span class="hoverplay" aria-hidden="true">/);
+  assert.match(html, /aria-label="More options for Song 1"/);
+  // An upload keeps its card, with Play turned off and the reason beside it.
+  assert.match(html, /<div class="card acard off"><span class="open">[^]*?<button class="hoverplay" disabled aria-label="Play Song 7" aria-describedby="(acn\d+)">[^]*?<span class="s note" id="\1">Can&#39;t play in Banana<\/span>/);
+  assert.doesNotMatch(html, /data-act="applePlay"[^>]*aria-label="Play Song 7"/, 'no fake Play for an upload');
+  // Album card: open, a separate Play and More.
+  assert.match(html, /data-act="appleOpen"[^>]*aria-label="Open First album"/);
+  assert.match(html, /data-act="applePlay"[^>]*aria-label="Play First album"/);
+  env.take();
+  act('applePlay', 'Play Song 1');
+  let calls = env.take();
+  assert.deepEqual(calls.map(c => c[0]), ['playNow']);
+  assert.deepEqual(calls[0][1].track.identity, { catalog: 'c1' });
+  act('applePlay', 'Play First album');
+  assert.deepEqual(env.take(), [['appleBrowse', { view: 'albumTracks', detail: ref('album', 'a1'), refresh: false }]]);
+  assert.equal(router.route.name, 'home', 'Play does not leave the page');
+  page(lastId('albumTracks'), 'albumTracks', [row(11), row(12, { availability: 'unavailable' }), row(13)], { detail: ref('album', 'a1') });
+  calls = env.take();
+  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c11'], ['playNext', 'c13']], 'unavailable rows are never sent');
+  // Add to queue from the More menu, with the page already loaded: no second read.
+  act('appleMore', 'More options for First album');
+  env.el('#menu')._onPick('queue');
+  calls = env.take();
+  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNext', 'c13'], ['playNext', 'c11']], 'queued in collection order (playNext is sent last first)');
+  // Open goes to the album page and reuses the loaded tracks.
+  act('appleOpen', 'Open First album');
+  assert.equal(router.route.name, 'appleList');
+  assert.deepEqual(env.take().filter(c => c[0] === 'appleBrowse'), []);
+  html = view();
+  assert.match(html, /<div class="eyebrow">Apple Music album<\/div><h1>First album<\/h1><div class="meta">Curator a1 · 3 songs<\/div>/);
+  assert.match(html, /<button class="btn primary" data-act="appleListPlay"/);
+  assert.match(html, /<tr tabindex="0" data-song="[^"]+" data-ai="a\d+" data-fk="i1" class="off">[^]*?<button class="rowplay" data-act="applePlayRow" data-ai="a\d+" aria-label="Play Song 12" disabled aria-describedby="arn1">[^]*?<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/);
+  back();
+});
+
+test('a row plays from its own occurrence, so a repeated song starts at the row that was picked', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [plCard('p9', 'Repeat list')])]);
+  act('appleOpen', 'Open Repeat list');
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'p9', 'library'), refresh: false }]);
+  page(lastId('playlistTracks'), 'playlistTracks', [row(1, { position: 0 }), row(2, { position: 1 }), row(1, { occurrenceKey: 'w1-1-9', position: 2 }), row(3, { position: 3 })], { detail: ref('playlist', 'p9', 'library'), next_cursor: 'k5' });
+  const html = view();
+  assert.match(html, />Play loaded songs<\/button>/, 'a partial list says so');
+  assert.match(html, /<div class="meta">Made for you · 4 songs shown<\/div>/);
+  env.take();
+  const third = [...html.matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)][2][1];
+  browseRowPlay({ dataset: { ai: third } });
+  const calls = env.take();
+  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c1'], ['playNext', 'c3']], 'starts at the third row, not the first Song 1');
+  back();
+});
+
+// ---------- account lifecycle ----------
+
+test('sign-out clears every Apple page at once and a late answer never shows', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [row(1)], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+  const pendingMore = lastId('recent');
+  const before = Lib.songs.size;
+  status('signedOut');
+  assert.equal(router.route.name, 'home', 'an Apple list returns to Home');
+  assert.equal(backStack.some(e => e.route.name === 'appleList'), false, 'history forgets it');
+  assert.equal(AB.cols.size, 0); assert.equal(AB.pending.size, 0);
+  assert.ok(Lib.songs.size < before, 'rows the account gave are dropped');
+  page(rec, 'recommendations', REC());
+  page(pendingMore, 'recent', [row(5, { track: track(5, { title: 'Late private song' }) })]);
+  renderView({ keepFocus: true });
+  assert.doesNotMatch(view(), /Late private|Made for you|Top picks|class="src"/);
+  assert.match(view(), /Connect Apple Music/);
+  assert.equal(localStorage.getItem('banana.ui.v1') === null || !localStorage.getItem('banana.ui.v1').includes('Song 1'), true, 'nothing is saved');
+});
+
+test('a new account generation drops the old pages and refetches; an old page or a waiting Play never comes back', () => {
+  const { rec, recent } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('a1', 'Old album')])]);
+  act('applePlay', 'Play Old album');
+  const oldTracks = lastId('albumTracks');
+  env.take(); sentLog.length = 0;
+  GEN++;
+  bstate();
+  assert.deepEqual(browses().map(b => b.view).sort(), ['recent', 'recommendations'], 'the new account reads its own feeds');
+  assert.doesNotMatch(view(), /Old album/);
+  onBridge({ op: 'appleBrowsePage', payload: { id: oldTracks, provider: 'appleMusic', generation: GEN - 1, view: 'albumTracks', detail: ref('album', 'a1'), collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(1)] } });
+  onBridge({ op: 'appleBrowsePage', payload: { id: recent, provider: 'appleMusic', generation: GEN - 1, view: 'recent', collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(4, { track: track(4, { title: 'Other account song' }) })] } });
+  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext'), [], 'the old Play never starts');
+  assert.doesNotMatch(view(), /Other account song/);
+  // A page stamped with another generation than the page holds is never drawn, even for a live request.
+  onBridge({ op: 'appleBrowsePage', payload: { id: lastId('recent'), provider: 'appleMusic', generation: GEN + 5, view: 'recent', collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(6, { track: track(6, { title: 'Future account' }) })] } });
+  assert.doesNotMatch(view(), /Future account/);
+  assert.equal(routeValid({ name: 'appleList', view: 'recent', gen: GEN - 1 }), false);
+  assert.equal(routeValid({ name: 'appleList', view: 'recent', gen: GEN }), true);
+});
+
+test('a page for another view or detail than the one asked is refused', () => {
+  const { recent } = connect();
+  page(recent, 'librarySongs', [row(1, { track: track(1, { title: 'Wrong scope' }) })]);
+  assert.doesNotMatch(view(), /Wrong scope/);
+  assert.match(view(), /Couldn&#39;t load this shelf\./);
+});
+
+// ---------- escaping, artwork, motion, keyboard and layout ----------
+
+test('hostile text is escaped everywhere and Apple artwork is always Banana\'s own cover', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [row(1, { track: track(1, { title: BAD, artist: BAD, album: BAD }) }), card('b1', BAD, { subtitle: BAD })]);
+  page(rec, 'recommendations', [shelf('g1', BAD, [card('b2', BAD)]), shelf('g2', BAD + '2', [card('b3', 'x')])]);
+  const html = viewHome();
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.ok(html.includes(ESCAPED));
+  assert.doesNotMatch(html, /<img\b/, 'no image element for Apple items: no remote art, no broken image');
+  assert.match(html, /<span class="art "><svg viewBox="0 0 100 100"[^>]*aria-hidden="true">/);
+});
+
+test('controls work without hover and motion follows the reduce setting', () => {
+  const css = read('ui/styles/components.css'), motion = read('ui/styles/motion.css');
+  assert.match(css, /@media \(hover:none\)\{\.card \.hoverplay,\.cardmore,\.tt \.lk \.iconbtn\{opacity:1;transform:none\}\}/);
+  assert.match(css, /\.card:hover \.cardmore,\.card:focus-within \.cardmore/);
+  assert.match(motion, /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
+  assert.doesNotMatch(css.slice(css.indexOf('/* Apple Music on Home')), /@keyframes|animation:/, 'placeholders are static');
+});
+
+test('headings come before their actions, every control is a named native button, and menus are menus', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', Array.from({ length: 8 }, (_, n) => row(n)));
+  page(rec, 'recommendations', REC());
+  const html = view();
+  for (const m of html.matchAll(/<div class="sechead">(<h3[^>]*>[^<]*<\/h3>)(.*?)<\/div>/g)) assert.ok(m[1].startsWith('<h3'), 'heading first');
+  for (const m of html.matchAll(/<(\w+) [^>]*data-act="apple(?:Play|Open|More|SeeAll)"[^>]*>/g)) {
+    assert.equal(m[1], 'button', m[0]);
+    assert.match(m[0], /aria-label="[^"]+"/, m[0]);
+  }
+  assert.match(html, /data-act="appleMore"[^>]*aria-haspopup="menu" aria-expanded="false"/);
+  assert.doesNotMatch(html, /\bstyle=|\son[a-z]+=/);
+});
+
+test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, never wider than the pane', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', Array.from({ length: 10 }, (_, n) => card('m' + n)))]);
+  const v = env.el('#view');
+  // Main pane widths: 1920 with Now playing (1340), 1366 with the 300px pane (826), 960 and 720 with the pane collapsed.
+  for (const [width, cols] of [[1340, 6], [1680, 6], [826, 3], [720, 3], [480, 2]]) {
+    v.clientWidth = width;
+    renderView({ keepFocus: true });
+    const html = view();
+    assert.match(html, new RegExp('<div class="shelf" data-cols="' + cols + '">'), 'width ' + width);
+    assert.equal((html.match(/<div class="card acard">/g) || []).length, cols, 'one row at ' + width);
+    assert.match(html, /aria-label="See all Top picks for you"/, 'more items than fit gives See all at ' + width);
+  }
+  v.clientWidth = 1340;
+  const css = read('ui/styles/components.css');
+  assert.match(css, /\.shelf\{display:grid;grid-template-columns:repeat\(var\(--cols,6\),minmax\(0,1fr\)\);gap:20px\}/);
+  assert.equal(shared.SHELF_MAX, 6);
+});
+
+test('leaving Apple Music ends every waiting timer and request', () => {
+  status('notInstalled');
+  assert.equal(AB.pending.size, 0);
+  assert.equal(AB.cols.size, 0);
+  assert.equal(S.cur === null || song(S.cur.song) !== undefined, true);
+});
