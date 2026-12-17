@@ -11,6 +11,7 @@ pub mod library_worker;
 pub mod media;
 pub mod roots;
 pub mod shell;
+pub mod soundcloud;
 #[cfg(windows)]
 pub mod tray;
 

@@ -19,6 +19,9 @@ cdp-test = []
 [dependencies]
 banana-core.workspace = true
 banana-audio.workspace = true
+banana-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 banana-library.workspace = true
 banana-playback.workspace = true
 banana-os.workspace = true
@@ -38,6 +41,3 @@ rfd.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 # embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.
 embed-resource = "3.0.12"
-
-[dev-dependencies]
-serde_json.workspace = true

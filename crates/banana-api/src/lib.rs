@@ -4,6 +4,8 @@ mod editorial;
 mod loader;
 mod mock;
 mod storefront;
+
+pub mod soundcloud;
 #[cfg(test)]
 mod tests;
 
