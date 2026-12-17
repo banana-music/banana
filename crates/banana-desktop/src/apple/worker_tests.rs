@@ -81,6 +81,14 @@ struct Answers {
     /// The album the `latest-release` view lists, and the artists of the `similar-artists` view.
     artist_latest: Option<String>,
     artist_similar: Vec<String>,
+    /// An artist read that asks for any of these views is refused by the helper as too large.
+    artist_too_large: Vec<String>,
+    /// The `views` of every artist read, in order.
+    artist_views_sent: Vec<String>,
+    /// The answer to the optional views read waits until a test lets it go.
+    hold_extras: bool,
+    /// The latest release of the page comes without artwork.
+    latest_bare: bool,
     /// The artist page names this id instead of the one asked for.
     artist_answers_as: Option<String>,
     /// The answers to artist pages, and to lookups that ask for artists, wait here until a test lets them go.
@@ -404,7 +412,9 @@ impl HelperLink for Link {
                 .collect();
             let album_of = |id: &str| {
                 let mut attributes = json!({"name": format!("Album {id}"), "releaseDate": "2024-05-06", "trackCount": 5});
-                if let Some(url) = template(&format!("album-{id}"), a.artist_art) {
+                if let Some(url) = template(&format!("album-{id}"), a.artist_art)
+                    && !a.latest_bare
+                {
                     attributes["artwork"] = json!({"url": url});
                 }
                 json!({"id": id, "type": "albums", "attributes": attributes})
@@ -429,13 +439,42 @@ impl HelperLink for Link {
                 .artist_answers_as
                 .clone()
                 .unwrap_or_else(|| artist.to_owned());
-            answer(
-                id,
-                a.artist_status,
-                json!({"data": [{"id": named, "type": "artists", "attributes": attributes,
-                    "views": {"top-songs": {"data": songs}, "full-albums": {"data": albums},
-                        "latest-release": {"data": latest}, "similar-artists": {"data": similar}}}]}),
-            )
+            // Only the views that were asked for come back, as Apple does.
+            let asked = match params.get("views") {
+                Some(ParamValue::Text(views)) => views.clone(),
+                _ => String::new(),
+            };
+            a.artist_views_sent.push(asked.clone());
+            let mut views = serde_json::Map::new();
+            for (name, data) in [
+                ("top-songs", songs),
+                ("full-albums", albums),
+                ("latest-release", latest),
+                ("similar-artists", similar),
+            ] {
+                if asked.split(',').any(|view| view == name) {
+                    views.insert(name.to_owned(), json!({"data": data}));
+                }
+            }
+            if a.artist_too_large
+                .iter()
+                .any(|big| asked.split(',').any(|view| view == big))
+            {
+                Notice::Event(Received {
+                    event: Event::Error(HelperError {
+                        code: ErrorCode::ResponseTooLarge,
+                        message: "the answer is too large".into(),
+                    }),
+                    reply_to: Some(id),
+                })
+            } else {
+                answer(
+                    id,
+                    a.artist_status,
+                    json!({"data": [{"id": named, "type": "artists", "attributes": attributes,
+                        "views": views}]}),
+                )
+            }
         } else if params.contains_key("include") {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
@@ -467,6 +506,9 @@ impl HelperLink for Link {
             answer(id, None, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))
+            || (a.hold_extras
+                && path.contains("/artists/")
+                && matches!(params.get("views"), Some(ParamValue::Text(v)) if v.contains("latest-release")))
             || (a.hold_refs && params.contains_key("include"))
             || (a.hold_search && path.ends_with("/search"))
             || (a.hold_lookup && path.ends_with("/songs") && !params.contains_key("include"))
@@ -1719,9 +1761,18 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
             .all(|(.., path)| path.starts_with("/art/") && path.ends_with(".png"))
     );
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 6);
+    // The storefront, the core read and the read of the optional views.
     assert_eq!(
         rig.sent(),
-        ["/v1/me/storefront", "/v1/catalog/us/artists/5765"]
+        [
+            "/v1/me/storefront",
+            "/v1/catalog/us/artists/5765",
+            "/v1/catalog/us/artists/5765"
+        ]
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "latest-release,similar-artists"]
     );
 }
 
@@ -1858,7 +1909,7 @@ fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
             rig.worker
                 .waiting
                 .iter()
-                .any(|w| matches!(w, Waiting::Artist(9, _))),
+                .any(|w| matches!(w, Waiting::Artist(9, ..))),
             "the page is waiting"
         );
         if new_sign_in {
@@ -4823,4 +4874,212 @@ fn a_full_artist_page_with_similar_artists_stays_inside_the_download_caps() {
         .map(|(_, _, id, _)| id)
         .collect();
     assert_eq!(kinds.len(), 10, "the page keeps ten similar artists");
+}
+
+// ---------- the artist page survives a read the helper finds too large ----------
+
+fn page_event(out: &[WorkerOut]) -> &AppleEvent {
+    events(out)
+        .into_iter()
+        .find(|e| matches!(e, AppleEvent::ArtistPage { .. }))
+        .unwrap_or_else(|| panic!("no page in {out:?}"))
+}
+
+#[test]
+fn optional_views_the_helper_finds_too_large_cost_only_themselves() {
+    // Sol's probe: the four views together passed the helper's cap by about 70 KiB. The optional views are a read of their
+    // own now, so their refusal leaves the core page whole.
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into(), "302".into()];
+        a.artist_similar = vec!["5801".into()];
+        a.artist_too_large = vec!["similar-artists".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        songs,
+        albums,
+        latest,
+        similar,
+        ..
+    } = page_event(&first)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (songs.len(), albums.len()),
+        (2, 2),
+        "the core page is whole"
+    );
+    assert!(similar.is_empty(), "nothing made up for the refused view");
+    assert_eq!(
+        latest.as_ref().map(|a| a.id.as_str()),
+        Some("301"),
+        "the newest dated album stands in for the latest release"
+    );
+    assert!(
+        !events(&first)
+            .iter()
+            .any(|e| matches!(e, AppleEvent::ArtistFailed { .. }))
+    );
+    assert!(
+        logs(&first)
+            .iter()
+            .any(|l| l.contains("extras failed: response too large"))
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "latest-release,similar-artists"]
+    );
+    // Pictures still follow for what the page has.
+    let out = rig.until(|seen| pictures(seen).len() == 5);
+    assert_eq!(pictures(&out).len(), 5);
+}
+
+#[test]
+fn a_core_read_the_helper_finds_too_large_falls_back_to_the_top_songs() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = Some("399".into());
+        a.artist_similar = vec!["5801".into()];
+        a.artist_too_large = vec!["full-albums".into()];
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage {
+        songs,
+        albums,
+        latest,
+        similar,
+        ..
+    } = page_event(&first)
+    else {
+        unreachable!()
+    };
+    assert_eq!(songs.len(), 2, "the top songs are the page");
+    assert!(albums.is_empty(), "the albums were too large to read");
+    assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("399"));
+    assert_eq!(similar.len(), 1);
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        [
+            "top-songs,full-albums",
+            "top-songs",
+            "latest-release,similar-artists"
+        ]
+    );
+}
+
+#[test]
+fn a_page_the_helper_refuses_even_as_top_songs_is_a_calm_failure() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_too_large = vec!["top-songs".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(matches!(
+        events(&out)[..],
+        [AppleEvent::ArtistFailed {
+            request: 9,
+            failure: AppleArtistFailure::AppleUnavailable
+        }]
+    ));
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "top-songs"],
+        "one smaller try, never a loop"
+    );
+}
+
+#[test]
+fn the_optional_views_in_flight_at_sign_out_or_a_new_sign_in_are_never_reported() {
+    for new_sign_in in [false, true] {
+        let mut rig = new_rig(&[]);
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.hold_extras = true;
+            a.artist_songs = vec!["201".into()];
+            a.artist_albums = vec!["301".into()];
+            a.artist_similar = vec!["5801".into()];
+            a.artist_art = Art::Own;
+        }
+        rig.send(artist_request(9, "5765"));
+        for _ in 0..200 {
+            if rig.link.0.lock().unwrap().artist_views_sent.len() == 2 {
+                break;
+            }
+            rig.drain(Duration::from_millis(20));
+        }
+        assert!(
+            rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::ArtistExtras(9, ..))),
+            "the core is in and the extras are waiting"
+        );
+        if new_sign_in {
+            rig.send(auth(AuthState::SignedIn));
+            rig.send(auth(AuthState::SignedOut));
+            rig.send(auth(AuthState::SignedIn));
+        } else {
+            rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+        }
+        assert!(
+            !rig.worker
+                .waiting
+                .iter()
+                .any(|w| matches!(w, Waiting::ArtistExtras(..) | Waiting::Artist(..))),
+            "new_sign_in {new_sign_in}"
+        );
+        release(&rig);
+        let late = rig.drain(Duration::from_millis(300));
+        assert_eq!(artist_traffic(&late), 0, "{late:?}");
+    }
+}
+
+#[test]
+fn a_latest_release_with_no_cover_keeps_the_cover_of_the_album_with_the_same_id() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = Some("301".into());
+        a.latest_bare = true;
+        a.artist_art = Art::Own;
+    }
+    rig.send(artist_request(9, "5765"));
+    // 1 artist and the one album, which is also the latest release.
+    let out = rig.until(|seen| pictures(seen).len() == 2);
+    let mut got: Vec<_> = pictures(&out)
+        .into_iter()
+        .map(|(_, k, id, _)| (format!("{k:?}"), id))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("Album".to_owned(), "301".to_owned()),
+            ("Artist".to_owned(), "5765".to_owned())
+        ]
+    );
+    assert!(
+        rig.fetcher
+            .urls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains("album-301")),
+        "the album's own cover was fetched"
+    );
 }

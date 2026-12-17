@@ -2516,3 +2516,89 @@ fn similar_artists_are_clean_capped_and_never_the_artist_itself() {
         assert!(page.similar.is_empty());
     }
 }
+
+#[test]
+fn only_a_day_on_the_calendar_is_a_release_date_and_an_impossible_one_never_wins_the_fallback() {
+    let page = parse_artist_page(&artist_page(
+        json!([]),
+        json!([
+            album_item("1", "Feb 31", "2030-02-31"),
+            album_item("2", "Not leap", "2019-02-29"),
+            album_item("3", "April 31", "2031-04-31"),
+            album_item("4", "Day zero", "2032-05-00"),
+            album_item("5", "Century", "1900-02-29"),
+            album_item("6", "Leap", "2000-02-29"),
+            album_item("7", "Leap day", "2020-02-29"),
+            album_item("8", "Real", "2019-05-03")
+        ]),
+    ))
+    .expect("parses");
+    let dates: Vec<_> = page
+        .albums
+        .iter()
+        .map(|a| a.released.map(|d| d.iso()))
+        .collect();
+    assert_eq!(
+        dates,
+        [
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("2000-02-29".to_owned()),
+            Some("2020-02-29".to_owned()),
+            Some("2019-05-03".to_owned())
+        ]
+    );
+    // The year of an impossible date is still the year Apple named.
+    assert_eq!(page.albums[0].year, Some(2030));
+    // The stand-in is the newest real date, not the newest looking one.
+    assert_eq!(page.latest.expect("stand in").id.as_str(), "7");
+    // With only impossible dates there is nothing to stand in.
+    let page = parse_artist_page(&artist_page(
+        json!([]),
+        json!([album_item("1", "Feb 31", "2030-02-31")]),
+    ))
+    .expect("parses");
+    assert!(page.latest.is_none());
+}
+
+#[test]
+fn a_latest_release_with_no_artwork_takes_the_cover_of_the_album_with_the_same_id() {
+    let mut bare = album_item("2001", "Same", "2019-05-03");
+    bare["attributes"]
+        .as_object_mut()
+        .expect("attributes")
+        .remove("artwork");
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [album_item("2001", "Same", "2019-05-03")]},
+        "latest-release": {"data": [bare.clone()]}
+    })))
+    .expect("parses");
+    let latest = page.latest.expect("latest");
+    assert_eq!(latest.artwork.as_ref().map(|a| a.as_template()), Some(ART));
+    // Another album's cover is never borrowed, and a latest release with its own cover keeps it.
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [album_item("2002", "Other", "2019-05-03")]},
+        "latest-release": {"data": [bare]}
+    })))
+    .expect("parses");
+    assert!(page.latest.expect("latest").artwork.is_none());
+    let mut own = album_item("2001", "Same", "2019-05-03");
+    own["attributes"]["artwork"] =
+        json!({"url": "https://is1-ssl.mzstatic.com/image/thumb/own/{w}x{h}bb.{f}"});
+    let page = parse_artist_page(&page_with_views(json!({
+        "full-albums": {"data": [album_item("2001", "Same", "2019-05-03")]},
+        "latest-release": {"data": [own]}
+    })))
+    .expect("parses");
+    assert!(
+        page.latest
+            .expect("latest")
+            .artwork
+            .expect("art")
+            .as_template()
+            .contains("/own/")
+    );
+}

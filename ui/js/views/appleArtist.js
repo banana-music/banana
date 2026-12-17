@@ -80,11 +80,13 @@ export function viewAppleArtist(id) {
  ctxs.set(ctx.key, ctx);
  const play = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button><button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
  let html = '<div class="arthead">' + artHtml(src, 'avatar') + '<h1>' + esc(e.name) + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
- if (!ids.length && !e.albums.length && !e.latest) return html + note(ARTIST_LINES.empty);
+ // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
+ if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest) : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, e.years)).join('');
  const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
- html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
+ // Songs and the latest release are the main block; a page of similar artists alone goes straight to them.
+ if (ids.length || latest || e.albums.length) html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
  if (e.albums.length) {
   const cards = e.albums.map(a => '<div class="card"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc([e.name, a.year].filter(Boolean).join(' · ')) + '</span></div>').join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div></section>';

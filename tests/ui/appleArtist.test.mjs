@@ -690,6 +690,62 @@ test('a page from the old host, with none of the new fields, still draws', () =>
   assert.match(html, /<h2>Albums<\/h2>/);
 });
 
+test('a page with only similar artists is a page with links, not an empty one', () => {
+  openDesigned({ songs: [], albums: [], latest: undefined, years: [] });
+  let html = view();
+  assert.match(html, /<h1>Mitski<\/h1>/);
+  assert.doesNotMatch(html, /Apple Music has no songs or albums/, 'the empty state is for a page with nothing');
+  assert.match(html, /<h2>Fans also like<\/h2>/);
+  assert.deepEqual([...html.matchAll(/data-act="go" data-route="appleArtist" data-id="(\d+)"/g)].map(m => m[1]), ['8001', '8002', '8003']);
+  assert.doesNotMatch(html, /class="artgrid|<h2>Top songs|<h2>Albums|data-act="playCtx"/, 'no block for what Apple did not send');
+  assert.match(html, /data-act="follow"/, 'Follow stays');
+  // With nothing at all, the empty state still says so.
+  openDesigned({ songs: [], albums: [], latest: undefined, years: [], similar: [] });
+  assert.match(view(), /Apple Music has no songs or albums for this artist/);
+});
+
+test('keyboard focus stays on the control that had it when the page is drawn again', async () => {
+  const { focusKey, restoreFocus } = await import('../../ui/js/ui/focus.js');
+  const node = attrs => ({ tagName: 'BUTTON', getAttribute: k => (k in attrs ? attrs[k] : null), focus(o) { this.focused = o; } });
+  // The key names the control by its action, id and label.
+  const row = node({ 'data-act': 'playTop', 'data-ctx': 'appleArtist:5765', 'data-id': 'x10', 'data-song': 'x10', 'aria-label': 'Play Nobody' });
+  const root = { contains: el => el === row, querySelector: sel => (sel === key ? next : null) };
+  const key = focusKey(root, row);
+  assert.equal(key, 'button[data-act="playTop"][data-id="x10"][data-ctx="appleArtist:5765"][data-song="x10"][aria-label="Play Nobody"]');
+  const next = node({});
+  assert.equal(restoreFocus(root, key), true);
+  assert.deepEqual(next.focused, { preventScroll: true }, 'focus returns without scrolling the page');
+  // Nothing to keep: focus outside the page, no focus, a control that says nothing, a control that is gone.
+  assert.equal(focusKey(root, node({ 'data-act': 'x' })), null, 'outside the root');
+  assert.equal(focusKey(root, null), null);
+  assert.equal(focusKey({ contains: () => true }, node({})), null);
+  assert.equal(restoreFocus({ querySelector: () => null }, key), false);
+  assert.equal(restoreFocus(root, null), false);
+
+  // The page: a picture arrives while Follow has focus, the page is drawn again, and Follow has focus again.
+  const request = openDesigned();
+  const view$ = env.el('#view');
+  const follow = node({ 'data-act': 'follow', 'data-id': 'apple.artist.5765', 'aria-label': null });
+  follow.getAttribute = k => ({ 'data-act': 'follow', 'data-id': 'apple.artist.5765' })[k] ?? null;
+  const fresh = node({});
+  const asked = [];
+  const realContains = view$.contains, realQuery = view$.querySelector, realActive = document.activeElement;
+  view$.contains = el => el === follow;
+  view$.querySelector = sel => { asked.push(sel); return sel.includes('data-act="follow"') ? fresh : null; };
+  document.activeElement = follow;
+  try {
+    withTimers(t => { art(request, 'artist', '5765', ART_A); fire(t); });
+  } finally { view$.contains = realContains; view$.querySelector = realQuery; document.activeElement = realActive; }
+  assert.deepEqual(asked, ['button[data-act="follow"][data-id="apple.artist.5765"]']);
+  assert.deepEqual(fresh.focused, { preventScroll: true });
+  // Going to a page is not a redraw: focus is not carried over.
+  asked.length = 0;
+  view$.contains = el => el === follow; view$.querySelector = sel => { asked.push(sel); return fresh; }; document.activeElement = follow;
+  try { withTimers(() => { setRoute({ name: 'home' }); go({ name: 'appleArtist', id: '5765' }); }); } finally { view$.contains = realContains; view$.querySelector = realQuery; document.activeElement = realActive; }
+  assert.deepEqual(asked, []);
+  assert.match(read('ui/js/views/index.js'), /opts\.keepFocus \? focusKey\(v, document\.activeElement\)/);
+});
+
 // ---------- strings and code rules ----------
 
 test('every sentence on the artist page is plain prose, and the new code keeps the page rules', () => {

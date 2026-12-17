@@ -322,8 +322,10 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
     let latest = view_data(view("latest-release"))
         .and_then(|data| data.iter().find_map(album))
         .or_else(|| {
+            // On a tie the first stands: Apple lists the newest first, and `max_by_key` keeps the last of equals.
             albums
                 .iter()
+                .rev()
                 .filter(|a| a.released.is_some())
                 .max_by_key(|a| a.released)
                 .cloned()
@@ -340,7 +342,7 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
             similar.push(other);
         }
     }
-    Ok(AppleArtist {
+    let mut artist = AppleArtist {
         id,
         name,
         artwork: artwork_of(attrs),
@@ -348,7 +350,25 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
         albums,
         latest,
         similar,
-    })
+    };
+    artist.settle_latest_art();
+    Ok(artist)
+}
+
+impl AppleArtist {
+    /// A latest release that has no artwork takes the artwork of the album with the same id, so a cover Apple did send is
+    /// never lost to a bare entry of the other view.
+    pub fn settle_latest_art(&mut self) {
+        if let Some(latest) = self.latest.as_mut()
+            && latest.artwork.is_none()
+        {
+            latest.artwork = self
+                .albums
+                .iter()
+                .find(|album| album.id == latest.id)
+                .and_then(|album| album.artwork.clone());
+        }
+    }
 }
 
 /// The `data` list of one view, when the view and the list have the right shape.
@@ -396,15 +416,30 @@ fn release_of(attrs: &Map<String, Value>) -> (Option<u16>, Option<ReleaseDate>) 
     let Some(year) = digits(parts.next(), 4).filter(|y| (1000..=2999).contains(y)) else {
         return (None, None);
     };
+    // Only a day that is on the calendar counts: 31 February is no date, so it can never win a comparison either.
     let date = digits(parts.next(), 2)
         .filter(|m| (1..=12).contains(m))
-        .zip(digits(parts.next(), 2).filter(|d| (1..=31).contains(d)))
+        .and_then(|month| {
+            digits(parts.next(), 2)
+                .filter(|day| (1..=days_in_month(year, month)).contains(day))
+                .map(|day| (month, day))
+        })
         .map(|(month, day)| ReleaseDate {
             year,
             month: month as u8,
             day: day as u8,
         });
     (Some(year), date)
+}
+
+/// How many days a month of a year has, February by the Gregorian leap rule.
+fn days_in_month(year: u16, month: u16) -> u16 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// [`parse_artist_page`] for raw text, with the size limit applied first.

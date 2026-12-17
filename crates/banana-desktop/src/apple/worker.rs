@@ -161,14 +161,25 @@ enum Waiting {
     /// A storefront read, with the account generation it was asked in.
     Storefront(u32, Pending<StorefrontId>, AfterStorefront),
     Search(u32, Pending<SongList>),
-    /// The page of an artist, for the `Artist` request with this id.
-    Artist(u32, Pending<AppleArtist>),
+    /// The core page of an artist (top songs and albums, or only the top songs when that is all the helper could carry), for
+    /// the `Artist` request with this id.
+    Artist(u32, ArtistRead, CatalogId, Pending<AppleArtist>),
+    /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
+    /// this read settles, with them or, when it fails, without them.
+    ArtistExtras(u32, Box<AppleArtist>, Pending<AppleArtist>),
     /// Songs asked for with their artists, to name the artist of search results.
     Artists(Pending<SongList>),
     /// A playback lookup, with the account generation it was asked in.
     Lookup(u32, WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
     /// The library read for the evidence of a sign-in in this storefront.
     Library(StorefrontId, Pending<Option<String>>),
+}
+
+/// Which core read an artist page waits for: the full one, or the smaller one that follows a read the helper found too large.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtistRead {
+    Full,
+    SongsOnly,
 }
 
 /// What a storefront read was for.
@@ -781,6 +792,7 @@ impl<P: HelperPort> Worker<P> {
                 waiting,
                 Waiting::Search(..)
                     | Waiting::Artist(..)
+                    | Waiting::ArtistExtras(..)
                     | Waiting::Artists(_)
                     | Waiting::Storefront(_, _, AfterStorefront::Search(..))
                     | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
@@ -911,6 +923,74 @@ impl<P: HelperPort> Worker<P> {
             }
         }
         self.finish_thumb_queue(out);
+    }
+
+    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the storefront
+    /// allow, else the page goes out as it is.
+    fn artist_core_ready(&mut self, request: u32, page: AppleArtist, out: &mut Vec<WorkerOut>) {
+        let extras = self
+            .storefront
+            .clone()
+            .ok_or(CatalogError::Stopped)
+            .and_then(|storefront| self.catalog.artist_extras(&storefront, &page.id));
+        match extras {
+            Ok(pending) => {
+                self.waiting
+                    .push(Waiting::ArtistExtras(request, Box::new(page), pending));
+            }
+            Err(_) => self.emit_artist_page(request, page, out),
+        }
+    }
+
+    /// Reports one artist page, the artists of its songs and the request for its pictures.
+    fn emit_artist_page(&mut self, request: u32, page: AppleArtist, out: &mut Vec<WorkerOut>) {
+        let songs: Vec<TrackMeta> = page.songs.iter().map(|song| song.track.clone()).collect();
+        let wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
+            id: album.id.clone(),
+            name: album.name.clone(),
+            year: album.year,
+            released: album.released.map(|date| date.iso()),
+            track_count: album.track_count,
+        };
+        let albums: Vec<AppleAlbum> = page.albums.iter().map(wire_album).collect();
+        let latest = page
+            .latest
+            .as_ref()
+            .map(|album| Box::new(wire_album(album)));
+        let similar: Vec<AppleSimilarArtist> = page
+            .similar
+            .iter()
+            .map(|other| AppleSimilarArtist {
+                id: other.id.clone(),
+                name: other.name.clone(),
+            })
+            .collect();
+        let years: Vec<AppleSongYear> = page
+            .songs
+            .iter()
+            .filter_map(|song| match (&song.track.identity, song.year) {
+                (TrackIdentity::Catalog(id), Some(year)) => Some(AppleSongYear {
+                    id: id.clone(),
+                    year,
+                }),
+                _ => None,
+            })
+            .collect();
+        out.push(WorkerOut::Event(AppleEvent::ArtistPage {
+            request,
+            artist: page.id.clone(),
+            name: page.name.clone(),
+            songs,
+            albums,
+            latest,
+            similar,
+            years,
+        }));
+        let pairs = artist_pairs(&page.songs);
+        if !pairs.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+        }
+        self.queue_artist_thumbs(request, &page, out);
     }
 
     /// Asks for the pictures of an artist page: the artist's, the latest release's, each song's, each album's and each similar
@@ -1160,7 +1240,14 @@ impl<P: HelperPort> Worker<P> {
             }
             AfterStorefront::Artist(request, artist) => {
                 match self.catalog.artist(storefront, &artist) {
-                    Ok(pending) => self.waiting.push(Waiting::Artist(request, pending)),
+                    Ok(pending) => {
+                        self.waiting.push(Waiting::Artist(
+                            request,
+                            ArtistRead::Full,
+                            artist,
+                            pending,
+                        ));
+                    }
                     Err(error) => out.push(Self::artist_failed(request, &error)),
                 }
             }
@@ -2684,57 +2771,33 @@ impl<P: HelperPort> Worker<P> {
                     out.push(Self::search_failed(query_id, &error));
                 }
             },
-            Waiting::Artist(request, pending) => match pending.try_result() {
-                None => self.waiting.push(Waiting::Artist(request, pending)),
-                Some(Ok(page)) => {
-                    let songs: Vec<TrackMeta> =
-                        page.songs.iter().map(|song| song.track.clone()).collect();
-                    let wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
-                        id: album.id.clone(),
-                        name: album.name.clone(),
-                        year: album.year,
-                        released: album.released.map(|date| date.iso()),
-                        track_count: album.track_count,
-                    };
-                    let albums: Vec<AppleAlbum> = page.albums.iter().map(wire_album).collect();
-                    let latest = page
-                        .latest
-                        .as_ref()
-                        .map(|album| Box::new(wire_album(album)));
-                    let similar: Vec<AppleSimilarArtist> = page
-                        .similar
-                        .iter()
-                        .map(|other| AppleSimilarArtist {
-                            id: other.id.clone(),
-                            name: other.name.clone(),
-                        })
-                        .collect();
-                    let years: Vec<AppleSongYear> = page
-                        .songs
-                        .iter()
-                        .filter_map(|song| match (&song.track.identity, song.year) {
-                            (TrackIdentity::Catalog(id), Some(year)) => Some(AppleSongYear {
-                                id: id.clone(),
-                                year,
-                            }),
-                            _ => None,
-                        })
-                        .collect();
-                    out.push(WorkerOut::Event(AppleEvent::ArtistPage {
-                        request,
-                        artist: page.id.clone(),
-                        name: page.name.clone(),
-                        songs,
-                        albums,
-                        latest,
-                        similar,
-                        years,
-                    }));
-                    let pairs = artist_pairs(&page.songs);
-                    if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+            Waiting::Artist(request, read, artist, pending) => match pending.try_result() {
+                None => self
+                    .waiting
+                    .push(Waiting::Artist(request, read, artist, pending)),
+                Some(Ok(page)) => self.artist_core_ready(request, page, out),
+                // Too large for the helper: the top songs alone are asked for, so the page still opens.
+                Some(Err(CatalogError::ResponseTooLarge)) if read == ArtistRead::Full => {
+                    out.push(WorkerOut::Log(
+                        "apple artist failed: response too large, asking for the top songs only"
+                            .into(),
+                    ));
+                    let smaller = self
+                        .storefront
+                        .clone()
+                        .ok_or(CatalogError::Stopped)
+                        .and_then(|storefront| {
+                            self.catalog.artist_songs_only(&storefront, &artist)
+                        });
+                    match smaller {
+                        Ok(pending) => self.waiting.push(Waiting::Artist(
+                            request,
+                            ArtistRead::SongsOnly,
+                            artist,
+                            pending,
+                        )),
+                        Err(error) => out.push(Self::artist_failed(request, &error)),
                     }
-                    self.queue_artist_thumbs(request, &page, out);
                 }
                 Some(Err(error)) => {
                     out.push(WorkerOut::Log(format!(
@@ -2742,6 +2805,28 @@ impl<P: HelperPort> Worker<P> {
                         error_name(&error)
                     )));
                     out.push(Self::artist_failed(request, &error));
+                }
+            },
+            Waiting::ArtistExtras(request, core, pending) => match pending.try_result() {
+                None => self
+                    .waiting
+                    .push(Waiting::ArtistExtras(request, core, pending)),
+                Some(Ok(extras)) => {
+                    let mut page = *core;
+                    if extras.latest.is_some() {
+                        page.latest = extras.latest;
+                    }
+                    page.similar = extras.similar;
+                    page.settle_latest_art();
+                    self.emit_artist_page(request, page, out);
+                }
+                // The optional views are only extras: the page opens without them.
+                Some(Err(error)) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple artist extras failed: {}",
+                        error_name(&error)
+                    )));
+                    self.emit_artist_page(request, *core, out);
                 }
             },
             Waiting::Artists(pending) => match pending.try_result() {
