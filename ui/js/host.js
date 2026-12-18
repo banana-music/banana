@@ -52,6 +52,9 @@ export const Sim = {
  seek(ms) { S.posMs = ms; S.at = performance.now(); this.sync(); },
  jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
  remove(key) { S.up = S.up.filter(e => e.key !== key); this.sync(); },
+ // Moves queue entry `key` to index `to` of Up next; insert() puts new songs at an index.
+ move(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },
+ insert(ids, at) { S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...ids.map(id => this.entry(id))); this.sync(); },
  clear() { S.up = []; this.sync(); },
  setShuffle(on) { S.shuffle = on; if (on) S.up = shuffleArr(S.up); this.sync(); },
  setRepeat(m) { S.repeat = m; this.sync(); },
@@ -149,6 +152,31 @@ export const A = {
  seekCancel() { if (live) send('seekCancel'); },
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
+ // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end). The host moves an entry one place per command
+ // and only among entries of the same source, so a move across sources is refused there and the next snapshot puts it back.
+ canMove() { return !live || hasOp('move'); },
+ move(key, beforeKey = null) {
+  const from = S.up.findIndex(e => e.key === key);
+  if (from < 0 || !A.canMove()) return false;
+  let to = beforeKey === null ? S.up.length - 1 : S.up.findIndex(e => e.key === beforeKey);
+  if (to < 0) return false;
+  if (beforeKey !== null && from < to) to--;
+  if (to === from) return false;
+  if (!live) return Sim.move(key, to);
+  const dir = to < from ? 'up' : 'down', steps = Math.min(Math.abs(to - from), 100);
+  // The page shows the new order at once; the host's next queue snapshot confirms it or puts the entry back.
+  const [e] = S.up.splice(from, 1); S.up.splice(to, 0, e); onPlayerChange();
+  for (let i = 0; i < steps; i++) send('move', {entry: key, direction: dir});
+  return true;
+ },
+ // Adds songs to Up next. In the demo player they go to `at` (an index); a live host has no insert command, so they play next.
+ queueAt(ids, at) {
+  if (live) { A.queueNext(ids); return; }
+  ids = ids.filter(id => isSongPlayable(null, song(id)));
+  if (!ids.length) return;
+  Sim.insert(ids, at);
+  toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue');
+ },
  clear() { if (!S.up.length) return; if (!live) { Sim.clear(); return; } quiet(Math.min(S.up.length, 100), 'removed', 'Up next cleared'); for (const e of S.up.slice(0, 100)) send('remove', {entry: e.key}); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },

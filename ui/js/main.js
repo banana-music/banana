@@ -1,4 +1,7 @@
 import {newPlaylist, toggleLike} from './actions.js';
+import {batchKeys, initBatch} from './batch.js';
+import {initDragDrop} from './dragdrop.js';
+import {initReorder} from './reorder.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
@@ -196,6 +199,7 @@ document.addEventListener('keydown', e => {
  }
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open) return;
+ if (batchKeys(e)) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -220,6 +224,12 @@ $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid =
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
 initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: true}); });
+// Multi-select and its count bar (batch.js), drag to reorder Up next and a local playlist's tracks (reorder.js), and dragging
+// songs onto playlists and the queue (dragdrop.js).
+// initReorder first: its click guard (no click after a real drag) must run before the selection's click handler.
+initReorder();
+initBatch();
+initDragDrop();
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);

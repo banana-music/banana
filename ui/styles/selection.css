@@ -1,0 +1,85 @@
+/* Multi-select, the count bar, reorder and drag and drop (backlog items 37 and 38).
+   The drag visuals reuse the sidebar drag's numbers (sidebar-motion.css): the lift is scale 1.03 with a 0 12px 30px shadow and the
+   lifted background, rows make way in 160 ms (the standard easing), the drop settles in 200 ms with cubic-bezier(.3,1.3,.5,1).
+   --k is the time scale (1 on <html>). Reduced motion (the setting or the OS) removes every transition and animation here
+   through motion.css; selecting, reordering and dropping all still work. */
+html{--lift-bg:#1F1C16;--lift-shadow:rgba(0,0,0,.55);--sel-bg:rgba(255,210,63,.17);--sel-line:var(--accent)}
+html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255,210,63,.36)}
+
+/* 1. Selected rows: an accent wash across the row and a bar on its left edge. */
+.tt tbody tr.selected td,.findRows .findRow.selected{background:var(--sel-bg)}
+.tt tbody tr.selected:hover td{background:var(--sel-bg);filter:brightness(1.08)}
+.tt tbody tr.selected td:first-child{box-shadow:inset 3px 0 0 var(--sel-line)}
+.tt tbody tr.selected:focus-visible td:first-child{box-shadow:inset 2px 2px 0 var(--text),inset 0 -2px 0 var(--text),inset 5px 0 0 var(--sel-line)}
+.findRows .findRow.selected{border-radius:8px;box-shadow:inset 3px 0 0 var(--sel-line)}
+.view.has-sel .tt tbody tr{cursor:default}
+
+/* 2. The count bar: a pill over the page's bottom edge, centred on the page (not the sidebar or the Now playing panel). */
+.selbar{position:absolute;left:var(--sidebar);right:var(--np);bottom:calc(var(--bar) + 18px);z-index:40;display:flex;justify-content:center;padding:0 16px;pointer-events:none}
+.app.no-np .selbar{right:0}
+@media (max-width:1180px){.app .selbar{right:0}}
+.selbar[hidden]{display:none}
+.selpill{pointer-events:auto;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;max-width:100%;padding:8px 8px 8px 18px;border-radius:16px;background:var(--s5);border:1px solid var(--b3);box-shadow:var(--shadow);opacity:0;transform:translateY(14px);transition:transform calc(200*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.selpill.in{opacity:1;transform:none}
+.selcount{font-size:14px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.selacts{display:flex;flex-wrap:wrap;gap:6px}
+.selbtn{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:17px;border:1px solid var(--b3);font-size:13px;font-weight:600;white-space:nowrap;color:var(--text);transition:background var(--t-fast),border-color var(--t-fast),transform .12s ease-out}
+.selbtn svg{width:14px;height:14px;flex:none}
+.selbtn:hover:not(:disabled),.selbtn.hv:not(:disabled){background:var(--hover2);border-color:var(--text2)}
+.selbtn:active:not(:disabled){transform:scale(.96)}
+.selbtn.primary{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.selbtn.primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.06)}
+.selbtn:disabled{opacity:.45}
+.selbtn[aria-expanded="true"]{background:var(--hover2)}
+.selx{width:34px;height:34px;border-radius:50%;flex:none;margin-left:2px}
+/* While rows are dragged (in place or to a target) the bar steps back and cannot catch the pointer. */
+.selbar{transition:opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.app:has(.main.drag-on) .selbar,html.dd-on .selbar{opacity:.2;pointer-events:none}
+.app:has(.main.drag-on) .selpill,html.dd-on .selpill{pointer-events:none}
+.selx svg{width:15px;height:15px}
+/* The toast and the bar share the bottom edge: the toast rises above the bar while it is on screen. */
+.app:has(.selbar:not([hidden])) ~ .toast{bottom:calc(var(--bar) + 78px)}
+@media (max-width:760px){.selpill{padding-left:12px}.selbtn span{display:none}.selbtn{width:34px;padding:0;justify-content:center}.selbtn.primary{width:auto;padding:0 12px}.selbtn.primary span{display:inline}}
+
+/* 3. Reorder in place: Up next rows and a local playlist's tracks lift and make way like the sidebar playlists. */
+.uplist.drag-on .uprow{transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.uplist.drag-on .uprow.lifted{position:relative;z-index:3;transition:none;background:var(--lift-bg);box-shadow:0 12px 30px var(--lift-shadow);padding-inline:8px;margin-inline:-8px;width:calc(100% + 16px);cursor:grabbing}
+.uplist.drag-on .uprow.lifted .upbtn{transform:scale(1.03);transform-origin:left center;transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.uplist.drag-on .uprow.dropping{position:relative;z-index:3;transition:transform calc(200*1ms*var(--k)) cubic-bezier(.3,1.3,.5,1)}
+.uplist.drag-on,.uplist.drag-on *{cursor:grabbing!important;user-select:none}
+.uprow .upbtn{cursor:grab}
+.uprow .upbtn:active{cursor:grabbing}
+
+.main.drag-on .tt tbody tr{transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1);content-visibility:visible}
+.main.drag-on .tt tbody tr.lifted{position:relative;z-index:3;transition:none;filter:drop-shadow(0 12px 18px var(--lift-shadow))}
+.main.drag-on .tt tbody tr.lifted td{background:var(--lift-bg)!important}
+.main.drag-on .tt tbody tr.lifted .ti{transform:scale(1.03);transform-origin:left center;transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.main.drag-on .tt tbody tr.dropping{position:relative;z-index:3;transition:transform calc(200*1ms*var(--k)) cubic-bezier(.3,1.3,.5,1)}
+.main.drag-on,.main.drag-on *{cursor:grabbing!important;user-select:none}
+.tt tbody tr.dd-with td{opacity:.45}
+.dgbadge{position:absolute;right:8px;top:50%;margin-top:-11px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:700;line-height:22px;text-align:center;font-variant-numeric:tabular-nums}
+.tt .ti{position:relative}
+
+/* 4. Dragging songs elsewhere: the ghost follows the pointer; the target lights up and a tip says what the drop does. */
+.dd-src{opacity:.5}
+.dd-on,.dd-on *{cursor:grabbing!important;user-select:none!important}
+.dd-ghost{position:fixed;left:0;top:0;z-index:90;width:260px;pointer-events:none;will-change:transform;isolation:isolate}
+.dd-ghost .dd-card{position:relative;display:flex;align-items:center;gap:10px;padding:8px 12px 8px 8px;border-radius:10px;background:var(--lift-bg);border:1px solid var(--b3);box-shadow:0 12px 30px var(--lift-shadow);transform:scale(1.03);transform-origin:top left}
+.dd-ghost .art{width:40px;height:40px;border-radius:6px;flex:none}
+.dd-ghost .dd-tx{display:flex;flex-direction:column;min-width:0;line-height:17px}
+.dd-ghost .dd-tx b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dd-ghost .dd-tx i{font-style:normal;font-size:12px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dd-ghost .dd-n{position:absolute;right:-8px;top:-8px;min-width:24px;height:24px;padding:0 7px;border-radius:12px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:700;line-height:24px;text-align:center;font-variant-numeric:tabular-nums}
+.dd-ghost.multi .dd-card::before{content:"";position:absolute;inset:6px -6px -6px 6px;z-index:-1;border-radius:10px;background:var(--s4);border:1px solid var(--b3);box-shadow:0 8px 20px var(--lift-shadow)}
+.dd-ghost .dd-tip{margin:8px 0 0 4px;display:inline-block;max-width:100%;padding:5px 10px;border-radius:8px;background:var(--s5);border:1px solid var(--b3);font-size:12px;font-weight:600;color:var(--text);box-shadow:0 6px 16px var(--lift-shadow)}
+.dd-ghost .dd-tip[hidden]{display:none}
+.dd-ghost.over .dd-tip{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.dd-ghost .dd-tip.no{color:var(--text2)}
+/* Drop targets. */
+#pllist .plr.dd-over .plrow{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+#pllist .plr.dd-refuse .plrow{opacity:.55}
+#plNewBtn.dd-over{background:var(--accent);color:var(--on-accent);transform:scale(1.12)}
+.uplist.dd-over{box-shadow:inset 0 0 0 2px var(--accent-soft);border-radius:8px}
+.dd-line{position:fixed;left:0;top:0;height:3px;border-radius:2px;background:var(--accent);z-index:80;pointer-events:none;margin-top:-1px;box-shadow:0 0 0 3px var(--accent-soft)}
+.dd-line[hidden]{display:none}
+.dd-ghost.landing{transition:none}

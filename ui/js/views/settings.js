@@ -140,6 +140,9 @@ export function sectionHtml(id) {
   case 'shortcuts': return group('Keys', [
    row('k1', 'Play or pause', '', keys(['Space'])), row('k2', 'Next song', '', keys(['Ctrl', '→'])), row('k3', 'Previous song', '', keys(['Ctrl', '←'])),
    row('k4', 'Search', '', keys(['/'])), row('k5', 'Like the current song', '', keys(['L'])), row('k6', 'Open settings', '', keys(['Ctrl', ',']))
+  ]) + group('Songs and lists', [
+   row('k7', 'Select or deselect a song', '', keys(['Ctrl', 'Click'])), row('k8', 'Select a range of songs', '', keys(['Shift', 'Click'])), row('k9', 'Select every song on the page', '', keys(['Ctrl', 'A'])),
+   row('k10', 'Clear the selection', '', keys(['Esc'])), row('k11', 'Move a song in Up next or a playlist', '', keys(['Alt', '↑ ↓']))
   ]) + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', ''),
