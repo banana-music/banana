@@ -146,7 +146,7 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  const side = /<nav class=side[^]*?<\/nav>/.exec(page)[0];
  const top = /<div class=topbar id=topbar>[^]*?(?=<div class=view)/.exec(page)[0];
  assert.doesNotMatch(side, /settingsBtn|data-act=["']?settings|>\s*Settings\s*</, 'the sidebar no longer holds Settings');
- assert.match(top, /<\/label><button class="circle gear" id=settingsBtn data-act=settings aria-label="Settings" title="Settings"><\/button><\/div>\s*$/, 'the gear sits after search at the end of the top bar row');
+ assert.match(top, /<\/div><button class="circle gear" id=settingsBtn data-act=settings aria-label="Settings" title="Settings"><\/button><\/div>\s*$/, 'the gear sits after search at the end of the top bar row');
  assert.ok(top.indexOf('id=back') < top.indexOf('id=fwd') && top.indexOf('id=fwd') < top.indexOf('id=q') && top.indexOf('id=q') < top.indexOf('id=settingsBtn'), 'back, forward, search, then the gear');
  // Sidebar order: logo, Home, Library, Liked songs, Playlists header, playlist list, cover slot, demo note.
  const order = ['class=brand', 'id=nav', 'class=rule', 'class=plhead', 'id=plFilterPill', 'id=plSearchRow', 'id=pllist', 'id=sideCover', 'id=demo'].map(k => side.indexOf(k));

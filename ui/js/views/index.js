@@ -1,5 +1,5 @@
 import {ensureAppleSearch} from '../apple.js';
-import {clearReg, ensureHome, recoverBrokenArt} from '../appleBrowse.js';
+import {clearReg, ensureHome, recoverBrokenArt, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -13,7 +13,7 @@ import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
-import {viewSearch} from './search.js';
+import {allowsApple, searchCols, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
 
@@ -46,12 +46,20 @@ export function renderView(opts = {}) {
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
-  case 'search': ensureAppleSearch(route.q, !opts.keepFocus); html = viewSearch(route.q || ''); break;
+  case 'search': if (allowsApple() && !opts.typing && !viewOn('search')) ensureAppleSearch(route.q, !opts.keepFocus);
+   if (!opts.keepFocus) {
+    $('#q').value = route.q || '';
+    $('#qClear').hidden = !route.q;
+    $('#qk').hidden = !!route.q;
+   }
+   html = viewSearch(route.q || ''); break;
   default: ensureHome(); html = viewHome();
  }
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  v.innerHTML = html;
+ const hero = route.name === 'search' && v.querySelector?.('.findTop');
+ if (hero?.dataset?.accent && /^#[0-9a-f]{6}$/i.test(hero.dataset.accent)) hero.style.setProperty('--glow', hero.dataset.accent + '57');
  const kept = restoreFk(v, fk);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
@@ -83,4 +91,4 @@ export function artFailed() {
 }
 
 export let resizeRaf = 0, lastCols = '';
-export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols; if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }

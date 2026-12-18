@@ -1,9 +1,9 @@
 import {appleConnected, appleTrackId, setThumb} from './apple.js';
-import {live, send} from './host.js';
+import {A, live, send} from './host.js';
 import {WIRE, cleanArtistArt, cleanArtistFailed, cleanArtistPage, cleanTrackArtists} from './logic/appleWire.js';
 import {APPLE_ID, identKey} from './logic/clean.js';
 import {onPlayerChange} from './player/nowplaying.js';
-import {route} from './router.js';
+import {go, route} from './router.js';
 import {Lib} from './state.js';
 import {renderView} from './views/index.js';
 
@@ -34,6 +34,11 @@ function retire(entry) {
 function settle(entry, state, error = null) {
  retire(entry);
  entry.state = state; entry.error = error;
+ if (entry.playFromSearch === route) {
+  delete entry.playFromSearch;
+  if (state === 'done' && entry.songs.length) A.playList(entry.songs,0,null,false);
+  else go({name:'appleArtist',id:entry.key});
+ }
  repaint();
 }
 function remember(entry) {
