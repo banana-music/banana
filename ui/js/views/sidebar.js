@@ -341,7 +341,7 @@ export function moveRowBy(row, delta) {
 }
 export function initPlaylistMotion(onReorder = () => {}) {
  const list = $('#pllist');
- bindListDrag(list, {canDrag: () => !PLS.filter.trim(), onDrop: ids => { reorderShown(ids); onReorder(); }});
+ bindListDrag(list, {canDrag: () => !PLS.filter.trim(), onDrop: ids => { reorderShown(ids); onReorder(); }, onCancel: () => renderPlaylists()});
  list.addEventListener('keydown', e => {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
   const row = e.target && e.target.closest ? e.target.closest('.plr[data-id]') : null;

@@ -117,6 +117,7 @@ export const makeWay = (i, from, to, pitch) => i === from ? 0 : from < to && i >
 const visibleRows = box => [...box.children].filter(c => c.classList.contains('plr') && !c.classList.contains('gone') && c.dataset.id);
 /* hooks: {canDrag(): whether a drag may start now (false while the search has text),
            onDrop(ids, box): saves the new order of the rows in `box` and redraws the list}.
+   onCancel(): called after a cancelled drag (Escape, the pointer lost) so a redraw held back meanwhile can run.
    Returns {cancel}. The scroll container is `list`; rows live in `list` or inside a group's row box. */
 export function bindListDrag(list, hooks) {
  let noClick = false;
@@ -132,7 +133,7 @@ export function bindListDrag(list, hooks) {
   let started = false;
   const move = ev => {
    const dy = ev.clientY - y0;
-   if (!started) { if (Math.abs(dy) < MOTION.dragThreshold) return; started = true; begin(list, row); }
+   if (!started) { if (Math.abs(dy) < MOTION.dragThreshold) return; started = true; begin(list, row, hooks); }
    follow(dy, ev.clientY);
   };
   const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', abort); window.removeEventListener('keydown', key, true); };
@@ -146,12 +147,12 @@ export function bindListDrag(list, hooks) {
  });
  return {cancel};
 }
-function begin(list, row) {
+function begin(list, row, hooks) {
  const box = row.parentElement, els = visibleRows(box), z = zoom();
  const from = els.indexOf(row);
  // One row's pitch (the row and its 2px gap), measured from the first two rows; 54px when there is only one.
  const h = els.length > 1 ? (els[1].getBoundingClientRect().top - els[0].getBoundingClientRect().top) / z : 54;
- drag = {list, box, els, from, to: from, h, scroll0: list.scrollTop, z};
+ drag = {list, box, els, from, to: from, h, scroll0: list.scrollTop, z, onCancel: hooks.onCancel};
  list.classList.add('drag-on');
  els[from].classList.add('lifted');
 }
@@ -197,4 +198,6 @@ export function cancel() {
  if (!drag) return;
  const d = drag; drag = null;
  clearDrag(d);
+ // Redraws that arrived during the drag were held back (isDragging): draw them now, the list may have changed.
+ if (d.onCancel) d.onCancel();
 }

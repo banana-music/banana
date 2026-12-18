@@ -193,7 +193,12 @@ test('seek keys move 5 s and stay inside the song; Home and End jump to the ends
  assert.equal(position(), dur, 'never past the end');
  r.fire('keydown', { target: r.seek, key: 'Home' });
  assert.equal(position(), 0);
- assert.equal(r.fire('keydown', { target: r.seek, key: 'ArrowUp' }).prevented, false, 'other keys are left alone');
+ S.posMs = 20000;
+ assert.equal(r.fire('keydown', { target: r.seek, key: 'ArrowUp' }).prevented, true, 'Up is Right on the seek bar');
+ assert.equal(position(), 25000);
+ assert.equal(r.fire('keydown', { target: r.seek, key: 'ArrowDown' }).prevented, true, 'Down is Left on the seek bar');
+ assert.equal(position(), 20000);
+ assert.equal(r.fire('keydown', { target: r.seek, key: 'PageUp' }).prevented, false, 'other keys are left alone');
  assert.equal(r.fire('keydown', { target: r.seek, key: 'ArrowRight', ctrlKey: true }).prevented, false, 'Ctrl+arrow is the next-song shortcut');
 });
 
@@ -220,6 +225,62 @@ test('dragging the volume follows the pointer outside the bar, clamps and unmute
   assert.equal(r.fire('keydown', { target: r.vol, key }).prevented, true, key);
   assert.equal(S.volume, want, key);
  }
+});
+
+/* The bridge allows 240 messages at once, then 120 a second, and drops the rest silently, so a drag must not send one message per
+   pointer event: only a changed second (seek) or percent (volume), and always the release. */
+test('a drag sends the host one message per changed second or percent, never one per pointer move, and always the release', () => {
+ Sim.start(DEMO.songs.map(s => s.id), 0, null);
+ const dur = curSong().durationMs;
+ const calls = { preview: [], seek: [], volume: [], cancel: 0 };
+ const real = { seekPreview: A.seekPreview, seek: A.seek, volume: A.volume, seekCancel: A.seekCancel };
+ A.seekPreview = ms => calls.preview.push(ms);
+ A.seek = ms => { calls.seek.push(ms); real.seek.call(A, ms); };
+ A.seekCancel = () => { calls.cancel++; };
+ A.volume = (v, m) => { calls.volume.push(Math.round(v)); real.volume.call(A, v, m); };
+ try {
+  const r = rig();
+  // Seek: 50 moves at one spot are one preview (the press) and the release is one seek.
+  r.fire('pointerdown', { target: r.seek, clientX: 300 });
+  for (let i = 0; i < 50; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 300 });
+  assert.equal(calls.preview.length, 1, 'the press sent one preview, 50 moves at the same spot sent none');
+  // A few pixels that stay inside the same rounded second send nothing; the page still follows the pointer.
+  const secondPx = 400 / (dur / 1000);
+  for (let i = 0; i < 20; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + (i % 2 ? 0.1 : -0.1) * secondPx });
+  assert.equal(calls.preview.length, 1, 'moves inside one second send nothing');
+  assert.equal(bar.seekPreviewMs !== null, true, 'the bar still shows the dragged time');
+  // A new second sends once.
+  r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
+  r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
+  assert.equal(calls.preview.length, 2, 'a different second sends one preview, however many moves follow');
+  r.fire('pointerup', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
+  assert.equal(calls.seek.length, 1, 'the release always sends its one seek');
+  // A release on the very second last previewed still sends the commit.
+  r.fire('pointerdown', { target: r.seek, clientX: 200 });
+  r.fire('pointerup', { target: { closest: () => null }, clientX: 200 });
+  assert.equal(calls.seek.length, 2, 'even a press and release at one spot ends with a seek');
+  // A cancelled drag sends seekCancel once and a later drag starts fresh.
+  r.fire('pointerdown', { target: r.seek, clientX: 200 });
+  r.fire('pointercancel', {});
+  assert.equal(calls.cancel, 1);
+  const before = calls.preview.length;
+  r.fire('pointerdown', { target: r.seek, clientX: 200 });
+  assert.equal(calls.preview.length, before + 1, 'the next drag sends its press again');
+  r.fire('pointerup', { target: { closest: () => null }, clientX: 200 });
+  // Volume: 50 moves at one spot send the press once; each new percent sends once; the release always sends.
+  calls.volume.length = 0;
+  r.fire('pointerdown', { target: r.vol, clientX: 700 + 60 });
+  for (let i = 0; i < 50; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 });
+  assert.deepEqual(calls.volume, [50], 'one volume message for the press, none for 50 moves at the same percent');
+  for (let i = 0; i < 20; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 + (i % 2 ? 0.2 : -0.2) });
+  assert.deepEqual(calls.volume, [50], 'sub-percent moves send nothing');
+  r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 72 });
+  r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 72 });
+  assert.deepEqual(calls.volume, [50, 60], 'a new percent sends once');
+  r.fire('pointerup', { target: { closest: () => null }, clientX: 700 + 72 });
+  assert.deepEqual(calls.volume, [50, 60, 60], 'the release always sends the final volume, even at a percent already sent');
+  assert.equal(S.volume, 60);
+ } finally { Object.assign(A, real); }
 });
 
 test('the speaker shows its waves above 0 and 50%, and an X when muted or at 0; the slider fill follows', () => {

@@ -61,7 +61,8 @@ export function songPlays(id) { return store.songPlays[id] ?? (hashHue(id) % 50)
 export const KEY = 'banana.ui.v1';
 /* The sidebar's Custom order (sidebar-motion handoff): playlist ids in the user's own order. An Apple Music row's id comes
    from the connected account's library and, like the saved Apple playlists below, is never written to localStorage: its
-   place lasts for this session only (store.plOrder keeps it in memory), and the persisted list holds every other id. */
+   place lasts for this session only (store.plOrder keeps it in memory), and the persisted list holds every other id. Decision: the
+   privacy rule wins over keeping the order, so after a restart the Apple Music rows return to Apple's own order. */
 export const PL_ORDER_MAX = 500;
 const APPLE_ROW = /^apple:/;
 export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id));

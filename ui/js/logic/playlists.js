@@ -107,6 +107,10 @@ export function sortCustom(list, order, played) {
    places the shown ids held in `base`: playlists that are not on screen (another service filter, another group) keep their
    places. Saved ids that are not in `base` at all stay at the end so a disconnected service remembers its places. */
 export function applyShownOrder(base, shown, saved = []) {
+ // A playlist can disappear while a row is dragged (a sync, a delete): ids that are no longer in the list are dropped first,
+ // so the slots and the ids stay the same count.
+ const have = new Set(base);
+ shown = shown.filter((id, i) => have.has(id) && shown.indexOf(id) === i);
  const want = new Set(shown);
  let i = 0;
  const out = base.map(id => want.has(id) ? shown[i++] : id);

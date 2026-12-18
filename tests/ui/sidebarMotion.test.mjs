@@ -223,6 +223,9 @@ test('moving a group of rows keeps the playlists that are not on screen in their
  const base = ['a', 'b', 'c', 'd', 'e'];
  assert.deepEqual(model.applyShownOrder(base, ['d', 'b']), ['a', 'd', 'c', 'b', 'e']);
  assert.deepEqual(model.applyShownOrder(base, ['e', 'a'], ['z', 'a', 'y']), ['e', 'b', 'c', 'd', 'a', 'z', 'y'], 'saved ids that have no playlist now stay at the end');
+ // A playlist that disappears while a row is dragged (a sync, a delete) cannot leave a hole or a stray id in the saved order.
+ assert.deepEqual(model.applyShownOrder(['a', 'b', 'c', 'd'], ['c', 'x', 'a'], []), ['c', 'b', 'a', 'd'], 'ids no longer in the list are dropped before the slots are filled');
+ assert.deepEqual(model.applyShownOrder(['a', 'b', 'c'], ['b', 'a', 'b'], []), ['b', 'a', 'c'], 'a repeated id counts once');
  assert.deepEqual(model.sortCustom([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ['c', 'a'], { b: 1 }).map(p => p.id), ['b', 'c', 'a']);
  assert.deepEqual(model.sortPlaylists([{ id: 'a', title: 'B' }, { id: 'b', title: 'A' }], 'name', {}, ['a', 'b']).map(p => p.id), ['b', 'a'], 'Name ignores the custom order');
 });
@@ -322,8 +325,8 @@ test('a press that moves under 4px is a click; past 4px it lifts the row, rows m
 
 test('no drag starts with the search holding text, from another button, on a folded row, on a touch or with a modifier button; Escape cancels', () => {
  const L = fakeList(4);
- let allowed = false, drops = 0;
- motion.bindListDrag(L.list, { canDrag: () => allowed, onDrop: () => { drops++; } });
+ let allowed = false, drops = 0, cancelled = 0;
+ motion.bindListDrag(L.list, { canDrag: () => allowed, onDrop: () => { drops++; }, onCancel: () => { cancelled++; } });
  down(L, 1, 200); win('pointermove', { clientY: 300 });
  assert.equal(motion.isDragging(), false, 'canDrag is false while the search has text');
  win('pointerup', {});
@@ -345,8 +348,10 @@ test('no drag starts with the search holding text, from another button, on a fol
  // Escape during a drag puts everything back and saves nothing.
  down(L, 2, 300); win('pointermove', { clientY: 340 });
  assert.equal(motion.isDragging(), true);
+ assert.equal(cancelled, 0);
  win('keydown', { key: 'Escape' });
  assert.equal(motion.isDragging(), false);
+ assert.equal(cancelled, 1, 'a cancelled drag asks for the redraw that was held back during it');
  assert.ok(L.list.children.every(r => r.style.transform === '' && !r.cls.has('lifted')));
  win('pointerup', {});
  assert.equal(drops, 0);

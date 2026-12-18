@@ -14,6 +14,9 @@ import {renderVolume, setSeekPreview, tickProgress} from './bar.js';
      one seek; a cancelled drag sends seekCancel;
    - the seek bubble follows the pointer on hover and the drag; arrows move the seek bar by 5 s and the volume by 5%;
    - while the volume is dragged its fill has no transition (the .is-drag-vol class on the bar).
+   - a drag talks to the host only when the value changes: the seek preview when the rounded second changes, the volume when
+     the rounded percent changes (the bridge allows 240 messages at once, then 120 a second, and drops the rest silently);
+     the release always sends its one final seek or volume, so the host and the page cannot end up apart.
    Everything works with the pointer, the keyboard and a touch screen; reduced motion only removes the animations. */
 export const SEEK_STEP_MS = 5000, VOLUME_STEP = 5;
 /* The share (0..1) of the slider's width at a pointer x. Pointer events and boxes are both in visual pixels, so CSS zoom
@@ -39,16 +42,18 @@ function seekTo(f, send) {
  if (send) A.seekPreview(ms);
  return ms;
 }
+/* The last value a drag sent to the host (null outside a drag); a pointer that moves within one second or percent sends nothing. */
+let sentSecond = null, sentPercent = null;
 const seek = {
- start(el, f) { if (!durationMs()) return false; setSeekDrag(true); mark('is-drag-seek', true); seekTo(f, true); return true; },
- move(el, f) { seekTo(f, true); },
- end(el, f) { const ms = Math.round(f * durationMs()); setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seek(ms); tickProgress(); },
- cancel() { setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seekCancel(); tickProgress(); },
+ start(el, f) { if (!durationMs()) return false; setSeekDrag(true); mark('is-drag-seek', true); sentSecond = Math.round(f * durationMs() / 1000); seekTo(f, true); return true; },
+ move(el, f) { const sec = Math.round(f * durationMs() / 1000); seekTo(f, sec !== sentSecond); sentSecond = sec; },
+ end(el, f) { sentSecond = null; const ms = Math.round(f * durationMs()); setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seek(ms); tickProgress(); },
+ cancel() { sentSecond = null; setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seekCancel(); tickProgress(); },
  hover(el, f) { if (durationMs()) showBubble(f, Math.round(f * durationMs())); },
  leave() { hideBubble(); },
  key(e) {
   const dur = durationMs(); if (!dur) return false;
-  const to = {ArrowRight: position() + SEEK_STEP_MS, ArrowLeft: position() - SEEK_STEP_MS, Home: 0, End: dur}[e.key];
+  const to = {ArrowRight: position() + SEEK_STEP_MS, ArrowUp: position() + SEEK_STEP_MS, ArrowLeft: position() - SEEK_STEP_MS, ArrowDown: position() - SEEK_STEP_MS, Home: 0, End: dur}[e.key];
   if (to === undefined) return false;
   A.seek(clamp(to, 0, dur)); tickProgress();
   return true;
@@ -57,10 +62,10 @@ const seek = {
 
 /* ---------- Volume ---------- */
 const volume = {
- start(el, f) { mark('is-drag-vol', true); A.volume(f * 100, false); return true; },
- move(el, f) { A.volume(f * 100, false); },
- end(el, f) { A.volume(f * 100, false); mark('is-drag-vol', false); },
- cancel() { mark('is-drag-vol', false); renderVolume(); },
+ start(el, f) { mark('is-drag-vol', true); sentPercent = Math.round(f * 100); A.volume(f * 100, false); return true; },
+ move(el, f) { const pct = Math.round(f * 100); if (pct === sentPercent) return; sentPercent = pct; A.volume(f * 100, false); },
+ end(el, f) { sentPercent = null; A.volume(f * 100, false); mark('is-drag-vol', false); },
+ cancel() { sentPercent = null; mark('is-drag-vol', false); renderVolume(); },
  hover() {}, leave() {},
  key(e) {
   const to = {ArrowRight: S.volume + VOLUME_STEP, ArrowUp: S.volume + VOLUME_STEP, ArrowLeft: S.volume - VOLUME_STEP, ArrowDown: S.volume - VOLUME_STEP, Home: 0, End: 100}[e.key];
