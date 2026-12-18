@@ -672,14 +672,9 @@ impl Router {
                     return Vec::new();
                 }
                 let items = bounded_browse_items(items);
-                let Some(items) = fit_browse_page(
-                    id,
-                    generation,
-                    &request,
-                    &collection,
-                    items,
-                    next_cursor.clone(),
-                ) else {
+                let Some((items, next_cursor)) =
+                    fit_browse_page(id, generation, &request, &collection, items, next_cursor)
+                else {
                     return vec![Outbound::AppleBrowseFailed {
                         id,
                         provider: ResourceProvider::AppleMusic,
@@ -1224,9 +1219,14 @@ fn trim_browse_item_tail(items: &mut Vec<AppleBrowseItem>) -> bool {
     items.pop().is_some()
 }
 
-/// Returns the longest prefix of a bounded page that encodes inside one transport frame. Per-row and per-card text
-/// limits alone do not bound the encoded JSON because escaping expands quote-heavy text and shelves nest rows, so the
-/// real IPC encoder is the authority. `None` means even an empty page cannot fit and the caller must fail correlated.
+/// Returns the longest prefix of a bounded page that encodes inside one transport frame, with the cursor to forward.
+/// Per-row and per-card text limits alone do not bound the encoded JSON because escaping expands quote-heavy text
+/// and shelves nest rows, so the real IPC encoder is the authority.
+///
+/// The worker's opaque cursor names the page after its own full upstream page, not a position inside a trimmed one.
+/// Once any row is trimmed, forwarding that cursor would make Load more skip the trimmed rows, and the host cannot
+/// mint a mid-page cursor; the cursor is cleared instead, so the list ends cleanly at the forwarded rows with no Load
+/// more and no repeated or skipped page. `None` means even an empty page cannot fit and the caller must fail correlated.
 fn fit_browse_page(
     id: u32,
     generation: u64,
@@ -1234,7 +1234,8 @@ fn fit_browse_page(
     collection: &CollectionScope,
     mut items: Vec<AppleBrowseItem>,
     next_cursor: Option<String>,
-) -> Option<Vec<AppleBrowseItem>> {
+) -> Option<(Vec<AppleBrowseItem>, Option<String>)> {
+    let mut cursor = next_cursor;
     loop {
         let candidate = Outbound::AppleBrowsePage {
             id,
@@ -1244,11 +1245,17 @@ fn fit_browse_page(
             detail: request.detail.clone(),
             collection: collection.clone(),
             items: items.clone(),
-            next_cursor: next_cursor.clone(),
+            next_cursor: cursor.clone(),
         };
         match banana_ipc::encode(&candidate) {
-            Ok(_) => return Some(items),
+            Ok(_) => return Some((items, cursor)),
             Err(IpcError::TooLarge) => {
+                if cursor.is_some() {
+                    // Drop the cursor before trimming: sometimes its bytes alone pushed an otherwise whole page over
+                    // the frame cap. If rows still do not fit, the cursor is already gone when trimming begins.
+                    cursor = None;
+                    continue;
+                }
                 if !trim_browse_item_tail(&mut items) {
                     return None;
                 }
@@ -4323,6 +4330,117 @@ mod tests {
             }
         }
         banana_ipc::encode(&out[0]).expect("the bounded page fits one transport frame");
+    }
+
+    #[test]
+    fn a_trimmed_browse_page_clears_its_cursor_so_load_more_cannot_skip_rows_or_loop() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::Recommendations);
+        router.relay_with_id(72, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let quotes = "\"".repeat(banana_ipc::MAX_APPLE_CARD_TEXT_BYTES);
+        let row = |n: u32| {
+            browse_song_row(
+                &format!("w1-72-{n}"),
+                apple(&format!("{}", 800 + n), "Row"),
+                AppleRowAvailability::Playable,
+            )
+        };
+        // Nested quote-heavy shelves overflow one frame even after per-row bounds, so the tail must be trimmed.
+        let mut oversized = Vec::new();
+        for shelf in 0..4u32 {
+            let mut cards = Vec::new();
+            for card in 0..9u32 {
+                cards.push(AppleBrowseItem::Card(AppleBrowseCard {
+                    reference: apple_ref(
+                        ResourceNamespace::Catalog,
+                        ResourceKind::Album,
+                        &format!("d{shelf}{card}"),
+                    ),
+                    title: quotes.clone(),
+                    subtitle: Some(quotes.clone()),
+                    track_count: Some(10),
+                    art_key: None,
+                }));
+            }
+            cards.push(row(shelf));
+            oversized.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(
+                    ResourceNamespace::Catalog,
+                    ResourceKind::Shelf,
+                    &format!("d{shelf}"),
+                ),
+                title: quotes.clone(),
+                items: cards,
+            }));
+        }
+        let nested_len = |items: &[AppleBrowseItem]| -> usize {
+            items
+                .iter()
+                .map(|item| match item {
+                    AppleBrowseItem::Shelf(shelf) => shelf.items.len(),
+                    _ => 1,
+                })
+                .sum()
+        };
+        assert_eq!(nested_len(&oversized), 40);
+        assert!(
+            serde_json::to_vec(&oversized).unwrap().len() > banana_ipc::MAX_FRAME_BYTES,
+            "the unbounded nested page would not fit one frame"
+        );
+
+        // The host trims tail rows to fit. The worker's cursor names the page after the full upstream page, so
+        // forwarding it would skip the trimmed rows; the host cannot mint a mid-page cursor, so it clears it.
+        // Delivering the same oversized input again stays cursorless and trims identically, so retries cannot loop.
+        let mut emitted_lens = Vec::new();
+        for attempt in 0..2u32 {
+            let id = 72 + attempt;
+            let out = router.apple_event(AppleEvent::BrowsePage {
+                id,
+                generation: 1,
+                scope: 22 + u64::from(attempt),
+                collection: browse_collection(1),
+                request: request.clone(),
+                items: oversized.clone(),
+                next_cursor: Some("k-next".into()),
+            });
+            let [
+                Outbound::AppleBrowsePage {
+                    items, next_cursor, ..
+                },
+            ] = out.as_slice()
+            else {
+                panic!("{out:?}");
+            };
+            assert!(
+                nested_len(items) < 40,
+                "tail rows were trimmed to fit one frame"
+            );
+            assert_eq!(
+                next_cursor.as_deref(),
+                None,
+                "a trimmed page forwards no cursor, so Load more cannot skip trimmed rows or repeat a page"
+            );
+            banana_ipc::encode(&out[0]).expect("the trimmed page fits one transport frame");
+            emitted_lens.push(nested_len(items));
+        }
+        assert_eq!(emitted_lens[0], emitted_lens[1]);
+
+        // A page that fits keeps its cursor, so normal Load more still reaches the worker's next page.
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 78,
+            generation: 1,
+            scope: 25,
+            collection: browse_collection(1),
+            request,
+            items: vec![row(0)],
+            next_cursor: Some("k-next".into()),
+        });
+        let [Outbound::AppleBrowsePage { next_cursor, .. }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(next_cursor.as_deref(), Some("k-next"));
     }
 
     #[test]
