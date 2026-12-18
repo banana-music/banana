@@ -153,12 +153,12 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), 'sidebar order is ' + JSON.stringify(order));
  // Gear look: 36px round, same dark circle as back/forward, 19px gear, stroke 2, warm grey, hover lift.
  const gear = selectorBody('.topbar .gear');
- for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'rgba(0,0,0,.3)'], ['color', '#C9C2B1']]) assert.equal(decl(gear, prop), val, 'gear ' + prop);
+ for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'var(--circle)'], ['color', 'var(--text)']]) assert.equal(decl(gear, prop), val, 'gear ' + prop + ' uses the same theme token as Back/Forward');
  assert.equal(find('.topbar .gear svg', 'width'), '19px');
  assert.equal(find('.topbar .gear svg', 'height'), '19px');
  const gearHover = selectorBody('.topbar .gear:hover:not(:disabled)');
- assert.equal(decl(gearHover, 'background'), 'rgba(255,255,255,.1)');
- assert.equal(decl(gearHover, 'color'), '#F5F1E6');
+ assert.equal(decl(gearHover, 'background'), 'var(--s5)');
+ assert.equal(decl(gearHover, 'color'), 'var(--text)');
  assert.doesNotMatch(css['components.css'], /\.side \.navitem\.settings/, 'the old pinned Settings row style is gone');
  assert.match(MAIN, /\$\('#settingsBtn'\)\.innerHTML = icon\('settings', 2\);/, 'main.js draws the gear with stroke 2 and no label');
  const svg = icon('settings', 2);

@@ -16,6 +16,8 @@ const { sectionHtml, renderSettings, nudgeZoom, rangeSetting, setSetting } = awa
 const { markPlaying } = await import('../../ui/js/player/nowplaying.js');
 const shared = await import('../../ui/js/views/shared.js');
 const { BROWSE_LINES, LIBRARY_LINES } = await import('../../ui/js/logic/appleText.js');
+const { openMenu, closeMenu } = await import('../../ui/js/ui/menu.js');
+const { boxOf } = await import('../../ui/js/slingshot.js');
 
 function makeHandle() {
  const listeners = new Map(), attrs = {}, classes = new Set();
@@ -130,6 +132,22 @@ test('drag uses the zoom scale, flips on the right, and reduced motion snaps a r
   assert.deepEqual(reducedCommits, [360], 'reduced motion commits the clamped limit at once');
 });
 
+test('a click on a divider without pointer movement does not commit or pin the width', () => {
+  const h = makeHandle(), widths = [], commits = [];
+  const r = createResizer({handle: h, side: 'right', min: 300, max: 440, initial: 300, onWidth: w => widths.push(w), onCommit: w => commits.push(w), reducedMotion: () => false});
+  const initialWrites = widths.length;
+  h.fire('pointerdown', {clientX: 500});
+  h.fire('pointermove', {clientX: 500});
+  h.fire('pointerup', {clientX: 500});
+  assert.equal(widths.length, initialWrites, 'a zero-movement click writes no width');
+  assert.equal(commits.length, 0, 'a plain click commits nothing');
+  assert.equal(r.width, 300);
+  assert.ok(!h.classes.has('is-dragging') && !env.classes.has('rz-active'));
+  // A real movement in either direction still commits normally.
+  h.fire('pointerdown', {clientX: 500}); h.fire('pointermove', {clientX: 480}); h.fire('pointerup', {clientX: 480});
+  assert.equal(commits.at(-1), 320);
+});
+
 test('release past a limit springs back over 420ms, a new drag starts from the drawn edge, and reduced motion commits at once', () => {
   let now = 1000, nextId = 1;
   const rafs = new Map();
@@ -215,6 +233,12 @@ test('initShellResize keeps responsive defaults until dragged, then writes CSS v
    assert.equal(lh.attrs['aria-valuemin'], '200'); assert.equal(lh.attrs['aria-valuemax'], '360'); assert.equal(lh.attrs['aria-valuenow'], '240');
    assert.equal(rh.attrs['aria-valuemin'], '300'); assert.equal(rh.attrs['aria-valuemax'], '440'); assert.equal(rh.attrs['aria-valuenow'], '300', 'the <=1440px CSS default is used before a drag');
    assert.equal(writes['--sidebar'], undefined); assert.equal(writes['--np'], undefined, 'no inline width is written while the CSS default is live');
+   // Clicking a divider without dragging leaves the responsive CSS default live and stores no width.
+   lh.fire('pointerdown', {clientX: 240}); lh.fire('pointerup', {clientX: 240});
+   rh.fire('pointerdown', {clientX: 1066}); rh.fire('pointerup', {clientX: 1066});
+   assert.equal(writes['--sidebar'], undefined); assert.equal(writes['--np'], undefined, 'a plain click does not write an inline width');
+   assert.equal(store.sidebarWidth, undefined); assert.equal(store.panelWidth, undefined, 'a plain click stores no width');
+   assert.equal(lh.attrs['aria-valuenow'], '240'); assert.equal(rh.attrs['aria-valuenow'], '300');
    lh.fire('keydown', {key: 'ArrowRight'});
    assert.equal(lh.attrs['aria-valuenow'], '256'); assert.equal(writes['--sidebar'], '256px'); assert.equal(store.sidebarWidth, 256);
    rh.fire('keydown', {key: 'ArrowLeft'});
@@ -248,6 +272,11 @@ test('appearance zoom clamps to 90-120% in 5% steps and fills the logical viewpo
   assert.equal(cleanZoom(112), 110);
   assert.equal(cleanZoom(90), 90);
   assert.equal(cleanZoom(120), 120);
+  assert.equal(cleanZoom({toString: 1, valueOf: 1}), 100, 'malformed object saved state falls back to 100');
+  assert.equal(cleanZoom(null), 100);
+  assert.equal(cleanZoom([110]), 100, 'arrays and other objects are not coerced');
+  assert.equal(cleanZoom({toString() { throw new Error('toString must not run'); }, valueOf() { throw new Error('valueOf must not run'); }}), 100);
+  assert.equal(cleanZoom(Symbol('zoom')), 100);
   assert.equal(zoomFactor(120), 1.2);
   const box = zoomedViewport(110, 1100, 770);
   assert.ok(Math.abs(box.zoom - 1.1) < 1e-12);
@@ -361,5 +390,72 @@ test('saved widths and zoom are clamped when state is restored', async () => {
    fresh.save(); fresh.flushSave();
    const raw = JSON.parse(localStorage.getItem(KEY));
    assert.equal(raw.sidebarWidth, 333); assert.equal(raw.panelWidth, 400);
+   // A malformed saved zoom object must restore to 100 without calling toString/valueOf or throwing.
+   localStorage.setItem(KEY, JSON.stringify({settings: {zoom: {toString: 1, valueOf: 1}, theme: 'dark'}}));
+   const bad = await import('../../ui/js/state.js?clamp=2');
+   assert.equal(bad.store.settings.zoom, 100);
   } finally { if (prev !== null) localStorage.setItem(KEY, prev); }
+});
+
+test('menus convert zoomed pointer and anchor rectangles to logical CSS positions', () => {
+  const menu = env.el('#menu');
+  menu.offsetWidth = 208; menu.offsetHeight = 160;
+  const oldZoom = store.settings.zoom, oldW = globalThis.innerWidth, oldH = globalThis.innerHeight;
+  const button = {left: 120, right: 240, top: 100, bottom: 348, setAttribute() {}, focus() {}};
+  button.getBoundingClientRect = () => ({left: button.left, right: button.right, top: button.top, bottom: button.bottom});
+  globalThis.innerWidth = 1200; globalThis.innerHeight = 800; // visual viewport pixels
+  try {
+   store.settings.zoom = 120;
+   openMenu(button, [{id: 'next', label: 'Play next'}], {align: 'side', onPick() {}});
+   assert.equal(menu.style.left, '0px');
+   assert.ok(Math.abs(parseFloat(menu.style.top) - (348 / 1.2 + 7)) < 1e-9, 'side menu sits 7 logical pixels below the logical bottom');
+   assert.ok(Math.abs(parseFloat(menu.style.top) * 1.2 - (348 + 8.4)) < 1e-6, 'visually 8.4px below the opener at 120%');
+   closeMenu();
+
+   openMenu(null, [{id: 'next', label: 'Play next'}], {at: {x: 100, y: 200}, onPick() {}});
+   assert.ok(Math.abs(parseFloat(menu.style.left) * 1.2 - 100) < 1e-6, 'a context menu at visual x=100 opens at visual x=100');
+   assert.ok(Math.abs(parseFloat(menu.style.top) * 1.2 - 200) < 1e-6, 'a context menu at visual y=200 opens at visual y=200');
+   closeMenu();
+
+   // Right-edge clamping and the flip above the anchor are also computed in the logical viewport.
+   button.left = 1100; button.right = 1190; button.top = 700; button.bottom = 760;
+   openMenu(button, [{id: 'next', label: 'Play next'}], {onPick() {}});
+   const rightVisual = (parseFloat(menu.style.left) + 208) * 1.2;
+   assert.ok(rightVisual <= 1200 - 8 * 1.2 + 1e-6, 'menu stays inside the right edge with the 8px logical margin');
+   openMenu(button, [{id: 'next', label: 'Play next'}], {at: {x: 100, y: 780}, onPick() {}});
+   assert.ok((parseFloat(menu.style.top) + 160) * 1.2 <= 800 - 8 * 1.2 + 1e-6, 'context menu flips above the pointer if it would cross the bottom');
+   closeMenu();
+
+   store.settings.zoom = 90;
+   globalThis.innerWidth = 900; globalThis.innerHeight = 600;
+   button.left = 90; button.right = 180; button.top = 90; button.bottom = 348;
+   openMenu(button, [{id: 'next', label: 'Play next'}], {align: 'side', onPick() {}});
+   assert.ok(Math.abs(parseFloat(menu.style.top) * 0.9 - (348 + 7 * 0.9)) < 1e-6, 'at 90% the side menu still sits 7 logical pixels below the opener, never over it');
+   closeMenu();
+   openMenu(null, [{id: 'next', label: 'Play next'}], {at: {x: 100, y: 200}, onPick() {}});
+   assert.ok(Math.abs(parseFloat(menu.style.left) * 0.9 - 100) < 1e-6 && Math.abs(parseFloat(menu.style.top) * 0.9 - 200) < 1e-6, 'context menu tracks the pointer at 90% too');
+  } finally {
+   closeMenu();
+   store.settings.zoom = oldZoom;
+   if (oldW === undefined) delete globalThis.innerWidth; else globalThis.innerWidth = oldW;
+   if (oldH === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = oldH;
+  }
+});
+
+test('slingshot box insets divide visual rect differences by the zoom factor', () => {
+  const oldZoom = store.settings.zoom;
+  const rect = (l, t, r, b) => ({left: l, top: t, right: r, bottom: b, width: r - l, height: b - t});
+  const row = {getBoundingClientRect: () => rect(19.2, 60, 268.8, 112.8)}; // logical 16..224, 50..94 at 120%
+  const side = {getBoundingClientRect: () => rect(0, 0, 288, 1080)};       // logical 0..240, 0..900 at 120%
+  const near = (actual, expected, where) => {
+   for (const k of ['l', 'r', 't', 'b']) assert.ok(Math.abs(actual[k] - expected[k]) < 1e-9, where + ' ' + k + ': ' + actual[k]);
+  };
+  try {
+   store.settings.zoom = 120;
+   near(boxOf(row, side), {l: 16, r: 16, t: 50, b: 806}, '120% logical insets for the overlay CSS vars');
+   store.settings.zoom = 90;
+   row.getBoundingClientRect = () => rect(14.4, 45, 201.6, 84.6); // logical 16..224, 50..94 at 90%
+   side.getBoundingClientRect = () => rect(0, 0, 216, 810);
+   near(boxOf(row, side), {l: 16, r: 16, t: 50, b: 806}, '90%');
+  } finally { store.settings.zoom = oldZoom; }
 });

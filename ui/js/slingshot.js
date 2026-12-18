@@ -1,4 +1,6 @@
 import {motionReduced} from './motion.js';
+import {zoomFactor} from './shellZoom.js';
+import {store} from './state.js';
 import {$} from './ui/dom.js';
 
 // Sidebar hover slingshot. One overlay (.sling) follows the pointer between the sidebar rows (Home, Library,
@@ -29,10 +31,14 @@ export function bordersOf(side) {
  return {l: px(c.borderLeftWidth), r: px(c.borderRightWidth), t: px(c.borderTopWidth), b: px(c.borderBottomWidth)};
 }
 /* A row's box as insets inside the sidebar's padding box: absolute insets resolve there, inside the border, so the
-   overlay's edges match the row's edges exactly even with a fractional border (the sidebar has a 1px right border). */
+   overlay's edges match the row's edges exactly even with a fractional border (the sidebar has a 1px right border).
+   getBoundingClientRect returns visual pixels under CSS zoom while computed borders and our CSS variables are logical;
+   divide the rect differences by the zoom factor so 90-120% places the highlight on the row's real edges. */
 export function boxOf(row, side) {
  const r = row.getBoundingClientRect(), s = side.getBoundingClientRect(), k = bordersOf(side);
- return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: r.top - s.top - k.t, b: s.bottom - k.b - r.bottom};
+ const z = zoomFactor(store.settings.zoom) || 1;
+ if (z === 1) return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: r.top - s.top - k.t, b: s.bottom - k.b - r.bottom};
+ return {l: (r.left - s.left) / z - k.l, r: (s.right - r.right) / z - k.r, t: (r.top - s.top) / z - k.t, b: (s.bottom - r.bottom) / z - k.b};
 }
 /* Overshoot is a share of the travel, so a long throw (a fast flick past rows) uses a softer curve than a neighbour move. */
 export const isFar = (delta, rowHeight) => Math.abs(delta) > FAR * rowHeight;
@@ -59,7 +65,8 @@ export function createSling(side, hl, doc = document, reduced = motionReduced) {
   if (st.row && !st.row.isConnected) { st.row = row; place(box, box, 0, true); return; }
   if (st.row && motion) {
    const delta = box.t - boxOf(st.row, side).t, dir = sign(delta) || 1;
-   show(dir, isFar(delta, row.getBoundingClientRect().height)); apply(box);
+   const z = zoomFactor(store.settings.zoom) || 1;
+   show(dir, isFar(delta, row.getBoundingClientRect().height / z)); apply(box);
   } else {
    // First row: appear in place, pulled out toward the side the pointer came from, and fade in. With reduced motion
    // a row-to-row move swaps at once (no pull, no travel) and only entry and leave fade.

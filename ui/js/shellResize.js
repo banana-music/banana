@@ -93,12 +93,14 @@ export function createResizer({ handle, side, min, max, initial, onWidth, onComm
     stopAnim();
     handle.setPointerCapture(e.pointerId);
     // A new drag during a spring-back starts from where the edge is drawn, not from the limit it was heading to.
-    drag = { x0: e.clientX, w0: drawn, id: e.pointerId, shown: drawn };
+    drag = { x0: e.clientX, w0: drawn, id: e.pointerId, shown: drawn, moved: false };
     handle.classList.add('is-dragging');
     document.documentElement.classList.add('rz-active');   // cursor + no text selection everywhere
   }
   function onMove(e) {
     if (!drag || e.pointerId !== drag.id) return;
+    if (e.clientX !== drag.x0) drag.moved = true;
+    if (!drag.moved) return;
     const dx = (e.clientX - drag.x0) / (scale() || 1);
     const raw = side === 'left' ? drag.w0 + dx : drag.w0 - dx;
     drag.shown = rubberWidth(raw, min, max);
@@ -107,10 +109,13 @@ export function createResizer({ handle, side, min, max, initial, onWidth, onComm
   }
   function onUp(e) {
     if (!drag || e.pointerId !== drag.id) return;
-    const shown = drag.shown;
+    const shown = drag.shown, moved = drag.moved;
     drag = null;
     handle.classList.remove('is-dragging');
     document.documentElement.classList.remove('rz-active');
+    // A click without dragging changes nothing: do not pin a responsive 300/340 default or commit again.
+    // If the press interrupted a spring-back, let that spring finish from where it was drawn.
+    if (!moved) { if (drawn !== width) springTo(drawn, width); return; }
     const target = Math.min(max, Math.max(min, shown));
     width = target;
     springTo(shown, target);   // past a limit: springs back; inside: commits at once

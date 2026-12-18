@@ -2,8 +2,11 @@
    the values to the document. */
 export const ZOOM = {min: 90, max: 120, step: 5, default: 100};
 
-/* A saved or requested zoom, clamped to 90-120% and snapped to the 5% steps the control offers. */
+/* A saved or requested zoom, clamped to 90-120% and snapped to the 5% steps the control offers.
+   Only primitive numbers and strings are read: a malformed object in saved state must never run
+   its toString/valueOf or throw while the page restores settings. */
 export function cleanZoom(v) {
+ if (typeof v !== 'number' && typeof v !== 'string') return ZOOM.default;
  const n = Number(v);
  if (!Number.isFinite(n)) return ZOOM.default;
  return Math.min(ZOOM.max, Math.max(ZOOM.min, Math.round(n / ZOOM.step) * ZOOM.step));

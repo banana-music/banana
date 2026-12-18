@@ -447,6 +447,11 @@ test('CSS zoom scales the whole page and the app box fills the logical viewport 
   assert.equal(find('.app', 'width'), 'var(--ui-view-w)');
   assert.equal(find('.app', 'height'), 'var(--ui-view-h)');
   assert.equal(find('.app', 'position'), 'relative');
+  // Dialogs size from the logical viewport behind zoom, so they never exceed the visual window at 120%.
+  assert.equal(find('.setwin', 'width'), 'min(980px,calc(var(--ui-view-w,100vw) - 48px))');
+  assert.equal(find('.setwin', 'height'), 'min(680px,calc(var(--ui-view-h,100vh) - 48px))');
+  assert.equal(find('.prompt', 'width'), 'min(440px,calc(var(--ui-view-w,100vw) - 32px))');
+  assert.equal(find('.prompt', 'max-height'), 'calc(var(--ui-view-h,100vh) - 32px)');
 });
 
 test('Settings is darker neutral near-black with yellow kept for switches and focus', () => {

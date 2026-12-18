@@ -87,9 +87,9 @@
 .circle:hover:not(:disabled),.circle.hv:not(:disabled){background:var(--s5)}
 .circle:disabled{color:var(--circle-off);opacity:var(--circle-off-o)}
 /* Settings gear: far right of the top bar, on the same row as back, forward and search */
-.topbar .gear{margin-left:auto;flex:none;width:36px;height:36px;border:0;border-radius:50%;background:rgba(0,0,0,.3);color:#C9C2B1}
+.topbar .gear{margin-left:auto;flex:none;width:36px;height:36px;border:0;border-radius:50%;background:var(--circle);color:var(--text)}
 .topbar .gear svg{width:19px;height:19px}
-.topbar .gear:hover:not(:disabled),.topbar .gear.hv:not(:disabled){background:rgba(255,255,255,.1);color:#F5F1E6}
+.topbar .gear:hover:not(:disabled),.topbar .gear.hv:not(:disabled){background:var(--s5);color:var(--text)}
 .search{position:relative;display:flex;align-items:center;width:420px;max-width:100%;height:42px;margin-left:8px;border:1px solid var(--field-line);border-radius:21px;background:var(--field);transition:border-color var(--t-fast)}
 .search:focus-within{border-color:var(--text2)}
 .search>svg{position:absolute;left:16px;width:17px;height:17px;color:var(--text2);pointer-events:none}
