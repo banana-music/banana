@@ -5,7 +5,6 @@ import {keyOk} from './logic/availability.js';
 import {duplicatePlaylist, openPlaylistEditor} from './playlistEditing.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
-import {isSc} from './soundcloud.js';
 import {Lib, S, song} from './state.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
@@ -145,7 +144,7 @@ export function openContextMenuFor(el, at, opts = {}) {
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;
-  if (!id || isSc(id) || !song(id)) return false;
+  if (!id || !song(id)) return false;
   const unavailable = songEl.dataset.unavailable === 'true' || !!(songEl.classList && songEl.classList.contains('off'));
   const playlist = route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
   const tr = typeof songEl.closest === 'function' ? songEl.closest('.tt tbody tr') : null;

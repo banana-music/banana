@@ -9,53 +9,72 @@ import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
+import {copySongField, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
    Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
    action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
-   do work, and a SoundCloud transient item has no menu. */
+   do work, and a SoundCloud transient item keeps only Song info, copy and share (no play, like or library writes). */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
+const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
- if (!s || s.sc) return [];
+ if (!s) return [];
  const playable = opts.playable !== false;
  const apple = !!s.apple;
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- if (playable) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
- // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
- // unresolved Apple row is left without a like item rather than storing a transient id.
- if (!apple || catalog) {
-  const liked = isLikedSong(id);
-  items.push({id: 'like', label: liked ? 'Unlike song' : 'Like song', icon: liked ? icon('heart').replace('fill="none"', 'fill="currentColor"') : icon('heart')});
+ if (!s.sc) {
+  if (playable) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
+  // unresolved Apple row is left without a like item rather than storing a transient id.
+  if (!apple || catalog) {
+   const liked = isLikedSong(id);
+   items.push({id: 'like', label: liked ? 'Unlike song' : 'Like song', icon: liked ? icon('heart').replace('fill="none"', 'fill="currentColor"') : icon('heart')});
+  }
+  if (!apple && !isLocal()) {
+   const inLib = store.library.has(id);
+   items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
+  }
+  const mine = apple ? [] : localPlaylists();
+  if (mine.length) {
+   items.push('-');
+   for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
+  }
+  const nav = [];
+  if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+  if (nav.length) items.push('-', ...nav);
  }
- if (!apple && !isLocal()) {
-  const inLib = store.library.has(id);
-  items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
- }
- const mine = apple ? [] : localPlaylists();
- if (mine.length) {
-  items.push('-');
-  for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
- }
- const nav = [];
- if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
- if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
- if (nav.length) items.push('-', ...nav);
  const edit = opts.playlistEdit;
  if (edit) {
-  if (items.length) items.push('-');
-  if (Number.isInteger(edit.index) && edit.index > 0) items.push({id: 'plmoveup', label: 'Move up'});
-  if (Number.isInteger(edit.index) && edit.index < edit.count - 1) items.push({id: 'plmovedown', label: 'Move down'});
-  items.push({id: 'plremove', label: 'Remove from ' + edit.title});
+  const editItems = [];
+  if (Number.isInteger(edit.index) && edit.index > 0) editItems.push({id: 'plmoveup', label: 'Move up', icon: icon('up')});
+  if (Number.isInteger(edit.index) && edit.index < edit.count - 1) editItems.push({id: 'plmovedown', label: 'Move down', icon: icon('down')});
+  editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
+  addBlock(items, editItems);
  }
+ const model = songInfo(id, s);
+ const extra = [
+  {id: 'info', label: 'Song info and credits', icon: icon('info')},
+  {id: 'copyInfo', label: 'Copy song info', icon: icon('copy')},
+  {id: 'copyTitle', label: 'Copy title', icon: icon('copy')},
+  {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')}
+ ];
+ if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
+ if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
+ extra.push({id: 'share', label: 'Share', icon: icon('share')});
+ addBlock(items, extra);
  return items;
 }
 export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
+ if (pick === 'info') return openSongInfo(id);
+ if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
+ if (pick === 'share') { shareSong(id); return true; }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
  if (pick === 'queue') { if (opts.playable !== false) A.addToQueue([id]); return true; }
