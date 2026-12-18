@@ -522,8 +522,8 @@ pub enum ResourceNamespace {
     Fixture,
 }
 
-/// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists, shelves or
-/// artists.
+/// What kind of resource a reference opens. A song reference names a recording; cards are albums, playlists, shelves,
+/// genres or artists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -532,6 +532,7 @@ pub enum ResourceKind {
     Playlist,
     Shelf,
     Artist,
+    Genre,
 }
 
 /// A typed resource reference: provider, namespace, kind and an opaque ID or host-issued handle. The handle is opaque
@@ -573,12 +574,17 @@ pub enum AppleBrowseView {
     ArtistAlbums,
     /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
     Search,
+    /// The storefront's Apple Music catalog genres, one page of genre cards.
+    Genres,
+    /// The storefront's most-played songs chart, optionally for one catalog genre reference. Can be paged.
+    Charts,
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
 /// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
-/// `artistAlbums`, optional for `recommendations` (a shelf reference) and refused elsewhere. `query` is required for
-/// `search` and refused elsewhere. `refresh` is explicit and always present; it cannot be combined with `cursor`.
+/// `artistAlbums`, optional for `recommendations` (a shelf reference) and `charts` (a catalog genre reference) and refused
+/// elsewhere. `query` is required for `search` and refused elsewhere. `refresh` is explicit and always present; it cannot
+/// be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AppleBrowseRequest {
@@ -680,6 +686,7 @@ impl AppleBrowseRequest {
                     | ResourceKind::Playlist
                     | ResourceKind::Shelf
                     | ResourceKind::Artist
+                    | ResourceKind::Genre
             ) {
                 return Err(IpcError::Schema);
             }
@@ -711,6 +718,14 @@ impl AppleBrowseRequest {
                 // One page from a query: no detail and no continuation.
                 if self.detail.is_some() || self.cursor.is_some() {
                     return Err(IpcError::Schema);
+                }
+            }
+            AppleBrowseView::Charts => {
+                // The global chart has no detail; a genre chart names a catalog genre reference issued by Apple Music.
+                if let Some(detail) = &self.detail {
+                    if detail.kind != ResourceKind::Genre || detail.namespace != ResourceNamespace::Catalog {
+                        return Err(IpcError::Schema);
+                    }
                 }
             }
             _ => {
@@ -756,6 +771,12 @@ pub struct AppleBrowseEnabled {
     /// Catalog search across songs, artists, albums and playlists.
     #[serde(default)]
     pub search: bool,
+    /// Catalog genres for the storefront.
+    #[serde(default)]
+    pub genres: bool,
+    /// Catalog most-played songs chart.
+    #[serde(default)]
+    pub charts: bool,
 }
 
 impl Default for AppleBrowseEnabled {
@@ -778,6 +799,8 @@ impl AppleBrowseEnabled {
         album_tracks: false,
         artist_albums: false,
         search: false,
+        genres: false,
+        charts: false,
     };
 
     /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
@@ -794,6 +817,8 @@ impl AppleBrowseEnabled {
         album_tracks: true,
         artist_albums: true,
         search: true,
+        genres: true,
+        charts: true,
     };
 
     pub fn is_enabled(&self, view: AppleBrowseView) -> bool {
@@ -809,6 +834,8 @@ impl AppleBrowseEnabled {
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
             AppleBrowseView::Search => self.search,
+            AppleBrowseView::Genres => self.genres,
+            AppleBrowseView::Charts => self.charts,
         }
     }
 }
