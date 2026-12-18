@@ -568,12 +568,14 @@ pub enum AppleBrowseView {
     PlaylistTracks,
     AlbumTracks,
     ArtistAlbums,
+    /// One Apple Music catalog search across songs, artists, albums and playlists. Needs `query`; one page, no cursor.
+    Search,
 }
 
 /// The exact `appleBrowse` payload. `detail` is a typed resource reference whose `id` is a short host-issued opaque
 /// handle; `cursor` is a short opaque continuation handle. `detail` is required for `playlistTracks`, `albumTracks` and
-/// `artistAlbums`, optional for `recommendations` (a shelf reference) and refused elsewhere. `refresh` is explicit and
-/// always present; it cannot be combined with `cursor`.
+/// `artistAlbums`, optional for `recommendations` (a shelf reference) and refused elsewhere. `query` is required for
+/// `search` and refused elsewhere. `refresh` is explicit and always present; it cannot be combined with `cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AppleBrowseRequest {
@@ -583,7 +585,14 @@ pub struct AppleBrowseRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     pub refresh: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
+
+/// Longest `search` query, in UTF-8 bytes after trimming. The helper's own limit for one request parameter.
+pub const MAX_APPLE_SEARCH_QUERY_BYTES: usize = 256;
+/// Most items one search shelf carries (Apple's own maximum per kind).
+pub const MAX_APPLE_SEARCH_SHELF_ITEMS: usize = 25;
 
 /// Longest detail or cursor handle, in bytes.
 pub const MAX_APPLE_BROWSE_HANDLE_BYTES: usize = 64;
@@ -695,11 +704,30 @@ impl AppleBrowseRequest {
                 }
             }
             AppleBrowseView::Recommendations => {}
+            AppleBrowseView::Search => {
+                // One page from a query: no detail and no continuation.
+                if self.detail.is_some() || self.cursor.is_some() {
+                    return Err(IpcError::Schema);
+                }
+            }
             _ => {
                 if self.detail.is_some() {
                     return Err(IpcError::Schema);
                 }
             }
+        }
+        match (&self.query, self.view) {
+            (Some(query), AppleBrowseView::Search) => {
+                let query = query.trim();
+                if query.is_empty() || query.chars().any(char::is_control) {
+                    return Err(IpcError::Schema);
+                }
+                if query.len() > MAX_APPLE_SEARCH_QUERY_BYTES {
+                    return Err(IpcError::Bounds);
+                }
+            }
+            (None, AppleBrowseView::Search) | (Some(_), _) => return Err(IpcError::Schema),
+            (None, _) => {}
         }
         if self.refresh && self.cursor.is_some() {
             return Err(IpcError::Schema);
@@ -722,6 +750,9 @@ pub struct AppleBrowseEnabled {
     pub playlist_tracks: bool,
     pub album_tracks: bool,
     pub artist_albums: bool,
+    /// Catalog search across songs, artists, albums and playlists.
+    #[serde(default)]
+    pub search: bool,
 }
 
 impl Default for AppleBrowseEnabled {
@@ -743,6 +774,7 @@ impl AppleBrowseEnabled {
         playlist_tracks: false,
         album_tracks: false,
         artist_albums: false,
+        search: false,
     };
 
     /// Connected reads. Apple Favorites stays off because Apple documents no locale-independent enumeration route or
@@ -758,6 +790,7 @@ impl AppleBrowseEnabled {
         playlist_tracks: true,
         album_tracks: true,
         artist_albums: true,
+        search: true,
     };
 
     pub fn is_enabled(&self, view: AppleBrowseView) -> bool {
@@ -772,6 +805,7 @@ impl AppleBrowseEnabled {
             AppleBrowseView::PlaylistTracks => self.playlist_tracks,
             AppleBrowseView::AlbumTracks => self.album_tracks,
             AppleBrowseView::ArtistAlbums => self.artist_albums,
+            AppleBrowseView::Search => self.search,
         }
     }
 }
@@ -804,8 +838,9 @@ pub struct AppleBrowseSongRow {
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
 /// playlist card may also carry Apple's stable catalog playlist id as non-reference metadata (`catalog_id`): it names the
-/// playlist across refreshes, while the reference stays an opaque handle this host issued. It is never sent to the host
-/// from the page or stored as a reference.
+/// playlist across refreshes, while the reference stays an opaque handle this host issued. In a search page, catalog
+/// artist and album cards carry it too, so the page can open an artist and merge results across sources. It is never
+/// sent to the host from the page or stored as a reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseCard {
@@ -819,6 +854,9 @@ pub struct AppleBrowseCard {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
+    /// An album's release year (1000 to 2999), when Apple sent a usable `releaseDate`. Search album cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most

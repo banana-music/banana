@@ -1422,6 +1422,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
             detail: None,
             cursor: None,
             refresh: false,
+            query: None,
         })
     ));
     // Exact fixture for a load-more read: a typed detail reference with opaque handle, opaque cursor, refresh false.
@@ -1445,6 +1446,7 @@ fn apple_browse_payload_is_exact_and_bounded() {
             detail: Some(detail),
             cursor: Some(cursor),
             refresh: false,
+            query: None,
         }) if detail == ResourceRef {
             provider: ResourceProvider::AppleMusic,
             namespace: ResourceNamespace::Library,
@@ -1585,6 +1587,379 @@ fn apple_browse_payload_is_exact_and_bounded() {
     }
 }
 
+/// The search contract fixture shared with the page tests: `tests/fixtures/search-contract.json` at the workspace root.
+/// Every message in it is produced here from the real wire types, so the page tests feed exactly what the host sends.
+/// Run with `BANANA_BLESS_FIXTURES=1` to rewrite it after an intended wire change, then update API-CONTRACT.md.
+#[test]
+fn search_contract_fixture_matches_the_wire_types() {
+    use crate::{
+        AppleBrowseArtKey, AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure,
+        AppleBrowseItem, AppleBrowseShelf, AppleBrowseSongRow, AppleRowAvailability,
+        CollectionScope, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    };
+    use banana_core::ids::{CatalogId, TrackIdentity};
+    use banana_core::track::{PlainText, TrackMeta};
+
+    const PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/search-contract.json"
+    );
+    let reference = |kind, id: &str| ResourceRef {
+        provider: ResourceProvider::AppleMusic,
+        namespace: ResourceNamespace::Catalog,
+        kind,
+        id: id.into(),
+    };
+    let key = |text: &str| AppleBrowseArtKey::new(text);
+    let collection = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "c9".into(),
+        revision: 1,
+    };
+    let song = |position: u32, id: &str, title: &str, artist: &str, album: &str, ms: u32| {
+        AppleBrowseItem::Song(AppleBrowseSongRow {
+            occurrence_key: format!("w2-9-{position}"),
+            position,
+            track: TrackMeta {
+                identity: TrackIdentity::Catalog(CatalogId::new(id).unwrap()),
+                library_id: None,
+                title: PlainText::sanitize(title),
+                artist: PlainText::sanitize(artist),
+                album: Some(PlainText::sanitize(album)),
+                duration_ms: Some(ms),
+            },
+            availability: AppleRowAvailability::Playable,
+            art_key: key(&format!("b9-{position}")),
+        })
+    };
+    let card = |kind,
+                handle: &str,
+                title: &str,
+                subtitle: Option<&str>,
+                count,
+                catalog: &str,
+                art: Option<&str>,
+                year| {
+        AppleBrowseItem::Card(AppleBrowseCard {
+            reference: reference(kind, handle),
+            title: title.into(),
+            subtitle: subtitle.map(Into::into),
+            track_count: count,
+            catalog_id: Some(catalog.into()),
+            art_key: art.and_then(key),
+            year,
+        })
+    };
+    let shelf = |handle: &str, title: &str, items| {
+        AppleBrowseItem::Shelf(AppleBrowseShelf {
+            reference: reference(ResourceKind::Shelf, handle),
+            title: title.into(),
+            items,
+        })
+    };
+    let page = |id: u32, items| Outbound::AppleBrowsePage {
+        id,
+        provider: ResourceProvider::AppleMusic,
+        generation: 2,
+        view: AppleBrowseView::Search,
+        detail: None,
+        collection: collection.clone(),
+        items,
+        next_cursor: None,
+        total: None,
+    };
+    let failed = |id: u32, code| Outbound::AppleBrowseFailed {
+        id,
+        provider: ResourceProvider::AppleMusic,
+        generation: 2,
+        view: AppleBrowseView::Search,
+        detail: None,
+        code,
+    };
+    let art = |art_key: &str, resource_id: &str, hash: &str| Outbound::AppleBrowseArt {
+        provider: ResourceProvider::AppleMusic,
+        generation: 2,
+        collection: collection.clone(),
+        art_key: AppleBrowseArtKey::new(art_key).unwrap(),
+        resource_id: resource_id.into(),
+        art_url: format!("/art/{hash}.jpg"),
+    };
+    let found = page(
+        41,
+        vec![
+            shelf(
+                "d20",
+                "Songs",
+                vec![
+                    song(
+                        0,
+                        "1105573601",
+                        "His World",
+                        "Crush 40",
+                        "Sonic the Hedgehog",
+                        244_000,
+                    ),
+                    song(
+                        1,
+                        "1105573602",
+                        "Live & Learn",
+                        "Crush 40",
+                        "Sonic Adventure 2",
+                        278_000,
+                    ),
+                ],
+            ),
+            shelf(
+                "d21",
+                "Artists",
+                vec![
+                    card(
+                        ResourceKind::Artist,
+                        "d22",
+                        "Crush 40",
+                        None,
+                        None,
+                        "4466387",
+                        Some("b9-2"),
+                        None,
+                    ),
+                    card(
+                        ResourceKind::Artist,
+                        "d23",
+                        "Crushed",
+                        None,
+                        None,
+                        "4466388",
+                        None,
+                        None,
+                    ),
+                ],
+            ),
+            shelf(
+                "d24",
+                "Albums",
+                vec![
+                    card(
+                        ResourceKind::Album,
+                        "d25",
+                        "Gotta Go Fast",
+                        Some("NateWantsToBattle"),
+                        Some(12),
+                        "1105573547",
+                        Some("b9-3"),
+                        Some(2016),
+                    ),
+                    card(
+                        ResourceKind::Album,
+                        "d26",
+                        "Undated",
+                        Some("Someone"),
+                        None,
+                        "1105573548",
+                        None,
+                        None,
+                    ),
+                ],
+            ),
+            shelf(
+                "d27",
+                "Playlists",
+                vec![card(
+                    ResourceKind::Playlist,
+                    "d28",
+                    "Sonic Essentials",
+                    Some("Apple Music Gaming"),
+                    None,
+                    "pl.2b0e6e332fdf4b7a91164da3162127b5",
+                    Some("b9-4"),
+                    None,
+                )],
+            ),
+        ],
+    );
+    let disconnected = AppleBrowseEnabled::NONE;
+    let to_json = |message: &Outbound| serde_json::to_value(message).unwrap();
+    let error = |code: IpcError| serde_json::to_value(code).unwrap();
+    let long = "x".repeat(crate::MAX_APPLE_SEARCH_QUERY_BYTES + 1);
+    let fixture = json!({
+        "about": "Search contract fixture: every message is generated by banana-ipc's search_contract_fixture_matches_the_wire_types test from the real wire types. See API-CONTRACT.md. Only Apple Music has a live search path; Spotify and SoundCloud results are never sent.",
+        "requests": {
+            "valid": [
+                {"view": "search", "query": "his world", "refresh": false},
+                {"view": "search", "query": "  Crush   40 ", "refresh": true}
+            ],
+            "invalid": [
+                {"payload": {"view": "search", "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "search", "query": "   ", "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "search", "query": "a\u{7}b", "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "search", "query": long, "refresh": false}, "error": error(IpcError::Bounds)},
+                {"payload": {"view": "search", "query": "x", "cursor": "k1", "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "search", "query": "x", "detail": {"provider": "appleMusic", "namespace": "catalog", "kind": "shelf", "id": "d1"}, "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "librarySongs", "query": "x", "refresh": false}, "error": error(IpcError::Schema)},
+                {"payload": {"view": "search", "query": "x", "types": ["songs"], "refresh": false}, "error": error(IpcError::Schema)}
+            ]
+        },
+        "state": {
+            "connected": to_json(&Outbound::AppleBrowseState {
+                provider: ResourceProvider::AppleMusic,
+                generation: 2,
+                enabled: AppleBrowseEnabled::CONNECTED,
+            }),
+            "disconnected": to_json(&Outbound::AppleBrowseState {
+                provider: ResourceProvider::AppleMusic,
+                generation: 2,
+                enabled: disconnected,
+            })
+        },
+        "page": to_json(&found),
+        "empty": to_json(&page(42, Vec::new())),
+        "art": [
+            to_json(&art("b9-0", "w2-9-0", "0123456789abcdef0123456789abcdef")),
+            to_json(&art("b9-2", "d22", "1123456789abcdef0123456789abcdef")),
+            to_json(&art("b9-3", "d25", "2123456789abcdef0123456789abcdef")),
+            to_json(&art("b9-4", "d28", "3123456789abcdef0123456789abcdef"))
+        ],
+        "failures": {
+            "rateLimited": to_json(&failed(43, AppleBrowseFailure::Busy)),
+            "superseded": to_json(&failed(44, AppleBrowseFailure::Stale)),
+            "notConnected": to_json(&failed(45, AppleBrowseFailure::NotConnected)),
+            "malformed": to_json(&failed(46, AppleBrowseFailure::Malformed)),
+            "timeout": to_json(&failed(47, AppleBrowseFailure::Timeout)),
+            "offline": to_json(&failed(48, AppleBrowseFailure::Offline)),
+            "invalidRequest": to_json(&failed(49, AppleBrowseFailure::InvalidRequest))
+        },
+        "sources": {
+            "apple": "live: the search view above",
+            "local": "page only: the local library already on the page",
+            "spotify": "disconnected: no results are ever sent",
+            "soundcloud": "disconnected for search: no results are ever sent"
+        }
+    });
+    // The inputs really are what the host accepts or refuses.
+    for payload in fixture["requests"]["valid"].as_array().unwrap() {
+        let (_, message) = decode(&browse_frame("ui", payload.clone()), Sender::Ui)
+            .unwrap_or_else(|e| panic!("{payload}: {e:?}"));
+        assert!(matches!(
+            message,
+            Inbound::AppleBrowse(AppleBrowseRequest {
+                view: AppleBrowseView::Search,
+                detail: None,
+                cursor: None,
+                query: Some(_),
+                ..
+            })
+        ));
+    }
+    for case in fixture["requests"]["invalid"].as_array().unwrap() {
+        let code = decode(&browse_frame("ui", case["payload"].clone()), Sender::Ui).unwrap_err();
+        assert_eq!(error(code), case["error"], "{}", case["payload"]);
+    }
+    assert_eq!(
+        fixture["state"]["connected"]["payload"]["enabled"]["search"],
+        json!(true)
+    );
+    assert_eq!(
+        fixture["state"]["disconnected"]["payload"]["enabled"]["search"],
+        json!(false)
+    );
+    let text = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+    if std::env::var_os("BANANA_BLESS_FIXTURES").is_some() {
+        std::fs::write(PATH, &text).expect("write the fixture");
+    }
+    let saved = std::fs::read_to_string(PATH).expect("the search contract fixture");
+    let saved: Value = serde_json::from_str(&saved).expect("fixture JSON");
+    assert_eq!(
+        saved, fixture,
+        "tests/fixtures/search-contract.json is out of date: rerun with BANANA_BLESS_FIXTURES=1"
+    );
+}
+
+#[test]
+fn apple_browse_search_requests_are_exact_and_bounded() {
+    use crate::{AppleBrowseEnabled, AppleBrowseRequest, MAX_APPLE_SEARCH_QUERY_BYTES};
+    assert_eq!(
+        serde_json::to_value(AppleBrowseView::Search).unwrap(),
+        json!("search")
+    );
+    let (_, message) = decode(
+        &browse_frame(
+            "ui",
+            json!({"view": "search", "query": " His World ", "refresh": false}),
+        ),
+        Sender::Ui,
+    )
+    .expect("search request");
+    // The query arrives as sent; the worker normalizes it for Apple and its cache.
+    assert!(matches!(
+        message,
+        Inbound::AppleBrowse(AppleBrowseRequest {
+            view: AppleBrowseView::Search,
+            detail: None,
+            cursor: None,
+            refresh: false,
+            query: Some(ref q),
+        }) if q == " His World "
+    ));
+    // Exactly at the bound is accepted (multi-byte text counts bytes).
+    let at_bound = "é".repeat(MAX_APPLE_SEARCH_QUERY_BYTES / 2);
+    assert!(
+        decode(
+            &browse_frame(
+                "ui",
+                json!({"view": "search", "query": at_bound, "refresh": false})
+            ),
+            Sender::Ui
+        )
+        .is_ok()
+    );
+    let over = format!("{at_bound}x");
+    assert_eq!(
+        decode(
+            &browse_frame(
+                "ui",
+                json!({"view": "search", "query": over, "refresh": false})
+            ),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    // Only the page may search.
+    assert_eq!(
+        decode(
+            &browse_frame(
+                "player",
+                json!({"view": "search", "query": "x", "refresh": false})
+            ),
+            Sender::Player
+        )
+        .unwrap_err(),
+        IpcError::NotAllowed
+    );
+    // A request without query serializes as before, so the existing views keep their exact JSON.
+    let plain = AppleBrowseRequest {
+        view: AppleBrowseView::Recent,
+        detail: None,
+        cursor: None,
+        refresh: false,
+        query: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({"view": "recent", "refresh": false})
+    );
+    // Search is its own flag: off when disconnected, on when connected, absent in older state reads as off.
+    assert!(!AppleBrowseEnabled::NONE.is_enabled(AppleBrowseView::Search));
+    assert!(AppleBrowseEnabled::CONNECTED.is_enabled(AppleBrowseView::Search));
+    let old: AppleBrowseEnabled = serde_json::from_value(json!({
+        "recommendations": true, "recent": true, "librarySongs": true, "libraryAlbums": true,
+        "libraryArtists": true, "favorites": true, "libraryPlaylists": true, "playlistTracks": true,
+        "albumTracks": true, "artistAlbums": true
+    }))
+    .unwrap();
+    assert!(!old.search);
+}
+
 #[test]
 fn apple_browse_outbound_messages_have_exact_json() {
     use crate::{
@@ -1625,7 +2000,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "libraryPlaylists": true,
                     "playlistTracks": true,
                     "albumTracks": true,
-                    "artistAlbums": true
+                    "artistAlbums": true,
+                    "search": true
                 }
             }
         })
@@ -1674,6 +2050,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 track_count: Some(12),
                 catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
@@ -1682,6 +2059,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 track_count: None,
                 catalog_id: Some("pl.9".into()),
                 art_key: None,
+                year: None,
             }),
         ],
         next_cursor: Some("k14".into()),

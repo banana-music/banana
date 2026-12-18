@@ -30,7 +30,7 @@ use crate::art::{ArtKind, Held, MemoryArt};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack,
     LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
-    RecommendationsPage, SongList, TrackPage,
+    RecommendationsPage, SearchPage, SongList, TrackPage,
 };
 
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, MAX_HIRES_ART_BYTES, hires_url, sniff};
@@ -47,7 +47,8 @@ use banana_ipc::{
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
     AppleBrowseSongRow, AppleBrowseView, AppleRowAvailability, AppleSimilarArtist, AppleSongYear,
     ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
-    MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace,
+    ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -69,6 +70,8 @@ pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
 /// has up to five visible shelves of six preview cards each, so 36 covers fit every preview card without spending
 /// slots on the hidden tail of a shelf.
 pub(crate) const MAX_BROWSE_ART_REFS: usize = 36;
+/// Covers recorded for one search page: four kinds of up to 15 results each, in display order.
+pub(crate) const MAX_SEARCH_ART_REFS: usize = 60;
 /// How many preview cards one shelf shows at most (matching the UI's `SHELF_MAX`): only these first items of a shelf
 /// get a cover ref, so a shelf's hidden tail cannot starve later shelves.
 pub(crate) const BROWSE_SHELF_ART_COLS: usize = 6;
@@ -377,6 +380,11 @@ enum DetailTarget {
     CatalogAlbum(String),
     LibraryArtist(String),
     RecommendationGroup(String),
+    /// A catalog artist of a search page. An identity handle only: the page opens the artist with `appleArtist` and
+    /// its catalog id, so no browse view reads it.
+    CatalogArtist(String),
+    /// One kind's shelf of a search page (`songs`, `artists`, `albums`, `playlists`). Never read on its own.
+    SearchShelf(&'static str),
 }
 
 impl DetailTarget {
@@ -385,9 +393,15 @@ impl DetailTarget {
         match self {
             Self::LibraryPlaylist(_) | Self::CatalogPlaylist(_) => AppleBrowseView::PlaylistTracks,
             Self::LibraryAlbum(_) | Self::CatalogAlbum(_) => AppleBrowseView::AlbumTracks,
-            Self::LibraryArtist(_) => AppleBrowseView::ArtistAlbums,
+            Self::LibraryArtist(_) | Self::CatalogArtist(_) => AppleBrowseView::ArtistAlbums,
             Self::RecommendationGroup(_) => AppleBrowseView::Recommendations,
+            Self::SearchShelf(_) => AppleBrowseView::Search,
         }
+    }
+
+    /// Whether a browse read may open this target. Search identities and shelves cannot.
+    fn readable(&self) -> bool {
+        !matches!(self, Self::CatalogArtist(_) | Self::SearchShelf(_))
     }
 
     /// The provider, namespace and kind a typed reference to this target carries. Library and catalog namespaces
@@ -400,6 +414,8 @@ impl DetailTarget {
             Self::CatalogAlbum(_) => (ResourceNamespace::Catalog, ResourceKind::Album),
             Self::LibraryArtist(_) => (ResourceNamespace::Library, ResourceKind::Artist),
             Self::RecommendationGroup(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
+            Self::CatalogArtist(_) => (ResourceNamespace::Catalog, ResourceKind::Artist),
+            Self::SearchShelf(_) => (ResourceNamespace::Catalog, ResourceKind::Shelf),
         }
     }
 
@@ -425,6 +441,28 @@ enum BrowseCollectionKey {
     LibraryArtists,
     LibraryPlaylists,
     Tracks(DetailTarget),
+    /// One catalog search, by its normalized term (trimmed, inner whitespace collapsed, lowercased).
+    Search(String),
+}
+
+/// The cache key of a search term: trimmed, inner whitespace collapsed to one space, lowercased. Apple's search is not
+/// case sensitive, so `His  World` and `his world` share one cached page. Lowercasing can lengthen a few letters, so the
+/// key is cut back at a character boundary to the query bound the page was held to.
+pub(crate) fn search_key(term: &str) -> String {
+    let mut key = term
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if key.len() > banana_ipc::MAX_APPLE_SEARCH_QUERY_BYTES {
+        let mut end = banana_ipc::MAX_APPLE_SEARCH_QUERY_BYTES;
+        while !key.is_char_boundary(end) {
+            end -= 1;
+        }
+        key.truncate(end);
+        key.truncate(key.trim_end().len());
+    }
+    key
 }
 
 /// A detail reference issued by the worker, tied to the account generation and the collection that showed the card.
@@ -479,14 +517,21 @@ struct BrowseArtCollector {
     scope: u64,
     next_index: usize,
     refs: Vec<BrowseArtRef>,
+    /// The most covers this page may record: [`MAX_BROWSE_ART_REFS`], or [`MAX_SEARCH_ART_REFS`] for a search page.
+    cap: usize,
 }
 
 impl BrowseArtCollector {
     fn new(scope: u64) -> Self {
+        Self::with_cap(scope, MAX_BROWSE_ART_REFS)
+    }
+
+    fn with_cap(scope: u64, cap: usize) -> Self {
         Self {
             scope,
             next_index: 0,
             refs: Vec::new(),
+            cap,
         }
     }
 
@@ -497,7 +542,7 @@ impl BrowseArtCollector {
     ) -> Option<AppleBrowseArtKey> {
         let index = self.next_index;
         self.next_index += 1;
-        if index >= MAX_BROWSE_ART_REFS {
+        if index >= self.cap {
             return None;
         }
         let source = thumb_source(template)?;
@@ -593,6 +638,7 @@ enum BrowseOutcome {
     LibraryArtists(LibraryArtistsPage),
     LibraryPlaylists(LibraryPlaylistsPage),
     Tracks(TrackPage),
+    Search(SearchPage),
 }
 
 /// One in-flight or queued browse read. `waiters` are the coalesced inbound ids that all receive the page.
@@ -605,6 +651,7 @@ enum BrowsePending {
     LibraryArtists(Pending<LibraryArtistsPage>),
     LibraryPlaylists(Pending<LibraryPlaylistsPage>),
     Tracks(Pending<TrackPage>),
+    Search(Pending<SearchPage>),
 }
 
 impl BrowsePending {
@@ -623,6 +670,7 @@ impl BrowsePending {
                 .try_result()
                 .map(|r| r.map(BrowseOutcome::LibraryPlaylists)),
             Self::Tracks(p) => p.try_result().map(|r| r.map(BrowseOutcome::Tracks)),
+            Self::Search(p) => p.try_result().map(|r| r.map(BrowseOutcome::Search)),
         }
     }
 }
@@ -2639,6 +2687,16 @@ impl<P: HelperPort> Worker<P> {
                 ));
                 return;
             }
+            // A search page's artist and shelf handles are identities only: no read opens them.
+            if !record.target.readable() {
+                out.push(self.browse_failed(
+                    id,
+                    request.view,
+                    request.detail,
+                    AppleBrowseFailure::InvalidRequest,
+                ));
+                return;
+            }
             target = Some(record.target.clone());
         }
         if matches!(
@@ -2666,6 +2724,18 @@ impl<P: HelperPort> Worker<P> {
             (AppleBrowseView::LibraryAlbums, None) => BrowseCollectionKey::LibraryAlbums,
             (AppleBrowseView::LibraryArtists, None) => BrowseCollectionKey::LibraryArtists,
             (AppleBrowseView::LibraryPlaylists, None) => BrowseCollectionKey::LibraryPlaylists,
+            (AppleBrowseView::Search, None) => match request.query.as_deref() {
+                Some(query) => BrowseCollectionKey::Search(search_key(query)),
+                None => {
+                    out.push(self.browse_failed(
+                        id,
+                        request.view,
+                        request.detail,
+                        AppleBrowseFailure::InvalidRequest,
+                    ));
+                    return;
+                }
+            },
             (
                 AppleBrowseView::PlaylistTracks
                 | AppleBrowseView::AlbumTracks
@@ -2683,6 +2753,25 @@ impl<P: HelperPort> Worker<P> {
             }
         };
         let now = self.now();
+        // Typing makes many searches: one for an older term that is still waiting its turn (not sent to Apple yet) is
+        // answered stale and never sent, so typing cannot queue up reads against Apple's rate limit. A search already
+        // sent finishes and is cached.
+        if matches!(key, BrowseCollectionKey::Search(_)) {
+            let mut index = 0;
+            while index < self.browse.jobs.len() {
+                let job = &self.browse.jobs[index];
+                let older_search = matches!(job.key, BrowseCollectionKey::Search(_))
+                    && job.key != key
+                    && !job.in_flight
+                    && job.pending.is_none();
+                if older_search {
+                    let job = self.browse.jobs.remove(index);
+                    self.emit_browse_failures(job, AppleBrowseFailure::Stale, out);
+                } else {
+                    index += 1;
+                }
+            }
+        }
         let current_revision = self
             .browse
             .collections
@@ -2937,6 +3026,7 @@ impl<P: HelperPort> Worker<P> {
                 detail,
                 cursor: None,
                 refresh: false,
+                query: None,
             },
             total: page.total,
             items: page.items.clone(),
@@ -3316,8 +3406,19 @@ impl<P: HelperPort> Worker<P> {
                         .library_artist_albums(&id, limit, offset, None)
                         .map(BrowsePending::LibraryAlbums)
                 }
-                DetailTarget::RecommendationGroup(_) => Err(CatalogError::InvalidRequest),
+                DetailTarget::RecommendationGroup(_)
+                | DetailTarget::CatalogArtist(_)
+                | DetailTarget::SearchShelf(_) => Err(CatalogError::InvalidRequest),
             },
+            BrowseCollectionKey::Search(term) => {
+                let storefront = self
+                    .storefront
+                    .as_ref()
+                    .ok_or(CatalogError::InvalidRequest)?;
+                self.catalog
+                    .search_catalog(storefront, term, limit)
+                    .map(BrowsePending::Search)
+            }
         }
     }
 
@@ -3455,7 +3556,12 @@ impl<P: HelperPort> Worker<P> {
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
-        let mut art = BrowseArtCollector::new(job.scope);
+        let mut art = match job.key {
+            BrowseCollectionKey::Search(_) => {
+                BrowseArtCollector::with_cap(job.scope, MAX_SEARCH_ART_REFS)
+            }
+            _ => BrowseArtCollector::new(job.scope),
+        };
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
         let mut items = items;
@@ -3605,6 +3711,7 @@ impl<P: HelperPort> Worker<P> {
                     detail: waiter.detail,
                     cursor: None,
                     refresh: job.refresh,
+                    query: None,
                 },
                 items: items.clone(),
                 next_cursor: reply_cursor.clone(),
@@ -4041,6 +4148,7 @@ impl<P: HelperPort> Worker<P> {
                 .filter(|id| banana_ipc::is_apple_path_id(id))
                 .map(str::to_owned),
             art_key,
+            year: None,
         })
     }
 
@@ -4245,6 +4353,93 @@ impl<P: HelperPort> Worker<P> {
                         playlist.artwork.as_ref(),
                         true,
                     ));
+                }
+            }
+            BrowseOutcome::Search(page) => {
+                // Four shelves in a fixed order, each kind in Apple's relevance order; a kind with no results has no
+                // shelf. Covers are recorded in display order: songs, artists, albums, playlists.
+                let SearchPage {
+                    songs,
+                    artists,
+                    albums,
+                    playlists,
+                    ..
+                } = page;
+                let mut song_rows = Vec::new();
+                for song in songs.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
+                    let AppleSong { track, artwork, .. } = song;
+                    song_rows.push(self.browse_song_row(
+                        job,
+                        art,
+                        &mut row_index,
+                        track,
+                        AppleRowAvailability::Playable,
+                        artwork.as_ref(),
+                        true,
+                    ));
+                }
+                let mut artist_cards = Vec::new();
+                for artist in artists.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
+                    artist_cards.push(self.browse_card(
+                        job,
+                        art,
+                        DetailTarget::CatalogArtist(artist.id.as_str().to_owned()),
+                        artist.name.as_str(),
+                        None,
+                        None,
+                        Some(artist.id.as_str()),
+                        artist.artwork.as_ref(),
+                        true,
+                    ));
+                }
+                let mut album_cards = Vec::new();
+                for album in albums.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
+                    let mut card = self.browse_card(
+                        job,
+                        art,
+                        DetailTarget::CatalogAlbum(album.id.as_str().to_owned()),
+                        album.title.as_str(),
+                        album.artist.as_ref().map(|artist| artist.as_str()),
+                        album.track_count,
+                        Some(album.id.as_str()),
+                        album.artwork.as_ref(),
+                        true,
+                    );
+                    if let AppleBrowseItem::Card(card) = &mut card {
+                        card.year = album.year.filter(|year| (1000..=2999).contains(year));
+                    }
+                    album_cards.push(card);
+                }
+                let mut playlist_cards = Vec::new();
+                for playlist in playlists.into_iter().take(MAX_APPLE_SEARCH_SHELF_ITEMS) {
+                    playlist_cards.push(self.browse_card(
+                        job,
+                        art,
+                        DetailTarget::CatalogPlaylist(playlist.id.as_str().to_owned()),
+                        playlist.title.as_str(),
+                        playlist.curator.as_ref().map(|curator| curator.as_str()),
+                        playlist.track_count,
+                        Some(playlist.id.as_str()),
+                        playlist.artwork.as_ref(),
+                        true,
+                    ));
+                }
+                for (kind, title, nested) in [
+                    ("songs", "Songs", song_rows),
+                    ("artists", "Artists", artist_cards),
+                    ("albums", "Albums", album_cards),
+                    ("playlists", "Playlists", playlist_cards),
+                ] {
+                    if nested.is_empty() {
+                        continue;
+                    }
+                    let target = DetailTarget::SearchShelf(kind);
+                    let handle = self.browse_detail_ref(job, target.clone());
+                    items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+                        reference: target.reference(&handle),
+                        title: title.to_owned(),
+                        items: nested,
+                    }));
                 }
             }
             BrowseOutcome::Tracks(page) => {
@@ -4512,6 +4707,7 @@ fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
         BrowseCollectionKey::LibraryArtists => "library artists",
         BrowseCollectionKey::LibraryPlaylists => "library playlists",
         BrowseCollectionKey::Tracks(_) => "tracks",
+        BrowseCollectionKey::Search(_) => "search",
     }
 }
 
@@ -4529,6 +4725,7 @@ fn browse_limit(key: &BrowseCollectionKey) -> u8 {
         BrowseCollectionKey::LibraryArtists => apple_json::LIBRARY_ARTISTS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
         BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
+        BrowseCollectionKey::Search(_) => apple_json::SEARCH_LIMIT,
     }
 }
 
@@ -4659,6 +4856,8 @@ fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::LibraryArtists(page) => page.next_offset,
         BrowseOutcome::LibraryPlaylists(page) => page.next_offset,
         BrowseOutcome::Tracks(page) => page.next_offset,
+        // A search is one page: no continuation.
+        BrowseOutcome::Search(_) => None,
     }
 }
 
