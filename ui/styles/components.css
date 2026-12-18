@@ -233,6 +233,30 @@ button.byline:hover{background:var(--hover)}
 .tt .al{font-size:14px;color:var(--text2);padding-right:16px}
 .tt .tm{text-align:right;font-size:14px;color:var(--text2);padding-right:12px;font-variant-numeric:tabular-nums}
 .tt .lk{padding-left:5px}
+/* Per-list tools: filter field, visible count, sortable headers and the empty filter state */
+.listtools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}
+.listfield{position:relative;display:flex;align-items:center;gap:8px;width:min(280px,100%);height:36px;padding:0 12px;border:1px solid var(--field-line);border-radius:18px;background:var(--field);color:var(--text2)}
+.listfield>svg{width:15px;height:15px;flex:none;color:var(--text2);pointer-events:none}
+.listfield input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;font-size:13px;color:var(--text)}
+.listfield input::placeholder{color:var(--placeholder)}
+.listfield input::-webkit-search-cancel-button{display:none}
+.listclear{display:grid;place-items:center;width:24px;height:24px;flex:none;padding:0;border-radius:50%;color:var(--text2);transition:background var(--t-fast),color var(--t-fast)}
+.listclear:hover,.listclear.hv{background:var(--hover2);color:var(--text)}
+.listclear svg{width:12px;height:12px}
+.listcount{font-size:13px;color:var(--text2);white-space:nowrap}
+.listreset{font-size:13px;font-weight:600}
+.listreset:hover,.listreset.hv{color:var(--text)}
+.tt th .listsortbtn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px;margin:0 -2px;border-radius:6px;font:500 14px/1 var(--ui);color:var(--text2);white-space:nowrap;transition:color var(--t-fast),background var(--t-fast)}
+.listsortbtn:hover,.listsortbtn.hv{color:var(--text);background:var(--hover)}
+.listsortbtn.on{color:var(--text)}
+.listsortbtn:focus-visible{outline-offset:-2px}
+.sortind{font-size:9px;line-height:1;color:var(--text2)}
+.listheadpair{display:inline-flex;align-items:center;gap:2px}
+.listheadsep{color:var(--faint);font-size:12px}
+.listempty{padding:48px 16px;text-align:center;color:var(--text2)}
+.listempty-t{font-size:17px;font-weight:600;color:var(--text);margin:0 0 6px;overflow-wrap:anywhere}
+.listempty p{margin:0 0 6px}
+.listempty .btn{margin-top:14px}
 /* Long titles and album names must not size the table: their text has no width of its own, so it
    truncates in its column instead of pushing Time and the heart out of view. The number column keeps
    a gap before the cover even when the window is too narrow for its 64px. */

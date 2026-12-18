@@ -13,6 +13,7 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {listFilterKey, listToolsAction, onListFilterInput, rowTypeAheadKey} from './listActions.js';
 import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
@@ -55,6 +56,7 @@ document.addEventListener('click', e => {
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
+ if (listToolsAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
@@ -154,6 +156,7 @@ document.addEventListener('contextmenu', e => {
 });
 document.addEventListener('input', e => {
  const t = e.target;
+ if (t.dataset && typeof t.dataset.listFilter === 'string') { onListFilterInput(t); return; }
  if (t.id === 'q') { onSearchInput(t.value); return; }
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
  if (t.id === 'vol') { A.volume(+t.value, false); return; }
@@ -174,6 +177,7 @@ const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.tes
 document.addEventListener('keydown', e => {
  if (searchKeys(e)) return;
  const t = e.target, settingsOpen = $('#settings').open;
+ if (listFilterKey(e, t)) return;
  if (e.key === 'Escape') {
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
@@ -201,6 +205,7 @@ document.addEventListener('keydown', e => {
  if (settingsOpen || $('#keep').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
+ if (rowTypeAheadKey(t, e)) return;
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
   if (!t || isNativeContextTarget(t)) return;
   const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};
