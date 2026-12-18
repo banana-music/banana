@@ -247,6 +247,59 @@ test('each feed shows as soon as it arrives; shelves follow the plan order and A
   assert.doesNotMatch(html, /aria-label="See all Heavy Rotation"/, 'no See all without more items or a next page');
 });
 
+test('localized history is never a second shelf or Top picks, even if recommendations arrive first', () => {
+  const { rec, recent } = connect();
+  const album = id => card(id, 'My Beautiful Dark Twisted Fantasy', { subtitle: 'Kanye West' });
+  page(rec, 'recommendations', [
+    shelf('history', 'Reproduções recentes', [album('d1'), album('d2'), plCard('p1', 'Rock'), card('onlyHere')]),
+    shelf('top', 'Made for you', [card('a'), card('a')]),
+    shelf('history2', ' Recently   Played ', [card('older')]),
+    shelf('hr', 'Heavy Rotation', [card('h'), card('h')]),
+    shelf('mix', 'Chill', [album('d3'), plCard('p2', 'rock'), card('b'), card('b')]),
+    shelf('other', 'Jazz', [card('j')])
+  ]);
+  assert.doesNotMatch(view(), /Reproduções recentes|onlyHere|older/);
+  page(recent, 'recent', [album('d4'), album('d5'), plCard('p3', 'Rock')]);
+  assert.deepEqual(h3s(view()), ['Top picks for you', 'Recently played', 'Heavy Rotation', 'Chill', 'Jazz']);
+  assert.deepEqual(homeShelves().map(s => s.items.map(i => i.ref.id)), [['a'], ['d4', 'p3'], ['h'], ['b'], ['j']]);
+  assert.equal(browse.colOf('recent').items.length, 3, 'the full history keeps both editions');
+  act('appleSeeAll', 'See all recently played');
+  assert.equal((view().match(/aria-label="Open My Beautiful Dark Twisted Fantasy"/g) || []).length, 2);
+  back();
+  env.take();
+  act('appleOpen', 'Open My Beautiful Dark Twisted Fantasy');
+  assert.deepEqual(browses().find(x => x.view === 'albumTracks').detail, ref('album', 'd4'));
+  back();
+});
+
+test('history fallback uses the English label and keeps the original recommendation owner for See all', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', []);
+  page(rec, 'recommendations', [shelf('g9', 'Reproduções recentes', Array.from({length: 7}, (_, i) => card('a' + i)))]);
+  assert.deepEqual(h3s(view()), ['Recently played']);
+  assert.equal(homeShelves()[0].see.owner.shelfTitle, 'Reproduções recentes');
+  env.take();
+  act('appleSeeAll', 'See all Recently played');
+  assert.deepEqual(browses(), [{view: 'recommendations', detail: ref('shelf', 'g9'), refresh: false}]);
+  back();
+});
+
+test('playlist catalog IDs survive changed handles without merging same-named mixes', () => {
+  const { rec, recent } = connect();
+  const mix = (id, catalogId) => ({...plCard(id, 'Twin mix'), reference: ref('playlist', id), catalogId});
+  page(recent, 'recent', [mix('d1', 'pl.a'), mix('d2', 'pl.b'), mix('d3', 'pl.a')]);
+  page(rec, 'recommendations', [shelf('g1', 'Top', [card('x')]), shelf('g2', 'Mixes', [mix('d4', 'pl.b'), mix('d5', 'pl.c')])]);
+  assert.deepEqual(homeShelves().slice(1).map(s => s.items.map(i => i.ref.id)), [['d1', 'd2'], ['d5']]);
+});
+
+test('Home matches complete labels, retaining distinct artists, kinds and editorial titles', () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', [card('a', 'Rock', {subtitle: 'Made for you'}), card('b', 'Rock', {subtitle: 'Another artist'}), plCard('p', 'Rock')]);
+  page(rec, 'recommendations', [shelf('g1', 'Top', [card('x')]), shelf('g2', 'Recently played by friends', [card('y')])]);
+  assert.deepEqual(homeShelves()[1].items.map(i => i.ref.id), ['a', 'b', 'p']);
+  assert.deepEqual(h3s(view()), ['Top picks for you', 'Recently played', 'Recently played by friends']);
+});
+
 test('a Heavy Rotation group that is Top picks shows once; genres only come from Apple group names', () => {
   const { rec, recent } = connect();
   page(recent, 'recent', []);
