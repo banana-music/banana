@@ -18,6 +18,7 @@ const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 const { localPlaylistMenuItems, runLocalPlaylistPick } = await import('../../ui/js/rowMenus.js');
 const editor = await import('../../ui/js/playlistEditing.js');
 const logic = await import('../../ui/js/logic/playlistEditing.js');
+const { clearAllListQueries, setListQuery } = await import('../../ui/js/logic/listTools.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 
 // The page wiring in main.js: capture its document listeners once, like rowActions.test.mjs.
@@ -44,6 +45,8 @@ const reset = (overrides = {}) => {
  store.plPlayed = {};
  store.plOrder = [];
  store.plSort = 'custom';
+ store.listSort = {};
+ clearAllListQueries();
  PLS.open = false; PLS.filter = '';
  document.activeElement = null;
  loadLibrary(DEMO);
@@ -177,6 +180,37 @@ test('keyboard and menu moves reorder tracks, keep focus context and ignore inva
  const edge = { matches: sel => sel === '.tt tbody tr', dataset: { i: '0', song: 'c002' }, closest: () => null };
  fire('keydown', { target: edge, key: 'ArrowUp', altKey: true });
  assert.deepEqual(store.playlists[0].songIds, ['c002', 'c001', 'c003']);
+});
+
+test('sorted and filtered local playlist rows map remove and reorder slots back to the stored track', () => {
+ reset();
+ store.listSort = {['playlist:' + PID]: {key: 'title', dir: 'asc'}};
+ renderView({keepFocus: true});
+ let page = html();
+ assert.deepEqual(rowIds(page), ['c002', 'c003', 'c001'], 'the visible rows are title-sorted');
+ let rowsHtml = [...page.matchAll(/<tr[^>]*data-song="(c\d+)"[^>]*>/g)].map(m => m[0]);
+ assert.match(rowsHtml[0], /data-song="c002" data-i="0" data-playlist-index="1"/);
+ assert.match(rowsHtml[1], /data-song="c003" data-i="1" data-playlist-index="2"/);
+ assert.match(rowsHtml[2], /data-song="c001" data-i="2" data-playlist-index="0"/);
+ assert.match(page, /data-act="removeFromPlaylist" data-id="c002" data-playlist="local\.pl\.road-trip" data-index="1"/, 'Remove targets c002 in the stored order, not visible row 0');
+ // Removing with that mapped slot removes Blue Hour (c002), not the first stored track.
+ assert.equal(editor.removePlaylistTrack(PID, 1, 'c002').ok, true);
+ assert.deepEqual(store.playlists[0].songIds, ['c001', 'c003']);
+ env.el('#toast')._undo();
+ assert.deepEqual(store.playlists[0].songIds, ['c001', 'c002', 'c003']);
+
+ // A filtered table keeps the original slot for the remaining row and only removes that matched track.
+ setListQuery('playlist:' + PID, 'harbor');
+ renderView({keepFocus: true});
+ page = html();
+ assert.deepEqual(rowIds(page), ['c003']);
+ assert.match(page, /data-song="c003" data-i="0" data-playlist-index="2"/);
+ assert.match(page, /data-act="removeFromPlaylist" data-id="c003" data-playlist="local\.pl\.road-trip" data-index="2"/);
+ assert.equal(editor.removePlaylistTrack(PID, 2, 'c003').ok, true);
+ assert.deepEqual(store.playlists[0].songIds, ['c001', 'c002']);
+ env.el('#toast')._undo();
+ assert.deepEqual(store.playlists[0].songIds, ['c001', 'c002', 'c003']);
+ reset();
 });
 
 test('duplicating a local playlist copies tracks, description, cover and folder with a unique title and id', () => {
