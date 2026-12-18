@@ -400,6 +400,8 @@ test('the mini player and full screen exclude each other; without the desktop sh
 test('the views are wired into the page: elements, styles, preloads, actions, keys, the bar and panel buttons, and the shared motion', () => {
  const html = read('ui/index.html');
  assert.match(html, /<section class=fs id=fs aria-label="Now playing" hidden><\/section>/);
+ const dupIds = [...html.matchAll(/ id=([\w-]+)[ >]/g)].map(m => m[1]).filter((x, i, all) => all.indexOf(x) !== i);
+ assert.deepEqual(dupIds, [], 'no id appears twice in the page');
  assert.match(html, /<section class=mini id=mini aria-label="Mini player" hidden><\/section>/);
  assert.match(html, /<link rel="stylesheet" href="\/styles\/nowplaying-views\.css">/);
  for (const m of ['/js/player/fullscreen.js', '/js/player/mini.js', '/js/player/transport.js']) assert.ok(html.includes('<link rel="modulepreload" href="' + m + '">'), m);
