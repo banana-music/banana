@@ -1018,7 +1018,7 @@ test('an Apple playlist detail header shows only supplied values, labels partial
   songRow(11, { pos: 2, key: 'o2', ms: 220000 }), songRow(13, { pos: 3, key: 'o3', ms: 180000 })
  ], { detail: pref, next_cursor: 'k2' });
  html = view();
- assert.match(html, /<div class="kind">Playlist<\/div><h1>Late Night<\/h1><div class="madeby">Curated by Apple Music<\/div><div class="chips"><span class="chip">4 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*data-fk="lp">.*Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*data-fk="ls">.*Shuffle loaded songs<\/button><span class="spacer"><\/span><button class="roundbtn" data-act="appleMore"[^>]*data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Late Night">/);
+ assert.match(html, /<div class="kind">Playlist<\/div><h1>Late Night<\/h1><div class="madeby">Curated by Apple Music<\/div><div class="chips"><span class="chip">4 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*data-fk="lp">.*Play<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*data-fk="ls">.*Shuffle<\/button><span class="spacer"><\/span><button class="roundbtn" data-act="appleMore"[^>]*data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Late Night">/);
  assert.doesNotMatch(html, /data-act="libToggle"|data-act="more" data-kind="playlist"|contenteditable|Made by you/, 'no local edits, library add, rename or heart controls');
  assert.doesNotMatch(html, /class="albfoot"/, 'no totals while a page is missing');
  assert.deepEqual(titlesOf(html), ['Song 11', 'Song 12', 'Song 11', 'Song 13'], 'order and the repeated occurrence stay');
@@ -1034,7 +1034,7 @@ test('an Apple playlist detail header shows only supplied values, labels partial
  page(second, 'playlistTracks', [songRow(14, { pos: 4, key: 'o4', ms: 160000 })], { detail: pref, more: true });
  html = view();
  assert.match(html, /<div class="chips"><span class="chip">5 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
- assert.match(html, /data-act="appleListPlay"[^>]*data-fk="lp">.*Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*data-fk="ls">.*Shuffle loaded songs<\/button>/, 'actions stay loaded-only');
+ assert.match(html, /data-act="appleListPlay"[^>]*data-fk="lp">.*Play<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*data-fk="ls">.*Shuffle<\/button>/, 'actions stay loaded-only');
  assert.doesNotMatch(html, /class="albfoot"/, 'no totals without a verified completion signal');
  assert.doesNotMatch(html, /appleLoadMore/);
  // Collection More -> Add to queue queues every playable loaded row, in order, with no new request.
@@ -1133,7 +1133,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  const applePart = /<section class="likesrc" aria-labelledby="like-apple">[^]*?<\/section>/.exec(html)[0];
  assert.match(pcPart, /data-act="like"/, 'local rows keep local hearts');
  assert.match(pcPart, /data-act="playCtx" data-ctx="liked:pc" data-fk="liked:g:pc:play">Play all<\/button><button class="linkbtn" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:g:pc:shuffle">Shuffle<\/button>/, 'local group gets its own Play and Shuffle');
- assert.match(applePart, /<h2 id="like-apple">Apple Music<span class="srcsub">Favorites<\/span><\/h2><span class="groupacts"><button class="linkbtn" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:g:apple:play">Play loaded songs<\/button><button class="linkbtn" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:g:apple:shuffle">Shuffle loaded songs<\/button><\/span>/);
+ assert.match(applePart, /<h2 id="like-apple">Apple Music<span class="srcsub">Favorites<\/span><\/h2><span class="groupacts"><button class="linkbtn" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:g:apple:play">Play<\/button><button class="linkbtn" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:g:apple:shuffle">Shuffle<\/button><\/span>/);
  assert.doesNotMatch(applePart, /data-act="like"|data-act="playCtx"|data-act="shuffleCtx"/, 'Apple favorites are read-only and never local hearts or local lists');
  assert.equal((applePart.match(/data-act="like"/g) || []).length, 0);
  assert.deepEqual(titlesOf(applePart), [dupTitle, 'Song 42', dupTitle, 'Song 43'], 'Apple order and a repeated favorite stay separate from local likes');
@@ -1149,7 +1149,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  renderView({ keepFocus: true });
  html = view();
  assert.match(html, /<div class="meta">4 songs shown<\/div>/);
- assert.match(html, /<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:top:play">.*Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:top:shuffle">.*Shuffle loaded songs<\/button><\/div>/);
+ assert.match(html, /<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:top:play">.*Play<\/button><button class="btn ghost" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:top:shuffle">.*Shuffle<\/button><\/div>/);
  assert.doesNotMatch(html, /like-pc|data-act="like"/);
  // Final cursor page still keeps bounded wording: a cleared cursor cannot prove there were no trimmed rows.
  browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(html)[1]));
@@ -1157,7 +1157,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  assert.deepEqual(sentLog[sentLog.length - 1][1], { view: 'favorites', cursor: 'n2', refresh: false }, 'Load more sends the host cursor');
  page(next, 'favorites', [songRow(44, { pos: 4, key: 'f4', ms: 150000 })], { more: true });
  html = view();
- assert.match(html, /Play loaded songs<\/button>.*Shuffle loaded songs<\/button>/, 'list actions stay loaded-only');
+ assert.match(html, /Play<\/button>.*Shuffle<\/button>/, 'list actions stay loaded-only');
  assert.match(html, /<div class="meta">5 songs shown<\/div>/);
  assert.doesNotMatch(html, /appleLoadMore/);
 });
@@ -1574,8 +1574,8 @@ test('capped, trimmed and short null-cursor pages all keep neutral counts, durat
  let html = view();
  assert.match(html, /<div class="chips"><span class="chip">200 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
  assert.doesNotMatch(html, /class="albfoot"/, 'no total footer on a capped list');
- assert.match(html, /data-act="appleListPlay"[^>]*>[\s\S]*?Play loaded songs<\/button>/, 'capped actions use loaded wording');
- assert.match(html, /data-act="appleListShuffle"[^>]*>[\s\S]*?Shuffle loaded songs<\/button>/);
+ assert.match(html, /data-act="appleListPlay"[^>]*>[\s\S]*?Play<\/button>/, 'capped actions use loaded wording');
+ assert.match(html, /data-act="appleListShuffle"[^>]*>[\s\S]*?Shuffle<\/button>/);
  // Trimmed: the host can cut rows and drop the cursor to fit one frame, so a 24-row page with no cursor stays neutral.
  connectApple();
  openLibrary('playlists', 'apple');
@@ -1591,8 +1591,8 @@ test('capped, trimmed and short null-cursor pages all keep neutral counts, durat
  assert.match(html, /<div class="chips"><span class="chip">24 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
  assert.doesNotMatch(html, /<span class="chip">\d+ min<\/span>/, 'no duration total on a trimmed page');
  assert.doesNotMatch(html, /class="albfoot"/);
- assert.doesNotMatch(html, />Play<\/button>/);
- assert.match(html, /Play loaded songs<\/button>.*Shuffle loaded songs<\/button>/);
+ assert.match(html, />Play<\/button>/, 'the action keeps the plain Play label on a partial list');
+ assert.match(html, /Play<\/button>.*Shuffle<\/button>/);
  // Even a two-row page with no cursor stays neutral: the wire cannot distinguish exhaustion from trimming.
  connectApple();
  openLibrary('playlists', 'apple');
@@ -1607,8 +1607,8 @@ test('capped, trimmed and short null-cursor pages all keep neutral counts, durat
  assert.match(html, /<div class="chips"><span class="chip">2 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
  assert.doesNotMatch(html, /<span class="chip">\d+ min<\/span>/);
  assert.doesNotMatch(html, /class="albfoot"/);
- assert.doesNotMatch(html, />Play<\/button>/);
- assert.match(html, /Play loaded songs<\/button>.*Shuffle loaded songs<\/button>/);
+ assert.match(html, />Play<\/button>/, 'the action keeps the plain Play label on a partial list');
+ assert.match(html, /Play<\/button>.*Shuffle<\/button>/);
  // The sidebar rows also stay neutral on a full cursorless first page: Apple sent no counts, so none is made up.
  connectApple();
  openLibrary('playlists', 'apple');

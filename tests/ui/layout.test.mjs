@@ -234,13 +234,27 @@ test('reduced motion stops hover lifts, fades, pop-ins and the moving bars, and 
   assert.ok(/#app/.test(reveal[1][0]), 'outranks .reduce-motion *');
 });
 
-test('the playing indicator moves only through motion.css and holds still when paused', () => {
-  assert.match(css['motion.css'], /\.bars rect\{[^}]*animation:wave 1\.1s ease-in-out infinite\}/);
-  assert.match(css['motion.css'], /\.bars\.paused rect\{animation-play-state:paused\}/);
-  assert.match(css['motion.css'], /@keyframes wave\{0%,100%\{transform:scaleY\(\.45\)\}50%\{transform:scaleY\(1\)\}\}/);
-  assert.doesNotMatch(css['components.css'], /animation:wave|@keyframes eq|\.bars i/);
-  assert.equal(find('.bars', 'width'), '19px');
-  assert.equal(find('.bars', 'color'), 'var(--accent-text)');
+test('the playing indicator is the supplied now-playing mark, bounces only while playing and holds still when paused or reduced', () => {
+  const mark = css['now-playing-mark.css'];
+  assert.ok(mark, 'now-playing-mark.css is linked and shipped');
+  const rawMark = readFileSync(join(ROOT, 'ui/styles/now-playing-mark.css'), 'utf8');
+  assert.match(rawMark, /\/\* Banana now playing mark: Equalizer\. Generated from the design board's own numbers\. Do not hand edit\. \*\//);
+  assert.match(mark, /\.bn-np rect \{ animation: none; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s \.b0 \{ animation: bn-eq-s0 1\.6s linear infinite; \}/);
+  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m \.b6 \{ animation: bn-eq-m6 1\.6s linear infinite; \}/);
+  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing rect \{ animation: none !important; \}\n\}/);
+  assert.match(css['components.css'], /\.bn-np\{overflow:visible\}/);
+  assert.match(css['components.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
+  assert.match(css['components.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
+  assert.equal(find('.brand svg', 'width'), '34px');
+  assert.equal(find('.brand svg', 'height'), '27.2px');
+  assert.match(css['components.css'], /\.brand \.bn-np g\{fill:#FFD23F\}/);
+  assert.match(css['components.css'], /:root\.light \.brand \.bn-np g\{fill:#1A1813\}/);
+  assert.doesNotMatch(css['motion.css'], /\.bars|@keyframes wave/);
+  assert.doesNotMatch(css['components.css'], /\.bars/);
+  const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
+  assert.match(html, /<link rel="stylesheet" href="\/styles\/now-playing-mark\.css">/);
+  assert.match(html, /class="bn-np bn-np--m brand-mark" width="170" height="136\.0" viewBox="10 12 100 80"/);
 });
 
 test('the player bar times sit at the ends of the seek bar, like the HANDOFF', () => {
@@ -388,4 +402,83 @@ test('Latest release is never hidden, and only a card that is a button looks lik
   // A long album title takes two lines before it is cut.
   assert.equal(find('.card .t.two', 'white-space'), 'normal');
   assert.equal(find('.card .t.two', '-webkit-line-clamp'), '2');
+});
+
+// PR1 shell polish: top bar divider, resizable sidebars, appearance zoom, Settings surface and nav icons.
+test('the top bar has the same thin neutral divider as the side frames and no duplicate stuck shadow', () => {
+  assert.equal(find('.topbar', 'border-bottom'), '1px solid var(--b1)');
+  assert.equal(find('.topbar.stuck', 'box-shadow'), null, 'the divider replaces the stuck shadow');
+  assert.match(css['components.css'], /\.topbar\.stuck\{background:var\(--scrim\);backdrop-filter:blur\(14px\)\}/);
+});
+
+test('resize handles are narrow centered hit areas with the spring pill, hidden with the right panel', () => {
+  assert.equal(find('.rz-handle', 'position'), 'absolute');
+  assert.equal(find('.rz-handle', 'top'), '0');
+  assert.equal(find('.rz-handle', 'bottom'), 'var(--bar)');
+  assert.equal(find('.rz-handle', 'left'), 'var(--sidebar)');
+  assert.equal(find('.rz-handle', 'width'), '14px');
+  assert.equal(find('.rz-handle', 'margin-left'), '-7px');
+  assert.equal(find('.rz-handle', 'cursor'), 'col-resize');
+  assert.equal(find('.rz-handle', 'z-index'), '30');
+  assert.equal(find('.rz-handle.right', 'left'), 'calc(100% - var(--np))');
+  assert.equal(find('.app.no-np .rz-handle.right', 'display'), 'none');
+  assert.equal(find('.rz-handle.right', 'display', 1180), 'none');
+  assert.equal(find('.rz-pill', 'width'), '4px');
+  assert.equal(find('.rz-pill', 'height'), '44px');
+  assert.equal(find('.rz-pill', 'background'), '#FFD23F');
+  assert.equal(find('.rz-pill', 'opacity'), '0');
+  assert.equal(find('.rz-pill', 'transform'), 'scaleY(0)');
+  for (const sel of ['.rz-handle:hover .rz-pill', '.rz-handle:focus-visible .rz-pill', '.rz-handle.is-dragging .rz-pill']) {
+    assert.equal(find(sel, 'opacity'), '1', sel);
+    assert.equal(find(sel, 'transform'), 'scaleY(1)', sel);
+  }
+  assert.equal(find('.rz-handle.is-dragging .rz-pill', 'width'), '6px');
+  assert.equal(find('.rz-handle.is-dragging .rz-pill', 'margin-left'), '-3px');
+  assert.equal(find('html.rz-active *', 'cursor'), 'col-resize!important');
+  assert.equal(find('html.rz-active *', 'user-select'), 'none!important');
+  assert.match(css['layout.css'], /@media \(prefers-reduced-motion: reduce\)\{\.rz-pill\{transition:none\}\}/);
+  const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
+  assert.match(html, /<div class="rz-handle" id=left-handle role=separator aria-orientation=vertical aria-label="Resize sidebar" tabindex=0><span class=rz-pill><\/span><\/div>/);
+  assert.match(html, /<div class="rz-handle right" id=right-handle role=separator aria-orientation=vertical aria-label="Resize Now playing panel" tabindex=0><span class=rz-pill><\/span><\/div>/);
+});
+
+test('CSS zoom scales the whole page and the app box fills the logical viewport at 90-120%', () => {
+  assert.match(css['layout.css'], /html\{--ui-zoom:1;--ui-view-w:100vw;--ui-view-h:100vh;zoom:var\(--ui-zoom\)\}/);
+  assert.equal(find('.app', 'width'), 'var(--ui-view-w)');
+  assert.equal(find('.app', 'height'), 'var(--ui-view-h)');
+  assert.equal(find('.app', 'position'), 'relative');
+});
+
+test('Settings is darker neutral near-black with yellow kept for switches and focus', () => {
+  assert.equal(find('.setwin', 'background'), 'var(--s1)');
+  assert.equal(find('.setwin', 'border'), '1px solid var(--b1)');
+  assert.equal(find('.snav', 'background'), 'var(--bg)');
+  assert.equal(find('.scard', 'background'), 'var(--s2)');
+  assert.equal(find('.sbody::-webkit-scrollbar-thumb', 'border'), '2px solid var(--s1)');
+  assert.equal(find('.snav [role=tab][aria-selected="true"]', 'background'), 'var(--s4)');
+  assert.equal(find('.snav [role=tab][aria-selected="true"]', 'color'), 'var(--text)');
+  assert.equal(find('.seg', 'background'), 'var(--s3)');
+  assert.equal(find('.seg [role=radio][aria-checked="true"]', 'background'), 'var(--s4)');
+  assert.equal(find('.seg [role=radio][aria-checked="true"]', 'color'), 'var(--text)');
+  assert.equal(find('.switch[aria-checked="true"]', 'background'), 'var(--accent)');
+  assert.equal(find('.setwin :focus-visible', 'outline-color'), 'var(--accent-text)');
+  assert.equal(find('.setwin input[type=range]', '--fill'), 'var(--text2)');
+  assert.equal(find('.stepbtn', 'width'), '28px');
+  assert.equal(find('.srow .zoomctl', 'width'), '300px');
+  // Both themes get every colour from tokens (no raw settings-only hex values).
+  assert.doesNotMatch(css['settings.css'], /#[0-9A-Fa-f]{3,8}\b/, 'Settings colours come from the theme tokens');
+});
+
+test('selected nav icons are filled and the Library bookshelf animates only when leaving', () => {
+  assert.match(css['components.css'], /\.ic-lib \.bk\{transform-box:fill-box;transform-origin:50% 100%\}/);
+  assert.equal(find('.ic-lib .bk', 'animation'), null);
+  assert.match(find('.ic-lib.is-falling .bk', 'animation'), /^lib-drop 540ms cubic-bezier\(\.22,\.8,\.3,1\) both$/);
+  assert.equal(find('.ic-lib.is-falling .bk1', 'animation-delay'), '45ms');
+  assert.equal(find('.ic-lib.is-falling .bk2', 'animation-delay'), '90ms');
+  assert.match(css['components.css'], /@keyframes lib-drop\{/);
+  assert.match(css['motion.css'], /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
+  assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^@]*\*,\*::before,\*::after\{animation:none!important;transition:none!important\}/);
+  // The brand SVG is the supplied medium 7-bar cut, replacing the old two static marks.
+  assert.doesNotMatch(readFileSync(join(ROOT, 'ui/index.html'), 'utf8'), /mark-yellow|mark-dark/);
+  assert.match(css['components.css'], /\.brand \.bn-np\{overflow:visible\}/);
 });

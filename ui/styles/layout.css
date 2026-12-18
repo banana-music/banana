@@ -1,7 +1,19 @@
-/* Shell grid: only the main area scrolls */
-.app{display:grid;height:100vh;overflow:hidden;grid-template-columns:var(--sidebar) minmax(0,1fr) var(--np);grid-template-rows:minmax(0,1fr) var(--bar);grid-template-areas:"side main np" "bar bar bar"}
+/* Shell grid: only the main area scrolls. The app fills the logical viewport box behind CSS zoom. */
+html{--ui-zoom:1;--ui-view-w:100vw;--ui-view-h:100vh;zoom:var(--ui-zoom)}
+.app{position:relative;display:grid;width:var(--ui-view-w);height:var(--ui-view-h);overflow:hidden;grid-template-columns:var(--sidebar) minmax(0,1fr) var(--np);grid-template-rows:minmax(0,1fr) var(--bar);grid-template-areas:"side main np" "bar bar bar"}
 .app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}
 .app.no-np .np{display:none}
+
+/* Draggable sidebars: invisible 14px hit area centered on the divider, full content height above the bar.
+   The yellow pill is hidden at rest and springs out on hover, keyboard focus or drag; dragging widens it. */
+.rz-handle{position:absolute;top:0;bottom:var(--bar);left:var(--sidebar);width:14px;margin-left:-7px;cursor:col-resize;touch-action:none;z-index:30;outline:none}
+.rz-handle.right{left:calc(100% - var(--np))}
+.app.no-np .rz-handle.right{display:none}
+.rz-pill{position:absolute;left:50%;top:calc(50% - 22px);width:4px;height:44px;margin-left:-2px;border-radius:99px;background:#FFD23F;box-shadow:0 0 0 4px rgba(255,210,63,.12);opacity:0;transform:scaleY(0);pointer-events:none;transition:transform 380ms cubic-bezier(.34,1.56,.64,1),opacity 160ms ease,width 200ms ease,margin-left 200ms ease}
+.rz-handle:hover .rz-pill,.rz-handle:focus-visible .rz-pill,.rz-handle.is-dragging .rz-pill{opacity:1;transform:scaleY(1)}
+.rz-handle.is-dragging .rz-pill{width:6px;margin-left:-3px}
+html.rz-active,html.rz-active *{cursor:col-resize!important;user-select:none!important}
+@media (prefers-reduced-motion: reduce){.rz-pill{transition:none}}
 
 /* Region surfaces: the page background shows through main; the frames own their own fill and edge */
 .side{background:var(--side-bg);border-right:1px solid var(--b1)}
