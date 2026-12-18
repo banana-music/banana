@@ -104,7 +104,7 @@ function pruneOrigins() {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
@@ -120,11 +120,14 @@ function newEntry(view, detail) {
 }
 function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry); }
 
-/* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice. */
-export function request(entry, mode = 'first') {
+/* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice.
+   More uses the display cursor by default; recovery passes its raw host cursor explicitly so a cleared Load more cursor
+   never stops the scan. */
+export function request(entry, mode = 'first', cursor = null) {
  if (!entry || !viewOn(entry.view) || entry.reqId !== null) return false;
- if (mode === 'more' && (entry.state !== 'done' || entry.cursor === null)) return false;
- const payload = browsePayload(entry.view, entry.detail, mode === 'more' ? entry.cursor : null, mode === 'refresh');
+ const next = mode === 'more' ? (cursor !== null ? cursor : entry.cursor) : null;
+ if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
+ const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
  if (!payload) return false;
  const id = send(WIRE.in.browse, payload);
  if (!Number.isSafeInteger(id)) {
@@ -157,8 +160,9 @@ function eachFreshItem(entry, fn) {
  }
  return false;
 }
-/* Exact typed references win even when cards reorder. A metadata fallback is only a candidate until the whole fresh
-   scan is complete; two indistinguishable cards report ambiguity instead of picking by position. */
+/* Exact typed references win even when cards reorder. Metadata-only candidates are never used to open or play an item:
+   the wire cannot attest that a cursorless page is complete rather than trimmed, so the scan is exact-reference-only.
+   Two indistinguishable candidates still report ambiguity instead of picking by position. */
 function matchFreshCard(entry, original) {
  const wantRef = cleanRef(original && original.ref), wantKey = cardStableKey(original);
  let exact = null; const candidates = [];
@@ -209,23 +213,24 @@ function ownerEntry(origin, child) {
  if (!parent) parent = newEntry(origin.view, origin.detail || null);
  return parent;
 }
-/* A refresh of the owning feed has arrived: look for the exact typed reference first. When it is not on the loaded
-   pages yet, keep following fresh cursor pages up to RECOVERY_MAX_PAGES before considering a metadata fallback; a unique
-   fallback is accepted only after a completed scan, never after a scan stopped at the bound. Ambiguity, an unverified
-   fallback at the bound, exhaustion or a second refusal settles honestly because staleTries is already one. */
+/* A refresh of the owning feed has arrived: look for the exact typed reference. When it is not on the loaded pages yet,
+   keep following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the
+   scan ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting
+   exhaustion. Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly
+   because staleTries is already one. */
 function makeRecoveryHandler(entry, origin, retryMode) {
  const handler = freshParent => {
   if (!appleConnected() || AB.gen === null || AB.cols.get(entry.key) !== entry) return;
   handler.pages += 1;
   const match = origin.kind === 'shelf' ? matchFreshShelf(freshParent, origin) : matchFreshCard(freshParent, origin.item);
-  const parentLive = freshParent.state === 'done' && AB.cols.get(freshParent.key) === freshParent;
   if (!match.exact) {
-   const scanComplete = freshParent.cursor === null;
+   const parentLive = freshParent.state === 'done' && AB.cols.get(freshParent.key) === freshParent;
    const atBound = handler.pages >= RECOVERY_MAX_PAGES;
-   const canFollow = parentLive && !scanComplete && !atBound;
+   const rawNext = freshParent.rawCursor;
+   const canFollow = parentLive && rawNext !== null && !atBound;
    if (canFollow) {
     freshParent.after.push(handler);
-    if (freshParent.reqId === null && !request(freshParent, 'more')) {
+    if (freshParent.reqId === null && !request(freshParent, 'more', rawNext)) {
      freshParent.after.pop();
      fail(entry, retryMode, 'notFound');
      return;
@@ -233,15 +238,11 @@ function makeRecoveryHandler(entry, origin, retryMode) {
     repaintFor(freshParent);
     return;
    }
-   if (!scanComplete) {
-    // The scan stopped at the page bound with a cursor left: a metadata fallback is unverified, so refuse to act on it.
-    fail(entry, retryMode, (match.fallback || match.ambiguous) ? 'ambiguous' : 'notFound');
-    return;
-   }
-   if (match.ambiguous) { fail(entry, retryMode, 'ambiguous'); return; }
-   if (!match.fallback) { fail(entry, retryMode, 'notFound'); return; }
+   // A metadata-only candidate is never proof of the same item: refuse it at exhaustion, at the bound or after trimming.
+   fail(entry, retryMode, (match.fallback || match.ambiguous) ? 'ambiguous' : 'notFound');
+   return;
   }
-  const freshItem = match.exact || match.fallback;
+  const freshItem = match.exact;
   let freshRef = null, title = entry.title, sub = entry.sub;
   if (origin.kind === 'shelf') {
    freshRef = cleanRef(freshItem.ref);
@@ -298,7 +299,7 @@ function fail(entry, mode, code) {
  }
  const after = entry.after; entry.after = [];
  const oldSongs = entry.songs;
- entry.songs = new Set(); entry.items = []; entry.cursor = null;
+ entry.songs = new Set(); entry.items = []; entry.cursor = null; entry.rawCursor = null;
  entry.state = 'failed';
  entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
  entry.staleTries = 0;
@@ -352,7 +353,7 @@ export function retryCol(entry) {
  if (!entry || entry.reqId !== null) return false;
  if (entry.more === 'failed') {
   // A cursor the host no longer holds cannot be retried: the whole list is read again from its first page.
-  if (entry.moreError === 'invalidRequest' || entry.moreError === 'stale' || entry.moreError === 'notFound') { entry.items = []; entry.cursor = null; entry.more = 'idle'; return request(entry, 'refresh'); }
+  if (entry.moreError === 'invalidRequest' || entry.moreError === 'stale' || entry.moreError === 'notFound') { entry.items = []; entry.cursor = null; entry.rawCursor = null; entry.more = 'idle'; return request(entry, 'refresh'); }
   return request(entry, 'more');
  }
  AB.announced.delete(entry.key);
@@ -392,7 +393,10 @@ export function onAppleBrowsePage(p) {
  for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
  /* The wire cannot distinguish upstream exhaustion from frame trimming or the UI list cap, since both can remove the
-    cursor. The cursor only decides whether Load more is offered; counts, actions and detail totals always stay bounded. */
+    cursor. The display cursor only decides whether Load more is offered; counts, actions and detail totals always stay
+    bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat a cleared display
+    cursor or an absent raw cursor as proof of exhaustion. */
+ entry.rawCursor = page.cursor;
  if (mode === 'more') {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
   entry.focusFrom = added.length ? entry.items.length : -1;
