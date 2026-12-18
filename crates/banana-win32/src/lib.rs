@@ -33,6 +33,8 @@ mod spawn;
 mod spawn;
 #[cfg(windows)]
 pub mod taskbar;
+#[cfg(windows)]
+pub mod window_chrome;
 
 #[cfg(all(test, windows))]
 mod job_tests;

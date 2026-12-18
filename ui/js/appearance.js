@@ -1,3 +1,4 @@
+import {send} from './host.js';
 import {hslToRgb, lum, parseColor, rgbToHsl, rgba} from './logic/color.js';
 import {applyMotion} from './motion.js';
 import {renderBar} from './player/bar.js';
@@ -7,11 +8,17 @@ import {$} from './ui/dom.js';
 import {measureShelves, renderView} from './views/index.js';
 
 export const mqDark = matchMedia('(prefers-color-scheme: dark)');
+let lastWindowLight = null;
 export function applySettings() {
  const st = store.settings, root = document.documentElement;
  const light = st.theme === 'light' || (st.theme === 'system' && !mqDark.matches);
  const wasLight = root.classList.contains('light');
  root.classList.toggle('light', light);
+ if (lastWindowLight !== light) {
+  lastWindowLight = light;
+  // The window frame follows the app's theme. Older hosts simply do not expose this local op.
+  send('windowTheme', {light});
+ }
  applyMotion();
  $('#app').classList.toggle('no-np', !st.showNowPlaying);
  applyAccent();

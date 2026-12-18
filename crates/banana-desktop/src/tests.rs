@@ -225,6 +225,31 @@ fn bridge_delivery_requires_exact_root_in_both_checks() {
 }
 
 #[test]
+fn bridge_window_theme_accepts_only_the_ui_envelope_with_one_boolean_flag() {
+    use crate::bridge::window_theme;
+
+    for light in [true, false] {
+        let body = format!(
+            r#"{{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{{"light":{light}}}}}"#
+        );
+        assert_eq!(window_theme(&body), Some(light));
+    }
+    for body in [
+        r#"{"v":1,"id":3,"sender":"player","op":"windowTheme","payload":{"light":true}}"#,
+        r#"{"v":1,"id":3,"sender":"shell","op":"windowTheme","payload":{"light":true}}"#,
+        r#"{"v":2,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#,
+        r#"{"v":1,"id":0,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"togglePlay","payload":{"light":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":1}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":true,"extra":1}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{}}"#,
+        "not json",
+    ] {
+        assert_eq!(window_theme(body), None, "{body}");
+    }
+}
+
+#[test]
 fn bridge_ipc_checks_origin_size_and_rate() {
     use crate::bridge::IpcBridge;
     use crate::core_thread::CoreMsg;

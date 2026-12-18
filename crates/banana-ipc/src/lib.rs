@@ -58,6 +58,8 @@ pub enum OpName {
     RequestLibrary,
     RequestSettings,
     SetSetting,
+    /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
+    WindowTheme,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -111,6 +113,11 @@ pub enum Inbound {
     SetSetting {
         key: SettingKey,
         value: bool,
+    },
+    /// The app's current light theme (`true` = light, `false` = dark) so the desktop shell can paint its native caption
+    /// and frame to match. Consumed by the desktop bridge; the host keeps no state for it.
+    WindowTheme {
+        light: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -169,6 +176,9 @@ impl fmt::Debug for Inbound {
                 .field("key", key)
                 .field("value", value)
                 .finish(),
+            Self::WindowTheme { light } => {
+                f.debug_struct("WindowTheme").field("light", light).finish()
+            }
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -940,6 +950,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestLibrary
                 | RequestSettings
                 | SetSetting
+                | WindowTheme
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1048,6 +1059,12 @@ impl From<StrictSource> for banana_core::track::SourceRef {
 struct SettingPayload {
     key: SettingKey,
     value: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowThemePayload {
+    light: bool,
 }
 
 #[derive(Deserialize)]
@@ -1173,6 +1190,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         SetSetting => {
             let SettingPayload { key, value } = parse(payload)?;
             Inbound::SetSetting { key, value }
+        }
+        WindowTheme => {
+            let WindowThemePayload { light } = parse(payload)?;
+            Inbound::WindowTheme { light }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {
