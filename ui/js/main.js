@@ -26,7 +26,7 @@ import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
-import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
+import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -203,6 +203,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
+watchListEdges();
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);

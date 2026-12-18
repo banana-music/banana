@@ -197,10 +197,23 @@ export function renderPlaylists() {
   else if (!list.length && (hasQuery || (!failed.length && !appleFail))) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  }
  drawList(html, appleWait);
+ markListEdges();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
  scheduleSyncRetries();
  syncSling();
+}
+/* Whether the list goes on above or below what shows, for the fade at that edge (components.css). Run after each draw, on
+   scroll and when the list's own box changes (window size, the sidebar cover, the search field). */
+export function markListEdges() {
+ const el = $('#pllist'), below = el.scrollHeight - el.clientHeight - el.scrollTop;
+ el.classList.toggle('more-up', el.scrollTop > 1);
+ el.classList.toggle('more-dn', below > 1);
+}
+export function watchListEdges() {
+ const el = $('#pllist');
+ el.addEventListener('scroll', markListEdges, {passive: true});
+ if (typeof ResizeObserver === 'function') new ResizeObserver(markListEdges).observe(el);
 }
 /* Draws the list only when its markup changed, and keeps the list's scroll position and a focused row or button across
    the redraw (a late cover or an Apple page must never move the keyboard or the list). A cover that fails to load is
