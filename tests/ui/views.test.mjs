@@ -491,6 +491,28 @@ test('slingshot ignores touch, never focuses or clicks, and recovers when the li
   assert.equal(sling.st.row, b);
 });
 
+test('playlist scroll retargets a connected row immediately and clips to the visible list', () => {
+  const { sling, point, mkRow, ev, last, other } = slingRig();
+  const a = mkRow('saved', 140, 52), b = mkRow('provider', 123, 52);
+  const list = { getBoundingClientRect: () => ({top: 130, bottom: 400}) };
+  b.closest = selector => selector === '#pllist' ? list : b;
+  sling.over(ev(a, 155));
+  point.el = b;
+  sling.scroll();
+  assert.equal(sling.st.row, b);
+  assert.deepEqual(last(), {cls: 'sling on', t: 130, b: 725});
+  b.top = 366;
+  sling.scroll();
+  assert.deepEqual(last(), {cls: 'sling on', t: 366, b: 500}, '100% zoom clips the last 18px at the list bottom');
+  point.el = other('group');
+  sling.scroll();
+  assert.equal(sling.st.row, null);
+  sling.out(ev(a, 155));
+  point.el = a;
+  sling.scroll();
+  assert.equal(sling.st.row, null, 'scroll after pointer exit cannot revive hover');
+});
+
 test('slingshot with reduced motion is a plain fade: no travel, no pull', () => {
   const { sling, hl, writes, mkRow, ev, last } = slingRig(true);
   const a = mkRow('a', 18), b = mkRow('b', 66);

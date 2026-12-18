@@ -2,6 +2,8 @@
 dialog{padding:0;border:0;color:var(--text);background:transparent;max-width:none;max-height:none}
 dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 :root.light dialog::backdrop{background:rgba(40,34,20,.35)}
+/* Keep the adjustment surface stationary while the shell previews each zoom step. */
+#settings:has(#zoomRange){zoom:calc(1 / var(--ui-zoom));--ui-view-w:100vw;--ui-view-h:100vh}
 .setwin{display:grid;grid-template-columns:231px minmax(0,1fr);width:min(980px,calc(var(--ui-view-w,100vw) - 48px));height:min(680px,calc(var(--ui-view-h,100vh) - 48px));border-radius:16px;overflow:hidden;background:var(--s1);border:1px solid var(--b1);box-shadow:0 40px 100px rgba(0,0,0,.55)}
 .setwin :focus-visible{outline-color:var(--accent-text)}
 .snav{display:flex;flex-direction:column;padding:20px 12px 26px;background:var(--bg);border-right:1px solid var(--b1)}

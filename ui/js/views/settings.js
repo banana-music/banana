@@ -127,7 +127,7 @@ export function sectionHtml(id) {
   }
   case 'appearance': {
    const z = cleanZoom(valueOf('zoom'));
-   const zoom = row('zoom', 'Zoom', 'Scales the whole app, including menus and dialogs.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
+   const zoom = row('zoom', 'Zoom', 'Preview app size while this panel stays in place.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
    return group('Look', [
     seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
     seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
@@ -192,6 +192,10 @@ export function rangeSetting(t) {
  const v = +t.value;
  t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%');
  const out = k === 'zoom' ? $('#zoomOut') : k === 'crossfadeSec' ? $('#xfOut') : null;
+ if (k === 'zoom') {
+  $('[data-act="zoomOut"]').disabled = v <= ZOOM.min;
+  $('[data-act="zoomIn"]').disabled = v >= ZOOM.max;
+ }
  if (out) out.textContent = k === 'zoom' ? v + '%' : v + ' s';
  setSetting(k, v);
 }

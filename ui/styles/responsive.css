@@ -73,3 +73,23 @@
  .search{width:auto;flex:1;min-width:0}
  .topbar .circle{flex:none}
 }
+
+/* The player already has its own grid row. In a short window, pair the cover with the title
+   so the first actions fit in the visible part of the scroll pane. */
+@media (max-height:720px){
+ @container main (max-width:760px){
+  .colhead{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;align-items:center;margin-bottom:24px}
+  .colhead .info{display:contents}
+  .colhead .cover{grid-row:1/4;width:clamp(84px,24cqi,128px);height:auto;aspect-ratio:1}
+  .colhead h1{font-size:clamp(24px,6cqi,36px);margin:0}
+  .colhead .madeby,.colhead .byline{font-size:15px;overflow-wrap:anywhere;justify-self:start}
+  .colhead .chips,.colhead .colacts,.colhead .plnote{grid-column:1/-1;gap:6px;margin-top:8px}
+  .colacts .btn{padding:0 12px;gap:6px}
+  .arthead{padding-top:4px}
+  .arthead .avatar{width:112px;height:112px}
+  .arthead h1,.banner h1{font-size:32px;margin:12px 0}
+  .arthead .wordmark img{max-height:64px}
+  .banner{height:244px}
+  .banner .over{inset:auto 16px 20px}
+ }
+}

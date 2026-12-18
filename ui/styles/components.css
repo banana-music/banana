@@ -58,7 +58,8 @@
 .sling{position:absolute;z-index:0;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--row-hover);pointer-events:none;opacity:0}
 .sling.on{opacity:1}
 /* The overlay sits under the rows: the opaque current-page fill hides it and labels stay clean over it. */
-.sling-on .navitem,.sling-on .plrow{position:relative;z-index:1}
+/* The scroll fade mask creates its own stacking context. Keep the entire list above the highlight. */
+.sling-on .pllist,.sling-on .navitem,.sling-on .plrow{position:relative;z-index:1}
 .sling-on .navitem:hover:not([aria-current]),.sling-on .plrow:hover:not([aria-current]){background:transparent}
 .demo{display:flex;align-items:center;gap:8px;padding:24px 12px 0;font-size:12px;color:var(--faint)}
 .demo[hidden]{display:none}
@@ -81,6 +82,7 @@
 .main{grid-area:main;position:relative;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:var(--b2) transparent;isolation:isolate}
 .tint{position:absolute;inset:0 0 auto 0;height:620px;pointer-events:none;z-index:-1;transition:opacity .4s}
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:8px;height:76px;padding:0 var(--pad);border-bottom:1px solid var(--b1);transition:background var(--t)}
+.tint.active + .topbar{border-bottom-color:transparent}
 .topbar.stuck{background:var(--scrim);backdrop-filter:blur(14px)}
 .circle{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--circle);color:var(--text);transition:background var(--t-fast),opacity var(--t-fast)}
 .circle svg{width:18px;height:18px}
@@ -336,8 +338,8 @@ button.byline:hover{background:var(--hover)}
 .srchead h2{font-size:30px;line-height:1.15}
 .srchead+.sec{margin-top:0}
 .sechead h3{font-size:24px;font-weight:700}
-/* Apple Music Home: one monochrome inline lockup as the section heading, a thin rule, then subordinate shelf headings. */
-.applesrc .srchead{padding-bottom:16px;margin-bottom:24px;border-bottom:1px solid var(--b1)}
+/* Apple Music Home: one monochrome inline lockup as the section heading, then subordinate shelf headings. */
+.applesrc .srchead{padding-top:20px;margin-bottom:24px}
 .applesrc .srchead+.amsg{margin-top:0}
 .srchead h2.applelock{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var(--apple-ink);letter-spacing:-.01em}
 .applelock .applemark{display:block;flex:none;width:24px;height:24px}

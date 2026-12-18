@@ -332,6 +332,12 @@ test('Appearance renders the zoom control, steps it in 5% limits and the Setting
    rangeSetting(range);
    assert.equal(store.settings.zoom, 115);
    assert.equal(out.textContent, '115%', 'the slider output follows the zoom value');
+   for (const value of ['120', '90', '100']) {
+    range.value = value;
+    rangeSetting(range);
+    assert.equal(env.el('[data-act="zoomIn"]').disabled, value === '120');
+    assert.equal(env.el('[data-act="zoomOut"]').disabled, value === '90');
+   }
    renderSettings();
    html = settingsEl.innerHTML;
    assert.match(html, /<div class="foot">Settings are auto-saved\.<\/div>/);
