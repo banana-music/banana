@@ -54,6 +54,9 @@ export const Sim = {
  seek(ms) { S.posMs = ms; S.at = performance.now(); this.sync(); },
  jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
  remove(key) { S.up = S.up.filter(e => e.key !== key); this.sync(); },
+ // Moves queue entry `key` to index `to` of Up next (the drag reorder); insert() puts new songs at an index.
+ moveTo(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },
+ insert(ids, at) { S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...ids.map(id => this.entry(id))); this.sync(); },
  clear() { S.up = []; this.sync(); },
  setShuffle(on) { S.shuffle = on; if (on) S.up = shuffleArr(S.up); this.sync(); },
  setRepeat(m) { S.repeat = m; this.sync(); },
@@ -169,6 +172,44 @@ export const A = {
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
+ // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end of its own zone), for the drag reorder and the
+ // keyboard step. The core moves entries only inside a zone (Play next picks, one collection source, the Add to queue tail). A live
+ // host with the moveTo op does the whole move in ONE command: one Undo step and one notice however far the song travels (a
+ // command per place would fill the five-step Undo stack and Undo would move it back one place). A move that would leave its
+ // zone is refused here, before anything is sent, so the page never shows an order the host will not have. A host without
+ // moveTo still takes the one-place step. A.move(key, 'up' | 'down') is the row arrow.
+ canMove() { return !live || hasOp('moveTo') || hasOp('move'); },
+ reorder(key, beforeKey = null) {
+  const from = S.up.findIndex(e => e.key === key);
+  if (from < 0 || !A.canMove()) return false;
+  let before = beforeKey, to = before === null ? S.up.length - 1 : S.up.findIndex(e => e.key === before);
+  if (to < 0) return false;
+  const zone = S.up[from].zone;
+  if (live && zone) {
+   // The last entry of its own zone: "the end" and a drop on the edge of the next zone both mean just after it.
+   let last = from; S.up.forEach((e, i) => { if (e.zone === zone) last = i; });
+   if (before !== null && S.up[to].zone !== zone) { if (to === last + 1 && last > from) { before = null; to = last; } else return false; }
+   else if (before === null) to = last;
+  }
+  if (before !== null && from < to) to--;
+  if (to === from) return false;
+  if (!live) return Sim.moveTo(key, to);
+  if (!hasOp('moveTo') && Math.abs(to - from) !== 1) return false;
+  // The page shows the new order at once; the host's next queue snapshot confirms it or puts the entry back.
+  const [e] = S.up.splice(from, 1); S.up.splice(to, 0, e); onPlayerChange();
+  if (hasOp('moveTo')) send('moveTo', {entry: key, before});
+  else send('move', {entry: key, direction: to < from ? 'up' : 'down'});
+  return true;
+ },
+ // Adds songs to Up next. In the demo player they go to `at` (an index); a live host has no insert command, so they join the
+ // end of the queue (Add to queue) and the row arrows or a drag reorder them from there.
+ queueAt(ids, at) {
+  if (live) { A.addToQueue(ids); return; }
+  ids = ids.filter(id => isSongPlayable(null, song(id)));
+  if (!ids.length) return;
+  Sim.insert(ids, at);
+  toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue');
+ },
  clear() { if (!S.up.length) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },

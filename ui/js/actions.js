@@ -124,27 +124,38 @@ export function likeCurrentShortcut() {
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
    browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
    Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. */
-export function toggleLike(id) {
+const catalogOf = s => s && s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+/* A song Banana can keep a like for: a local song, or an Apple catalog song (a SoundCloud item and an unresolved Apple row cannot). */
+export const likeableSong = id => { const s = song(id); return !!s && !s.sc && (!s.apple || !!catalogOf(s)); };
+/* Sets one like to `on` (a no-op when it already is) and updates every heart for it. `render: false` leaves the Liked songs
+   page alone, for a batch that redraws it once. Returns whether anything changed. */
+export function setLiked(id, on, {render = true} = {}) {
  const s = song(id);
- if (!s) return;
- const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ if (!s) return false;
+ const catalog = catalogOf(s);
  if (catalog) {
-  const on = !store.appleLikes[catalog];
+  if (!!store.appleLikes[catalog] === on) return false;
   if (on) {
    store.appleLikes[catalog] = {catalog, title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), album: String(s.albumName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0)), likedAt: nextAppleLikeAt()};
    trimAppleLikes();
   } else delete store.appleLikes[catalog];
-  save();
-  updateLikeControls(id, on);
-  if (route.name === 'liked') renderView({keepFocus: true});
-  toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
-  return;
+ } else {
+  if (s.sc || store.likes.has(id) === on) return false;
+  if (on) store.likes.add(id); else store.likes.delete(id);
  }
- const on = !store.likes.has(id);
- if (on) store.likes.add(id); else store.likes.delete(id);
  save();
  updateLikeControls(id, on);
- if (route.name === 'liked') renderView({keepFocus: true});
+ if (render && route.name === 'liked') renderView({keepFocus: true});
+ return true;
+}
+export function toggleLike(id) {
+ const s = song(id);
+ if (!s) return;
+ const catalog = catalogOf(s);
+ if (!catalog && s.sc) return;
+ const on = catalog ? !store.appleLikes[catalog] : !store.likes.has(id);
+ setLiked(id, on);
+ if (catalog) toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
 }
 function updateLikeControls(id, on) {
  const s = song(id);
@@ -160,11 +171,48 @@ function updateLikeControls(id, on) {
   popHeart(b, on);
  });
 }
-export function newPlaylist() {
+/* The songs a local playlist can hold: local library songs. A SoundCloud item and an Apple Music song cannot be added (their
+   rows have no stable id Banana may keep). */
+export const playlistableSong = id => { const s = song(id); return !!s && !s.sc && !s.apple; };
+/* Adds songs to a local playlist, skipping ones already in it. Returns {p, added, skipped, before} (before is the list to
+   restore for Undo), or null when the playlist is gone. */
+export function addSongsToPlaylist(plId, ids) {
+ const p = store.playlists.find(x => x.id === plId);
+ if (!p) return null;
+ const before = p.songIds.slice(), have = new Set(before), add = [];
+ for (const id of ids) { if (!playlistableSong(id) || have.has(id)) continue; have.add(id); add.push(id); }
+ if (add.length) { p.songIds.push(...add); refreshPlaylist(p.id); }
+ return {p, added: add.length, skipped: ids.length - add.length, before};
+}
+export function restorePlaylistSongs(plId, ids) {
+ const p = store.playlists.find(x => x.id === plId);
+ if (!p) return;
+ p.songIds = ids.slice(); refreshPlaylist(p.id);
+}
+function refreshPlaylist(id) {
+ save(); loadLibrary(Lib.data); renderPlaylists();
+ if (route.name === 'playlist' && route.id === id) renderView({keepFocus: true});
+}
+/* The words for what a batch add did: "Added 3 songs to Road trip", "Added 2 songs to Road trip, 1 was already there". */
+export function addedText(r) {
+ const n = r.added, w = k => k + (k === 1 ? ' song' : ' songs');
+ if (!n) return r.skipped ? (r.skipped === 1 ? 'That song is' : 'Those songs are') + ' already in ' + r.p.title : 'Nothing to add to ' + r.p.title;
+ return 'Added ' + w(n) + ' to ' + r.p.title + (r.skipped ? ', ' + r.skipped + (r.skipped === 1 ? ' was' : ' were') + ' already there' : '');
+}
+/* A new local playlist. With songs it is filled and left in place (the user is dragging or batch-adding, not naming); without
+   them it opens with its name ready to type. */
+export function newPlaylist(songIds = []) {
  let n = 1; const names = new Set([...Lib.playlists.values()].map(p => p.title));
  while (names.has('My playlist ' + n)) n++;
- const p = {id: 'local.pl.' + Date.now().toString(36), title: 'My playlist ' + n, source: 'banana', cover: fallbackCover('pl' + Date.now()), songIds: []};
+ const ids = []; for (const id of songIds) if (playlistableSong(id) && !ids.includes(id)) ids.push(id);
+ const p = {id: 'local.pl.' + Date.now().toString(36), title: 'My playlist ' + n, source: 'banana', cover: fallbackCover('pl' + Date.now()), songIds: ids};
  store.playlists.push(p); store.plPlayed[p.id] = Date.now(); save(); loadLibrary(Lib.data);
+ if (songIds.length) {
+  renderPlaylists();
+  toast(ids.length ? 'Created ' + p.title + ' with ' + ids.length + (ids.length === 1 ? ' song' : ' songs') : 'Created ' + p.title, () => { const i = store.playlists.findIndex(x => x.id === p.id); if (i >= 0) { store.playlists.splice(i, 1); save(); loadLibrary(Lib.data); renderPlaylists(); } });
+  return p;
+ }
  go({name: 'playlist', id: p.id}, {focus: false});
  const t = $('#plTitle'); if (t) { t.focus(); const r = document.createRange(); r.selectNodeContents(t); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+ return p;
 }

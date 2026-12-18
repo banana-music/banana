@@ -68,6 +68,12 @@ pub enum UndoAction {
     },
     /// Undo Move: swap back if both are still upcoming in the same group.
     Swap { a: EntryId, b: EntryId },
+    /// Undo MoveTo: put the entry back just before the neighbour it had (the end of its source run when that neighbour is
+    /// gone or it was last), if it is still upcoming.
+    MoveBack {
+        entry: EntryId,
+        before: Option<EntryId>,
+    },
     /// Undo Jump or ClearQueue: put the skipped or cleared occurrences back at the front of their groups.
     RestoreSkipped {
         picks: Vec<Entry>,
@@ -103,6 +109,19 @@ pub const UNDO_DEPTH: usize = 5;
 impl UndoAction {
     fn can_restore(entry: &Entry, state: &QueueState) -> bool {
         !state.played.contains(&entry.id) && state.find(entry.id).is_none()
+    }
+
+    /// The neighbour an undone MoveTo goes back before, only while it is still upcoming in the entry's own group and source.
+    fn usable_before(
+        entry: EntryId,
+        before: Option<EntryId>,
+        state: &QueueState,
+    ) -> Option<EntryId> {
+        let target = before?;
+        let (group, index) = state.find(entry)?;
+        let (target_group, at) = state.find(target)?;
+        let items = state.group(group);
+        (group == target_group && items[at].source() == items[index].source()).then_some(target)
     }
 
     pub fn would_change(&self, state: &QueueState) -> Option<UndoUnavailable> {
@@ -145,6 +164,19 @@ impl UndoAction {
                         None
                     }
                     _ => Some(NoEffect),
+                }
+            }
+            Self::MoveBack { entry, before } => {
+                if state.played.contains(entry) {
+                    return Some(AlreadyPlayed);
+                }
+                if state
+                    .move_target(*entry, Self::usable_before(*entry, *before, state))
+                    .is_some()
+                {
+                    None
+                } else {
+                    Some(NoEffect)
                 }
             }
             Self::RestoreSkipped { picks, lane, tail } => {
@@ -221,6 +253,12 @@ impl UndoAction {
                         Group::Tail => state.picks.len() + state.lane.len(),
                     };
                     return Some((offset + second + 1) as u32);
+                }
+            }
+            Self::MoveBack { entry, before } => {
+                let before = Self::usable_before(entry, before, state);
+                if let Some((group, dest)) = state.move_before(entry, before) {
+                    return Some((state.group_offset(group) + dest + 1) as u32);
                 }
             }
             Self::RestoreSkipped {

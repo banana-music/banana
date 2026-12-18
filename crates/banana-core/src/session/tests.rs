@@ -1494,6 +1494,261 @@ fn undo_move_in_tail_reports_the_absolute_position() {
 }
 
 #[test]
+fn move_to_travels_any_distance_as_one_step_with_one_notice_and_one_undo() {
+    let mut s = session();
+    start(
+        &mut s,
+        "list",
+        &["A", "B", "C", "D", "E", "F", "G", "H", "I"],
+        0,
+    );
+    let id = |s: &Session, index: usize| s.queue.lane[index].id;
+    let (b, h) = (id(&s, 0), id(&s, 6));
+    // Seven places up in one command: one notice, one Undo step, whatever the distance.
+    let before_undo = s.undo.len();
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: h,
+            before: Some(b)
+        }),
+        Ok(())
+    );
+    let effects = command(
+        &mut s,
+        Command::MoveTo {
+            entry: h,
+            before: Some(b),
+        },
+    );
+    assert_eq!(notice(&effects).kind.text(), "H moved to 1");
+    assert!(notice(&effects).undo.is_some());
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["H", "B", "C", "D", "E", "F", "G", "I"]
+    );
+    assert_eq!(
+        s.undo.len(),
+        before_undo + 1,
+        "one Undo record for the whole drag"
+    );
+    // One Undo puts it back where it was, before the neighbour it had.
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(notice(&effects).kind.text(), "H is back at position 7.");
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["B", "C", "D", "E", "F", "G", "H", "I"]
+    );
+    // Down, to the end of the run (no `before`), and Undo restores the old neighbour.
+    let b = id(&s, 0);
+    let effects = command(
+        &mut s,
+        Command::MoveTo {
+            entry: b,
+            before: None,
+        },
+    );
+    assert_eq!(notice(&effects).kind.text(), "B moved to 8");
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["C", "D", "E", "F", "G", "H", "I", "B"]
+    );
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["B", "C", "D", "E", "F", "G", "H", "I"]
+    );
+    // Moving down before an entry lands just ahead of it, not after it.
+    let (c, g) = (id(&s, 1), id(&s, 5));
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: c,
+            before: Some(g),
+        },
+    );
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["B", "D", "E", "F", "C", "G", "H", "I"]
+    );
+}
+
+#[test]
+fn move_to_keeps_five_deep_undo_for_earlier_edits_and_refuses_what_leaves_its_zone_whole() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D", "E", "F"], 0);
+    pick(&mut s, "P");
+    let removed = s.queue.lane[4].id;
+    command(&mut s, Command::Remove { entry: removed });
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    // A long drag adds one Undo step only: the earlier Remove stays on the five-step stack beneath it.
+    let (c, e) = (s.queue.lane[1].id, s.queue.lane[3].id);
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: e,
+            before: Some(c),
+        },
+    );
+    assert_eq!(titles(&s.queue.lane), ["B", "E", "C", "D"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.lane), ["B", "C", "D", "E"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["B", "C", "D", "E", "F"],
+        "the earlier Remove is still undoable"
+    );
+    // Refusals are whole: across groups, and an unknown entry or neighbour.
+    let p = s.queue.picks[0].id;
+    let b = s.queue.lane[0].id;
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: p,
+            before: Some(b)
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: b,
+            before: Some(p)
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    let ghost = EntryId::from_raw(9_999);
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: ghost,
+            before: Some(b)
+        }),
+        Err(CoreError::UnknownEntry)
+    );
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: b,
+            before: Some(ghost)
+        }),
+        Err(CoreError::UnknownEntry)
+    );
+    let lane = titles(&s.queue.lane)
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect::<Vec<_>>();
+    let depth = s.undo.len();
+    // A move that would change nothing records nothing.
+    let next = s.queue.lane[1].id;
+    assert!(
+        command(
+            &mut s,
+            Command::MoveTo {
+                entry: b,
+                before: Some(next)
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        command(
+            &mut s,
+            Command::MoveTo {
+                entry: b,
+                before: Some(b)
+            }
+        )
+        .is_empty()
+    );
+    let last = s.queue.lane.last().unwrap().id;
+    assert!(
+        command(
+            &mut s,
+            Command::MoveTo {
+                entry: last,
+                before: None
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(s.undo.len(), depth);
+    assert_eq!(
+        titles(&s.queue.lane)
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect::<Vec<_>>(),
+        lane
+    );
+}
+
+#[test]
+fn move_to_never_crosses_between_sources_in_the_tail() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    let offer = start(&mut s, "other", &["M", "N", "O"], 0);
+    command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddAll,
+        },
+    );
+    assert_eq!(titles(&s.queue.tail), ["Z", "M", "N", "O"]);
+    let (z, m, o) = (s.queue.tail[0].id, s.queue.tail[1].id, s.queue.tail[3].id);
+    // The queued song and the other source's rows are different zones.
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: z,
+            before: Some(m)
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    assert_eq!(
+        s.validate(&Command::MoveTo {
+            entry: o,
+            before: Some(z)
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    // Inside one source it works, and "the end" means the end of that source's rows only.
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: o,
+            before: Some(m),
+        },
+    );
+    assert_eq!(titles(&s.queue.tail), ["Z", "O", "M", "N"]);
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: o,
+            before: None,
+        },
+    );
+    assert_eq!(titles(&s.queue.tail), ["Z", "M", "N", "O"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.tail), ["Z", "O", "M", "N"]);
+}
+
+#[test]
+fn undo_of_a_move_to_is_unavailable_once_its_entry_played() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D"], 0);
+    let (b, d) = (s.queue.lane[0].id, s.queue.lane[2].id);
+    command(
+        &mut s,
+        Command::MoveTo {
+            entry: d,
+            before: Some(b),
+        },
+    );
+    command(&mut s, Command::Jump { entry: d });
+    let effects = undo(&mut s, UndoScope::Global);
+    let text = notice(&effects).kind.text();
+    assert!(!text.contains("back at position"), "{text}");
+}
+
+#[test]
 fn keep_queue_add_all_goes_after_the_add_to_queue_tail() {
     let mut s = session();
     start(&mut s, "list", &["A", "B"], 0);

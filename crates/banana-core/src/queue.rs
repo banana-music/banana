@@ -170,4 +170,50 @@ impl QueueState {
         let (group, index) = self.find(id)?;
         Some(self.group_mut(group).remove(index))
     }
+
+    /// How many upcoming entries sit before `group`, for the "moved to N" position.
+    pub(crate) fn group_offset(&self, group: Group) -> usize {
+        match group {
+            Group::Picks => 0,
+            Group::Lane => self.picks.len(),
+            Group::Tail => self.picks.len() + self.lane.len(),
+        }
+    }
+
+    /// Where `move_before` would put `id`: its group, its index now and its index after the move. `before` names the entry
+    /// it must land just ahead of (same group, same source), or is `None` for the end of its own source run. `None` back
+    /// means the move is refused or would change nothing.
+    pub(crate) fn move_target(
+        &self,
+        id: EntryId,
+        before: Option<EntryId>,
+    ) -> Option<(Group, usize, usize)> {
+        let (group, index) = self.find(id)?;
+        let items = self.group(group);
+        let source = items[index].source();
+        let dest = match before {
+            Some(target) => {
+                let at = items.iter().position(|entry| entry.id == target)?;
+                if at == index || items[at].source() != source {
+                    return None;
+                }
+                if index < at { at - 1 } else { at }
+            }
+            None => items.iter().rposition(|entry| entry.source() == source)?,
+        };
+        (dest != index).then_some((group, index, dest))
+    }
+
+    /// One reorder step for a drag: removes `id` and re-inserts it per `move_target`. Returns its group and new index.
+    pub(crate) fn move_before(
+        &mut self,
+        id: EntryId,
+        before: Option<EntryId>,
+    ) -> Option<(Group, usize)> {
+        let (group, index, dest) = self.move_target(id, before)?;
+        let items = self.group_mut(group);
+        let entry = items.remove(index);
+        items.insert(dest, entry);
+        Some((group, dest))
+    }
 }

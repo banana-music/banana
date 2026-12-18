@@ -13,6 +13,7 @@ import {artHtml, artKey, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
+import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
 import {syncSling} from '../slingshot.js';
@@ -163,6 +164,7 @@ export function renderNP() {
 
  const up = S.up.slice(0, UP_NEXT_CAP);
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
+ cancelWithin(np);
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  let focusSpec = null;
  if (active && typeof np.contains === 'function' && np.contains(active) && active.dataset) {
