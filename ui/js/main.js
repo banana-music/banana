@@ -13,7 +13,7 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
@@ -60,7 +60,7 @@ document.addEventListener('click', e => {
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
  const clrBtn = e.target.closest('[data-clear]');
- if (clrBtn) { const d = $('#clearQ'); if (d && d.open) d.close(); if (clrBtn.dataset.clear === 'confirm') A.clear(); return; }
+ if (clrBtn) { const d = $('#clearQ'); if (d && d.open) d.close(); if (clrBtn.dataset.clear === 'confirm') { focusHideOnQueueClear(); A.clear(); } return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;

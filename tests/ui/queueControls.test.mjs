@@ -190,6 +190,10 @@ test('Remove notices keep their Undo action and Undo sends the notice token back
 test('Clear asks for confirmation before sending clearQueue, and Cancel keeps the queue untouched', () => {
  liveQueue();
  const dialog = env.el('#clearQ');
+ const npEl = env.el('#np');
+ const realNpQuery = npEl.querySelector;
+ const hide = { focused: 0, focus() { this.focused += 1; } };
+ npEl.querySelector = sel => sel === '[data-act="hideNP"]' ? hide : realNpQuery ? realNpQuery.call(npEl, sel) : null;
  fire('click', { target: button({ act: 'clearQ' }) });
  assert.equal(dialog.open, true, 'Clear opens the confirmation dialog');
  assert.match(dialog.innerHTML, /<h2 id="clearQTitle">Clear Up next\?<\/h2><p>This removes all 5 songs waiting in Up next\. Your current song keeps playing\. You can undo this right after\.<\/p>/);
@@ -206,10 +210,12 @@ test('Clear asks for confirmation before sending clearQueue, and Cancel keeps th
  // The dialog wording is singular for one queued song; a custom Undo notice after the clear keeps the rows until the host snapshot arrives.
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 2, playing: true, position_ms: 0, shuffle: false, repeat: 'off', can_next: false, has_history: false,
   current: view(100, 1, 'pick', { state: 'confirmed' }), picks: [], lane: [], tail: [view(104, 5, 'queued')] } });
+ assert.equal(hide.focused, 1, 'after keyboard Clear the emptied panel focuses its hide button instead of dropping focus to the body');
  env.take();
  fire('click', { target: button({ act: 'clearQ' }) });
  assert.match(dialog.innerHTML, /This removes the 1 song waiting in Up next\./);
  fire('click', { target: button({ clear: 'cancel' }) });
+ npEl.querySelector = realNpQuery;
 });
 
 test('SoundCloud entries in Up next keep the same move and Remove controls by entry id', () => {
@@ -229,6 +235,26 @@ test('SoundCloud entries in Up next keep the same move and Remove controls by en
  assert.deepEqual(env.take(), [['move', { entry: 301, direction: 'down' }]], 'SoundCloud picks reorder by entry id inside their zone');
  fire('click', { target: button({ act: 'removeQ', key: '302' }, {}) });
  assert.deepEqual(env.take(), [['remove', { entry: 302 }]], 'Remove sends the SoundCloud entry id');
+});
+
+test('collection rows kept after Add to queue songs carry their own source zone in the tail', () => {
+ reset();
+ onBridge({ op: 'library', payload: localLibrary([{ id: 'al.kq', size: 5, title: 'Keep Queue' }]) });
+ const other = { source: { source: { kind: 'playlist', id: 'pl.other', title: 'Other list' }, position: 0, laneSeq: 2 } };
+ onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: true, position_ms: 0, shuffle: false, repeat: 'off', can_next: true, has_history: false,
+  current: view(400, 1, 'pick', { state: 'confirmed' }),
+  picks: [],
+  lane: [view(401, 2, laneOrigin)],
+  tail: [view(402, 3, 'queued'), view(403, 4, other), view(404, 5, other)] } });
+ const np = env.el('#np').innerHTML;
+ assert.deepEqual(S.up.map(e => e.zone), ['l:playlist:pl.queue', 't', 't:playlist:pl.other', 't:playlist:pl.other'], 'the appended collection rows keep their source zone inside the tail');
+ const controls = [...np.matchAll(/<button class="upact" data-act="(moveUp|moveDown|removeQ)"([^>]*)>/g)].map(m => m[2]);
+ // Rows: lane 401, queued 402, appended 403, appended 404. Row 402 cannot cross the queued/source boundary, 403 cannot move up
+ // past 402, but 403 and 404 can reorder with each other; 401 cannot move down into the tail.
+ const dis = b => /aria-disabled="true"/.test(b);
+ assert.deepEqual([0, 1, 2, 3].map(i => [dis(controls[i * 3]), dis(controls[i * 3 + 1])]), [
+  [true, true], [true, true], [true, false], [false, true]
+ ]);
 });
 
 test('a live snapshot without a tail still renders every lane row and moves within it', () => {

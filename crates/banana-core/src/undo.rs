@@ -215,10 +215,10 @@ impl UndoAction {
             Self::Swap { a, b } => {
                 if let (Some((group, first)), Some((_, second))) = (state.find(a), state.find(b)) {
                     state.group_mut(group).swap(first, second);
-                    let offset = if group == Group::Lane {
-                        state.picks.len()
-                    } else {
-                        0
+                    let offset = match group {
+                        Group::Picks => 0,
+                        Group::Lane => state.picks.len(),
+                        Group::Tail => state.picks.len() + state.lane.len(),
                     };
                     return Some((offset + second + 1) as u32);
                 }

@@ -108,6 +108,11 @@ function upRowHtml(e, i, list) {
  return '<div class="uprow' + (u.sc ? ' sc' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + '</span>') + (e.unavailable ? upWarn(e.unavailable) : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '<span class="upacts"><button class="upact" data-act="moveUp"' + dk + upOff + ' aria-label="Move ' + title + ' up in Up next" title="Move up">' + icon('up', 2.2) + '</button><button class="upact" data-act="moveDown"' + dk + downOff + ' aria-label="Move ' + title + ' down in Up next" title="Move down">' + icon('down', 2.2) + '</button><button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button></span></div>';
 }
 
+/* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
+   hide button is the stable next stop; the flag covers the dialog button being the active element when the snapshot lands. */
+let focusHideAfterClear = false;
+export function focusHideOnQueueClear() { focusHideAfterClear = true; }
+
 /* Replacing the panel markup drops the clicked queue button. Put focus back on the moved row's same control, or on the
    row that took the removed row's place; an emptied queue falls back to the panel's hide button. */
 function restoreUpRowFocus(np, spec) {
@@ -144,14 +149,18 @@ export function renderNP() {
  let focusSpec = null;
  if (active && typeof np.contains === 'function' && np.contains(active) && active.dataset) {
   const act = active.dataset.act;
-  if (act === 'removeQ' || act === 'moveUp' || act === 'moveDown') {
+  if (act === 'removeQ' || act === 'moveUp' || act === 'moveDown' || act === 'clearQ') {
    const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
    const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
    focusSpec = {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
   }
  }
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
- if (focusSpec) restoreUpRowFocus(np, focusSpec);
+ if (focusHideAfterClear) {
+  focusHideAfterClear = false;
+  const hide = typeof np.querySelector === 'function' ? np.querySelector('[data-act="hideNP"]') : null;
+  if (hide && typeof hide.focus === 'function') hide.focus({preventScroll: true});
+ } else if (focusSpec) restoreUpRowFocus(np, focusSpec);
  if (np.classList) np.classList.toggle('cover-side', side);
 }
 export function markPlaying() {

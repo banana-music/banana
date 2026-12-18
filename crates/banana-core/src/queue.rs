@@ -94,7 +94,8 @@ pub struct QueueState {
     pub(crate) current: Option<Entry>,
     pub(crate) picks: Vec<Entry>,
     pub(crate) lane: Vec<Entry>,
-    /// Add to queue entries: they always play after the picks and the collection lane.
+    /// Add to queue entries: they always play after the picks and the collection lane. Collection rows appended while
+    /// this list is non-empty also land here so "added to the end" stays literally true; their origin still names a Source.
     pub(crate) tail: Vec<Entry>,
     pub(crate) lane_source: Option<SourceRef>,
     pub(crate) played: std::collections::BTreeSet<EntryId>,
@@ -158,7 +159,11 @@ impl QueueState {
 
     pub(crate) fn contains_source(&self, source: &SourceRef) -> bool {
         self.lane_source.as_ref() == Some(source)
-            || self.lane.iter().any(|entry| entry.source() == Some(source))
+            || self
+                .lane
+                .iter()
+                .chain(&self.tail)
+                .any(|entry| entry.source() == Some(source))
     }
 
     pub(crate) fn remove(&mut self, id: EntryId) -> Option<Entry> {

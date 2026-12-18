@@ -198,10 +198,13 @@ let appleSample = {key: null, ms: null};
 /* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
    Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
 function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
-function laneZone(v) {
+function collectionSourceZone(v) {
  const src = v && v.entry && v.entry.origin && v.entry.origin.source && v.entry.origin.source.source;
- return src && typeof src === 'object' ? 'l:' + String(src.kind) + ':' + String(src.id) : 'l';
+ return src && typeof src === 'object' ? String(src.kind) + ':' + String(src.id) : '';
 }
+function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
+/* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
+function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
@@ -215,7 +218,7 @@ export function applySnapshot(p) {
  S.up = open ? [].concat(
   (p.picks || []).map(v => upEntry(v, 'p')),
   (p.lane || []).map(v => upEntry(v, laneZone(v))),
-  (p.tail || []).map(v => upEntry(v, 't'))
+  (p.tail || []).map(v => upEntry(v, tailZone(v)))
  ).filter(Boolean) : [];
  // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot

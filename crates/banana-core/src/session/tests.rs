@@ -1440,3 +1440,89 @@ fn tail_entries_move_remove_jump_and_undo_with_absolute_positions() {
     assert_eq!(titles(&s.queue.lane), ["B"]);
     assert_eq!(titles(&s.queue.tail), ["Y", "X"]);
 }
+
+#[test]
+fn repeat_all_lets_add_to_queue_tail_play_before_collection_restarts() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    command(
+        &mut s,
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+    );
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    let mut order = Vec::new();
+    for _ in 0..8 {
+        command(&mut s, Command::Next);
+        order.push(
+            s.queue
+                .current
+                .as_ref()
+                .unwrap()
+                .track
+                .title
+                .as_str()
+                .to_owned(),
+        );
+    }
+    assert_eq!(order, ["B", "Z", "A", "B", "A", "B", "A", "B"]);
+    assert!(
+        s.queue.tail.is_empty(),
+        "the tail drained before the collection refilled"
+    );
+}
+
+#[test]
+fn undo_move_in_tail_reports_the_absolute_position() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "P");
+    command(&mut s, Command::AddToEnd { track: track("X") });
+    command(&mut s, Command::AddToEnd { track: track("Y") });
+    let y = s.queue.tail[1].id;
+    let moved = command(
+        &mut s,
+        Command::Move {
+            entry: y,
+            direction: MoveDirection::Up,
+        },
+    );
+    assert_eq!(notice(&moved).kind.text(), "Y moved to 3");
+    let undone = undo(&mut s, UndoScope::Global);
+    assert_eq!(notice(&undone).kind.text(), "Y is back at position 4.");
+}
+
+#[test]
+fn keep_queue_add_all_goes_after_the_add_to_queue_tail() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    let offer = start(&mut s, "other", &["M", "N"], 0);
+    let effects = command(
+        &mut s,
+        Command::ResolveKeepQueue {
+            prompt: prompt(&offer).id,
+            choice: KeepQueueChoice::AddAll,
+        },
+    );
+    assert_eq!(notice(&effects).kind, NoticeKind::AddedToEnd { added: 2 });
+    let order: Vec<_> = s
+        .queue
+        .upcoming()
+        .map(|entry| entry.track.title.as_str())
+        .collect();
+    assert_eq!(
+        order,
+        ["B", "Z", "M", "N"],
+        "added to the end means after the Add to queue tail"
+    );
+    assert_eq!(titles(&s.queue.lane), ["B"]);
+    assert_eq!(titles(&s.queue.tail), ["Z", "M", "N"]);
+    // Appended collection rows in the tail still Remove and Undo by EntryId.
+    let m = s.queue.tail[1].id;
+    command(&mut s, Command::Remove { entry: m });
+    assert_eq!(titles(&s.queue.tail), ["Z", "N"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.tail), ["Z", "M", "N"]);
+}

@@ -21,7 +21,7 @@
 .uplist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .uplist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
 @supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
-.uprow{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
+.uprow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0}
 .upbtn:hover .tl{text-decoration:underline}
 .uprow .art{width:40px;height:40px;border-radius:5px}
@@ -29,16 +29,17 @@
 .uprow .tl{font-size:14px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
 .uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums}
-/* Per-row queue controls: reorder inside a zone and remove. Boundary arrows stay focusable but aria-disabled. */
-.upacts{display:flex;align-items:center;gap:1px;flex:none;margin-left:-4px}
+/* Per-row queue controls: reorder inside a zone and remove. They wrap onto their own line under the row so the title,
+   duration and unavailable Skip/Retry keep the full width at 300px and 340px. Boundary arrows stay focusable but aria-disabled. */
+.upacts{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex:0 0 100%;margin-left:0}
 .upact{display:grid;place-items:center;width:22px;height:28px;border-radius:6px;color:var(--text2);flex:none;transition:background var(--t-fast),color var(--t-fast)}
 .upact:not([aria-disabled="true"]):not(:disabled):hover,.upact:not([aria-disabled="true"]):not(:disabled).hv{background:var(--hover2);color:var(--text)}
 .upact[aria-disabled="true"],.upact[aria-disabled="true"].hv{color:var(--faint);opacity:.55;cursor:default;background:none}
 .upact:disabled{opacity:.35;cursor:default}
 .upact svg{width:14px;height:14px}
 /* An unavailable row also holds Skip and Retry, so its short status may wrap to a second line instead of being cut
-   ("Blocked by Apple" must stay whole); the two lines fit the row's 52px with the title. Past two lines it ends in an
-   ellipsis; the full sentence stays the tooltip and screen-reader text. */
+   ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
+   Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */
 .uprow .warn{font-size:12px;color:var(--text2);white-space:normal;overflow-wrap:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}

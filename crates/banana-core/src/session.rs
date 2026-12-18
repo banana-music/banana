@@ -685,7 +685,14 @@ impl Session {
                 entries: entries.iter().map(|entry| entry.id).collect(),
             },
         );
-        self.queue.lane.append(&mut entries);
+        // Added to the end means the absolute end: while the Add to queue tail holds songs, appended collection rows join
+        // after it (they still carry their Source origin, so Remove, Move and Undo work by EntryId). With no tail the
+        // existing lane behaviour is unchanged.
+        if self.queue.tail.is_empty() {
+            self.queue.lane.append(&mut entries);
+        } else {
+            self.queue.tail.append(&mut entries);
+        }
         changes.load();
         changes.say(NoticeKind::AddedToEnd { added }, undo);
     }
@@ -976,8 +983,10 @@ impl Session {
     }
 
     fn refill(&mut self) {
+        // The Add to queue tail plays before a repeated collection restarts: never refill while it still holds songs.
         if self.repeat != RepeatMode::All
             || !self.queue.lane.is_empty()
+            || !self.queue.tail.is_empty()
             || self.cycle_log.is_empty()
         {
             return;
