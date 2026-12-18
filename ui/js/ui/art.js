@@ -27,8 +27,9 @@ export function songCover(id) { const s = song(id); if (!s) return {cover: fallb
 
 /* Art paths that failed to load (the host dropped the picture from memory, so the route answers 404). They draw the same
    placeholder as a missing cover until the host sends that path again, which means it holds the picture once more. Memory
-   only and bounded: the oldest mark goes first. */
-export const MAX_BROKEN_ART = 256;
+   only and bounded: the oldest mark goes first. The bound stays well above the covers one screen can show (200 sidebar rows
+   beside a full list page): fewer, and failed covers would push each other's marks out and redraw the page without end. */
+export const MAX_BROKEN_ART = 1024;
 const brokenArt = new Set();
 export function markArtBroken(url) {
  const art = artPath(url);

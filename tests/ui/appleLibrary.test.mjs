@@ -178,7 +178,7 @@ test('library views, sections and references are cleaned and gated; Favorites st
   card('playlist', 'r1', 'Road Trip again', 'x', { ns: 'library' })
  ]);
  cards[1].art = '/art/' + 'a'.repeat(32) + '.jpg';
- const played = new Map([[libLogic.applePlayedKey(cards[1]), 5]]);
+ const played = new Map([['library.playlist.r2', { at: 5, twin: 'Quiet Mix\u0000\u00001' }]]);
  const rows = libLogic.sidebarAppleRows(cards, played);
  assert.deepEqual(rows.map(r => [r.id, r.title, r.sub, r.source, r.trackCount, r.order, r.played]), [
   ['apple:library.playlist.r1', 'Road Trip', 'Curated by Sam', 'apple', 12, 0, 0],
@@ -602,6 +602,204 @@ test('Apple rows: a failed read keeps local playlists, says so honestly, retries
  html = sideHtml();
  assert.match(html, /<p>Sign in again to bring your Apple Music playlists back\.<\/p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="appleSettings" data-fk="pl:apple:signin">Sign in again<\/button><\/div>/);
  assert.doesNotMatch(html, /appleSidebarRetry|retries in a minute/);
+});
+
+/* Runs f with every timer caught; fire() runs the one quiet sidebar retry it left, if any. */
+function catchTimers(f) {
+ const timers = [], real = globalThis.setTimeout;
+ globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return { unref() {} }; };
+ try { f(); } finally { globalThis.setTimeout = real; }
+ return timers.filter(t => t[1] === browse.SIDEBAR_RETRY_MS).map(t => t[0]);
+}
+const LISTS = (from, n = 3) => Array.from({ length: n }, (_, i) => card('playlist', 'g' + (from + i), 'List ' + (from + i), null, { ns: 'library' }));
+/* An account whose first page (g0 to g2) is loaded and whose second page is on its way. */
+function firstOfTwo() {
+ connectApple();
+ loadLibrary({ ...DEMO, playlists: [] });
+ for (const p of [...Lib.playlists.keys()]) Lib.playlists.delete(p);
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', LISTS(0), { next_cursor: 'c2' });
+ env.take();
+ return lastId('libraryPlaylists');
+}
+const IDS = (...n) => n.map(i => 'apple:library.playlist.g' + i);
+
+test('Apple rows: a followed page that fails keeps the rows, says some are missing and recovers by the quiet retry and by Retry', () => {
+ const second = firstOfTwo();
+ const [quiet, ...rest] = catchTimers(() => failed(second, 'libraryPlaylists', 'busy'));
+ assert.ok(quiet, 'a quiet retry is scheduled');
+ assert.equal(rest.length, 0);
+ let html = sideHtml();
+ assert.match(html, /didn&#39;t sync<\/span><\/div><p>Some of your Apple Music playlists couldn&#39;t load\. Banana retries in a minute\.<\/p>.*data-act="appleSidebarRetry"/);
+ assert.deepEqual(appleRowIds(html), IDS(0, 1, 2), 'the loaded rows stay');
+ // The quiet retry asks for the missing page only; failing again offers Retry again.
+ quiet();
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', cursor: 'c2', refresh: false }]);
+ assert.doesNotMatch(sideHtml(), /plsync/, 'no failure while it is asked again');
+ catchTimers(() => failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'offline'));
+ assert.match(sideHtml(), /<p>You&#39;re offline\. Some of your Apple Music playlists couldn&#39;t load\. Banana retries in a minute\.<\/p>/);
+ // Retry in the sidebar, with the same list open in Library: the page arrives without moving focus or speaking.
+ openLibrary('playlists', 'apple');
+ env.take(); env.el('#announce').textContent = 'quiet';
+ browseAct('appleSidebarRetry', {});
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', cursor: 'c2', refresh: false }]);
+ const focused = withDrawnFocus(() => page(lastId('libraryPlaylists'), 'libraryPlaylists', LISTS(3), { more: true }));
+ assert.deepEqual(focused, []);
+ assert.equal(env.el('#announce').textContent, 'quiet');
+ html = sideHtml();
+ assert.deepEqual(appleRowIds(html), IDS(0, 1, 2, 3, 4, 5));
+ assert.doesNotMatch(html, /plsync/);
+ assert.equal(AB.sideRetry, 0);
+ // An expired sign in on a further page is not retried.
+ assert.deepEqual(catchTimers(() => failed(firstOfTwo(), 'libraryPlaylists', 'expired')), []);
+ assert.match(sideHtml(), /<p>Sign in again to load the rest of your Apple Music playlists\.<\/p>/);
+ assert.doesNotMatch(sideHtml(), /appleSidebarRetry|retries in a minute/);
+ // A page the bridge refuses to send at all is a failed page too.
+ connectApple();
+ const real = window.banana.appleBrowse, first = lastId('libraryPlaylists');
+ window.banana.appleBrowse = () => null;
+ try { assert.equal(catchTimers(() => page(first, 'libraryPlaylists', LISTS(0), { next_cursor: 'c2' })).length, 1); } finally { window.banana.appleBrowse = real; }
+ assert.match(sideHtml(), /Some of your Apple Music playlists couldn&#39;t load\. Banana retries in a minute/);
+});
+
+test('Apple rows: quiet retries stay bounded when the first page loads and the next one always fails', () => {
+ let timers = catchTimers(() => failed(firstOfTwo(), 'libraryPlaylists', 'stale'));
+ let rounds = 0;
+ while (timers.length && rounds < 10) {
+  rounds++;
+  const fire = timers[0];
+  timers = catchTimers(() => {
+   fire();
+   page(lastId('libraryPlaylists'), 'libraryPlaylists', LISTS(0), { next_cursor: 'c2' });
+   failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'stale');
+  });
+ }
+ assert.equal(rounds, browse.SIDEBAR_RETRIES);
+ assert.match(sideHtml(), /Some of your Apple Music playlists couldn&#39;t load\.<\/p>/, 'no retry is promised any more, Retry stays');
+ assert.match(sideHtml(), /appleSidebarRetry/);
+});
+
+test('Apple rows: a row kept after a failed refresh still opens its playlist; another account\'s never does', () => {
+ catchTimers(() => failed(firstOfTwo(), 'libraryPlaylists', 'stale'));
+ browseAct('appleSidebarRetry', {});
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', refresh: true }], 'a dead cursor reads the list again');
+ catchTimers(() => failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'busy'));
+ assert.deepEqual(browse.colOf('libraryPlaylists').items, []);
+ assert.deepEqual(appleRowIds(sideHtml()), IDS(0, 1, 2));
+ env.take();
+ browseAct('appleSidebarOpen', { dataset: { id: IDS(1)[0] } });
+ assert.deepEqual(router.route.ref, ref('playlist', 'g1', 'library'));
+ assert.equal(router.route.title, 'List 1');
+ assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'g1', 'library'), refresh: false }]);
+ assert.match(sideHtml(), /data-id="apple:library\.playlist\.g1"[^>]*aria-current="page"/);
+ // Playing it counts too, although the list itself has not come back.
+ page(lastId('playlistTracks'), 'playlistTracks', [songRow(921, { pos: 0, key: 'kept-1' })], { detail: ref('playlist', 'g1', 'library') });
+ browseAct('appleListPlay', el(/data-act="appleListPlay" data-ai="(a\d+)"/.exec(view())[1]));
+ assert.equal(appleRowIds(sideHtml())[0], IDS(1)[0]);
+ // The next account generation: the same row id opens nothing, before and after its own list fails.
+ setRoute({ name: 'home' });
+ GEN++;
+ bstate();
+ const before = router.route;
+ browseAct('appleSidebarOpen', { dataset: { id: IDS(1)[0] } });
+ catchTimers(() => failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'busy'));
+ browseAct('appleSidebarOpen', { dataset: { id: IDS(1)[0] } });
+ assert.equal(router.route, before);
+});
+
+test('Apple rows: Retry still asks after a failed next page is followed by a failed refresh', () => {
+ // A card from the list meets a dead reference after page two failed; recovery refreshes the list and that fails too.
+ catchTimers(() => failed(firstOfTwo(), 'libraryPlaylists', 'timeout'));
+ browseAct('appleSidebarOpen', { dataset: { id: IDS(0)[0] } });
+ failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: ref('playlist', 'g0', 'library') });
+ assert.deepEqual(browses().slice(-1), [{ view: 'libraryPlaylists', refresh: true }], 'recovery refreshes the list');
+ const [quiet] = catchTimers(() => failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'offline'));
+ assert.match(sideHtml(), /retries in a minute/);
+ env.take();
+ quiet();
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', refresh: false }], 'the promised retry is really sent');
+ catchTimers(() => failed(lastId('libraryPlaylists'), 'libraryPlaylists', 'offline'));
+ env.take();
+ browseAct('appleSidebarRetry', {});
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', refresh: false }], 'and so is Retry');
+});
+
+test('Recently played keeps same-named Apple playlists apart, orders plays in the same millisecond and survives new references', () => {
+ const twins = p => [card('playlist', p + '0', 'Mix', null, { ns: 'library' }), card('playlist', p + '1', 'Mix', null, { ns: 'library' }), card('playlist', p + '2', 'Other', null, { ns: 'library' })];
+ const ids = (...k) => k.map(x => 'apple:library.playlist.' + x);
+ const played = k => browse.noteApplePlayed(ref('playlist', k, 'library'));
+ connectApple();
+ loadLibrary({ ...DEMO, playlists: [] });
+ for (const p of [...Lib.playlists.keys()]) Lib.playlists.delete(p);
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', twins('t'));
+ const now = Date.now;
+ Date.now = () => 1800000000000;
+ try {
+  played('t0'); played('t1');
+  assert.deepEqual(appleRowIds(sideHtml()), ids('t1', 't0', 't2'), 'the second of two same-named playlists leads once it is played last');
+  played('t2'); played('t0');
+  assert.deepEqual(appleRowIds(sideHtml()), ids('t0', 't2', 't1'));
+  // The host names every playlist anew when the list is read again; each keeps its own place.
+  browse.request(browse.colOf('libraryPlaylists'), 'refresh');
+  page(lastId('libraryPlaylists'), 'libraryPlaylists', twins('u'));
+  assert.deepEqual(appleRowIds(sideHtml()), ids('u0', 'u2', 'u1'));
+  played('u1');
+  assert.deepEqual(appleRowIds(sideHtml()), ids('u1', 'u0', 'u2'));
+  assert.equal(AB.played.size, 3, 'a play under the old reference is replaced, not kept beside the new one');
+ } finally { Date.now = now; }
+});
+
+test('a quiet redraw keeps the keyboard on a group header', () => {
+ appleOnly();
+ Lib.playlists.set('spotify.pl.one', { id: 'spotify.pl.one', title: 'Spotify list', source: 'spotify', cover: ['orb', '#333333', '#444444', '#555555'], songIds: ['s1'] });
+ applyPlaylistMenuChoice('group:service');
+ const list = env.el('#pllist'), calls = [];
+ assert.match(sideHtml(), /data-group="apple" data-fk="plg:apple" aria-expanded="true"/);
+ assert.match(sideHtml(), /data-group="spotify" data-fk="plg:spotify"/);
+ list.contains = () => true;
+ list.querySelector = sel => (calls.push(sel), { focus: o => calls.push(o) });
+ document.activeElement = { dataset: { fk: 'plg:apple' } };
+ try {
+  Lib.playlists.get('spotify.pl.one').title = 'Renamed';
+  renderPlaylists();
+  assert.deepEqual(calls, ['[data-fk="plg:apple"]', { preventScroll: true }]);
+ } finally {
+  delete list.contains; delete list.querySelector; document.activeElement = null;
+  applyPlaylistMenuChoice('group:service');
+  Lib.playlists.delete('spotify.pl.one');
+ }
+});
+
+test('turning the playlists read off and on within one generation starts over: no old rows, play order or retry', () => {
+ const second = firstOfTwo();
+ browse.noteApplePlayed(ref('playlist', 'g2', 'library'));
+ const [quiet] = catchTimers(() => failed(second, 'libraryPlaylists', 'busy'));
+ // A playlist page waiting for this list settles instead of loading for good.
+ browseAct('appleSidebarOpen', { dataset: { id: IDS(0)[0] } });
+ failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: ref('playlist', 'g0', 'library') });
+ const late = lastId('libraryPlaylists');
+ bstate(GEN, { ...ALL, libraryPlaylists: false });
+ assert.equal(appleRowIds(sideHtml()).length, 0);
+ assert.equal(browse.colOf('libraryPlaylists'), null);
+ assert.equal(browse.colOf('playlistTracks', ref('playlist', 'g0', 'library')).state, 'failed');
+ assert.deepEqual([AB.played.size, AB.sideLast.length, AB.sideRetry, AB.sideRetries], [0, 0, 0, 0]);
+ env.take();
+ quiet();
+ page(late, 'libraryPlaylists', LISTS(0));
+ assert.deepEqual(browses(), [], 'the old retry asks for nothing');
+ assert.equal(appleRowIds(sideHtml()).length, 0);
+ bstate(GEN, ALL);
+ assert.deepEqual(browses().filter(b => b.view === 'libraryPlaylists'), [{ view: 'libraryPlaylists', refresh: false }]);
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', LISTS(0));
+ assert.deepEqual(appleRowIds(sideHtml()), IDS(0, 1, 2), 'Apple\'s own order again');
+});
+
+test('failed covers of a full sidebar beside a full list page all stay marked, so the page settles', async () => {
+ const { markArtBroken, artBroken, artArrived } = await import('../../ui/js/ui/art.js');
+ const urls = Array.from({ length: 2 * browse.MAX_LIST_ITEMS + 1 }, (_, i) => '/art/' + (i + 1).toString(16).padStart(32, '0') + '.png');
+ for (const u of urls) assert.equal(markArtBroken(u), true);
+ assert.ok(urls.every(artBroken), 'no mark pushes out another that is on screen');
+ assert.ok(urls.every(u => !markArtBroken(u)), 'so a redraw finds nothing new to draw');
+ urls.forEach(artArrived);
 });
 
 test('Apple rows go with sign-out, a new account or a disabled read, and come back only for the confirmed account', () => {

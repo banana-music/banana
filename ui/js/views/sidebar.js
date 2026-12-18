@@ -126,13 +126,15 @@ function syncFailedCard(service) {
  const off = canAct ? '' : ' disabled title="Service recovery is not available in this build yet"';
  return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon(service, 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc('Showing your ' + name + ' playlists from the last sync. Banana retries in a minute.') + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="accountRetry" data-service="' + service + '"' + off + '>Retry</button><button class="plsyncbtn" data-act="accountSignIn" data-service="' + service + '"' + off + '>Sign in again</button></div></div>';
 }
-/* The live Apple Music read failed: the same card, saying only what is true. Rows from an earlier read stay below it; a
+/* The live Apple Music read failed: the same card, saying only what is true. Rows from an earlier read, or the pages that
+   loaded before a further one failed, stay below it; a
    quiet retry is promised only while one is really scheduled; an expired sign in offers Sign in again (Settings) only. */
 function appleFailedCard() {
  const a = SIDEBAR.apple, name = SERVICE_NAMES.apple;
  const expired = a.error === 'expired' || a.error === 'forbidden';
  const kept = a.rows.length > 0;
- let line = expired ? 'Sign in again to bring your ' + name + ' playlists back.'
+ let line = expired ? (a.partial ? 'Sign in again to load the rest of your ' + name + ' playlists.' : 'Sign in again to bring your ' + name + ' playlists back.')
+  : a.partial ? (a.error === 'offline' ? 'You\'re offline. ' : '') + 'Some of your ' + name + ' playlists couldn\'t load.'
   : a.error === 'offline' ? 'You\'re offline.' + (kept ? ' Showing your ' + name + ' playlists from the last sync.' : '')
   : kept ? 'Showing your ' + name + ' playlists from the last sync.' : 'Your ' + name + ' playlists couldn\'t load.';
  if (!expired && a.retrying) line += ' Banana retries in a minute.';
@@ -185,7 +187,7 @@ export function renderPlaylists() {
    const card = g.id === 'apple' && appleFail ? appleFailedCard() : fail ? syncFailedCard(g.id) : '';
    const wait = g.id === 'apple' && appleWait;
    const rows = g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('') + (wait ? appleSkeleton(3) : '');
-   return '<section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + '><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : g.playlists.length) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
+   return '<section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + '><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : g.playlists.length) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
   }).join('') : '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  } else {
   if (appleFail) html += appleFailedCard();

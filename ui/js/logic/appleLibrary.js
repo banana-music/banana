@@ -89,23 +89,40 @@ export const detailCover = route => ({cover: fallbackCover(String(route && route
 /* ---------- Sidebar rows for Apple Music library playlists ----------
    Each playlist card of the account's libraryPlaylists read becomes one sidebar row, in Apple's order. A row is a view of
    the live account only: it is built again from the loaded cards on every change, never stored with the library or in the
-   page's saved state. Its id names the host reference of this account generation; its played key (title and subtitle)
-   survives a refreshed reference within the same run so Recently played keeps its order. The placeholder cover uses the
+   page's saved state. Its id names the host reference of this account generation. The placeholder cover uses the
    same seed as the Library card and the detail header, so all three draw the same picture until the real cover arrives.
    trackCount is kept only when Apple supplied it; a missing count stays unknown and is never made up. */
 export const appleRowId = ref => APPLE_ROW_PREFIX + refKey(ref);
-export const applePlayedKey = card => String(card && card.title || '') + '\u0000' + String(card && card.subtitle || '');
+const rowCards = items => {
+ const seen = new Set();
+ return (Array.isArray(items) ? items : []).filter(it => {
+  if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist' || typeof it.title !== 'string' || !it.title) return false;
+  const k = refKey(it.ref);
+  return seen.has(k) ? false : !!seen.add(k);
+ });
+};
+/* The twin key of every row, by reference: title, subtitle and its place among the rows that share both, in Apple's order.
+   The host gives new references when the list is read again, and this is what still names the same playlist then. */
+export function appleTwins(items) {
+ const out = new Map(), n = new Map();
+ for (const it of rowCards(items)) {
+  const text = it.title + '\u0000' + (it.subtitle || '');
+  n.set(text, (n.get(text) || 0) + 1);
+  out.set(refKey(it.ref), text + '\u0000' + n.get(text));
+ }
+ return out;
+}
+/* played: reference key -> {at, twin}. A play belongs to the row with its reference; one whose reference is not in the list
+   (a refresh replaced it) belongs to its twin. */
 export function sidebarAppleRows(items, played) {
- const out = [], seen = new Set();
- for (const it of Array.isArray(items) ? items : []) {
-  if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist' || typeof it.title !== 'string' || !it.title) continue;
-  const id = appleRowId(it.ref);
-  if (seen.has(id)) continue;
-  seen.add(id);
+ const out = [], twins = appleTwins(items), moved = new Map();
+ for (const [k, rec] of played || []) if (!twins.has(k)) moved.set(rec.twin, rec.at);
+ for (const it of rowCards(items)) {
+  const k = refKey(it.ref), own = played && played.get(k);
   const sub = typeof it.subtitle === 'string' ? it.subtitle : '';
-  const at = played && typeof played.get === 'function' ? played.get(applePlayedKey(it)) : undefined;
+  const at = own ? own.at : moved.get(twins.get(k));
   out.push({
-   id, title: it.title, sub, source: 'apple', ref: it.ref, order: out.length,
+   id: appleRowId(it.ref), title: it.title, sub, source: 'apple', ref: it.ref, order: out.length,
    trackCount: Number.isInteger(it.trackCount) && it.trackCount > 0 ? it.trackCount : null,
    cover: fallbackCover(it.title + '\u0000' + sub), art: typeof it.art === 'string' ? it.art : undefined,
    played: Number.isFinite(at) ? at : 0

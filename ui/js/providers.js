@@ -16,12 +16,12 @@ export const P = {active: false, fixture: null, accounts: {}, retryTimers: new M
 /* Live Apple Music account state for the sidebar (real appleStatus + appleBrowseState + the library playlists read).
    appleBrowse.js keeps this small snapshot current, rows included; fixtures never touch it. rows are views of the live
    account, never library playlists: they are not in Lib.playlists and never saved. error is the failure code of the read,
-   retrying is true while one quiet retry is scheduled. */
-export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', error: null, retrying: false, count: null, rows: []}};
+   retrying is true while one quiet retry is scheduled, partial when rows loaded and only a further page failed. */
+export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', error: null, partial: false, retrying: false, count: null, rows: []}};
 export function setSidebarApple(snap) {
  SIDEBAR.apple = {
   on: !!(snap && snap.on), connected: !!(snap && snap.connected), enabled: snap && snap.enabled ? snap.enabled : null,
-  state: snap && snap.state || 'idle', error: snap && typeof snap.error === 'string' ? snap.error : null, retrying: !!(snap && snap.retrying),
+  state: snap && snap.state || 'idle', error: snap && typeof snap.error === 'string' ? snap.error : null, partial: !!(snap && snap.partial), retrying: !!(snap && snap.retrying),
   count: snap && typeof snap.count === 'number' ? snap.count : null,
   rows: snap && Array.isArray(snap.rows) ? snap.rows.slice() : []
  };
