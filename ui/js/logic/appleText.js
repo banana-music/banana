@@ -102,7 +102,8 @@ export const BROWSE_LINES = {
  shuffleLoaded: 'Shuffle loaded songs',
  shuffle: 'Shuffle',
  gone: 'This Apple Music page is no longer available.',
- itemGone: 'This Apple Music item is no longer available.'
+ itemGone: 'This Apple Music item is no longer available.',
+ itemAmbiguous: 'This Apple Music item could not be matched after the list changed.'
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {

@@ -50,7 +50,7 @@ export function sectionMeta(section, entry) {
  const n = Array.isArray(entry.items) ? entry.items.length : 0;
  if (!n) return '';
  const noun = section === 'songs' ? 'song' : section === 'playlists' ? 'playlist' : section === 'albums' ? 'album' : 'artist';
- return plural(n, noun, noun + 's') + (entry.cursor !== null ? ' shown' : '');
+ return plural(n, noun, noun + 's') + (entry.complete === true ? '' : ' shown');
 }
 
 /* Where Apple Music Favorites stands. 'off' when Apple Music is not on this page at all, 'signedOut' before an
@@ -76,8 +76,8 @@ export function detailMeta(route, entry) {
  const done = !!(entry && entry.state === 'done');
  const songs = done ? entry.items.filter(it => it.kind === 'song') : [];
  const n = songs.length;
- const partial = done && entry.cursor !== null;
- const complete = done && !partial;
+ const complete = done && entry.complete === true;
+ const partial = done && !complete;
  let duration = 0, known = n > 0;
  for (const it of songs) {
   const ms = it.track && it.track.durationMs;

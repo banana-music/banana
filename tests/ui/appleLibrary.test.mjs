@@ -154,16 +154,21 @@ test('library views, sections and references are cleaned and gated; Favorites st
  assert.equal(libLogic.favoritesState({ appleOn: true, connected: true, enabled: { ...ALL, favorites: true }, entry: { state: 'done', items: [{}] } }), 'done');
  // Detail header values come only from what is known.
  const r = { ref: ref('playlist', 'p1', 'library'), title: 'Mix', sub: 'Curator' };
- let m = libLogic.detailMeta(r, { state: 'done', cursor: 'k2', items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
+ let m = libLogic.detailMeta(r, { state: 'done', cursor: 'k2', complete: false, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
  assert.deepEqual(m.chips, ['2 songs shown']);
  assert.equal(m.footer, '');
  assert.equal(m.kind, 'Playlist');
- m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
+ m = libLogic.detailMeta(r, { state: 'done', cursor: null, complete: true, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
  assert.deepEqual(m.chips, ['2 songs', '7 min']);
  assert.equal(m.footer, '2 songs · 7 min');
- m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] });
+ m = libLogic.detailMeta(r, { state: 'done', cursor: null, complete: false, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] });
+ assert.deepEqual(m.chips, ['2 songs shown'], 'a null cursor without the completion flag stays neutral');
+ assert.equal(m.footer, '', 'and never gives a total');
+ m = libLogic.detailMeta(r, { state: 'done', cursor: null, complete: true, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] });
  assert.deepEqual(m.chips, ['2 songs'], 'an unknown duration never becomes a made-up total');
  assert.equal(m.footer, '2 songs');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, complete: false, items: [{ kind: 'song' }] }), '1 song shown');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, complete: true, items: [{ kind: 'song' }] }), '1 song');
  // The sidebar row only exists for a connected live account whose playlists read is on (or still unknown).
  assert.equal(libLogic.sidebarAppleRow(null), null);
  assert.equal(libLogic.sidebarAppleRow({ on: true, connected: false, enabled: null }), null);
@@ -748,51 +753,249 @@ test('a stale card whose refreshed feed no longer lists it ends on the honest it
  assert.equal(AB.cols.get('recommendations').state, 'done', 'the refreshed owning feed stays usable');
 });
 
-test('a play refused with notAllowed refreshes the owning library feed and retries the row play once from fresh rows', () => {
+test('an uncorrelated rejected Play next never replays accepted browse commands', () => {
  connectApple();
  openLibrary('songs', 'apple');
  page(lastId('librarySongs'), 'librarySongs', [songRow(31, { pos: 0, key: 'old1' }), songRow(32, { pos: 1, key: 'old2' })]);
  const ai = /data-ai="(a\d+)" data-fk="i0"/.exec(tableOf(view()))[1];
- env.take(); sentLog.length = 0; env.el('#toast').innerHTML = '';
- assert.equal(browseRowPlay({ dataset: { ai } }), true);
- assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext']);
- onBridge({ op: 'error', payload: { code: 'notAllowed' } });
- assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: true }], 'the top-level library feed refreshes itself with refresh:true');
- assert.doesNotMatch(env.el('#toast').innerHTML, /Banana could not do that/, 'recovery replaces the generic error toast');
- const refresh = lastId('librarySongs');
  env.take(); sentLog.length = 0;
- page(refresh, 'librarySongs', [songRow(31, { pos: 0, key: 'new1' }), songRow(32, { pos: 1, key: 'new2' })]);
- assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').map(c => [c[0], c[1].track.identity.catalog]),
-  [['playNow', 'c31'], ['playNext', 'c32']], 'the same action runs once from the fresh rows');
- assert.deepEqual(browses(), [], 'no second read until the retried action is refused');
+ assert.equal(browseRowPlay({ dataset: { ai } }), true);
+ assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext'], 'Play now and Play next are independent commands');
+ // The host error has no command id: a refused Play next must not be treated as a failed batch and replay Play now or any
+ // accepted commands, nor refresh or retry the feed.
  onBridge({ op: 'error', payload: { code: 'notAllowed' } });
- assert.equal(env.el('#toast').innerHTML, '<span>' + esc(W.itemGone) + '</span>', 'a second refusal says the item is gone');
- assert.deepEqual(browses(), [], 'the retry is bounded: no further refresh or play request');
+ assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'appleBrowse'), [],
+  'no accepted command is replayed and no browse refresh is started');
+ assert.equal(browse.colOf('librarySongs').state, 'done');
 });
 
-test('a stale row play inside an album detail refreshes its owning Library feed, refreshes the detail and retries playback once', () => {
+test('an unrelated notAllowed error after a browse song play does not restart playback or refresh the feed', () => {
+ openHome([shelf('g1', 'Mix', [songRow(81, { pos: 0, key: 'mix-81' })])]);
+ env.take(); sentLog.length = 0;
+ browseAct('applePlay', el(tok('applePlay', 'Play Song 81')));
+ assert.deepEqual(env.take().map(c => c[0]), ['playNow']);
+ onBridge({ op: 'error', payload: { code: 'notAllowed' } });
+ assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'appleBrowse'), [],
+  'an unrelated refusal neither restarts playback nor refreshes the owning feed');
+});
+
+test('stale card recovery prefers the exact reference when duplicate-title cards reorder', () => {
  connectApple({ ...ALL, libraryAlbums: true });
  openLibrary('albums', 'apple');
- page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'a1', 'Blonde', 'Frank Ocean', { ns: 'library' })]);
- browseAct('appleOpen', el(tok('appleOpen', 'Open Blonde')));
- page(lastId('albumTracks'), 'albumTracks', [songRow(61, { pos: 0, key: 'a-old' })], { detail: ref('album', 'a1', 'library') });
- const ai = /data-ai="(a\d+)" data-fk="i0"/.exec(tableOf(view()))[1];
- env.take(); sentLog.length = 0; env.el('#toast').innerHTML = '';
- assert.equal(browseRowPlay({ dataset: { ai } }), true);
- env.take();
- onBridge({ op: 'error', payload: { code: 'notAllowed' } });
- assert.deepEqual(browses(), [{ view: 'libraryAlbums', refresh: true }], 'the owning library albums feed is refreshed');
- const feedRefresh = lastId('libraryAlbums');
+ page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'x1', 'Same album', 'Artist', { ns: 'library' }), card('album', 'x2', 'Same album', 'Artist', { ns: 'library' })]);
+ const opens = [...view().matchAll(/data-act="appleOpen" data-ai="(a\d+)"[^>]*aria-label="Open Same album"/g)].map(m => m[1]);
+ assert.equal(opens.length, 2);
+ browseAct('appleOpen', el(opens[1]));
+ const first = lastId('albumTracks');
+ assert.deepEqual(browses().slice(-1), [{ view: 'albumTracks', detail: ref('album', 'x2', 'library'), refresh: false }]);
  env.take(); sentLog.length = 0;
- page(feedRefresh, 'libraryAlbums', [card('album', 'a2', 'Blonde', 'Frank Ocean', { ns: 'library' })]);
- assert.deepEqual(browses(), [{ view: 'albumTracks', detail: ref('album', 'a2', 'library'), refresh: true }], 'the detail is refreshed with the fresh album handle');
- assert.equal(router.route.ref.id, 'a2');
- const detailRefresh = lastId('albumTracks');
+ failed(first, 'albumTracks', 'notFound', { detail: ref('album', 'x2', 'library') });
+ const refresh = lastId('libraryAlbums');
  env.take(); sentLog.length = 0;
- page(detailRefresh, 'albumTracks', [songRow(61, { pos: 0, key: 'a-fresh' })], { detail: ref('album', 'a2', 'library') });
- assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').map(c => [c[0], c[1].track.identity.catalog]),
-  [['playNow', 'c61']], 'playback is retried once from the refreshed detail rows');
- assert.match(tableOf(view()), /Song 61/);
+ // Same two cards reordered with the same opaque handles: the exact reference chooses x2, not whichever comes first.
+ page(refresh, 'libraryAlbums', [card('album', 'x2', 'Same album', 'Artist', { ns: 'library' }), card('album', 'x1', 'Same album', 'Artist', { ns: 'library' })]);
+ assert.deepEqual(browses(), [{ view: 'albumTracks', detail: ref('album', 'x2', 'library'), refresh: false }]);
+ assert.equal(router.route.ref.id, 'x2');
+ page(lastId('albumTracks'), 'albumTracks', [songRow(511, { pos: 0, key: 'x2-row' })], { detail: ref('album', 'x2', 'library') });
+ assert.match(tableOf(view()), /Song 511/);
+});
+
+test('stale card recovery stops on ambiguous duplicate-title cards instead of opening or playing the wrong one', () => {
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'y1', 'Twin album', 'Artist', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Twin album')));
+ failed(lastId('albumTracks'), 'albumTracks', 'notFound', { detail: ref('album', 'y1', 'library') });
+ const refresh = lastId('libraryAlbums');
+ env.take(); sentLog.length = 0;
+ // Both fresh cards have new handles and identical supplied fields, so neither can be chosen safely by label or position.
+ page(refresh, 'libraryAlbums', [card('album', 'y2', 'Twin album', 'Artist', { ns: 'library' }), card('album', 'y3', 'Twin album', 'Artist', { ns: 'library' })]);
+ assert.deepEqual(browses(), [], 'ambiguous duplicates do not send a detail request');
+ const html = view();
+ assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
+ assert.doesNotMatch(html, /browseRetry/, 'ambiguity offers no Retry that could pick the wrong card');
+});
+
+test('stale card recovery matches a unique card by stable fields when it reorders and handles rotate', () => {
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'u1', 'First card', 'Artist', { ns: 'library' }), card('album', 'u2', 'Second card', 'Artist', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Second card')));
+ failed(lastId('albumTracks'), 'albumTracks', 'notFound', { detail: ref('album', 'u2', 'library') });
+ const refresh = lastId('libraryAlbums');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'libraryAlbums', [card('album', 'u4', 'Second card', 'Artist', { ns: 'library' }), card('album', 'u3', 'First card', 'Artist', { ns: 'library' })]);
+ assert.deepEqual(browses(), [{ view: 'albumTracks', detail: ref('album', 'u4', 'library'), refresh: false }], 'the unique supplied fields follow the reordered card to its fresh handle');
+ assert.equal(router.route.ref.id, 'u4');
+});
+
+test('stale card recovery follows the fresh feed cursor to a later page and finds the card there', () => {
+ connectApple();
+ openLibrary('playlists', 'apple');
+ const pref = ref('playlist', 'pg1', 'library');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'other1', 'Other One', 'Curator', { ns: 'library' })], { next_cursor: 'n2' });
+ browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'pg1', 'Page Two List', 'Curator', { ns: 'library' })], { more: true, next_cursor: 'n3' });
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Page Two List')));
+ const firstDetail = lastId('playlistTracks');
+ assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: pref, refresh: false }]);
+ failed(firstDetail, 'playlistTracks', 'notFound', { detail: pref });
+ const refresh = lastId('libraryPlaylists');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'libraryPlaylists', [card('playlist', 'other2', 'Other Two', 'Curator', { ns: 'library' })], { next_cursor: 'n9' });
+ assert.deepEqual(browses(), [{ view: 'libraryPlaylists', cursor: 'n9', refresh: false }], 'the fresh parent cursor is followed automatically');
+ const moreId = lastId('libraryPlaylists');
+ env.take(); sentLog.length = 0;
+ page(moreId, 'libraryPlaylists', [card('playlist', 'pg2', 'Page Two List', 'Curator', { ns: 'library' })], { more: true });
+ assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'pg2', 'library'), refresh: false }], 'the card is found on fresh page two and the detail is retried with its fresh handle');
+ assert.equal(router.route.ref.id, 'pg2');
+ page(lastId('playlistTracks'), 'playlistTracks', [songRow(521, { pos: 0, key: 'pg2-row' })], { detail: ref('playlist', 'pg2', 'library') });
+ assert.match(tableOf(view()), /Song 521/);
+});
+
+test('stale card recovery stops honestly when fresh cursor pages are exhausted or hit the page bound', () => {
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'other1', 'Other One', 'Curator', { ns: 'library' })], { next_cursor: 'n2' });
+ browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'pe1', 'Vanishing List', 'Curator', { ns: 'library' })], { more: true });
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Vanishing List')));
+ failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: ref('playlist', 'pe1', 'library') });
+ const exhaustedRefresh = lastId('libraryPlaylists');
+ page(exhaustedRefresh, 'libraryPlaylists', [card('playlist', 'other2', 'Other Two', 'Curator', { ns: 'library' })], { next_cursor: 'n9' });
+ const exhaustedMore = lastId('libraryPlaylists');
+ env.take(); sentLog.length = 0;
+ page(exhaustedMore, 'libraryPlaylists', [card('playlist', 'other3', 'Other Three', 'Curator', { ns: 'library' })], { more: true });
+ assert.deepEqual(browses(), [], 'an exhausted fresh feed sends no detail request');
+ assert.match(view(), /This Apple Music item is no longer available\./);
+ assert.doesNotMatch(view(), /browseRetry/);
+ // Bounded follow: a cursor that never ends stops after RECOVERY_MAX_PAGES fresh pages.
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'loop-other', 'Loop Other', 'Curator', { ns: 'library' })], { next_cursor: 'n2' });
+ browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'loop-target', 'Loop Target', 'Curator', { ns: 'library' })], { more: true });
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Loop Target')));
+ failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: ref('playlist', 'loop-target', 'library') });
+ const loopRefresh = lastId('libraryPlaylists');
+ env.take(); sentLog.length = 0;
+ page(loopRefresh, 'libraryPlaylists', [card('playlist', 'loop-0', 'Loop Zero', 'Curator', { ns: 'library' })], { next_cursor: 'p1' });
+ for (let n = 2; n <= browse.RECOVERY_MAX_PAGES; n++) {
+  const req = sentLog[sentLog.length - 1];
+  assert.deepEqual(req[1], { view: 'libraryPlaylists', cursor: 'p' + (n - 1), refresh: false });
+  page(req[0], 'libraryPlaylists', [card('playlist', 'loop-' + n, 'Loop ' + n, 'Curator', { ns: 'library' })], { more: true, next_cursor: 'p' + n });
+ }
+ assert.equal(sentLog[sentLog.length - 1][1].cursor, 'p' + (browse.RECOVERY_MAX_PAGES - 1), 'fresh pages were followed only up to the bound');
+ const before = sentLog.length;
+ assert.equal(browses().filter(b => b.cursor === 'p' + browse.RECOVERY_MAX_PAGES).length, 0, 'the cursor on the last bounded page is never requested');
+ renderView({ keepFocus: true });
+ assert.equal(sentLog.length, before);
+ assert.match(view(), /This Apple Music item is no longer available\./);
+});
+
+test('a capped or trimmed null cursor never claims complete counts, duration or Play actions', () => {
+ // Capped: the UI list limit drops the cursor at 200 rows even though the host cursor remained; completion is unproven.
+ connectApple();
+ openLibrary('playlists', 'apple');
+ const pref = ref('playlist', 'pcap', 'library');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'pcap', 'Capped List', 'Curator', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Capped List')));
+ const rowsFrom = from => Array.from({ length: 25 }, (_, i) => songRow(1000 + from + i, { pos: from + i, key: 'cap-' + (from + i), ms: 200000 }));
+ page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(0), { detail: pref, next_cursor: 'n2' });
+ for (let from = 25; from < 200; from += 25) {
+  const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
+  browseAct('appleLoadMore', el(moreAi));
+  page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(from), { detail: pref, more: true, next_cursor: 'n' + (from + 26) });
+ }
+ const capped = browse.colOf('playlistTracks', pref);
+ assert.equal(capped.items.length, 200);
+ assert.equal(capped.cursor, null, 'the list cap cleared the cursor');
+ assert.equal(capped.complete, false, 'but completion is not proven');
+ let html = view();
+ assert.match(html, /<div class="chips"><span class="chip">200 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
+ assert.doesNotMatch(html, /class="albfoot"/, 'no total footer on a capped list');
+ assert.match(html, /data-act="appleListPlay"[^>]*>[\s\S]*?Play loaded songs<\/button>/, 'capped actions use loaded wording');
+ assert.match(html, /data-act="appleListShuffle"[^>]*>[\s\S]*?Shuffle loaded songs<\/button>/);
+ // Trimmed: a full 25-row page with no cursor may have lost its cursor to frame trimming, so it is not complete either.
+ connectApple();
+ openLibrary('playlists', 'apple');
+ const trimPref = ref('playlist', 'ptrim', 'library');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'ptrim', 'Trimmed List', 'Curator', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Trimmed List')));
+ page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(0), { detail: trimPref });
+ const trimmed = browse.colOf('playlistTracks', trimPref);
+ assert.equal(trimmed.cursor, null);
+ assert.equal(trimmed.complete, false, 'a full page without a cursor is not proof of completion');
+ html = view();
+ assert.match(html, /<span class="chip">25 songs shown<\/span>/);
+ assert.doesNotMatch(html, /class="albfoot"/);
+ assert.doesNotMatch(html, />Play<\/button>/);
+ assert.match(html, /Play loaded songs<\/button>/);
+ // A verified short single page still proves completion and shows counts, duration and Play.
+ connectApple();
+ openLibrary('playlists', 'apple');
+ const shortPref = ref('playlist', 'pshort', 'library');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'pshort', 'Short List', 'Curator', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Short List')));
+ page(lastId('playlistTracks'), 'playlistTracks', [songRow(1101, { pos: 0, key: 'short-1', ms: 120000 }), songRow(1102, { pos: 1, key: 'short-2', ms: 180000 })], { detail: shortPref });
+ const short = browse.colOf('playlistTracks', shortPref);
+ assert.equal(short.cursor, null);
+ assert.equal(short.complete, true);
+ html = view();
+ assert.match(html, /<div class="chips"><span class="chip">2 songs<\/span><span class="chip">5 min<\/span><span class="chip">Apple Music<\/span><\/div>/);
+ assert.match(html, /<\/table><div class="albfoot">2 songs .* 5 min<\/div>$/);
+ assert.match(html, /Play<\/button>.*Shuffle<\/button>/);
+ // A full unverified first page also keeps sidebar shortcut counts neutral.
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', Array.from({ length: 25 }, (_, i) => card('playlist', 'sc' + i, 'Shelf ' + i, 'Curator', { ns: 'library' })));
+ const shelfEntry = browse.colOf('libraryPlaylists');
+ assert.equal(shelfEntry.cursor, null);
+ assert.equal(shelfEntry.complete, false);
+ renderPlaylists();
+ assert.match(env.el('#pllist').innerHTML, /Apple Music playlists<\/span><span class="s plsub"><span class="cnt">Apple Music<\/span>/);
+ assert.match(view(), /<div class="meta">25 playlists shown<\/div>/);
+});
+
+test('refresh prunes removed rows and LRU eviction drops origins with no retained route', () => {
+ connectApple();
+ openLibrary('songs', 'apple');
+ page(lastId('librarySongs'), 'librarySongs', [songRow(91, { pos: 0, key: 'ref-1' }), songRow(92, { pos: 1, key: 'ref-2' })]);
+ const songsEntry = browse.colOf('librarySongs');
+ const oldSid = songsEntry.items[0].sid;
+ assert.ok(Lib.songs.has(oldSid) && AB.songs.has(oldSid));
+ env.take(); sentLog.length = 0;
+ assert.equal(browse.request(songsEntry, 'refresh'), true);
+ assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: true }]);
+ page(lastId('librarySongs'), 'librarySongs', [songRow(93, { pos: 0, key: 'ref-3' })]);
+ assert.equal(songsEntry.items.length, 1);
+ assert.equal(Lib.songs.has(oldSid), false, 'the removed row leaves the page song set');
+ assert.equal(AB.songs.has(oldSid), false);
+ assert.equal(songsEntry.songs.size, 1);
+ assert.ok(Lib.songs.has(songsEntry.items[0].sid));
+ // A route-less Play detail keeps its origin only while its collection entry lives.
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'orphan', 'Orphan album', 'Artist', { ns: 'library' }), card('album', 'kept', 'Kept album', 'Artist', { ns: 'library' })]);
+ env.take(); sentLog.length = 0;
+ browseAct('applePlay', el(tok('applePlay', 'Play Orphan album')));
+ const playKey = 'albumTracks:library.album.orphan';
+ assert.ok(AB.cols.has(playKey) && AB.origins.has(playKey));
+ for (let n = 1; n <= 8; n++) browse.ensureCol('albumTracks', ref('album', 'ev' + n, 'library'));
+ assert.equal(AB.cols.has(playKey), false);
+ assert.equal(AB.origins.has(playKey), false, 'LRU eviction prunes a route-less origin');
+ // A detail called out in the current or retained history keeps its origin for a later Back or refresh.
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ page(lastId('libraryAlbums'), 'libraryAlbums', [card('album', 'rk', 'Kept route album', 'Artist', { ns: 'library' })]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Kept route album')));
+ const keptKey = 'albumTracks:library.album.rk';
+ assert.equal(router.route.id, keptKey);
+ assert.ok(AB.origins.has(keptKey));
+ for (let n = 1; n <= 8; n++) browse.ensureCol('albumTracks', ref('album', 'kk' + n, 'library'));
+ assert.equal(AB.cols.has(keptKey), false);
+ assert.ok(AB.origins.has(keptKey), 'a retained route keeps its origin across LRU eviction');
+ status('notInstalled');
 });
 
 // ---------- history, focus, settings and layout guards ----------

@@ -75,7 +75,9 @@ const skeletonShelf = (id, title) => '<section class="sec" aria-labelledby="' + 
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
  if (kind === 'expired') return '<div class="amsg"><p role="status">' + esc(W.reconnect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
- // A reference that stayed dead after the owning feed was refreshed once is reported honestly, with no Retry loop.
+ // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
+ // with no Retry loop.
+ if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
  if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
  const x = reg({entries});
  return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
@@ -109,21 +111,8 @@ export function homeShelves() {
  const top = groups[0] || null;
  const heavy = groups.find(g => g !== top && isHeavyRotation(g)) || null;
  const shown = new Set();
- const shelfOrdinal = g => {
-  if (!rec) return 0;
-  let n = 0;
-  for (const x of rec.items) {
-   if (x.kind !== 'shelf' || x.title !== g.title) continue;
-   if (x === g) break;
-   n++;
-  }
-  return n;
- };
  const mark = items => { for (const it of items.slice(0, shelfCols)) shown.add(itemKey(it, false)); };
- const shelfSee = (g, title) => {
-  const ordinal = shelfOrdinal(g);
-  return {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner: rec ? {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, shelfOrdinal: ordinal} : null};
- };
+ const shelfSee = (g, title) => ({view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner: rec ? {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref} : null});
  const groupSee = (g, title) => g.items.filter(supported).length > shelfCols && viewOn('recommendations') ? shelfSee(g, title) : null;
  if (top) { const items = top.items.filter(supported); out.push({key: 'tp', title: W.topPicks, items, entry: rec, see: groupSee(top, W.topPicks)}); mark(items); }
  if (recent && recent.state === 'done' && recent.items.length) {
@@ -216,7 +205,7 @@ function detailHead(r, entry, tracks) {
  const cover = detailCover(r);
  const loaded = entry.state === 'done';
  const playable = loaded && tracks && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
- const partial = entry.cursor !== null;
+ const partial = loaded && entry.complete !== true;
  let acts = '';
  if (playable) {
   const x = reg({entry, title: meta.title});
@@ -242,7 +231,7 @@ export function viewAppleList(r) {
  const tracks = isTracksView(r.view) || (!isAlbums && allSongs);
  const loaded = entry.state === 'done';
  const playable = loaded && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
- const partial = entry.cursor !== null;
+ const partial = loaded && entry.complete !== true;
  let html = '';
  if (isCollection) {
   html = detailHead(r, entry, tracks);
