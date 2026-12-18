@@ -1672,7 +1672,16 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 title: "Road trip".into(),
                 subtitle: Some("Made for You".into()),
                 track_count: Some(12),
+                catalog_id: None,
                 art_key: AppleBrowseArtKey::new("b7-2"),
+            }),
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple(ResourceNamespace::Catalog, ResourceKind::Playlist, "d10"),
+                title: "Catalog list".into(),
+                subtitle: None,
+                track_count: None,
+                catalog_id: Some("pl.9".into()),
+                art_key: None,
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -1710,6 +1719,12 @@ fn apple_browse_outbound_messages_have_exact_json() {
                         "subtitle": "Made for You",
                         "trackCount": 12,
                         "artKey": "b7-2"
+                    },
+                    {
+                        "kind": "card",
+                        "reference": {"provider": "appleMusic", "namespace": "catalog", "kind": "playlist", "id": "d10"},
+                        "title": "Catalog list",
+                        "catalogId": "pl.9"
                     }
                 ],
                 "next_cursor": "k14"

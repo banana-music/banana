@@ -3378,8 +3378,9 @@ impl<P: HelperPort> Worker<P> {
         })
     }
 
-    /// One album or playlist card: typed reference (provider, namespace, kind, opaque handle), bounded text and an
-    /// opaque cover key when Apple supplied a usable artwork template.
+    /// One album or playlist card: typed reference (provider, namespace, kind, opaque handle), bounded text, an opaque
+    /// cover key when Apple supplied a usable artwork template and, for a catalog playlist, Apple's stable catalog id as
+    /// non-reference metadata so saved rows can tell same-named playlists apart across refreshes.
     #[allow(clippy::too_many_arguments)]
     fn browse_card(
         &mut self,
@@ -3389,6 +3390,7 @@ impl<P: HelperPort> Worker<P> {
         title: &str,
         subtitle: Option<&str>,
         track_count: Option<u32>,
+        catalog_id: Option<&str>,
         artwork: Option<&ArtworkTemplate>,
         with_art: bool,
     ) -> AppleBrowseItem {
@@ -3405,6 +3407,9 @@ impl<P: HelperPort> Worker<P> {
                 .map(|text| bounded_text(text, MAX_APPLE_CARD_TEXT_BYTES))
                 .filter(|text| !text.is_empty()),
             track_count,
+            catalog_id: catalog_id
+                .filter(|id| banana_ipc::is_apple_path_id(id))
+                .map(str::to_owned),
             art_key,
         })
     }
@@ -3458,6 +3463,7 @@ impl<P: HelperPort> Worker<P> {
                 album.title.as_str(),
                 album.artist.as_ref().map(|artist| artist.as_str()),
                 album.track_count,
+                None,
                 album.artwork.as_ref(),
                 with_art,
             ),
@@ -3468,6 +3474,7 @@ impl<P: HelperPort> Worker<P> {
                 album.title.as_str(),
                 album.artist.as_ref().map(|artist| artist.as_str()),
                 album.track_count,
+                None,
                 album.artwork.as_ref(),
                 with_art,
             ),
@@ -3478,6 +3485,7 @@ impl<P: HelperPort> Worker<P> {
                 playlist.title.as_str(),
                 playlist.curator.as_ref().map(|curator| curator.as_str()),
                 playlist.track_count,
+                Some(playlist.id.as_str()),
                 playlist.artwork.as_ref(),
                 with_art,
             ),
@@ -3488,6 +3496,7 @@ impl<P: HelperPort> Worker<P> {
                 playlist.title.as_str(),
                 playlist.curator.as_ref().map(|curator| curator.as_str()),
                 playlist.track_count,
+                None,
                 playlist.artwork.as_ref(),
                 with_art,
             ),
@@ -3571,6 +3580,7 @@ impl<P: HelperPort> Worker<P> {
                         album.title.as_str(),
                         album.artist.as_ref().map(|artist| artist.as_str()),
                         album.track_count,
+                        None,
                         album.artwork.as_ref(),
                         true,
                     ));
@@ -3587,6 +3597,7 @@ impl<P: HelperPort> Worker<P> {
                         None,
                         None,
                         None,
+                        None,
                         true,
                     ));
                 }
@@ -3600,6 +3611,7 @@ impl<P: HelperPort> Worker<P> {
                         playlist.title.as_str(),
                         playlist.curator.as_ref().map(|curator| curator.as_str()),
                         playlist.track_count,
+                        None,
                         playlist.artwork.as_ref(),
                         true,
                     ));

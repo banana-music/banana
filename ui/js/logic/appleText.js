@@ -97,6 +97,8 @@ export const BROWSE_LINES = {
  addFolders: 'Add music folders',
  noLocal: 'No music from this PC yet.',
  addToQueue: 'Add to queue',
+ savePlaylist: 'Save playlist',
+ removeFromSidebar: 'Remove from sidebar',
  play: 'Play',
  playLoaded: 'Play',
  shuffleLoaded: 'Shuffle',

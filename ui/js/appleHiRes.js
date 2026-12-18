@@ -8,7 +8,9 @@ import {artArrived, artBroken, artHtml, hiImgHtml, markArtBroken} from './ui/art
    the sidebar cover) the page asks the host once for the high-resolution form of the local path it already shows; the host
    works out where that comes from itself, so no address ever leaves or enters the page. The answer is another local path,
    laid over the thumbnail and faded in once it has loaded: the thumbnail stays underneath, so nothing flashes, moves or
-   breaks, and a failure simply leaves the thumbnail. List rows, cards and table thumbnails never ask.
+   breaks, and a failure simply leaves the thumbnail. Small surfaces (sidebar playlist rows, 72 px playlist tiles, table
+   thumbnails, album and song cards) never ask: their 300 px thumbnails already cover their box and asking large would
+   flood the host's four-cover store and push out the large covers on screen.
 
    big: thumbnail path -> high-resolution path, newest last (bounded).
    asked: thumbnail path -> how often and when it was asked for (bounded). No answer comes for a failure, nor for a cover that
@@ -16,11 +18,11 @@ import {artArrived, artBroken, artHtml, hiImgHtml, markArtBroken} from './ui/art
    HIRES_RETRY_MS apart. The host remembers real failures and does not download those again.
    pending: message id -> thumbnail path, for the requests still waiting; an answer must name both, or it is dropped.
    loaded: high-resolution paths the page has drawn, so a redraw shows them at once instead of fading them in again.
-   renewed: thumbnail paths whose large form failed to load and that were asked for again; a second failure in a row leaves the
-   thumbnail, and a load in between clears the mark.
+   renewed: thumbnail paths whose large form failed to load and that were asked for again; a second failure in a row leaves
+   the thumbnail, and a load in between clears the mark.
    Everything is memory only and goes with the account. */
-export const MAX_HIRES_KNOWN = 16;
-export const MAX_HIRES_ASKED = 64;
+export const MAX_HIRES_KNOWN = 48;
+export const MAX_HIRES_ASKED = 160;
 export const MAX_HIRES_PENDING = 8;
 export const MAX_HIRES_TRIES = 3;
 export const HIRES_RETRY_MS = 120000;
@@ -35,21 +37,31 @@ export function hiResOf(art) {
  return hi && !artBroken(hi) ? hi : undefined;
 }
 
+const askable = art => {
+ const a = artUrl(art);
+ if (!a || HR.big.has(a) || artBroken(a) || !appleConnected()) return null;
+ const last = HR.asked.get(a), now = Date.now();
+ if (last && (last.tries >= MAX_HIRES_TRIES || now - last.at < HIRES_RETRY_MS)) return null;
+ return a;
+};
+function sendRequest(a) {
+ const last = HR.asked.get(a);
+ HR.asked.delete(a); HR.asked.set(a, {tries: last ? last.tries + 1 : 1, at: Date.now()}); trimMap(HR.asked, MAX_HIRES_ASKED);
+ const id = send(WIRE.in.hiResArt, {[WIRE.field.coverUrl]: a});
+ if (!Number.isSafeInteger(id)) return null;
+ HR.pending.set(id, a); trimMap(HR.pending, MAX_HIRES_PENDING);
+ return id;
+}
+
 /* Asks the host for the large form of `art` while Apple Music is connected, unless it was asked for recently or often enough. */
 export function wantHiRes(art) {
- const a = artUrl(art);
- if (!a || HR.big.has(a) || artBroken(a) || !appleConnected()) return false;
- const last = HR.asked.get(a), now = Date.now();
- if (last && (last.tries >= MAX_HIRES_TRIES || now - last.at < HIRES_RETRY_MS)) return false;
- HR.asked.delete(a); HR.asked.set(a, {tries: last ? last.tries + 1 : 1, at: now}); trimMap(HR.asked, MAX_HIRES_ASKED);
- const id = send(WIRE.in.hiResArt, {[WIRE.field.coverUrl]: a});
- if (!Number.isSafeInteger(id)) return false;
- HR.pending.set(id, a); trimMap(HR.pending, MAX_HIRES_PENDING);
- return true;
+ const a = askable(art);
+ if (!a) return false;
+ return sendRequest(a) !== null;
 }
 
 /* A large cover's markup: the thumbnail as artHtml draws it, with its high-resolution layer when the page has one, and a
-   request for it when not. Only for the large surfaces named above. `shown` is false for a surface the layout hides (Now
+   request for it when not. `shown` is false for a surface the layout hides (Now
    playing turned off or squeezed out by a narrow window): it still draws a layer it already has, but asks for nothing, so a
    hidden cover never takes the host's download slot. It asks once it is drawn shown. */
 export function bigArtHtml(src, cls = '', shown = true) {
@@ -61,8 +73,8 @@ export function bigArtHtml(src, cls = '', shown = true) {
 }
 
 /* The host's answer. A request the page no longer waits for (an earlier account, or pushed out by newer ones) is ignored, and
-   so is one that names another path. The layer is added to the large covers on screen that still show that thumbnail; one
-   that moved on to another song or page simply has no match. */
+   so is one that names another path. The layer is added to the covers on screen that still show that thumbnail; one that
+   moved on to another song or page simply has no match. */
 export function onAppleHiResArt(p) {
  const m = cleanHiResArt(p);
  if (!m || HR.pending.get(m.request) !== m.art) return;
@@ -99,7 +111,7 @@ export function onHiResLoad(e) {
 }
 
 /* A high-resolution layer failed (the host dropped it from memory): the layer goes and the thumbnail beneath stays. The page
-   asks once more for that cover the next time it is drawn large; after a second failure in a row it keeps the thumbnail. */
+   asks once more for that cover the next time it is drawn; after a second failure in a row it keeps the thumbnail. */
 export function onHiResError(e) {
  const t = e && e.target;
  if (!isHiImg(t)) return;

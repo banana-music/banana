@@ -23,8 +23,9 @@ export function installEnv() {
     querySelectorAll: () => [], addEventListener() {}, createElement: element,
     documentElement, activeElement: null, body: { contains: () => false }, title: ''
   };
-  const memory = new Map();
-  globalThis.localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)) };
+  const memory = new Map(), session = new Map();
+  globalThis.localStorage = { getItem: k => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, String(v)), removeItem: k => memory.delete(k) };
+  globalThis.sessionStorage = { getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v)), removeItem: k => session.delete(k) };
   // Media queries start false; os.set(query, bool) flips one and tells its listeners, as the OS would.
   const media = new Map();
   const mq = q => { if (!media.has(q)) media.set(q, { matches: false, listeners: new Set() }); return media.get(q); };

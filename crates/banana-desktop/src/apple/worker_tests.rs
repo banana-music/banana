@@ -3360,10 +3360,12 @@ fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
         if card.reference.provider == ResourceProvider::AppleMusic
             && card.reference.namespace == ResourceNamespace::Catalog
             && card.reference.kind == ResourceKind::Playlist
-            && card.title == "Road Trip"));
+            && card.title == "Road Trip"
+            && card.catalog_id.as_deref() == Some("pl.1")));
     assert!(matches!(&shelf.items[1], AppleBrowseItem::Card(card)
         if card.reference.namespace == ResourceNamespace::Catalog
-            && card.reference.kind == ResourceKind::Album));
+            && card.reference.kind == ResourceKind::Album
+            && card.catalog_id.is_none()));
     assert!(matches!(&shelf.items[2], AppleBrowseItem::Song(row)
         if row.availability == AppleRowAvailability::Playable && row.track.title.as_str() == "Song One"));
     let cursor = page.5.clone().expect("more recommendation groups");
@@ -7242,6 +7244,39 @@ fn hires_failed(out: &[WorkerOut], request: u32) -> bool {
     events(out)
         .into_iter()
         .any(|event| matches!(event, AppleEvent::HiResArtFailed { request: r } if *r == request))
+}
+
+#[test]
+fn an_editorial_playlist_cover_with_a_language_query_downloads_its_large_form_once() {
+    let mut rig = signed_in_rig(&[]);
+    let cover = "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/aa/bb/cc/source/300x300SC.DN02.jpg?l=en-US";
+    let large = "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/aa/bb/cc/source/10000x10000-999.jpg?l=en-US";
+    let shown = rig
+        .worker
+        .art
+        .fetch_thumb(
+            &ArtworkUrl::parse(cover).expect("a valid editorial cover"),
+            rig.worker.art.store.epoch(),
+        )
+        .expect("the editorial cover is held");
+    assert_eq!(
+        rig.worker.art.store.origin_of(&shown).as_deref(),
+        Some(cover),
+        "the editorial cover keeps the address it came from"
+    );
+    let mut out = rig.send(ask_hires(1, &shown));
+    out.extend(rig.send(ask_hires(2, &shown)));
+    out.extend(rig.until(|seen| hires_answer(seen, 2).is_some()));
+    let (path, hires) = hires_answer(&out, 1).expect("the first request is answered");
+    assert_eq!(path, shown);
+    assert_eq!(hires_answer(&out, 2), Some((shown.clone(), hires.clone())));
+    assert!(banana_ipc::is_art_route(&hires), "{hires}");
+    let urls = rig.fetcher.urls.lock().unwrap();
+    assert_eq!(
+        urls.iter().filter(|url| *url == large).count(),
+        1,
+        "the editorial large form is fetched once with the language selector kept: {urls:?}"
+    );
 }
 
 #[test]

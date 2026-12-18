@@ -3,13 +3,13 @@ import {bigArtHtml} from '../appleHiRes.js';
 import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/appleText.js';
-import {refKey} from '../logic/appleWire.js';
+import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
 import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
-import {MARK_SMALL, icon} from '../ui/icons.js';
+import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
@@ -28,12 +28,18 @@ export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fa
    the real picture once sampled, and from the placeholder before that. */
 const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined});
 const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
-const subOf = it => it.kind === 'song' ? it.track.artist : it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
+const subOf = it => {
+ if (it.kind === 'song') return it.track.artist;
+ const raw = it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
+ // A supplied `Apple Music: rock` curator line is shown as its genre label, never as a raw byline.
+ return it.genre && genreFromSubtitle(it.subtitle) ? it.genre : raw;
+};
 let noteN = 0;
 
 /* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
+const artOf = it => artHtml(coverOf(it));
 export function appleCard(it, entry, fk) {
  if (it.kind === 'card' && it.ref.kind === 'artist') return '';
  const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
@@ -47,14 +53,14 @@ export function appleCard(it, entry, fk) {
  if (it.kind === 'song') {
   return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
  }
- return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artHtml(coverOf(it)) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+ return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
 }
 
 /* A library playlist as a row tile in the .plcards grid: the row opens its page; Play and More sit over it, shown on hover,
    focus or touch. The secondary line is the supplied curator/owner, else Apple Music; no count is made up. */
 export function applePlaylistCard(it, entry, fk) {
  if (it.kind !== 'card' || it.ref.kind === 'artist') return '';
- const t = esc(it.title), sub = esc(it.subtitle || L.playlistSub);
+ const t = esc(it.title), sub = esc(it.genre && genreFromSubtitle(it.subtitle) ? it.genre : (it.subtitle || L.playlistSub));
  const x = reg({item: it, entry});
  return '<div class="card aplcard"><button class="plcard open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artHtml(coverOf(it)) + '<span class="ellipsis"><span class="t ellipsis db">' + t + '</span><span class="s ellipsis db">' + sub + '</span></span></button>' +
   '<button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' +
@@ -141,6 +147,8 @@ export function homeShelves() {
  return out;
 }
 
+const appleLockup = '<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + APPLE_FRUIT + '</svg><span class="amword" aria-hidden="true">music</span></h2>';
+
 /* The Apple Music section of a connected Home. Feeds load on their own: a finished feed shows while the other still loads. */
 export function appleHomeHtml() {
  if (!homeOn()) return '';
@@ -169,7 +177,7 @@ export function appleHomeHtml() {
  for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
  if (loading.length) announceLoading('home');
  if (!shelves.length && !loading.length && !failed.length) body += '<p class="scmsg">' + esc(W.allEmpty) + '</p>';
- return '<section class="src" aria-labelledby="src-apple"' + (loading.length ? ' aria-busy="true"' : '') + '><div class="srchead"><h2 id="src-apple">' + esc(W.section) + '</h2></div>' + body + '</section>';
+ return '<section class="src applesrc" aria-labelledby="src-apple"' + (loading.length ? ' aria-busy="true"' : '') + '><div class="srchead">' + appleLockup + '</div>' + body + '</section>';
 }
 
 /* The signed-out line: one sentence and the way to the Settings card. */
@@ -179,7 +187,7 @@ export function appleConnectLineHtml() {
 /* Signed out with Apple Music available to set up: one line under the local music, and the way to the Settings card. */
 export function appleConnectHtml() {
  if (!AP.status || AP.status.state !== 'signedOut') return '';
- return '<section class="sec" aria-labelledby="src-apple"><div class="sechead"><h2 id="src-apple">' + esc(W.section) + '</h2></div>' + appleConnectLineHtml() + '</section>';
+ return '<section class="sec applesrc" aria-labelledby="src-apple"><div class="srchead">' + appleLockup + '</div>' + appleConnectLineHtml() + '</section>';
 }
 
 /* ---------- The list page: a full shelf, Recently played, or an Apple album or playlist ---------- */
@@ -224,7 +232,7 @@ function detailHead(r, entry, tracks) {
  if (playable) {
   const x = reg({entry, title: meta.title});
   acts = '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>' +
-   '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
+   '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title, sub: r.sub, genre: r.genre, trackCount: null}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
  }
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('');
  return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
