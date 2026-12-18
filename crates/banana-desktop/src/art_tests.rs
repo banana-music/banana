@@ -540,6 +540,69 @@ fn the_main_and_shared_cover_lists_enforce_count_and_byte_budgets_separately() {
 }
 
 #[test]
+fn artwork_fetches_started_before_clear_thumbs_cannot_insert_after_the_purge() {
+    let memory = MemoryArt::default();
+    let old_epoch = memory.epoch();
+    let old = memory
+        .insert_thumb_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-cover.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        )
+        .expect("current epoch inserts");
+    assert!(old.starts_with("/art/"));
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/old-cover.jpg")
+            .is_some()
+    );
+    memory.clear_thumbs();
+    assert!(memory.is_empty());
+    assert_ne!(memory.epoch(), old_epoch);
+    assert_eq!(
+        memory.insert_thumb_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-cover.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        ),
+        None,
+        "a cover fetch from before the purge cannot repopulate the shared list"
+    );
+    assert_eq!(
+        memory.insert_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-playing.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        ),
+        None,
+        "a playing fetch from before the purge cannot repopulate the main list"
+    );
+    assert!(memory.is_empty());
+    let fresh_epoch = memory.epoch();
+    let fresh = memory
+        .insert_thumb_at(
+            fresh_epoch,
+            "https://is1.mzstatic.com/new-cover.jpg",
+            ArtKind::Jpeg,
+            b"new".to_vec(),
+        )
+        .expect("new epoch inserts");
+    assert!(fresh.starts_with("/art/"));
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/new-cover.jpg"),
+        Some(fresh)
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/old-cover.jpg")
+            .is_none()
+    );
+}
+
+#[test]
 fn clearing_shared_covers_keeps_the_main_list() {
     let memory = Arc::new(MemoryArt::default());
     let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));

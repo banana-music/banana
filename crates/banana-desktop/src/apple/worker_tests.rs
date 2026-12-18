@@ -1703,7 +1703,7 @@ fn signing_out_drops_the_waiting_thumbnails_and_the_song_waiting_for_one() {
 }
 
 #[test]
-fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_second() {
+fn a_search_after_sign_out_discards_old_downloads_instead_of_reusing_them() {
     let mut rig = new_rig(&[]);
     rig.fetcher.delay.store(300, Ordering::SeqCst);
     let ids = numbered("w", 8);
@@ -1713,7 +1713,7 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
-    // The same account (or another) signs in again and searches while w0 and w1 are still downloading, and w6 is new.
+    // A new search while w0 and w1 are still downloading joins their runs but must not reuse their pre-sign-out bytes.
     let again = numbered("w", 2)
         .into_iter()
         .chain(["w6".to_owned()])
@@ -1723,26 +1723,38 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
     assert_eq!(
         rig.worker.art_queue.len(),
         1,
-        "only the new image is queued: {:?}",
+        "only the new image is queued while the old runs finish: {:?}",
         rig.worker.art_queue
     );
     assert_eq!(rig.worker.art_queue[0].as_str(), thumb_url("w6", Art::Own));
     assert!(rig.worker.art_running.len() <= MAX_BACKGROUND_ART_DOWNLOADS);
-    let out = rig.until(|seen| covers(seen).len() == 3);
+    let out = rig.drain(Duration::from_millis(800));
     let mut got: Vec<_> = covers(&out).into_iter().map(|(q, id, _)| (q, id)).collect();
     got.sort();
     assert_eq!(
         got,
-        [
-            (8, "w0".to_owned()),
-            (8, "w1".to_owned()),
-            (8, "w6".to_owned())
-        ]
+        [(8, "w6".to_owned())],
+        "old in-flight covers are discarded, not served to the new search"
     );
+    for stale in ["w0", "w1"] {
+        let key = source_key(&thumb_url(stale, Art::Own));
+        assert!(
+            rig.worker.art.store.find_source(&key).is_none(),
+            "old download {stale} did not populate the store"
+        );
+    }
+    let fresh = source_key(&thumb_url("w6", Art::Own));
+    assert!(rig.worker.art.store.find_source(&fresh).is_some());
     let urls = fetched(&rig);
     let mut unique = urls.clone();
+    unique.sort();
     unique.dedup();
-    assert_eq!(urls, unique, "no image was downloaded twice");
+    assert_eq!(
+        urls.len(),
+        unique.len(),
+        "no old image was downloaded twice"
+    );
+    assert_eq!(urls.len(), 5, "four old runs plus the new w6 cover");
     assert!(
         rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS,
         "never more than {MAX_BACKGROUND_ART_DOWNLOADS} downloads at once"
@@ -3837,6 +3849,10 @@ fn browse_art_waiters_stop_on_sign_out_and_page_retirement_without_stale_events(
     let late = rig.drain(Duration::from_millis(500));
     assert!(browse_arts(&late).is_empty(), "{late:?}");
     assert!(rig.worker.art_running.is_empty());
+    assert!(
+        rig.worker.art.store.is_empty(),
+        "in-flight covers from before sign-out must not land in the store"
+    );
 
     // Refresh retiring the old page scope drops its waiters; only the new scope's keys may produce art events.
     let mut rig = new_rig(&[]);
@@ -3944,6 +3960,80 @@ fn browse_covers_are_purged_from_the_shared_store_on_sign_out_and_generation_cha
 }
 
 #[test]
+fn delayed_browse_covers_cannot_repopulate_the_store_after_sign_out_or_generation_change() {
+    for cleanup in ["page sign out", "helper replacement"] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        sign_in_browse(&mut rig);
+        rig.fetcher.delay.store(200, Ordering::SeqCst);
+        rig.link.0.lock().unwrap().browse_art = Art::Own;
+        rig.send(browse_msg(158, req(AppleBrowseView::LibraryAlbums)));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 158));
+        assert!(browse_arts(&out).is_empty(), "covers are still downloading");
+        assert_eq!(rig.worker.art_running.len(), 2);
+        assert!(rig.worker.art.store.is_empty());
+        match cleanup {
+            "page sign out" => {
+                rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+            }
+            _ => {
+                rig.send(WorkerMsg::Notice(Notice::Status(Status::Recovering)));
+            }
+        }
+        assert!(rig.worker.art.store.is_empty());
+        let late = rig.drain(Duration::from_millis(500));
+        assert!(browse_arts(&late).is_empty(), "{cleanup}: {late:?}");
+        assert!(rig.worker.art_running.is_empty());
+        assert!(
+            rig.worker.art.store.is_empty(),
+            "{cleanup}: old in-flight covers must not land in the store"
+        );
+        for name in ["browse-l.one", "browse-l.two"] {
+            let key = source_key(&thumb_url(name, Art::Own));
+            assert_eq!(
+                rig.worker.art.store.find_source(&key),
+                None,
+                "{cleanup}: {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn browse_cache_bytes_charge_retained_art_refs_to_the_page_budget() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    let out = rig.browse(159, req(AppleBrowseView::LibraryAlbums));
+    assert!(page_for(&out, 159).is_some());
+    let collection = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibraryAlbums)
+        .expect("library albums collection");
+    let page = collection.pages.front().expect("cached page");
+    assert_eq!(page.art_refs.len(), 2);
+    let expected_refs: usize = page
+        .art_refs
+        .iter()
+        .map(|art_ref| {
+            BROWSE_ART_REF_OVERHEAD_BYTES
+                + art_ref.art_key.as_str().len()
+                + art_ref.resource_id.len()
+                + art_ref.source.as_str().len()
+        })
+        .sum();
+    assert_eq!(browse_art_refs_bytes(&page.art_refs), expected_refs);
+    assert!(expected_refs > 0);
+    let item_bytes = serde_json::to_vec(&page.items).expect("items encode").len();
+    assert_eq!(page.bytes, item_bytes + expected_refs);
+    assert_eq!(collection.bytes, page.bytes);
+    assert_eq!(rig.worker.browse.total_bytes, page.bytes);
+}
+
+#[test]
 fn missing_failed_or_oversized_browse_covers_leave_placeholders() {
     for (broken, size) in [(true, 0), (false, COVER_MAX_BYTES as usize + 1)] {
         let mut rig = new_rig(&[]);
@@ -4038,10 +4128,8 @@ fn crop_and_size_differences_dedupe_by_canonical_source() {
     let bb = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg";
     let crop = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300{c}.jpg";
     let bigger = "https://is1-ssl.mzstatic.com/image/thumb/101/600x600{c}.jpg";
-    let query = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?x=1";
     assert_eq!(source_key(crop), source_key(bb));
     assert_eq!(source_key(bigger), source_key(bb));
-    assert_eq!(source_key(query), source_key(bb));
     assert_ne!(
         source_key(bb),
         source_key("https://is1-ssl.mzstatic.com/image/thumb/102/300x300bb.jpg")
@@ -4049,6 +4137,35 @@ fn crop_and_size_differences_dedupe_by_canonical_source() {
     assert_ne!(
         source_key(bb),
         source_key("https://is2-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg")
+    );
+    // Only the final rendition size is normalised: dimension-like directory text and different crops stay distinct.
+    assert_ne!(
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/300x300/asset/300x300bb.jpg"),
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/600x600/asset/300x300bb.jpg")
+    );
+    assert_ne!(
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/300x300-60x60bb.jpg"),
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/300x300-30x30bb.jpg")
+    );
+    assert_eq!(
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/300x300-60x60bb.jpg"),
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/600x600-60x60bb.jpg")
+    );
+    assert_ne!(
+        source_key(bb),
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/300x300cc.jpg")
+    );
+    // Query and fragment variants are preserved verbatim, so different query parameters never collide.
+    let query_a = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?x=1";
+    let query_b = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?x=2";
+    let sized_a = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?w=300";
+    let sized_b = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?w=600";
+    assert_ne!(source_key(query_a), source_key(bb));
+    assert_ne!(source_key(query_a), source_key(query_b));
+    assert_ne!(source_key(sized_a), source_key(sized_b));
+    assert_eq!(
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/101/300x300{c}.jpg?x=1"),
+        source_key(query_a)
     );
 
     // Playback first with the helper's unresolved {c} URL; the search template resolves to bb and joins the same fetch.

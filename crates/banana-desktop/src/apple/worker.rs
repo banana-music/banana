@@ -112,21 +112,26 @@ pub(crate) struct ArtPipe {
 }
 
 impl ArtPipe {
-    /// The image's `/art/` path, or `None` when it could not be fetched or is not a JPEG or PNG within the size limit.
-    fn fetch(&self, url: &ArtworkUrl) -> Option<String> {
-        self.fetch_with(url, MAX_ART_BYTES, MemoryArt::insert)
+    /// The image's `/art/` path, or `None` when it could not be fetched, is not a JPEG or PNG within the size limit, or
+    /// the account cleanup epoch moved on while the download ran.
+    fn fetch(&self, url: &ArtworkUrl, epoch: u64) -> Option<String> {
+        self.fetch_with(url, MAX_ART_BYTES, move |store, source, kind, bytes| {
+            store.insert_at(epoch, source, kind, bytes)
+        })
     }
 
     /// Like [`ArtPipe::fetch`], for a search, artist or browse cover: the shared cover byte limit and list.
-    fn fetch_thumb(&self, url: &ArtworkUrl) -> Option<String> {
-        self.fetch_with(url, COVER_MAX_BYTES, MemoryArt::insert_thumb)
+    fn fetch_thumb(&self, url: &ArtworkUrl, epoch: u64) -> Option<String> {
+        self.fetch_with(url, COVER_MAX_BYTES, move |store, source, kind, bytes| {
+            store.insert_thumb_at(epoch, source, kind, bytes)
+        })
     }
 
     fn fetch_with(
         &self,
         url: &ArtworkUrl,
         limit: u64,
-        put: fn(&MemoryArt, &str, ArtKind, Vec<u8>) -> String,
+        put: impl FnOnce(&MemoryArt, &str, ArtKind, Vec<u8>) -> Option<String>,
     ) -> Option<String> {
         let bytes = self.fetcher.fetch(url).ok()?;
         if bytes.len() as u64 > limit {
@@ -138,7 +143,7 @@ impl ArtPipe {
         };
         // Stored under the canonical source key, so a cover resolved by Rust and a playback URL resolved by the helper
         // find the same image even when their raw URL strings differ.
-        Some(put(&self.store, &art_source_key(url), kind, bytes))
+        put(&self.store, &art_source_key(url), kind, bytes)
     }
 }
 
@@ -374,6 +379,21 @@ struct BrowseArtRef {
     art_key: AppleBrowseArtKey,
     resource_id: String,
     source: ArtworkUrl,
+}
+
+/// Fixed struct overhead charged per retained [`BrowseArtRef`] against [`BROWSE_CACHE_BYTES`], plus the bytes of its
+/// key, resource id and source URL. Keeps art metadata inside the same page budget as the serialized items.
+pub(crate) const BROWSE_ART_REF_OVERHEAD_BYTES: usize = std::mem::size_of::<BrowseArtRef>();
+
+/// Bytes charged to the browse cache for one page's retained art-ref metadata.
+fn browse_art_refs_bytes(refs: &[BrowseArtRef]) -> usize {
+    refs.iter().fold(0usize, |total, art_ref| {
+        total
+            .saturating_add(BROWSE_ART_REF_OVERHEAD_BYTES)
+            .saturating_add(art_ref.art_key.as_str().len())
+            .saturating_add(art_ref.resource_id.len())
+            .saturating_add(art_ref.source.as_str().len())
+    })
 }
 
 /// Builds one page's art keys and records in display order: list rows and cards get the next index, and on Home each
@@ -732,42 +752,49 @@ fn thumb_source(template: Option<&ArtworkTemplate>) -> Option<ArtworkUrl> {
         .and_then(|url| ArtworkUrl::parse(&url))
 }
 
-/// The scheduler and store key of an artwork URL: host and path only, with query and fragment dropped and the size
-/// tokens and crop code normalised. The helper leaves `{c}` in a playback URL while Rust resolves it to `bb`, and
-/// either side may name a different edge, so raw resolved URLs cannot be compared directly.
+/// The scheduler and store key of an artwork URL. The helper leaves `{c}` in a playback URL while Rust resolves it
+/// to `bb`, and either side may name a different edge, so the raw resolved URLs cannot be compared directly. Only the
+/// leading rendition size of the final path component is normalised (with `{c}`/`{f}` resolved there); the rest of
+/// the path, including directory-like files and any query or fragment, is kept exactly so distinct assets never collide.
 fn art_source_key(url: &ArtworkUrl) -> String {
     let text = url.as_str();
     let rest = text.strip_prefix("https://").unwrap_or(text);
-    let end = rest.find(['?', '#']).unwrap_or(rest.len());
-    let replaced = rest[..end].replace("{c}", "bb").replace("{f}", "jpg");
-    let chars: Vec<char> = replaced.chars().collect();
-    let mut out = String::with_capacity(replaced.len());
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index].is_ascii_digit() {
-            let start = index;
-            while index < chars.len() && chars[index].is_ascii_digit() {
-                index += 1;
-            }
-            if index + 1 < chars.len()
-                && chars[index].eq_ignore_ascii_case(&'x')
-                && chars[index + 1].is_ascii_digit()
-            {
-                let mut after = index + 1;
-                while after < chars.len() && chars[after].is_ascii_digit() {
-                    after += 1;
-                }
-                out.push_str("{w}x{h}");
-                index = after;
-                continue;
-            }
-            out.extend(&chars[start..index]);
-            continue;
+    let (before_suffix, suffix) = match rest.find(['?', '#']) {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    let Some(slash) = before_suffix.find('/') else {
+        return rest.to_owned();
+    };
+    let (origin, path) = before_suffix.split_at(slash);
+    let Some(last_slash) = path.rfind('/') else {
+        return rest.to_owned();
+    };
+    let (directories, file) = path.split_at(last_slash + 1);
+    let file = file.replace("{c}", "bb").replace("{f}", "jpg");
+    let file = if file.starts_with("{w}x{h}") {
+        file
+    } else {
+        let bytes = file.as_bytes();
+        let mut digits = 0;
+        while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+            digits += 1;
         }
-        out.push(chars[index]);
-        index += 1;
-    }
-    out
+        if digits > 0
+            && digits + 1 < bytes.len()
+            && bytes[digits].eq_ignore_ascii_case(&b'x')
+            && bytes[digits + 1].is_ascii_digit()
+        {
+            let mut end = digits + 1;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            format!("{{w}}x{{h}}{}", &file[end..])
+        } else {
+            file
+        }
+    };
+    format!("{origin}{directories}{file}{suffix}")
 }
 
 /// The first artist of each song that names one, as `(song, artist)`.
@@ -938,7 +965,7 @@ impl<P: HelperPort> Worker<P> {
         self.storefront = None;
         self.drop_old_account_work();
         // Nothing of the signed out account's searches, artist pages or browse pages is waiting for an image any more;
-        // downloads already running finish into the bounded store but have no waiter left to report to.
+        // downloads already running fail the new store epoch when they finish, so they neither insert nor report.
         self.art_queue.clear();
         self.art_waiters.clear();
         self.play_after_thumb.clear();
@@ -953,6 +980,10 @@ impl<P: HelperPort> Worker<P> {
         // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
         self.account_gen = self.account_gen.wrapping_add(1);
         self.browse.generation = u64::from(self.account_gen);
+        // Covers and in-flight artwork fetches of the retiring account do not survive the generation change: the
+        // shared cover list is dropped and the store epoch moves atomically, so downloads started before this point
+        // cannot insert their bytes when they finish.
+        self.art.store.clear_thumbs();
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -1421,11 +1452,12 @@ impl<P: HelperPort> Worker<P> {
                 return;
             };
             let source = art_source_key(&url);
+            let epoch = self.art.store.epoch();
             let art = Arc::clone(&self.art);
             let tx = self.tx.clone();
             let thread_source = source.clone();
             let started = self.spawn("apple-thumb", move || {
-                let path = art.fetch_thumb(&url);
+                let path = art.fetch_thumb(&url, epoch);
                 let _ = tx.send(WorkerMsg::Thumb {
                     source: thread_source,
                     path,
@@ -1465,11 +1497,12 @@ impl<P: HelperPort> Worker<P> {
             .retain(|queued| art_source_key(queued) != source);
         self.art_in_flight.insert(source.clone());
         let key = source.clone();
+        let epoch = self.art.store.epoch();
         let art = Arc::clone(&self.art);
         let tx = self.tx.clone();
         let retry = url.clone();
         let started = self.spawn("apple-art", move || {
-            let path = art.fetch(&url);
+            let path = art.fetch(&url, epoch);
             let _ = tx.send(WorkerMsg::Art {
                 entry,
                 source,
@@ -1781,7 +1814,8 @@ impl<P: HelperPort> Worker<P> {
         self.browse.connected = false;
         self.browse.evidence = None;
         let jobs = std::mem::take(&mut self.browse.jobs);
-        // Covers of the retiring account do not linger in the shared cover store for the next account.
+        // Also clear from browse reset so any reset path drops covers and moves the store epoch; account generation
+        // changes do the same in drop_old_account_work even when no browse collection was active.
         self.art.store.clear_thumbs();
         self.browse.collections.clear();
         self.browse.cursors.clear();
@@ -2699,9 +2733,12 @@ impl<P: HelperPort> Worker<P> {
             .as_ref()
             .map(|storefront| storefront.as_str().to_owned())
             .unwrap_or_default();
-        let bytes = serde_json::to_vec(&items)
+        let item_bytes = serde_json::to_vec(&items)
             .map(|bytes| bytes.len())
             .unwrap_or(0);
+        // Retained source records are charged too: the page budget covers everything the page record holds, not just
+        // the serialized display items.
+        let bytes = item_bytes.saturating_add(browse_art_refs_bytes(&art_refs));
         // One page record per offset: a duplicate at the same offset replaces the old record and retires its scope.
         let mut replaced = Vec::new();
         if let Some(collection) = self.browse.collections.get_mut(&job.key) {

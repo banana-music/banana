@@ -157,6 +157,9 @@ struct MemoryArtState {
     entries: std::collections::VecDeque<MemoryArtEntry>,
     /// Shared Apple search, artist and browse covers, oldest first.
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
+    /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
+    /// insert their bytes after it.
+    epoch: u64,
 }
 
 fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
@@ -197,15 +200,53 @@ impl MemoryArt {
         self.insert_main(&mut state, source, kind, bytes.into())
     }
 
-    /// Like [`MemoryArt::insert`], for an Apple search, artist or browse cover: it goes in the shared cover list, which
-    /// is capped at [`THUMB_ART_CAP`] entries and [`THUMB_ART_MAX_BYTES`] bytes and leaves the main list alone. An image
-    /// already held under the same `source` in either list keeps its key.
+    /// The current cleanup epoch. A fetch captures this before it starts and passes it to [`MemoryArt::insert_at`] or
+    /// [`MemoryArt::insert_thumb_at`], so bytes fetched for an account that has since signed out are discarded.
+    pub fn epoch(&self) -> u64 {
+        self.state.read().unwrap_or_else(|e| e.into_inner()).epoch
+    }
+
+    /// Like [`MemoryArt::insert`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
+    pub fn insert_at(
+        &self,
+        epoch: u64,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        (state.epoch == epoch).then(|| self.insert_main(&mut state, source, kind, bytes.into()))
+    }
+
+    /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
     pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = Self::find(&state, source, Some(kind)) {
+        self.insert_thumb_locked(&mut state, source, kind, bytes)
+    }
+
+    /// Like [`MemoryArt::insert_thumb`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
+    pub fn insert_thumb_at(
+        &self,
+        epoch: u64,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        (state.epoch == epoch).then(|| self.insert_thumb_locked(&mut state, source, kind, bytes))
+    }
+
+    fn insert_thumb_locked(
+        &self,
+        state: &mut MemoryArtState,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> String {
+        if let Some(found) = Self::find(state, source, Some(kind)) {
             return route_path(&found.key, kind);
         }
-        let key = self.fresh_key(&mut state);
+        let key = self.fresh_key(state);
         let mut total = list_bytes(&state.thumbs);
         while !state.thumbs.is_empty()
             && (state.thumbs.len() >= THUMB_ART_CAP
@@ -230,11 +271,12 @@ impl MemoryArt {
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
     }
 
-    /// Drops every shared search, artist and browse cover, leaving the main list alone. Used when an account signs out
-    /// or its generation changes, so its covers cannot be reused by the next account.
+    /// Drops every shared search, artist and browse cover and bumps the cleanup epoch atomically, leaving the main list
+    /// alone. Fetches that started before this reset can no longer insert their bytes when they complete.
     pub fn clear_thumbs(&self) {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         state.thumbs.clear();
+        state.epoch = state.epoch.wrapping_add(1);
     }
 
     /// What is held under `source`, judged for a search thumbnail: `Held::Path` only when the image is within `max_bytes`.
