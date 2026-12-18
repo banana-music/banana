@@ -3,9 +3,10 @@ export const SEARCH_RULES = {
   prefix: 96,        // name starts with the query; Apple's order breaks near-exact ties
   allWords: 80,      // every query word appears in the name, in another order or with other words between
   wordStart: 60,     // a later word starts with the query
+  contains: 40,      // whole query appears inside a longer word or a language without spaces; low full match
   fullMatch: 200,    // every query word matched in the item's own fields; outranks any partial match regardless of plays
   localExact: 40,    // local play counts never let a prefix title beat an exact one; Apple keeps its near-exact shelf tie
-  songByArtist: 35,  // song matched only through its artist
+  songByArtist: 35,  // bonus for a song matched through its artist
   songByAlbum: 25,   // song matched only through its album
   songByFields: 94,  // query words spread across the title and artist/album (e.g. title + artist)
   songByOtherFields: 60, // query words spread across artist and album without a title word
@@ -17,7 +18,7 @@ export const SEARCH_RULES = {
   playlistHit: 20,   // playlist matched only because it holds matching songs
   playlistPerHit: 5, // plus this per matching song, counted up to 3
   playlistNamePartial: 60, // some query words match a playlist name in a multi-word query
-  kindOrder: ['artist', 'song', 'album', 'playlist'], // tie break for the top result
+  kindOrder: ['song', 'album', 'artist', 'playlist'], // tie break for the top result
 };
 const R = SEARCH_RULES;
 
@@ -36,6 +37,10 @@ const words = s => normalize(s).split(' ').filter(Boolean);
 /* Partial word matches only count at a word boundary: a query word must be the whole word or its start, never a
    substring hidden inside another word ("in" is not in "Viking", "end" is not in "Friend"). */
 const wordHit = (word, queryWord) => word === queryWord || word.startsWith(queryWord);
+/* Whole-query substring matching is kept for languages without spaces (CJK) and longer single words such as "sonic" in
+   "Supersonic", but a one or two letter Latin query must still match a word or word start. */
+const LATIN_SHORT = /^[\p{Script=Latin}\p{N}]{1,2}$/u;
+const allowContains = q => !!q && !LATIN_SHORT.test(q);
 
 function allWordsMatch(textWords, queryWords) {
   if (queryWords.length < 2 || textWords.length < queryWords.length) return false;
@@ -57,6 +62,7 @@ function wordsCovered(queryWords, fields, significant) {
   const remaining = queryWords.slice();
   const sig = new Set(significant);
   const counts = fields.map(() => 0);
+  const sigCounts = fields.map(() => 0);
   let matched = 0, significantMatched = 0;
   for (let f = 0; f < fields.length; f++) {
     const targetWords = words(fields[f] || '');
@@ -70,12 +76,12 @@ function wordsCovered(queryWords, fields, significant) {
       }
       if (found >= 0) {
         used.add(found); counts[f]++; matched++;
-        if (sig.has(word)) significantMatched++;
+        if (sig.has(word)) { sigCounts[f]++; significantMatched++; }
         remaining[q] = '';
       }
     }
   }
-  return {counts, matched, significantMatched, total: queryWords.length};
+  return {counts, sigCounts, matched, significantMatched, total: queryWords.length};
 }
 
 function qualifies(cover, allStop) {
@@ -92,6 +98,7 @@ export function textScore(text, query) {
   if (t.startsWith(q)) return R.prefix;
   if ((' ' + t).includes(' ' + q)) return R.wordStart;
   if (allWordsMatch(t.split(' '), words(query))) return R.allWords;
+  if (allowContains(q) && t.includes(q)) return R.contains;
   return 0;
 }
 
@@ -104,44 +111,62 @@ export function search(catalog, query, source) {
   if (!queryWords.length) return {top: null, songs: [], artists: [], albums: [], yours: [], others: [],
     counts: {songs: 0, artists: 0, albums: 0, playlists: 0}};
   const multi = queryWords.length > 1;
-  const significant = multi ? queryWords.filter(w => !STOP_WORDS.has(w)) : queryWords;
-  const allStop = multi && !significant.length;
+  const contentWords = multi ? queryWords.filter(w => !STOP_WORDS.has(w)) : queryWords;
+  const allStop = multi && !contentWords.length;
+  const significant = allStop ? queryWords : contentWords;
+  const qNorm = normalize(query);
+  const containsQuery = allowContains(qNorm) ? qNorm : '';
+  const hasContains = text => !!containsQuery && normalize(text).includes(containsQuery);
   const coverOf = fields => wordsCovered(queryWords, fields, significant);
   const ranked = (list) => list.filter((x) => x.score > 0)
     .sort((a, b) => (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
+  const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
 
   const songs = ranked(catalog.songs.filter(ok).map((s) => {
     const cover = coverOf([s.title, s.artist, s.album]);
+    const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album);
     let score = 0;
-    if (qualifies(cover, allStop)) {
-      const full = fullCover(cover);
+    if (qualifies(cover, allStop) || whole) {
+      const full = fullCover(cover) || whole;
+      const titleSig = cover.sigCounts[0];
       let base = 0;
-      if (cover.counts[0] === cover.total) {
+      if (cover.counts[0] === cover.total && titleSig > 0) {
         // Every query word is in the title itself: exact, prefix, word-start or reordered words.
         base = textScore(s.title, query) || R.allWords;
-        if (s.src === 'local' && normalize(s.title) === normalize(query)) base += R.localExact;
-      } else if (cover.counts[0] > 0) {
+        if (localExact(s.title, s.src)) base += R.localExact;
+      } else if (cover.counts[0] > 0 && titleSig > 0) {
+        // The title matches a real query word and the rest of the query is in the artist or album.
         base = R.songByFields * (cover.matched / cover.total);
-      } else {
+      } else if (qualifies(cover, allStop)) {
         const artistScore = textScore(s.artist, query);
         const albumScore = textScore(s.album, query);
-        const named = artistScore ? R.songByArtist : albumScore ? R.songByAlbum : 0;
-        base = Math.max(named, R.songByOtherFields * (cover.matched / cover.total));
+        const spread = R.songByOtherFields * (cover.matched / cover.total);
+        // Restore the dedicated 35-point artist-only bonus and 25-point album-only bonus on top of the spread base.
+        base = spread + (artistScore ? R.songByArtist : albumScore ? R.songByAlbum : 0);
       }
+      if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
     }
     return { ...s, kind: 'song', score };
   }));
-  // Songs whose own title matches any significant query word drive related artists and albums.
-  const titleHit = (title) => qualifies(coverOf([title]), allStop);
+  // Songs whose own title matches a non-stop-word query word (or the whole query) drive related artists and albums.
+  const titleHit = (title) => qualifies(coverOf([title]), allStop) || hasContains(title);
   const titleHits = songs.filter((s) => titleHit(s.title));
   const hitAlbums = new Set(titleHits.map((s) => s.album));
   const artists = ranked(catalog.artists.filter(ok).map((a) => {
     const cover = coverOf([a.name]);
+    const whole = hasContains(a.name);
     let score = 0;
-    if (qualifies(cover, allStop)) {
-      const full = fullCover(cover);
-      const base = full ? (textScore(a.name, query) || R.allWords) : R.artistNamePartial * (cover.matched / cover.total);
+    if (qualifies(cover, allStop) || whole) {
+      const full = fullCover(cover) || whole;
+      let base = 0;
+      if (full) {
+        base = textScore(a.name, query) || (fullCover(cover) ? R.allWords : R.contains);
+        if (Array.isArray(a.srcs) && a.srcs.includes('local') && normalize(a.name) === qNorm) base += R.localExact;
+      } else {
+        base = R.artistNamePartial * (cover.matched / cover.total);
+      }
+      if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
     }
     if (titleHits.some((s) => (s.artist || '').includes(a.name))) score = Math.max(score, R.artistBySong);
@@ -149,18 +174,21 @@ export function search(catalog, query, source) {
   }));
   const albums = ranked(catalog.albums.filter(ok).map((al) => {
     const cover = coverOf([al.title, al.artist]);
+    const whole = hasContains(al.title) || hasContains(al.artist);
     let score = 0;
-    if (qualifies(cover, allStop)) {
-      const full = fullCover(cover);
+    if (qualifies(cover, allStop) || whole) {
+      const full = fullCover(cover) || whole;
+      const titleSig = cover.sigCounts[0];
       let base = 0;
-      if (cover.counts[0] === cover.total) {
+      if (cover.counts[0] === cover.total && titleSig > 0) {
         base = textScore(al.title, query) || R.allWords;
-        if (al.src === 'local' && normalize(al.title) === normalize(query)) base += R.localExact;
-      } else if (cover.counts[0] > 0) {
+        if (localExact(al.title, al.src)) base += R.localExact;
+      } else if (cover.counts[0] > 0 && titleSig > 0) {
         base = R.albumByFields * (cover.matched / cover.total);
-      } else {
+      } else if (qualifies(cover, allStop)) {
         base = R.albumByArtist * (cover.matched / cover.total);
       }
+      if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
     }
     if (hitAlbums.has(al.title)) score = Math.max(score, R.albumBySong);
@@ -171,10 +199,12 @@ export function search(catalog, query, source) {
   const playlists = ranked(catalog.playlists.filter((p) => p.src === 'library' || ok(p)).map((p) => {
     const hits = p.songs.filter((id) => hitIds.has(id)).length;
     const cover = coverOf([p.name]);
+    const whole = hasContains(p.name);
     let byName = 0;
-    if (qualifies(cover, allStop)) {
-      const full = fullCover(cover);
-      const base = full ? (textScore(p.name, query) || R.allWords) : R.playlistNamePartial * (cover.matched / cover.total);
+    if (qualifies(cover, allStop) || whole) {
+      const full = fullCover(cover) || whole;
+      let base = full ? (textScore(p.name, query) || (fullCover(cover) ? R.allWords : R.contains)) : R.playlistNamePartial * (cover.matched / cover.total);
+      if (whole) base = Math.max(base, R.contains);
       byName = tiered(base, full);
     }
     const bySongs = hits ? R.playlistHit + R.playlistPerHit * Math.min(hits, 3) : 0;

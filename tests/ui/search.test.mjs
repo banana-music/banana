@@ -91,8 +91,48 @@ test('short stop words and mid-word substrings never qualify an item on their ow
  r=search(c,'I want it','all');
  assert.deepEqual(r.songs.map(s=>s.id),['Want'],'Billie Jean and Stairway are not matches for short words');
  assert.equal(textScore('Viking','in'),0);
- assert.equal(textScore('Friend','end'),0);
+ assert.equal(textScore('Friend','en'),0,'two-letter Latin queries do not match inside words');
  assert.equal(textScore('Training','in'),0);
+ assert.equal(search(CAT([S('runaway','Runaway','AURORA','Friend',0,'local')]),'In the End','all').songs.length,0,'the whole phrase in the end still does not match Friend');
+});
+
+test('contains matching finds languages without spaces and inner word matches as a low full hit',()=>{
+ const jp=CAT([S('sekai','世界','Artist','Album',28),S('shin','新世界より','Artist','Album',30)]);
+ let r=search(jp,'世界','all');
+ assert.deepEqual(r.songs.map(s=>s.id),['sekai','shin'],'the exact title ranks above the inner contains hit');
+ assert.equal(textScore('世界','世界'),100);
+ const angel=CAT([S('angel','残酷な天使のテーゼ','高橋洋子','NEON',30)]);
+ r=search(angel,'天使','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:angel','a Japanese query with no spaces still finds its song');
+ assert.equal(textScore('残酷な天使のテーゼ','天使'),40);
+ assert.equal(textScore('Supersonic','sonic'),40,'longer Latin queries keep whole-query contains matching');
+ assert.equal(textScore('Something','in'),0);
+ assert.equal(textScore('Friend','it'),0);
+});
+
+test('local self-titled albums and songs keep the top result and exact local artists get the same bonus',()=>{
+ const art=(name,pop)=>({id:name,name,srcs:['local'],pop});
+ const alb=(title,artist,pop)=>({id:title,title,artist,src:'local',pop});
+ let r=search(CAT([S('e','Enter Sandman','Metallica','Metallica',5,'local')],[art('Metallica',5)],[alb('Metallica','Metallica',5)]),'Metallica','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'album:Metallica','a self-titled local album keeps top result');
+ assert.equal(r.artists.find(a=>a.id==='Metallica').score,r.albums[0].score,'the local exact artist gets the same bonus as the album');
+ r=search(CAT([S('i','Iron Maiden','Iron Maiden','Iron Maiden',5,'local')],[art('Iron Maiden',5)],[alb('Iron Maiden','Iron Maiden',5)]),'Iron Maiden','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:i','a self-titled local song keeps top result');
+ assert.equal(r.artists[0].score,r.songs[0].score);
+});
+
+test('stop words in a title do not count as title hits and artist-only songs keep their 35-point bonus',()=>{
+ const beatles=CAT([
+  S('y','Yesterday','The Beatles','Help!',30),
+  S('l','Let It Be','The Beatles','Let It Be',28),
+  S('w','The Long and Winding Road','The Beatles','Let It Be',2),
+ ], [{id:'beatles',name:'The Beatles',srcs:['apple'],pop:30}]);
+ let r=search(beatles,'The Beatles','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:beatles');
+ assert.deepEqual(r.songs.map(s=>s.id),['y','l','w'],'Yesterday and Let It Be rank above The Long and Winding Road');
+ const withoutThe=CAT([S('y','Yesterday','The Beatles','Help!',30)], [{id:'beatles',name:'The Beatles',srcs:['apple'],pop:28}]);
+ r=search(withoutThe,'Beatles','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:y','Yesterday still ranks over The Beatles artist');
 });
 
 test('an album holding a matching song still keeps its own title and artist score',()=>{
