@@ -666,6 +666,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::StartCollection,
         OpName::ResolveKeepQueue,
         OpName::Move,
+        OpName::MoveTo,
         OpName::Remove,
         OpName::ClearQueue,
         OpName::Jump,
@@ -711,7 +712,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 40);
+    assert_eq!(actual.len(), 41);
     assert_eq!(
         actual
             .into_iter()
@@ -770,6 +771,34 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         run("move", json!({"entry": "7", "direction": "up"})).unwrap_err(),
         IpcError::Schema
     );
+
+    // MoveTo is the drag reorder: one command, an optional `before` neighbour, nothing else.
+    let (_, message) = run("moveTo", json!({"entry": 7, "before": 3})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::MoveTo { entry, before: Some(before) })
+            if entry == EntryId::from_raw(7) && before == EntryId::from_raw(3)
+    ));
+    let (_, message) = run("moveTo", json!({"entry": 7})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::MoveTo { entry, before: None }) if entry == EntryId::from_raw(7)
+    ));
+    let (_, message) = run("moveTo", json!({"entry": 7, "before": null})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::MoveTo { before: None, .. })
+    ));
+    for bad in [
+        json!({}),
+        json!({"before": 3}),
+        json!({"entry": "7"}),
+        json!({"entry": 7, "before": "3"}),
+        json!({"entry": 7, "direction": "up"}),
+        json!({"entry": 7, "before": 3, "extra": 1}),
+    ] {
+        assert_eq!(run("moveTo", bad).unwrap_err(), IpcError::Schema);
+    }
 
     let (_, message) = run("remove", json!({"entry": 9})).unwrap();
     assert!(matches!(

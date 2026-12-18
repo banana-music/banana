@@ -1,0 +1,155 @@
+import {A} from './host.js';
+import {moveItems, stepItems} from './logic/selection.js';
+import {route} from './router.js';
+import {ROW, isSelected} from './selection.js';
+import {Lib, S, loadLibrary, save, song, store} from './state.js';
+import {$, $$} from './ui/dom.js';
+import {renderView} from './views/index.js';
+import {bindListDrag} from './views/sidebarMotion.js';
+
+/* ---------- Drag and keyboard reorder: Up next and a local playlist's tracks (backlog item 38) ----------
+   Both lists use the sidebar playlists' drag exactly as built (views/sidebarMotion.js bindListDrag: the 4px threshold, the lift,
+   the rows making way, edge scrolling, the 200 ms settle with its overshoot, Escape to cancel, no click after a drag), only
+   bound to other rows; selection.css gives the rows the same lift, shadow and timings.
+   - Up next: drag a queued song to a new place, or Alt+Up and Alt+Down on it. The demo player reorders the queue itself; a live
+     host moves an entry one place per command and only among entries of the same source (a move across sources is refused and
+     the next queue snapshot puts the entry back). A row that cannot be addressed (no queue key) does not drag.
+   - A local playlist: drag a track, or Alt+Up and Alt+Down. When the dragged track is one of several selected tracks, the
+     whole selection moves with it (the others gather at the drop, keeping their order). Provider playlists are never written.
+   Dragging songs somewhere else (onto a playlist, into Up next) is dragdrop.js. */
+const announce = text => { const a = $('#announce'); if (a) a.textContent = text; };
+const noMods = e => !e.ctrlKey && !e.metaKey && !e.shiftKey;
+
+/* ---------- Up next ---------- */
+const keyOf = row => { const b = row.querySelector('.upbtn[data-key]'); return b ? b.dataset.key : null; };
+export function moveQueueEntry(ids, info) {
+ const key = +info.id;
+ // Just before the entry that follows it; at the end of the rows on screen, before whatever the queue holds after them.
+ let beforeKey = null;
+ if (info.to < ids.length - 1) beforeKey = +ids[info.to + 1];
+ else if (info.to > 0) {
+  const at = S.up.findIndex(e => e.key === +ids[info.to - 1]);
+  const next = S.up.slice(at + 1).find(e => e.key !== key);
+  beforeKey = next ? next.key : null;
+ }
+ return A.reorder(key, beforeKey);
+}
+function refocusEntry(key) {
+ const go = () => { const b = $('#np .upbtn[data-key="' + CSS.escape(String(key)) + '"]'); if (b) b.focus({preventScroll: false}); return !!b; };
+ if (!go()) setTimeout(go, 150);
+}
+function stepQueue(button, delta) {
+ const key = +button.dataset.key, i = S.up.findIndex(e => e.key === key), j = i + delta;
+ if (i < 0 || j < 0 || j >= S.up.length) return false;
+ const before = delta < 0 ? S.up[j].key : (S.up[j + 1] ? S.up[j + 1].key : null);
+ if (!A.reorder(key, before)) return false;
+ const moved = S.up.find(e => e.key === key), s = moved ? song(moved.song) : null;
+ announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + S.up.length + ' in Up next');
+ refocusEntry(key);
+ return true;
+}
+
+/* ---------- A local playlist's tracks ---------- */
+const TRACK = '.tt tbody tr[data-song]';
+const localPlaylist = () => route.name === 'playlist' ? store.playlists.find(p => p.id === route.id) || null : null;
+/* A row of the page that a drag in it would reorder (and that dragdrop.js therefore leaves alone). */
+export function isReorderRow(row) {
+ const p = localPlaylist();
+ return !!(p && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
+}
+const slotsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined).map(r => +r.dataset.i);
+const groupOf = (box, base) => {
+ const g = new Set();
+ for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r.dataset.song)) g.add(base.indexOf(+r.dataset.i));
+ return g;
+};
+/* Writes the new order of the tracks that are drawn (`order` lists their old indices in the new order) back into the playlist. */
+function applyOrder(p, base, order) {
+ const old = p.songIds, out = old.slice();
+ base.forEach((slot, k) => { out[slot] = old[order[k]]; });
+ p.songIds = out;
+ save(); loadLibrary(Lib.data);
+ renderView({keepFocus: true});
+}
+export function dropTrack(box, info) {
+ const p = localPlaylist(); if (!p) return;
+ const base = slotsOf(box);
+ if (!base.length) return;
+ const row = [...box.children].find(r => r.dataset.i === String(base[info.from]));
+ const group = row && isSelected(row.dataset.song) ? groupOf(box, base) : null;
+ // Dropped where it was: nothing moves, unless it is one of several selected tracks, which still gather there.
+ if (info.from === info.to && !(group && group.size > 1)) return;
+ const r = moveItems(base, info.from, info.to, group);
+ applyOrder(p, base, r.list);
+ const s = song(p.songIds[base[r.at[0]]]);
+ announce((group && group.size > 1 ? group.size + ' songs' : s ? s.title : 'Song') + ' moved to position ' + (r.at[0] + 1) + ' of ' + base.length);
+}
+function stepTrack(row, delta) {
+ const p = localPlaylist(), box = row.parentElement; if (!p || !box) return false;
+ const base = slotsOf(box), from = base.indexOf(+row.dataset.i);
+ if (from < 0) return false;
+ const group = isSelected(row.dataset.song) ? groupOf(box, base) : null;
+ const r = stepItems(base, from, delta, group);
+ if (!r) return false;
+ applyOrder(p, base, r.list);
+ const again = $('#view .tt tbody tr[data-i="' + base[r.at[0]] + '"]');
+ if (again) again.focus();
+ const s = song(p.songIds[base[r.at[0]]]);
+ announce((group && group.size > 1 ? group.size + ' songs' : s ? s.title : 'Song') + ' moved to position ' + (r.at[0] + 1) + ' of ' + base.length);
+ return true;
+}
+
+/* While a selected track is dragged, a count badge rides on it and the other selected tracks dim. */
+function markGroup(row, rows) {
+ const group = isSelected(row.dataset.song) ? rows.filter(r => isSelected(r.dataset.song)) : [];
+ if (group.length < 2) return;
+ for (const r of group) if (r !== row) r.classList.add('dd-with');
+ const host = row.querySelector('.ti') || row.cells[0];
+ if (host) { const b = document.createElement('span'); b.className = 'dgbadge'; b.textContent = String(group.length); b.setAttribute('aria-hidden', 'true'); host.appendChild(b); }
+}
+function unmarkGroup() {
+ for (const r of $$('.dd-with')) r.classList.remove('dd-with');
+ for (const b of $$('.dgbadge')) b.remove();
+}
+
+export function initReorder() {
+ const np = $('#np'), view = $('#view');
+ bindListDrag(np, {
+  row: '.uprow', handle: '.upbtn', pitch: 60,
+  canDrag: () => A.canMove() && S.up.length > 1,
+  press: noMods,
+  skip: r => !keyOf(r),
+  idOf: keyOf,
+  scroller: list => list.querySelector('.uplist') || list,
+  onDrop: (ids, box, info) => { moveQueueEntry(ids, info); }
+ });
+ bindListDrag(view, {
+  row: TRACK, handle: 'tr', pitch: 64,
+  ignore: 'button, a, input, select, textarea, [role=slider], [contenteditable]',
+  canDrag: () => !!localPlaylist(),
+  press: e => noMods(e) && isReorderRow(e.target.closest(TRACK)),
+  skip: () => false,
+  idOf: r => r.dataset.i,
+  scroller: () => $('#main'),
+  inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
+  begin: markGroup,
+  finish: unmarkGroup,
+  onDrop: (ids, box, info) => { dropTrack(box, info); }
+ });
+ // Alt+Up and Alt+Down: the same moves from the keyboard.
+ const alt = e => e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown');
+ np.addEventListener('keydown', e => {
+  if (!alt(e)) return;
+  const b = e.target.closest ? e.target.closest('.upbtn[data-key]') : null;
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  stepQueue(b, e.key === 'ArrowUp' ? -1 : 1);
+ });
+ view.addEventListener('keydown', e => {
+  if (!alt(e)) return;
+  const row = e.target.closest ? e.target.closest(ROW) : null;
+  if (!row || !isReorderRow(row)) return;
+  e.preventDefault(); e.stopPropagation();
+  stepTrack(row, e.key === 'ArrowUp' ? -1 : 1);
+ });
+}

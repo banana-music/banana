@@ -107,28 +107,55 @@ export function flipRows(list, before) {
 }
 
 /* ---------- Drag to reorder ---------- */
-let drag = null;
+let drag = null, justEnded = false;
 export const isDragging = () => drag !== null;
+/* True for the moment after a real drag ended: the click that follows it can land anywhere (over the count bar, outside the
+   list), so a click-away handler must not read it as a click. */
+export const dragJustEnded = () => justEnded;
+const markEnded = () => { justEnded = true; setTimeout(() => { justEnded = false; }, 0); };
 /* The drag arithmetic, pure so it can be checked: where the dragged row is (clamped so it cannot pass either end of its list),
    which spot that means (the nearest whole row) and how far each other row moves to make way (one row pitch). */
 export const dragOffset = (travel, from, count, pitch) => Math.max(-from * pitch, Math.min((count - 1 - from) * pitch, travel));
 export const dragTarget = (off, from, count, pitch) => Math.max(0, Math.min(count - 1, from + Math.round(off / pitch)));
 export const makeWay = (i, from, to, pitch) => i === from ? 0 : from < to && i > from && i <= to ? -pitch : from > to && i < from && i >= to ? pitch : 0;
-const visibleRows = box => [...box.children].filter(c => c.classList.contains('plr') && !c.classList.contains('gone') && c.dataset.id);
+/* Within 40px of a scroller's top or bottom edge it scrolls 8px each time the pointer moves. `inset` pulls an edge in
+   where something covers it (the sticky top bar over the page). Shared by the list drag and the drag-to-drop layer. */
+export function edgeScroll(el, y, inset = {}) {
+ if (!el || typeof el.getBoundingClientRect !== 'function') return 0;
+ const r = el.getBoundingClientRect(), top = r.top + (inset.top || 0), bottom = r.bottom - (inset.bottom || 0);
+ if (y < top + MOTION.edge) { el.scrollTop -= MOTION.edgeStep; return -1; }
+ if (y > bottom - MOTION.edge) { el.scrollTop += MOTION.edgeStep; return 1; }
+ return 0;
+}
+/* The sidebar's rows, the default for every hook below. Other lists (Up next, a playlist's tracks) pass their own. */
+const SIDEBAR_DRAG = {
+ row: '.plr', handle: '.plrow', ignore: '', cls: 'drag-on', pitch: 54,
+ idOf: r => r.dataset.id,
+ skip: r => r.classList.contains('gone') || !r.dataset.id,
+ scroller: list => list,
+ inset: () => ({})
+};
+const rowsOf = (box, h) => [...box.children].filter(c => c.matches(h.row) && !h.skip(c));
 /* hooks: {canDrag(): whether a drag may start now (false while the search has text),
-           onDrop(ids, box): saves the new order of the rows in `box` and redraws the list}.
-   onCancel(): called after a cancelled drag (Escape, the pointer lost) so a redraw held back meanwhile can run.
-   Returns {cancel}. The scroll container is `list`; rows live in `list` or inside a group's row box. */
-export function bindListDrag(list, hooks) {
+           onDrop(ids, box, info): saves the new order of the rows in `box` and redraws the list; info is {from, to, id},
+           press(event): false to refuse a drag for this press (a held modifier key, say),
+           begin(row, rows): called once when the drag starts (the caller can mark the other selected rows),
+           onCancel(): called after a cancelled drag (Escape, the pointer lost) so a redraw held back meanwhile can run,
+           and optionally row, handle, ignore, cls, pitch, idOf, skip, scroller, inset to bind another list of rows}.
+   Rows live in `list` or inside a group's row box; the scroll container is hooks.scroller(list) (the list itself by default).
+   Returns {cancel}. */
+export function bindListDrag(list, userHooks) {
+ const hooks = {...SIDEBAR_DRAG, ...userHooks};
  let noClick = false;
- list.addEventListener('click', e => { if (noClick) { e.preventDefault(); e.stopPropagation(); } }, true);
+ // Immediate: another click handler on the same element (the selection's) must not see the click that ends a drag.
+ list.addEventListener('click', e => { if (noClick) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); } }, true);
  // The cover image inside a row would otherwise start the browser's own image drag and cancel the pointer.
- list.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest('.plr')) e.preventDefault(); });
+ list.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(hooks.row)) e.preventDefault(); });
  list.addEventListener('pointerdown', e => {
-  if (e.button !== 0 || e.pointerType === 'touch' || drag || !hooks.canDrag()) return;
-  const button = e.target && e.target.closest ? e.target.closest('.plrow') : null;
-  const row = button ? button.closest('.plr') : null;
-  if (!row || row.classList.contains('gone') || !row.dataset.id) return;
+  if (e.button !== 0 || e.pointerType === 'touch' || drag || !hooks.canDrag() || (hooks.press && !hooks.press(e))) return;
+  if (!e.target || !e.target.closest || (hooks.ignore && e.target.closest(hooks.ignore))) return;
+  const row = e.target.closest(hooks.row);
+  if (!row || !list.contains(row) || hooks.skip(row) || !(row.matches(hooks.handle) || e.target.closest(hooks.handle))) return;
   const y0 = e.clientY;
   let started = false;
   const move = ev => {
@@ -137,8 +164,8 @@ export function bindListDrag(list, hooks) {
    follow(dy, ev.clientY);
   };
   const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', abort); window.removeEventListener('keydown', key, true); };
-  const up = () => { stop(); if (started) { noClick = true; setTimeout(() => { noClick = false; }, 0); end(hooks); } };
-  const abort = () => { stop(); if (started) { noClick = true; setTimeout(() => { noClick = false; }, 0); cancel(); } };
+  const up = () => { stop(); if (started) { noClick = true; markEnded(); setTimeout(() => { noClick = false; }, 0); end(hooks); } };
+  const abort = () => { stop(); if (started) { noClick = true; markEnded(); setTimeout(() => { noClick = false; }, 0); cancel(); } };
   const key = ev => { if (ev.key === 'Escape' && started) { ev.preventDefault(); ev.stopPropagation(); abort(); } };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
@@ -148,22 +175,24 @@ export function bindListDrag(list, hooks) {
  return {cancel};
 }
 function begin(list, row, hooks) {
- const box = row.parentElement, els = visibleRows(box), z = zoom();
+ const box = row.parentElement, els = rowsOf(box, hooks), z = zoom();
  const from = els.indexOf(row);
- // One row's pitch (the row and its 2px gap), measured from the first two rows; 54px when there is only one.
- const h = els.length > 1 ? (els[1].getBoundingClientRect().top - els[0].getBoundingClientRect().top) / z : 54;
- drag = {list, box, els, from, to: from, h, scroll0: list.scrollTop, z, onCancel: hooks.onCancel};
- list.classList.add('drag-on');
+ // One row's pitch (the row and its gap), measured from the first two rows; the hook's default when there is only one.
+ const h = els.length > 1 ? (els[1].getBoundingClientRect().top - els[0].getBoundingClientRect().top) / z : hooks.pitch;
+ const scroller = hooks.scroller(list);
+ drag = {list, box, els, from, to: from, h, scroller, hooks, scroll0: scroller.scrollTop, z};
+ scroller.classList.add(hooks.cls);
  els[from].classList.add('lifted');
+ // A drag that began on text must not leave it selected behind the row.
+ if (typeof getSelection === 'function') { const sel = getSelection(); if (sel && sel.removeAllRanges) sel.removeAllRanges(); }
+ if (hooks.begin) hooks.begin(row, els);
 }
 function follow(dy, y) {
  if (!drag) return;
  const d = drag;
- // Within 40px of the list's top or bottom edge it scrolls 8px each time the pointer moves.
- const r = d.list.getBoundingClientRect();
- if (y < r.top + MOTION.edge) d.list.scrollTop -= MOTION.edgeStep; else if (y > r.bottom - MOTION.edge) d.list.scrollTop += MOTION.edgeStep;
+ edgeScroll(d.scroller, y, d.hooks.inset(d.scroller));
  // The dragged row follows the pointer with no transition and cannot go past the ends of its list.
- const off = dragOffset(dy / d.z + d.list.scrollTop - d.scroll0, d.from, d.els.length, d.h);
+ const off = dragOffset(dy / d.z + d.scroller.scrollTop - d.scroll0, d.from, d.els.length, d.h);
  d.els[d.from].style.transform = 'translateY(' + off + 'px)';
  // The target spot is the nearest whole row; the rows between where the row started and where it is move by one row.
  d.to = dragTarget(off, d.from, d.els.length, d.h);
@@ -174,19 +203,20 @@ function follow(dy, y) {
  });
 }
 const clearDrag = d => {
- for (const x of d.list.querySelectorAll('.plr')) { x.style.transform = ''; x.classList.remove('lifted', 'dropping'); }
- d.list.classList.remove('drag-on');
+ for (const x of d.els) { x.style.transform = ''; x.classList.remove('lifted', 'dropping'); }
+ d.scroller.classList.remove(d.hooks.cls);
+ if (d.hooks.finish) d.hooks.finish();
 };
 function end(hooks) {
  if (!drag) return;
  const d = drag, row = d.els[d.from];
- const ids = d.els.map(x => x.dataset.id);
+ const ids = d.els.map(x => hooks.idOf(x));
  const [moved] = ids.splice(d.from, 1);
  ids.splice(d.to, 0, moved);
  const commit = () => {
   // Save the order and clear the transforms in the same task, so the rows do not jump back for a frame.
   drag = null;
-  hooks.onDrop(ids, d.box);
+  hooks.onDrop(ids, d.box, {from: d.from, to: d.to, id: moved});
   clearDrag(d);
  };
  // Settle into the spot with a small overshoot; the lift scale and shadow go away at the same time.
@@ -199,5 +229,9 @@ export function cancel() {
  const d = drag; drag = null;
  clearDrag(d);
  // Redraws that arrived during the drag were held back (isDragging): draw them now, the list may have changed.
- if (d.onCancel) d.onCancel();
+ if (d.hooks.onCancel) d.hooks.onCancel();
+}
+/* A redraw of `el` (the page, the Now playing panel) would leave a drag holding rows that are gone: drop it first. */
+export function cancelWithin(el) {
+ if (drag && el && typeof el.contains === 'function' && el.contains(drag.box)) cancel();
 }
