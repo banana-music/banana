@@ -4,6 +4,7 @@ import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
+import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
@@ -15,7 +16,7 @@ export function heartBtn(id, extra = '') {
  const key = catalog ? ' data-like-key="apple:' + esc(catalog) + '"' : '';
  // Local songs keep their existing wording. Apple search likes are Banana-owned on this PC, never Apple Music Favorites.
  const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
- return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + icon('heart') + '</button>';
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;

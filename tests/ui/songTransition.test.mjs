@@ -168,7 +168,9 @@ test('the kit values match SPEC exactly and reduced motion prefers an explicit a
   coverIn: { duration: 640, delay: 60, easing: 'cubic-bezier(.34, 1.56, .64, 1)', from: { translateY: 0.14, scale: 0.88 } },
   coverFade: { duration: 220, delay: 60, easing: 'ease-out' },
   titleIn: { duration: 380, delay: 40, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8 },
-  artistIn: { duration: 380, delay: 90, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8 }
+  artistIn: { duration: 380, delay: 90, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8 },
+  // The player bar's skip motion from the play bar handoff: 18px from the skipped side, .34s, text .04s later.
+  skip: { duration: 340, textDelay: 40, easing: 'cubic-bezier(.2, .8, .2, 1)', fromX: 18 }
  });
  env.os.set('(prefers-reduced-motion: reduce)', true);
  assert.equal(transition.prefersReducedMotion(undefined), true);
@@ -317,14 +319,22 @@ test('Next and Previous animate bar and Now playing at once in the right directi
  goto(0); resetAnims();
  Sim.skip(false); // Next / auto-advance direction: new comes from below
  assert.equal(curSong().id, ids[1]);
- assert.equal(ghostCount(), 2, 'bar and panel each have one old-cover copy');
- for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
+ assert.equal(ghostCount(), 1, 'only the panel has an old-cover copy: the bar slides the new song in with none');
+ for (const ghost of [...ghostsIn(ui.np.node)]) {
   const out = animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)');
   assert.ok(out, 'ghost lifts out');
   assert.match(out.frames[1].transform, /translateY\(-8%\) scale\(0\.94\)/);
   assert.equal(out.frames[1].opacity, 0);
  }
- for (const cover of [ui.bar.cover, ui.np.cover]) {
+ // The bar's skip motion (play bar handoff): cover, then title and artist .04s later, from 18px to the right for Next.
+ for (const [el, delay, fill] of [[ui.bar.cover, 0, 'backwards'], [ui.bar.title, 40, 'both'], [ui.bar.artist, 40, 'both']]) {
+  const slide = animWith(el, 'cubic-bezier(.2, .8, .2, 1)');
+  assert.ok(slide, 'the bar slides in');
+  assert.deepEqual(slide.frames, [{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }]);
+  assert.equal(slide.options.duration, 340); assert.equal(slide.options.delay, delay); assert.equal(slide.options.fill, fill);
+ }
+ assert.equal(animWith(ui.bar.cover, 'cubic-bezier(.34, 1.56, .64, 1)'), undefined, 'the bar cover has no spring rise');
+ for (const cover of [ui.np.cover]) {
   const move = animWith(cover, 'cubic-bezier(.34, 1.56, .64, 1)');
   assert.ok(move, 'new cover rises with the spring');
   assert.match(move.frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
@@ -332,10 +342,7 @@ test('Next and Previous animate bar and Now playing at once in the right directi
   const fade = animWith(cover, 'ease-out');
   assert.equal(fade.options.duration, 220); assert.equal(fade.options.delay, 60);
  }
- assert.match(animWith(ui.bar.title, 'cubic-bezier(.22, 1, .36, 1)').frames[0].transform, /translateY\(8px\)/);
  assert.match(animWith(ui.np.title, 'cubic-bezier(.22, 1, .36, 1)').frames[0].transform, /translateY\(8px\)/);
- assert.equal(animsOn(ui.bar.title).find(a => a.options.duration === 380).options.delay, 40);
- assert.equal(animsOn(ui.bar.artist).find(a => a.options.duration === 380).options.delay, 90);
  assert.equal(animsOn(ui.np.artist).find(a => a.options.duration === 380).options.delay, 90);
  transition.settleSongTransitions();
 
@@ -344,13 +351,14 @@ test('Next and Previous animate bar and Now playing at once in the right directi
  transition.settleSongTransitions(); resetAnims();
  Sim.prev();
  assert.equal(curSong().id, ids[1]);
- for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
+ for (const ghost of [...ghostsIn(ui.np.node)]) {
   assert.match(animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(8%\) scale\(0\.94\)/);
  }
- for (const cover of [ui.bar.cover, ui.np.cover]) {
+ for (const cover of [ui.np.cover]) {
   assert.match(animWith(cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(-14%\) scale\(0\.88\)/);
  }
- assert.match(animWith(ui.bar.title, 'cubic-bezier(.22, 1, .36, 1)').frames[0].transform, /translateY\(-8px\)/);
+ // Previous mirrors the bar's slide: from 18px to the left.
+ for (const el of [ui.bar.cover, ui.bar.title, ui.bar.artist]) assert.equal(animWith(el, 'cubic-bezier(.2, .8, .2, 1)').frames[0].transform, 'translateX(-18px)');
  assert.match(animWith(ui.np.title, 'cubic-bezier(.22, 1, .36, 1)').frames[0].transform, /translateY\(-8px\)/);
  transition.settleSongTransitions();
 });
@@ -388,20 +396,20 @@ test('fast repeated skips cancel the previous run, keep one ghost per place and 
  assert.equal(curSong().id, ids[1]);
  const firstRun = active().slice();
  assert.ok(firstRun.length > 0);
- const oldBarCover = ui.bar.cover._html, oldNpCover = ui.np.cover._html;
+ const oldNpCover = ui.np.cover._html;
  ui.np.cover._computed = { transform: 'matrix(0.9, 0, 0, 0.9, 0, 22)', opacity: '0.7' };
  Sim.skip(false); // fast skip -> ids[2]
  assert.equal(curSong().id, ids[2]);
  assert.ok(firstRun.every(a => a.cancelled), 'the earlier animations are cancelled');
- assert.equal(ghostCount(), 2, 'still one old-cover copy in each place');
- assert.equal(ghostsIn(ui.bar.slot)[0]._html, oldBarCover);
+ assert.equal(ghostCount(), 1, 'still one old-cover copy in the panel; the bar keeps none');
  assert.equal(ghostsIn(ui.np.node)[0]._html, oldNpCover);
  assert.equal(ghostsIn(ui.np.node)[0].style.transform, 'matrix(0.9, 0, 0, 0.9, 0, 22)', 'the newest ghost froze the mid-animation cover');
- for (const cover of [ui.bar.cover, ui.np.cover]) assert.match(animWith(cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ assert.ok(animWith(ui.bar.cover, 'cubic-bezier(.2, .8, .2, 1)'), 'the bar slides the newest song in');
  Sim.skip(false); // -> ids[3]
  assert.equal(curSong().id, ids[3]);
- assert.equal(ghostCount(), 2);
- assert.equal(ghostsIn(ui.bar.slot).length, 1);
+ assert.equal(ghostCount(), 1);
+ assert.equal(ghostsIn(ui.bar.slot).length, 0);
  assert.equal(ghostsIn(ui.np.node).length, 1);
  transition.settleSongTransitions();
 });
@@ -424,7 +432,7 @@ test('enlarging, shrinking and hiding a place settle the transition, leave no gh
  store.coverInSidebar = false;
  if (ui.side.node.hidden === false) toggleCoverInSidebar(false);
  Sim.skip(false); // animation on bar and panel
- assert.equal(ghostCount(), 2);
+ assert.equal(ghostCount(), 1, 'the panel keeps its old-cover copy; the bar slides without one');
  toggleCoverInSidebar(true); // move the cover to the sidebar mid-animation
  assert.equal(active().length, 0, 'moving the cover cancels running animations');
  assert.equal(ghostCount(), 0, 'no old-cover copy survives the move');
@@ -503,8 +511,7 @@ test('a song change while Now playing is layout-hidden leaves no animation or ol
  assert.equal(curSong().id, ids[1]);
  assert.equal(ghostsIn(ui.np.node).length, 0, 'no old-cover copy is mounted in the hidden panel');
  assert.equal(active().filter(a => a.el === ui.np.cover || a.el === ui.np.title || a.el === ui.np.artist || ui.np.node.children.includes(a.el)).length, 0, 'the hidden panel starts no animation');
- assert.equal(ghostsIn(ui.bar.slot).length, 1, 'the visible bar still animates');
- assert.match(animWith(ui.bar.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ assert.ok(animWith(ui.bar.cover, 'cubic-bezier(.2, .8, .2, 1)'), 'the visible bar still animates');
  // Reopening it right away shows the new song's live DOM, with no old-cover copy or animation running.
  ui.np.node._computed = null;
  onPlayerChange();
@@ -527,10 +534,10 @@ test('SoundCloud playlist sounds under one queue entry animate as song changes',
  snap(scEntry('https://soundcloud.com/curator/two', 'Second', 'Uploader Two'));
  assert.equal(S.cur.song, 'sc.70');
  assert.equal(curSong().title, 'Second');
- assert.equal(ghostCount(), 2, 'bar and panel animate for the new playlist sound');
- assert.match(animWith(ui.bar.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ assert.equal(ghostCount(), 1, 'the panel animates for the new playlist sound');
+ assert.ok(animWith(ui.bar.cover, 'cubic-bezier(.2, .8, .2, 1)'), 'and so does the bar');
  assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
- for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
+ for (const ghost of [...ghostsIn(ui.np.node)]) {
   assert.match(animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(-8%\) scale\(0\.94\)/);
  }
  transition.settleSongTransitions();
@@ -561,7 +568,7 @@ test('turning reduced motion on mid-skip settles running animations and drops ol
  store.settings.reduceMotion = false;
  // The in-app setting flips through applySettings.
  Sim.skip(false);
- assert.ok(active().length > 0 && ghostCount() === 2, 'a transition is running');
+ assert.ok(active().length > 0 && ghostCount() === 1, 'a transition is running');
  store.settings.reduceMotion = true;
  applySettings();
  assert.equal(env.classes.has('reduce-motion'), true);
@@ -574,7 +581,7 @@ test('turning reduced motion on mid-skip settles running animations and drops ol
  initMotion();
  resetAnims();
  Sim.skip(false);
- assert.ok(active().length > 0 && ghostCount() === 2, 'another transition is running');
+ assert.ok(active().length > 0 && ghostCount() === 1, 'another transition is running');
  env.os.set('(prefers-reduced-motion: reduce)', true);
  assert.equal(env.classes.has('reduce-motion'), true);
  assert.equal(active().length, 0, 'running animations cancelled by the OS change');

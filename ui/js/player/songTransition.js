@@ -13,14 +13,19 @@ export const SONG_TRANSITION = {
  coverFade: {duration: 220, delay: 60, easing: 'ease-out'},
  // Title then artist slide up 8px and fade in.
  titleIn: {duration: 380, delay: 40, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8},
- artistIn: {duration: 380, delay: 90, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8}
+ artistIn: {duration: 380, delay: 90, easing: 'cubic-bezier(.22, 1, .36, 1)', fromY: 8},
+ // The player bar's skip motion (play bar handoff, "skip nudge"): the cover and then the title and artist slide in from the
+ // side the skip went toward (right for Next, left for Previous), 18px and opacity 0 to rest over .34s; the text follows .04s
+ // later. The bar has no old-cover copy: only the new song moves. Every other place keeps the lift and rise above.
+ skip: {duration: 340, textDelay: 40, easing: 'cubic-bezier(.2, .8, .2, 1)', fromX: 18}
 };
 export const SONG_TRANSITION_TOTAL_MS = Math.max(
  SONG_TRANSITION.out.delay + SONG_TRANSITION.out.duration,
  SONG_TRANSITION.coverIn.delay + SONG_TRANSITION.coverIn.duration,
  SONG_TRANSITION.coverFade.delay + SONG_TRANSITION.coverFade.duration,
  SONG_TRANSITION.titleIn.delay + SONG_TRANSITION.titleIn.duration,
- SONG_TRANSITION.artistIn.delay + SONG_TRANSITION.artistIn.duration
+ SONG_TRANSITION.artistIn.delay + SONG_TRANSITION.artistIn.duration,
+ SONG_TRANSITION.skip.textDelay + SONG_TRANSITION.skip.duration
 );
 
 // The kit helper: an explicit boolean setting wins; otherwise fall back to the OS reduced-motion query.
@@ -107,7 +112,7 @@ function animateGhost(ghost, direction, elapsed = 0) {
  return a;
 }
 
-function animateNew({cover, title, artist}, direction, elapsed = 0) {
+function animateNew({cover, title, artist}, direction, elapsed = 0, place = null) {
  const S = SONG_TRANSITION, dir = dirOf(direction), anims = [];
  const add = (el, frames, options, endMs) => {
   if (!hasAnimate(el) || elapsed >= endMs) return;
@@ -115,6 +120,12 @@ function animateNew({cover, title, artist}, direction, elapsed = 0) {
   seekAnimation(a, elapsed);
   anims.push(a);
  };
+ if (place === 'bar') {
+  const K = S.skip, slide = [{opacity: 0, transform: `translateX(${K.fromX * dir}px)`}, {opacity: 1, transform: 'none'}];
+  add(cover, slide, {duration: K.duration, delay: 0, easing: K.easing, fill: 'backwards'}, K.duration);
+  for (const el of [title, artist]) add(el, slide, {duration: K.duration, delay: K.textDelay, easing: K.easing, fill: 'both'}, K.textDelay + K.duration);
+  return anims;
+ }
  if (cover) {
   add(cover,
    [{transform: `translateY(${percent(S.coverIn.from.translateY * dir)}) scale(${S.coverIn.from.scale})`}, {transform: 'none'}],
@@ -238,7 +249,7 @@ function startPlaceAnimations(st, nodes, elapsed) {
  if (st.ghost) { removeNode(st.ghost); st.ghost = null; }
  st.nodes = {slot: nodes.slot, cover: nodes.cover, title: nodes.title, artist: nodes.artist};
  const S = SONG_TRANSITION, direction = st.direction, anims = [];
- if (st.ghostTemplate && nodes.slot && nodes.cover && elapsed < S.out.delay + S.out.duration) {
+ if (st.key !== 'bar' && st.ghostTemplate && nodes.slot && nodes.cover && elapsed < S.out.delay + S.out.duration) {
   const g = cloneElement(st.ghostTemplate);
   if (g && mountGhost(nodes.slot, nodes.cover, g)) {
    st.ghost = g;
@@ -250,7 +261,7 @@ function startPlaceAnimations(st, nodes, elapsed) {
    } else { removeNode(g); st.ghost = null; }
   }
  }
- anims.push(...animateNew({cover: nodes.cover, title: nodes.title, artist: nodes.artist}, direction, elapsed));
+ anims.push(...animateNew({cover: nodes.cover, title: nodes.title, artist: nodes.artist}, direction, elapsed, st.key));
  st.animations = anims;
 }
 
@@ -297,7 +308,7 @@ function nodesFor(key) {
    place is actually laid out on screen. */
 export function captureSongTransitionPlaces() {
  return {
-  bar: placeShown('bar') ? cloneCover($('#barNow .barcover .art:not(.song-ghost)')) : null,
+  bar: null,   // the bar slides the new song in; it has no old-cover copy
   np: placeShown('np') ? cloneCover($('#np .bigart:not(.song-ghost):not(.blank):not(.coverfold)')) : null,
   side: placeShown('side') ? cloneCover($('#sideCover .art:not(.song-ghost)')) : null
  };

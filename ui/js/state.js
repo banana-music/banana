@@ -1,7 +1,7 @@
 import {DEMO} from './demo.js';
 import {APPLE_ID, identKey} from './logic/clean.js';
 import {cleanListSort} from './logic/listTools.js';
-import {SERVICES} from './logic/playlists.js';
+import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 import {RESIZE} from './shellResize.js';
 import {cleanZoom} from './shellZoom.js';
@@ -60,10 +60,24 @@ export function songPlays(id) { return store.songPlays[id] ?? (hashHue(id) % 50)
 
 /* ---------- Persistent state ---------- */
 export const KEY = 'banana.ui.v1';
+/* The sidebar's Custom order (sidebar-motion handoff): playlist ids in the user's own order. An Apple Music row's id comes
+   from the connected account's library and, like the saved Apple playlists below, is never written to localStorage: its
+   place lasts for this session only (store.plOrder keeps it in memory), and the persisted list holds every other id. Decision: the
+   privacy rule wins over keeping the order, so after a restart the Apple Music rows return to Apple's own order. */
+export const PL_ORDER_MAX = 500;
+const APPLE_ROW = /^apple:/;
+export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id));
+function readPlaylistOrder(raw) {
+ if (!Array.isArray(raw)) return [];
+ const out = [], seen = new Set();
+ for (const id of raw) { if (typeof id === 'string' && id.length <= 200 && !seen.has(id)) { seen.add(id); out.push(id); } }
+ return persistentOrder(out).slice(0, PL_ORDER_MAX);
+}
 /* Saved Apple playlists hold no host references and live only for this app session: sessionStorage keeps them across a
    page reload in the same WebView session, and sign-out, a new account or closing the app clears them. The host exposes
    no stable account identifier, so a global localStorage list could show one account's saved names to another. */
 export const APPLE_SAVED_KEY = 'banana.appleSaved.v1';
+const SAVED_APPLE_ROW = /^appleSaved:/;
 function readAppleSaved() {
  try {
   if (typeof sessionStorage === 'undefined') return [];
@@ -171,7 +185,8 @@ export const store = (() => {
   songPlays: s.songPlays && typeof s.songPlays === 'object' ? s.songPlays : {},
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
   playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
-  plSort: ['recent', 'name', 'songs'].includes(s.plSort) ? s.plSort : 'recent',
+  plSort: PLAYLIST_SORTS.includes(s.plSort) ? s.plSort : 'custom',
+  plOrder: readPlaylistOrder(s.plOrder),
   plService: ['all', ...SERVICES].includes(s.plService) ? s.plService : 'all',
   plGroup: s.plGroup === true,
   listSort: cleanListSort(s.listSort),
@@ -188,7 +203,7 @@ export let saveTimer = 0;
 function write() {
  trimAppleLikes();
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, listSort: store.listSort, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plService: store.plService, plGroup: store.plGroup, listSort: store.listSort, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
