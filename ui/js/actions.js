@@ -1,7 +1,7 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, curSong, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {appleCredits} from './ui/links.js';
 import {openMenu} from './ui/menu.js';
@@ -76,6 +76,22 @@ export function openSongContextMenu(id, at, opts = {}) {
 export function songMenu(id, at) { return openSongContextMenu(id, at); }
 
 /* ---------- Likes, library, playlists ---------- */
+/* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple
+   catalog songs keep the Banana-owned like on this PC, and SoundCloud and unresolved Apple items are left alone. */
+export function likeCurrentShortcut() {
+ const s = curSong();
+ if (!s || s.sc) return false;
+ if (s.apple) {
+  const catalog = s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+  if (!catalog) return false;
+  toggleLike(s.id);
+  return true;
+ }
+ toggleLike(s.id);
+ toast(store.likes.has(s.id) ? 'Added ' + s.title + ' to liked songs' : 'Removed ' + s.title + ' from liked songs');
+ return true;
+}
+
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
    browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
    Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. */

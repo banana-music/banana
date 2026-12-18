@@ -108,7 +108,7 @@ export function renderNP() {
 
  const up = S.up.slice(0, UP_NEXT_CAP);
  const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled'; return '<div class="uprow' + (u.sc ? ' sc' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + esc(u.title) + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + '</span>') + (e.unavailable ? upWarn(e.unavailable) : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
- np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
+ np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
  if (np.classList) np.classList.toggle('cover-side', side);
 }
 export function markPlaying() {
