@@ -11,6 +11,7 @@ import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
 import {initHover} from './hover.js';
 import {likedRoute, libRoute} from './logic/appleLibrary.js';
+import {sortStateOf} from './logic/listTools.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
@@ -346,9 +347,10 @@ document.addEventListener('keydown', e => {
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
- if (t.matches && t.matches('.tt tbody tr') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && route.name === 'playlist' && store.playlists.some(p => p.id === route.id)) {
+ if (t.matches && t.matches('.tt tbody tr') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && route.name === 'playlist' && store.playlists.some(p => p.id === route.id) && !sortStateOf(store.listSort, 'playlist:' + route.id).key) {
   e.preventDefault();
-  const idx = +t.dataset.i;
+  const raw = t.dataset && t.dataset.playlistIndex !== undefined ? t.dataset.playlistIndex : t.dataset.i;
+  const idx = Number(raw);
   if (Number.isInteger(idx)) movePlaylistTrack(route.id, idx, idx + (e.key === 'ArrowUp' ? -1 : 1));
   return;
  }

@@ -2,10 +2,11 @@ import {A} from './host.js';
 import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
 import {keyOk} from './logic/availability.js';
+import {sortStateOf} from './logic/listTools.js';
 import {duplicatePlaylist, openPlaylistEditor} from './playlistEditing.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
-import {Lib, S, song} from './state.js';
+import {Lib, S, song, store} from './state.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 
@@ -150,7 +151,7 @@ export function openContextMenuFor(el, at, opts = {}) {
   const tr = typeof songEl.closest === 'function' ? songEl.closest('.tt tbody tr') : null;
   const index = tr && tr.dataset ? Number(tr.dataset.playlistIndex !== undefined ? tr.dataset.playlistIndex : tr.dataset.i) : NaN;
   const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
-   ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0} : null;
+   ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0, canReorder: !sortStateOf(store.listSort, 'playlist:' + playlist.id).key} : null;
   const songOpts = {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl};
   return openSongContextMenu(id, at, playlistEdit ? {...songOpts, playlistEdit} : songOpts);
  }

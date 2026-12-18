@@ -1,4 +1,5 @@
 import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
+import {sortStateOf} from './logic/listTools.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, loadLibrary, save, store} from './state.js';
@@ -76,6 +77,7 @@ export function restorePlaylistTrack(playlistId, index, songId) {
 export function movePlaylistTrack(playlistId, from, to) {
   const p = localRecord(playlistId);
   if (!p) return {ok: false};
+  if (sortStateOf(store.listSort, 'playlist:' + playlistId).key) return {ok: false};
   const ids = Array.isArray(p.songIds) ? p.songIds : [];
   const next = movePlaylistSong(ids, from, to);
   if (!next) return {ok: false};
@@ -157,6 +159,7 @@ export function deletePlaylistRecord(id) {
   const i = store.playlists.findIndex(x => x && x.id === id);
   if (i < 0) return null;
   const [gone] = store.playlists.splice(i, 1);
+  const foldersBefore = folders().map(f => ({...f}));
   pruneFolders();
   save();
   loadLibrary(Lib.data);
@@ -164,13 +167,19 @@ export function deletePlaylistRecord(id) {
   if (route.name === 'playlist' && route.id === id) go({name: 'home'}, {replace: true});
   toast('Deleted ' + gone.title, () => {
     store.playlists.splice(i, 0, gone);
+    // Deleting the playlist can prune its now-empty folder; Undo must bring that folder back too.
+    const current = folders();
+    for (const [at, f] of foldersBefore.entries()) {
+      if (!current.some(x => x.id === f.id)) current.splice(Math.min(at, current.length), 0, {...f});
+    }
+    store.plFolders = current;
     save(); loadLibrary(Lib.data); renderPlaylists();
   });
   return gone;
 }
 
 /* ---------- Edit dialog ---------- */
-let editingId = '';
+let editingId = '', editingCover = null;
 const editorCover = () => {
   const hidden = $('#plEditCoverKind');
   const kind = hidden && COVER_KINDS.some(k => k.id === hidden.value) ? hidden.value : 'blank';
@@ -240,8 +249,10 @@ export function openPlaylistEditor(id) {
   if (!p) return false;
   const d = $('#plEdit');
   if (!d) return false;
+  const picked = coverColorsForEditor(p.cover || fallbackCover(p.title || p.id));
   d.innerHTML = editorHtml(p);
   editingId = id;
+  editingCover = {kind: picked.kind, colors: picked.colors.slice()};
   if (!d.open && typeof d.showModal === 'function') d.showModal();
   const desc = $('#plEditDesc');
   if (desc && typeof desc.focus === 'function') desc.focus();
@@ -251,6 +262,7 @@ export function closePlaylistEditor() {
   const d = $('#plEdit');
   if (d && d.open && typeof d.close === 'function') d.close();
   editingId = '';
+  editingCover = null;
   const back = $('#view [data-act="more"][data-kind="playlist"]');
   if (back && typeof back.focus === 'function') back.focus();
 }
@@ -262,13 +274,15 @@ export function savePlaylistEditor(id = editingId) {
   const kind = hidden && COVER_KINDS.some(k => k.id === hidden.value) ? hidden.value : 'blank';
   const palette = ['#2A2620', '#3A352C', '#4A4438', '#24221C'];
   const colors = [1, 2, 3, 4].map(i => colorToHex($('#plEditC' + i)?.value, palette[i - 1]));
-  const cover = cleanPlaylistCover([kind, ...colors], p.cover || fallbackCover(p.title || id));
-  const saved = setPlaylistDetails(id, {
+  const coverChanged = !editingCover || kind !== editingCover.kind || colors.some((c, i) => c !== editingCover.colors[i]);
+  const patch = {
     description: desc ? desc.value : '',
-    cover,
     folderId: folder ? folder.value : '',
     newFolder: fresh ? fresh.value : ''
-  });
+  };
+  // A description or folder save must not normalize the stored cover or drop its art.
+  if (coverChanged) patch.cover = cleanPlaylistCover([kind, ...colors], p.cover || fallbackCover(p.title || id));
+  const saved = setPlaylistDetails(id, patch);
   closePlaylistEditor();
   return !!saved;
 }
@@ -279,6 +293,7 @@ const editDialog = $('#plEdit');
 if (editDialog && typeof editDialog.addEventListener === 'function') {
   editDialog.addEventListener('close', () => {
     editingId = '';
+    editingCover = null;
     const back = $('#view [data-act="more"][data-kind="playlist"]');
     if (back && typeof back.focus === 'function') back.focus();
   });

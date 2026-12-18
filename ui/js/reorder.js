@@ -1,4 +1,5 @@
 import {A} from './host.js';
+import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {route} from './router.js';
 import {ROW, isSelected} from './selection.js';
@@ -52,6 +53,9 @@ function stepQueue(button, delta) {
 /* ---------- A local playlist's tracks ---------- */
 const TRACK = '.tt tbody tr[data-song]';
 const localPlaylist = () => route.name === 'playlist' ? store.playlists.find(p => p.id === route.id) || null : null;
+/* A table sorted by a list header (for example Title) always redraws in that order, so moving stored slots would only
+   make the row snap back while claiming it moved. Reordering is available in Custom/original order; Remove still works. */
+const listSorted = () => { const p = localPlaylist(); return !!(p && sortStateOf(store.listSort, 'playlist:' + p.id).key); };
 /* A row of the page that a drag in it would reorder (and that dragdrop.js therefore leaves alone). */
 export function isReorderRow(row) {
  const p = localPlaylist();
@@ -76,7 +80,7 @@ function applyOrder(p, base, order) {
  renderView({keepFocus: true});
 }
 export function dropTrack(box, info) {
- const p = localPlaylist(); if (!p) return;
+ const p = localPlaylist(); if (!p || listSorted()) return;
  const base = slotsOf(box);
  if (!base.length) return;
  const row = rowsOf(box)[info.from];
@@ -89,7 +93,7 @@ export function dropTrack(box, info) {
  announce((group && group.size > 1 ? group.size + ' songs' : s ? s.title : 'Song') + ' moved to position ' + (r.at[0] + 1) + ' of ' + base.length);
 }
 function stepTrack(row, delta) {
- const p = localPlaylist(), box = row.parentElement; if (!p || !box) return false;
+ const p = localPlaylist(), box = row.parentElement; if (!p || !box || listSorted()) return false;
  const base = slotsOf(box), from = base.indexOf(slotOf(row));
  if (from < 0) return false;
  const group = isSelected(row.dataset.song) ? groupOf(box, base) : null;
@@ -130,8 +134,8 @@ export function initReorder() {
  bindListDrag(view, {
   row: TRACK, handle: 'tr', pitch: 64,
   ignore: 'button, a, input, select, textarea, [role=slider], [contenteditable]',
-  canDrag: () => !!localPlaylist(),
-  press: e => noMods(e) && isReorderRow(e.target.closest(TRACK)),
+  canDrag: () => !!localPlaylist() && !listSorted(),
+  press: e => noMods(e) && !listSorted() && isReorderRow(e.target.closest(TRACK)),
   skip: () => false,
   idOf: r => r.dataset.i,
   scroller: () => $('#main'),
@@ -152,7 +156,7 @@ export function initReorder() {
  view.addEventListener('keydown', e => {
   if (!alt(e)) return;
   const row = e.target.closest ? e.target.closest(ROW) : null;
-  if (!row || !isReorderRow(row)) return;
+  if (!row || !isReorderRow(row) || listSorted()) return;
   e.preventDefault(); e.stopPropagation();
   stepTrack(row, e.key === 'ArrowUp' ? -1 : 1);
  });

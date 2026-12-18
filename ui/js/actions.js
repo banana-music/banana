@@ -51,8 +51,9 @@ export function songMenuItems(id, opts = {}) {
  const edit = opts.playlistEdit;
  if (edit) {
   const editItems = [];
-  if (Number.isInteger(edit.index) && edit.index > 0) editItems.push({id: 'plmoveup', label: 'Move up', icon: icon('up')});
-  if (Number.isInteger(edit.index) && edit.index < edit.count - 1) editItems.push({id: 'plmovedown', label: 'Move down', icon: icon('down')});
+  const canReorder = edit.canReorder !== false;
+  if (canReorder && Number.isInteger(edit.index) && edit.index > 0) editItems.push({id: 'plmoveup', label: 'Move up', icon: icon('up')});
+  if (canReorder && Number.isInteger(edit.index) && edit.index < edit.count - 1) editItems.push({id: 'plmovedown', label: 'Move down', icon: icon('down')});
   editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
   addBlock(items, editItems);
  }
@@ -81,6 +82,7 @@ export function runSongPick(id, pick, opts = {}) {
  if (opts.playlistEdit && (pick === 'plmoveup' || pick === 'plmovedown' || pick === 'plremove')) {
   const e = opts.playlistEdit;
   if (pick === 'plremove') return removePlaylistTrack(e.id, e.index, id).ok;
+  if (e.canReorder === false) return false;
   return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
  }
  if (pick === 'like') { toggleLike(id); return true; }
