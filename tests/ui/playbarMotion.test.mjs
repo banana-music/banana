@@ -378,7 +378,7 @@ test('the song change slides the cover, then the title and artist, in from the s
  assert.match(st, /bar: null,/, 'the bar keeps no old-cover copy');
 });
 
-test('the shared heart: one markup for every heart, the handoff pop and a six-dot burst, none in the Now playing panel', () => {
+test('the shared heart: one markup for every heart, the handoff pop and a six-dot burst', () => {
  const id = DEMO.songs[0].id;
  const markup = heartBtn(id);
  assert.match(markup, /<button class="heart " data-act="like" data-id="[^"]+" aria-pressed="(?:true|false)" aria-label="[^"]+"><svg[^>]*>.*<\/svg><span class="hburst" aria-hidden="true">(?:<i><\/i>){6}<\/span><\/button>/);
@@ -400,28 +400,49 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
  const makers = files.filter(f => /class="heart/.test(read(f)));
  assert.deepEqual(makers, ['ui/js/views/shared.js'], 'heartBtn is the one place that writes a heart');
  const users = files.filter(f => /heartBtn\(/.test(read(f))).sort();
- assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
+ assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/nowplaying.js', 'ui/js/views/appleArtist.js', 'ui/js/views/appleBrowse.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
  // A click on any heart (a row, the bar, a search card) goes through one handler that animates every matching heart.
  assert.match(read('ui/js/actions.js'), /popHeart\(b, on\)/);
  assert.match(read('ui/js/main.js'), /case 'like': toggleLike\(id\); break;/);
 });
 
-test('the play bar heart is the one like button for the current song; the Now playing panel has none', () => {
+test('the play bar and Now playing panel share the one like rule; SoundCloud and uploads have no heart', () => {
  Sim.start(DEMO.songs.map(s => s.id), 0, null);
  const s = curSong();
  const html = bar.nowHtml(s);
  assert.match(html, new RegExp('<button class="heart " data-act="like" data-id="' + s.id + '"'));
  assert.match(html, /<\/div><button class="heart "/, 'it sits right after the title and artist');
  renderNP();
- assert.doesNotMatch(env.el('#np').innerHTML, /class="heart|data-act="like"/);
+ assert.match(env.el('#np').innerHTML, new RegExp('<button class="heart " data-act="like" data-id="' + s.id + '"'), 'the Now playing panel shares the local heart');
  assert.match(css + read('ui/styles/player.css'), /\.now>\.heart,\.nowin\+\.heart\{flex:none;width:40px;height:40px;margin-left:4px\}/);
- assert.doesNotMatch(read('ui/styles/player.css'), /\.nptitle \.heart/);
+ assert.match(read('ui/styles/player.css'), /\.nptitle \.heart\{flex:none;margin-top:3px;margin-right:5px\}/);
+ assert.match(read('ui/styles/player.css'), /\.nptitle \.heart svg\{width:14px;height:14px\}/);
  // A SoundCloud item and an Apple upload have no like; an Apple catalog song does.
  assert.doesNotMatch(bar.nowHtml({ id: 'sc.1', title: 'T', artistName: 'A', sc: { link: 'https://soundcloud.com/a/b' }, durationMs: 1000 }), /class="heart/);
  assert.doesNotMatch(bar.nowHtml({ id: 'x1', title: 'T', artistName: 'A', apple: true, identity: { libraryUpload: 'i.1' }, durationMs: 1000 }), /class="heart/);
  const appleSong = { id: 'x2', title: 'T', artistName: 'A', apple: true, identity: { catalog: '123' }, durationMs: 1000 };
  state.Lib.songs.set('x2', appleSong);
  try { assert.match(bar.nowHtml(appleSong), /data-like-key="apple:123"/); } finally { state.Lib.songs.delete('x2'); }
+ // The Now playing panel follows the same rule for Apple catalog songs, uploads and SoundCloud.
+ const realCur = S.cur;
+ try {
+  state.Lib.songs.set('x2', appleSong);
+  S.cur = { key: 9901, song: 'x2' };
+  renderNP();
+  assert.match(env.el('#np').innerHTML, /data-like-key="apple:123"/, 'the panel likes an Apple catalog song on this PC');
+  state.Lib.songs.set('x1', { id: 'x1', title: 'Upload', artistName: 'A', apple: true, identity: { libraryUpload: 'i.1' }, durationMs: 1000 });
+  S.cur = { key: 9902, song: 'x1' };
+  renderNP();
+  assert.doesNotMatch(env.el('#np').innerHTML, /class="heart|data-act="like"/, 'an Apple upload has no panel heart');
+  state.Lib.songs.set('sc.1', { id: 'sc.1', title: 'SC', artistName: 'A', sc: { link: 'https://soundcloud.com/a/b' }, durationMs: 1000 });
+  S.cur = { key: 9903, song: 'sc.1' };
+  renderNP();
+  assert.doesNotMatch(env.el('#np').innerHTML, /class="heart|data-act="like"/, 'a SoundCloud item has no panel heart');
+ } finally {
+  S.cur = realCur;
+  for (const id of ['x1', 'x2', 'sc.1']) state.Lib.songs.delete(id);
+  renderNP();
+ }
  // Liking from the bar updates every heart of that song and pops them all, with the burst only for a like.
  const calls = [];
  const hearts = [1, 2].map(() => ({ attrs: {}, classList: { remove: c => calls.push('remove:' + c), add: c => calls.push('add:' + c) }, setAttribute(k, v) { this.attrs[k] = v; }, get offsetWidth() { return 1; } }));

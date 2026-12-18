@@ -10,7 +10,7 @@ import {icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
-import {ctxs, heartBtn, setTint, yearOf} from './shared.js';
+import {ctxs, heartBtn, likeableSong, setTint, yearOf} from './shared.js';
 import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -19,8 +19,6 @@ import {appleSearch, appleSearchHtml} from '../apple.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
 const cap = s => s[0].toUpperCase() + s.slice(1);
-// Local songs and Apple catalog songs both take a Banana like heart; SoundCloud and other transient rows do not.
-const likeable = s => !!s && !s.sc && (!s.transient || !!s.apple);
 const sourceName = id => sources.find(x => x.id === id)?.name || 'All sources';
 const logo = id => {
  const s = sources.find(x => x.id === id);
@@ -166,7 +164,7 @@ function card(x, top = false) {
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
- ${topSong && likeable(topSong) ? heartBtn(x.id, 'findHeart') : ''}
+ ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
 function rows(list, full) {
@@ -178,7 +176,7 @@ function rows(list, full) {
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
-   ${likeable(s) ? heartBtn(x.id) : ''}</div>`;
+   ${likeableSong(s) ? heartBtn(x.id) : ''}</div>`;
  }).join('') + '</div>';
 }
 export function resultsHtml(q, data, cols, filter='all', selected='all', status='') {

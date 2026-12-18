@@ -66,7 +66,8 @@ test('nothing about Apple Music shows until the host sends appleStatus', () => {
   snapshot(entry(1, '700'));
   assert.equal(song(S.cur.song).apple, undefined);
   renderNP();
-  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/, 'Now playing has no heart: the play bar heart is the one like button');
+  assert.match(env.el('#np').innerHTML, /<button class="heart " data-act="like" data-id="[^"]+" aria-pressed="false"/, 'Now playing shares the local like heart');
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-like-key/, 'a demo catalog item is not an Apple catalog like');
   assert.match(nowHtml(song(S.cur.song)), /data-act="like"/, 'the play bar heart likes an ordinary catalog song');
   // Typing a search sends the plain search only.
   setRoute({ name: 'search', q: 'seed' });
@@ -1052,7 +1053,7 @@ test('a new lower Apple position sample corrects the clock while repeated metada
   assert.ok(position() < 5500, String(position()));
 });
 
-test('an Apple item uses the existing rows: its art only from the local art route, no like, no recents', () => {
+test('an Apple item uses the existing rows: its art only from the local art route, a Banana like heart, no recents', () => {
   LOCAL();
   status('connected');
   snapshot(entry(51, '800', { title: BAD, artist: BAD, album: BAD }, { artUrl: ART }), [entry(52, '801', { title: 'Next one' })]);
@@ -1064,7 +1065,7 @@ test('an Apple item uses the existing rows: its art only from the local art rout
   const np = env.el('#np').innerHTML;
   assert.ok(np.includes('src="' + ART + '"'), 'the art path is the local one');
   assert.ok(np.includes(ESCAPED) && !np.includes('<img src=x'), 'host text is escaped');
-  assert.doesNotMatch(np, /data-act="like"/);
+  assert.match(np, /<button class="heart " data-act="like" data-id="[^"]+" data-like-key="apple:800" aria-pressed="false" aria-label="Like /, 'an Apple catalog item uses the Banana-owned like heart on this PC');
   assert.doesNotMatch(np, /data-route="(?:artist|album)"/, 'no artist or album page for a catalog item');
   assert.ok(nowHtml(cur).includes(ESCAPED) && !nowHtml(cur).includes('<img src=x'));
   assert.match(nowHtml(cur), /src="\/art\/0123456789abcdef0123456789abcdef\.jpg"/);
@@ -1144,7 +1145,7 @@ test('an Apple item is still an Apple item after the host swaps in a library', (
   assert.equal(S.cur.song, before, 'the same page song');
   assert.equal(song(S.cur.song).apple, true);
   renderNP();
-  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/);
+  assert.match(env.el('#np').innerHTML, /data-act="like" data-id="[^"]+" data-like-key="apple:850"/, 'the Apple catalog item keeps its Banana like heart after a library swap');
   // A library song that shares nothing with it is untouched.
   assert.ok([...Lib.songs.values()].filter(s => !s.apple).every(s => s.apple === undefined));
 });
@@ -1157,7 +1158,8 @@ test('a catalog item of the demo library is not an Apple song, even while Apple 
   snapshot(entry(99, 'demo-song-1'));
   assert.equal(song(S.cur.song).apple, undefined);
   renderNP();
-  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/, 'Now playing has no heart');
+  assert.match(env.el('#np').innerHTML, /<button class="heart " data-act="like" data-id="[^"]+" aria-pressed="false"/, 'the demo catalog item is a local like in Now playing too');
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-like-key/, 'still not an Apple catalog like');
   assert.match(nowHtml(song(S.cur.song)), /data-act="like"/, 'the demo keeps its like button in the play bar');
   // The card and the search line still follow the status in the demo.
   status('notSetUp');

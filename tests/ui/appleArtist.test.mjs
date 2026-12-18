@@ -261,7 +261,7 @@ test('the page of an artist: name, top songs, albums, Play and Shuffle, all draw
   assert.doesNotMatch(html, /Album pages/, 'a card that is not a button says nothing about being one');
   assert.match(html, /data-act="playCtx" data-ctx="appleArtist:5765"/);
   assert.match(html, /data-act="shuffleCtx" data-ctx="appleArtist:5765"/);
-  assert.doesNotMatch(html, /data-act="like"/, 'an Apple song cannot be liked');
+  assert.equal((html.match(/<button class="heart topheart" data-act="like" data-id="[^"]+" data-like-key="apple:a[123]" aria-pressed="false" aria-label="Like /g) || []).length, 3, 'each top song row carries the shared Banana like heart');
   assert.doesNotMatch(html, /https?:|mzstatic/);
   // Songs are Apple songs the page may queue.
   assert.ok(songOf('a1').apple && songOf('a2').apple);

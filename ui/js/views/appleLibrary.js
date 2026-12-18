@@ -117,7 +117,8 @@ export function appleFavoritesActionButtons(entry, group = false) {
  return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }
 /* The Favorites rows, or the state that stands in for them. Unavailable is a settled state with no Retry button: the
-   host has not proven a favorites read, so asking again would not help. Rows are read-only; the table has no hearts. */
+   host has not proven a favorites read, so asking again would not help. Favorites stay read-only: Apple gives the helper no
+   rating write, so these provider rows carry no local Banana hearts. */
 export function appleFavoritesBody() {
  ensureLiked('all');
  const {state, entry} = favoritesInfo();
@@ -127,5 +128,5 @@ export function appleFavoritesBody() {
  if (state === 'loading') { announceLoading('liked'); return '<div aria-busy="true">' + skeletonRows(5) + '</div>'; }
  if (state === 'failed') return failureHtml([entry], L.favoritesFailed);
  if (state === 'empty') return '<p class="scmsg">' + esc(L.favoritesEmpty) + '</p>';
- return appleTableHtml(entry, L.favorites, L.favorites) + appleMoreHtml(entry, L.favorites);
+ return appleTableHtml(entry, L.favorites, L.favorites, {hearts: false}) + appleMoreHtml(entry, L.favorites);
 }

@@ -9,9 +9,14 @@ import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 
 /* ---------- Rendering: shared pieces ---------- */
+/* The one like rule for every surface: Banana can like local songs and Apple catalog songs (saved on this PC), never a
+   SoundCloud item or an Apple upload without a catalog id. */
+export const likeableSong = s => !!s && !s.sc && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
 export function heartBtn(id, extra = '') {
- const on = isLikedSong(id), s = song(id);
- const catalog = s && s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ const s = song(id);
+ if (!likeableSong(s)) return '';
+ const on = isLikedSong(id);
+ const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const key = catalog ? ' data-like-key="apple:' + esc(catalog) + '"' : '';
  // Local songs keep their existing wording. Apple search likes are Banana-owned on this PC, never Apple Music Favorites.
  const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
