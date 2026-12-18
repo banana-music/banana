@@ -471,3 +471,124 @@ test('redesigned search playlist cards open working menus while artist and album
   save(); flushSave();
  }
 });
+
+test('heart pop animation restarts on every click through a forced reflow', () => {
+ resetDemo();
+ for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+ const id = appleTrackId({ identity: { catalog: '8202' }, title: 'Pop Again', artist: 'Artist', album: 'Album', durationMs: 120000 });
+ const events = [];
+ const makeHeart = () => {
+  const cls = new Set();
+  return {
+   attrs: {}, cls, setAttribute(k, v) { this.attrs[k] = v; },
+   classList: {
+    remove(c) { cls.delete(c); events.push('remove:' + c); },
+    add(c) { cls.add(c); events.push('add:' + c); }
+   },
+   get offsetWidth() { events.push('reflow'); return 32; }
+  };
+ };
+ const hearts = [makeHeart(), makeHeart()];
+ const realQ = document.querySelectorAll;
+ document.querySelectorAll = sel => sel === '.heart[data-like-key="apple:8202"]' ? hearts : [];
+ const expected = ['remove:pop', 'reflow', 'add:pop', 'remove:pop', 'reflow', 'add:pop'];
+ try {
+  toggleLike(id);
+  assert.deepEqual(events, expected, 'first click removes, reflows and adds pop on each heart');
+  assert.ok(hearts.every(h => h.cls.has('pop')));
+  events.length = 0;
+  toggleLike(id);
+  assert.deepEqual(events, expected, 'second click removes, reflows and adds pop again on each heart');
+  assert.ok(hearts.every(h => h.cls.has('pop')), 'pop is present after the second click too');
+  assert.ok(hearts.every(h => h.attrs['aria-pressed'] === 'false'));
+  events.length = 0;
+  toggleLike(id);
+  assert.deepEqual(events, expected, 'third click restarts once more');
+ } finally {
+  document.querySelectorAll = realQ;
+  for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+ }
+});
+
+test('native context menu stays on inputs inside song rows and contenteditable playlist titles in headers', () => {
+ resetDemo();
+ menu.offsetWidth = 208; menu.offsetHeight = 180;
+ const row = fakeRow('d101');
+ const input = {
+  tagName: 'INPUT', isContentEditable: false,
+  closest(sel) {
+   if (sel === '[data-song]') return row;
+   if (sel.includes('input')) return input;
+   return null;
+  }
+ };
+ let res = fire('contextmenu', { target: input, clientX: 90, clientY: 130 });
+ assert.equal(res.prevented, false, 'an input inside a song row keeps the native menu');
+ assert.equal(menu.hidden, true);
+ assert.equal(openContextMenuFor(input, { x: 90, y: 130 }), false);
+ // A contenteditable playlist title inside the detail header must not open the playlist menu.
+ const more = { dataset: { id: 'pl.golden-hour', act: 'more', kind: 'playlist' } };
+ const colhead = {
+  classList: { contains: () => false },
+  closest(sel) { return sel === '.colhead' ? colhead : null; },
+  querySelector(sel) { return sel === 'button[data-act="more"][data-kind="playlist"]' ? more : null; }
+ };
+ const title = {
+  tagName: 'SPAN', id: 'plTitle', isContentEditable: true,
+  closest(sel) { return sel === '.colhead' ? colhead : null; }
+ };
+ res = fire('contextmenu', { target: title, clientX: 180, clientY: 210 });
+ assert.equal(res.prevented, false, 'a contenteditable playlist title keeps the native menu');
+ assert.equal(menu.hidden, true);
+ assert.equal(openContextMenuFor(title, { x: 180, y: 210 }), false);
+ // The same header outside the editable title still opens its playlist menu, so the guard is what blocked the title.
+ const header = {
+  classList: { contains: () => false },
+  closest(sel) { return sel === '.colhead' ? colhead : null; }
+ };
+ res = fire('contextmenu', { target: header, clientX: 180, clientY: 210 });
+ assert.equal(res.prevented, true, 'the playlist header opens its menu outside the editable title');
+ assert.equal(menu.hidden, false);
+ assert.match(menu.innerHTML, /data-mi="play"/);
+ closeMenu();
+});
+
+test('Apple likes keep the newest 500 entries in memory and in persisted state', () => {
+ resetDemo();
+ for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+ const ids = [];
+ try {
+  for (let i = 30000; i < 30505; i++) {
+   const id = appleTrackId({ identity: { catalog: String(i) }, title: 'Cap ' + i, artist: 'Artist', album: 'Album', durationMs: 100000 });
+   ids.push(id);
+   toggleLike(id);
+  }
+  assert.equal(Object.keys(store.appleLikes).length, 500, 'the live store keeps 500 Apple likes');
+  for (let i = 30000; i < 30005; i++) assert.equal(store.appleLikes[String(i)], undefined, 'oldest like ' + i + ' was trimmed');
+  assert.equal(store.appleLikes['30005'].title, 'Cap 30005');
+  assert.equal(store.appleLikes['30504'].title, 'Cap 30504');
+  flushSave();
+  const raw = JSON.parse(localStorage.getItem(KEY));
+  assert.equal(Object.keys(raw.appleLikes).length, 500, 'the persisted store keeps 500 Apple likes');
+  assert.equal(raw.appleLikes['30000'], undefined);
+  assert.equal(raw.appleLikes['30504'].title, 'Cap 30504');
+  assert.ok(raw.appleLikes['30504'].likedAt > raw.appleLikes['30005'].likedAt, 'newest like has the newest stamp');
+  // One more like drops the next oldest and the saved list still has 500 entries.
+  const extra = appleTrackId({ identity: { catalog: '30505' }, title: 'Cap 30505', artist: 'Artist', album: 'Album', durationMs: 100000 });
+  ids.push(extra);
+  toggleLike(extra);
+  flushSave();
+  const rawAgain = JSON.parse(localStorage.getItem(KEY));
+  assert.equal(Object.keys(rawAgain.appleLikes).length, 500);
+  assert.equal(rawAgain.appleLikes['30005'], undefined);
+  assert.equal(rawAgain.appleLikes['30505'].title, 'Cap 30505');
+  assert.equal(isLikedSong(ids[0]), false);
+  assert.equal(isLikedSong(extra), true);
+ } finally {
+  for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+  const created = new Set(Array.from({ length: 506 }, (_, i) => String(30000 + i)));
+  for (const s of [...Lib.songs.values()]) if (s.apple && s.identity && created.has(s.identity.catalog)) Lib.songs.delete(s.id);
+  for (const [k, id] of [...Lib.byIdent]) if (!Lib.songs.has(id)) Lib.byIdent.delete(k);
+  save(); flushSave();
+ }
+});

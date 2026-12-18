@@ -1,7 +1,7 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, isLikedSong, isLocal, loadLibrary, save, song, store} from './state.js';
+import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {appleCredits} from './ui/links.js';
 import {openMenu} from './ui/menu.js';
@@ -85,8 +85,10 @@ export function toggleLike(id) {
  const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  if (catalog) {
   const on = !store.appleLikes[catalog];
-  if (on) store.appleLikes[catalog] = {catalog, title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), album: String(s.albumName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0))};
-  else delete store.appleLikes[catalog];
+  if (on) {
+   store.appleLikes[catalog] = {catalog, title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), album: String(s.albumName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0)), likedAt: nextAppleLikeAt()};
+   trimAppleLikes();
+  } else delete store.appleLikes[catalog];
   save();
   updateLikeControls(id, on);
   if (route.name === 'liked') renderView({keepFocus: true});
@@ -108,8 +110,9 @@ function updateLikeControls(id, on) {
  $$(selector).forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', label);
-  // Restart the small pop on every click; reduced motion removes the animation in CSS and keeps the instant fill.
-  if (b.classList) { b.classList.remove('pop'); b.classList.add('pop'); }
+  // Restart the small pop on every click by removing the class and forcing a reflow before adding it back;
+  // reduced motion removes the animation in CSS and keeps the instant fill.
+  if (b.classList) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
  });
 }
 export function newPlaylist() {

@@ -73,22 +73,45 @@ function readAppleSaved() {
 /* Banana-owned local likes for songs found through Apple Music search. Apple gives Banana no rating write, so these
    are kept on this PC only and never pretend to be Apple Music Favorites. They are keyed by the stable catalog id so a
    repeat search, duplicate rows and Liked songs share one state, and the small metadata copy lets Liked songs draw them
-   after a restart. Values only: no host token, URL or reference is stored. */
+   after a restart. Values only: no host token, URL or reference is stored. Writes and reads both keep at most
+   APPLE_LIKES_MAX entries, oldest likedAt first to go, so the persisted list never loses the newest likes on reload. */
+export const APPLE_LIKES_MAX = 500;
 function readAppleLikes(raw) {
  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
- const out = {};
- let n = 0;
+ const valid = [];
  for (const [key, rec] of Object.entries(raw)) {
-  if (n >= 500) break;
   if (!APPLE_ID.test(key) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
   const title = typeof rec.title === 'string' ? rec.title.slice(0, 256).trim() : '';
   if (!title) continue;
   const text = v => typeof v === 'string' ? v.slice(0, 256) : '';
   const ms = Number.isFinite(rec.durationMs) && rec.durationMs > 0 ? Math.min(Math.round(rec.durationMs), 86400000) : 0;
-  out[key] = {catalog: key, title, artist: text(rec.artist), album: text(rec.album), durationMs: ms};
-  n++;
+  const likedAt = Number.isFinite(rec.likedAt) && rec.likedAt > 0 ? Math.min(Math.round(rec.likedAt), Number.MAX_SAFE_INTEGER) : 0;
+  valid.push([key, {catalog: key, title, artist: text(rec.artist), album: text(rec.album), durationMs: ms, likedAt}]);
  }
+ valid.sort((a, b) => a[1].likedAt - b[1].likedAt);
+ const out = {};
+ for (const [key, rec] of valid.slice(-APPLE_LIKES_MAX)) out[key] = rec;
  return out;
+}
+/* Newest-like stamps for Apple likes. Taking the later of now and the latest saved stamp plus one keeps new likes
+   strictly increasing even when several likes happen in the same millisecond or the clock moves backwards. */
+export function nextAppleLikeAt() {
+ let latest = 0;
+ for (const rec of Object.values(store.appleLikes)) {
+  const t = Number(rec && rec.likedAt);
+  if (Number.isFinite(t) && t > latest) latest = Math.floor(t);
+ }
+ return Math.max(Date.now(), latest + 1);
+}
+export function trimAppleLikes() {
+ const keys = Object.keys(store.appleLikes);
+ let drop = keys.length - APPLE_LIKES_MAX;
+ if (drop <= 0) return;
+ keys.sort((a, b) => (Number(store.appleLikes[a] && store.appleLikes[a].likedAt) || 0) - (Number(store.appleLikes[b] && store.appleLikes[b].likedAt) || 0));
+ for (const key of keys) {
+  if (drop-- <= 0) break;
+  delete store.appleLikes[key];
+ }
 }
 export function ensureAppleLikeSongs() {
  for (const cat of Object.keys(store.appleLikes)) {
@@ -161,6 +184,7 @@ export const store = (() => {
 })();
 export let saveTimer = 0;
 function write() {
+ trimAppleLikes();
  try {
   localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
