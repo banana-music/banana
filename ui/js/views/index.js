@@ -40,8 +40,8 @@ export function renderView(opts = {}) {
  let html;
  switch (route.name) {
   case 'appleList': html = viewAppleList(route); break;
-  case 'library': html = viewLibrary(); break;
-  case 'liked': html = viewLiked(); break;
+  case 'library': html = viewLibrary(route); break;
+  case 'liked': html = viewLiked(route); break;
   case 'album': html = viewAlbum(route.id); break;
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;

@@ -1,9 +1,11 @@
 import {AP, appleConnected, appleTrackId} from './apple.js';
 import {AA} from './appleArtist.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
+import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
 import {identKey} from './logic/clean.js';
+import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
 import {Lib, S} from './state.js';
 import {$} from './ui/dom.js';
@@ -23,17 +25,45 @@ export const BROWSE_TIMEOUT_MS = 15000;
 /* Bounded like the host: at most eight collections, and a list stops offering Load more after eight pages. */
 export const COL_LIMIT = 8;
 export const MAX_LIST_ITEMS = 200;
+export const RECOVERY_MAX_PAGES = 8;
 export const HOME_FEEDS = ['recommendations', 'recent'];
-const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs'];
+const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 
-export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set()};
+/* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
+   refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
+   origin as soon as they leave the collection set. */
+export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map()};
+/* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
+   changed underneath a page. A detail read recovers from these once. Host command errors carry no correlation id, so
+   playback commands are never replayed here. */
+const STALE_CODES = ['notFound', 'stale', 'invalidRequest'];
+export const isStaleCode = code => STALE_CODES.includes(code);
 
 export const colKey = (view, detail) => view + (detail ? ':' + refKey(detail) : '');
 export const colOf = (view, detail = null) => AB.cols.get(colKey(view, detail)) || null;
+/* True when the host advertises the browse read at all; a host without it shows an honest unavailable line, not a spinner. */
+export const browseSupported = () => live && hasOp(WIRE.in.browse);
 export const browseOn = () => live && appleConnected() && AB.gen !== null && AB.enabled !== null && hasOp(WIRE.in.browse);
 export const viewOn = view => browseOn() && AB.enabled[view] === true;
 /* Home shows its Apple section only when one of its feeds can be read for the confirmed account. */
 export const homeOn = () => HOME_FEEDS.some(viewOn);
+
+/* Keeps the sidebar's one Apple Music row fed by the live account and the playlists read. Nothing is asked for here. */
+let sidebarKey = '';
+export function syncAppleSidebar() {
+ const on = AP.status !== null, connected = appleConnected();
+ const e = colOf('libraryPlaylists');
+ const snap = {
+  on, connected, enabled: connected && AB.gen !== null ? AB.enabled : null,
+  state: e ? e.state : 'idle',
+  count: null
+ };
+ const key = JSON.stringify(snap);
+ if (key === sidebarKey) return;
+ sidebarKey = key;
+ setSidebarApple(snap);
+ if (typeof AB.onSidebar === 'function') AB.onSidebar();
+}
 
 /* ---------- Page announcements: one polite region outside the view, so a redraw never reads the page again ---------- */
 export function announce(text) {
@@ -61,9 +91,20 @@ function retire(entry) {
  if (entry.reqId !== null && AB.pending.has(entry.reqId) && AB.pending.get(entry.reqId).entry === entry) AB.pending.delete(entry.reqId);
  entry.reqId = null;
 }
+/* Origins are kept only while a live detail entry or a retained history route still names that detail key. A detail
+   opened through Play has no route, so its origin goes when its entry leaves the collection set. */
+function pruneOrigins() {
+ const keep = new Set();
+ const addRoute = r => { if (r && r.name === 'appleList' && typeof r.id === 'string') keep.add(r.id); };
+ addRoute(route);
+ for (const item of backStack) if (item && item.route) addRoute(item.route);
+ for (const item of fwdStack) if (item && item.route) addRoute(item.route);
+ for (const e of AB.cols.values()) if (e.detail) keep.add(e.key);
+ for (const key of [...AB.origins.keys()]) if (!keep.has(key)) AB.origins.delete(key);
+}
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
@@ -74,15 +115,19 @@ function newEntry(view, detail) {
   retire(gone); AB.cols.delete(oldest);
   purgeSongs(gone.songs);
  }
+ pruneOrigins();
  return entry;
 }
 function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry); }
 
-/* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice. */
-export function request(entry, mode = 'first') {
+/* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice.
+   More uses the display cursor by default; recovery passes its raw host cursor explicitly so a cleared Load more cursor
+   never stops the scan. */
+export function request(entry, mode = 'first', cursor = null) {
  if (!entry || !viewOn(entry.view) || entry.reqId !== null) return false;
- if (mode === 'more' && (entry.state !== 'done' || entry.cursor === null)) return false;
- const payload = browsePayload(entry.view, entry.detail, mode === 'more' ? entry.cursor : null, mode === 'refresh');
+ const next = mode === 'more' ? (cursor !== null ? cursor : entry.cursor) : null;
+ if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
+ const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
  if (!payload) return false;
  const id = send(WIRE.in.browse, payload);
  if (!Number.isSafeInteger(id)) {
@@ -96,13 +141,175 @@ export function request(entry, mode = 'first') {
  entry.timer = setTimeout(() => { if (AB.pending.has(id) && AB.pending.get(id).entry === entry) fail(entry, mode, 'timeout'); }, BROWSE_TIMEOUT_MS);
  return true;
 }
+/* ---------- Recovery from an evicted host reference ----------
+   The worker keeps a bounded number of collections and pages, and drops older references when it makes room. A detail
+   read that meets a dead reference recovers once: the page refreshes the feed that owned the card with refresh:true,
+   follows its fresh cursor within a bounded number of pages, matches the card again by its typed reference and stable
+   supplied fields, and sends the detail read once more. Two indistinguishable cards stop with an honest ambiguity line,
+   and a second refusal settles honestly. Playback commands are never retried here: host command errors are not correlated,
+   so replaying a batch could repeat accepted commands or restart playback after an unrelated refusal. */
+const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTracks' : ref.kind === 'playlist' ? 'playlistTracks' : ref.kind === 'artist' ? 'artistAlbums' : null;
+const cardStableKey = it => it && it.kind === 'card'
+ ? 'card|' + it.ref.namespace + '|' + it.ref.kind + '|' + it.title + '|' + (it.subtitle || '') + '|' + (it.trackCount == null ? '' : it.trackCount)
+ : '';
+/* Visits cards in a feed directly or inside nested recommendation shelves, and rows/tabs in list pages. */
+function eachFreshItem(entry, fn) {
+ for (const it of entry.items) {
+  if (it.kind === 'shelf') { for (const x of it.items) if (x.kind === 'card' && fn(x)) return true; }
+  else if (fn(it)) return true;
+ }
+ return false;
+}
+/* Exact typed references win even when cards reorder. Metadata-only candidates are never used to open or play an item:
+   the wire cannot attest that a cursorless page is complete rather than trimmed, so the scan is exact-reference-only.
+   Two indistinguishable candidates still report ambiguity instead of picking by position. */
+function matchFreshCard(entry, original) {
+ const wantRef = cleanRef(original && original.ref), wantKey = cardStableKey(original);
+ let exact = null; const candidates = [];
+ eachFreshItem(entry, it => {
+  if (!it || it.kind !== 'card') return false;
+  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exact = it; return true; }
+  if (wantKey && cardStableKey(it) === wantKey) candidates.push(it);
+  return false;
+ });
+ return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
+}
+function matchFreshShelf(entry, origin) {
+ const wantRef = cleanRef(origin && origin.ref);
+ let exact = null; const candidates = [];
+ for (const it of entry.items) {
+  if (!it || it.kind !== 'shelf') continue;
+  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exact = it; break; }
+  if (it.title === origin.shelfTitle) candidates.push(it);
+ }
+ return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
+}
+function remapDetail(entry, freshRef, title, sub) {
+ const oldKey = entry.key, newKey = colKey(entry.view, freshRef);
+ const origin = AB.origins.get(oldKey) || entry.origin || null;
+ entry.detail = freshRef;
+ if (title) entry.title = title;
+ if (sub !== undefined) entry.sub = sub;
+ if (origin) entry.origin = origin;
+ if (newKey !== oldKey) {
+  if (AB.cols.get(oldKey) === entry) AB.cols.delete(oldKey);
+  entry.key = newKey; AB.cols.set(newKey, entry);
+  if (origin) { AB.origins.delete(oldKey); AB.origins.set(newKey, origin); }
+ }
+ const fix = r => r && r.name === 'appleList' && r.id === oldKey ? {...r, id: newKey, ref: freshRef, title: entry.title || r.title, sub: entry.sub !== null && entry.sub !== undefined ? entry.sub : r.sub} : r;
+ const cur = fix(route);
+ if (cur !== route && (cur.id !== route.id || cur.ref !== route.ref || cur.title !== route.title || cur.sub !== route.sub)) setRoute(cur);
+ for (const list of [backStack, fwdStack]) for (let i = 0; i < list.length; i++) {
+  const item = list[i];
+  if (item && item.route) { const n = fix(item.route); if (n !== item.route) list[i] = {...item, route: n}; }
+ }
+}
+/* The entry for a card's owning feed: the live one when it is still loaded, else a fresh entry that will read the feed
+   again. A parent that is itself a detail keeps its own origin chain through AB.origins. */
+function ownerEntry(origin, child) {
+ if (!origin || !origin.key || origin.key === child.key) return null;
+ let parent = AB.cols.get(origin.key) || null;
+ if (parent && parent === child) return null;
+ if (!parent) parent = newEntry(origin.view, origin.detail || null);
+ return parent;
+}
+/* A refresh of the owning feed has arrived: look for the exact typed reference. When it is not on the loaded pages yet,
+   keep following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the
+   scan ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting
+   exhaustion. Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly
+   because staleTries is already one. */
+function makeRecoveryHandler(entry, origin, retryMode) {
+ const handler = freshParent => {
+  if (!appleConnected() || AB.gen === null || AB.cols.get(entry.key) !== entry) return;
+  handler.pages += 1;
+  const match = origin.kind === 'shelf' ? matchFreshShelf(freshParent, origin) : matchFreshCard(freshParent, origin.item);
+  if (!match.exact) {
+   const parentLive = freshParent.state === 'done' && AB.cols.get(freshParent.key) === freshParent;
+   const atBound = handler.pages >= RECOVERY_MAX_PAGES;
+   const rawNext = freshParent.rawCursor;
+   const canFollow = parentLive && rawNext !== null && !atBound;
+   if (canFollow) {
+    freshParent.after.push(handler);
+    if (freshParent.reqId === null && !request(freshParent, 'more', rawNext)) {
+     freshParent.after.pop();
+     fail(entry, retryMode, 'notFound');
+     return;
+    }
+    repaintFor(freshParent);
+    return;
+   }
+   // A metadata-only candidate is never proof of the same item: refuse it at exhaustion, at the bound or after trimming.
+   fail(entry, retryMode, (match.fallback || match.ambiguous) ? 'ambiguous' : 'notFound');
+   return;
+  }
+  const freshItem = match.exact;
+  let freshRef = null, title = entry.title, sub = entry.sub;
+  if (origin.kind === 'shelf') {
+   freshRef = cleanRef(freshItem.ref);
+   if (freshItem.title) title = freshItem.title;
+  } else {
+   freshRef = cleanRef(freshItem.ref);
+   title = freshItem.title; sub = freshItem.subtitle;
+  }
+  const fits = freshRef && (origin.kind === 'shelf' ? freshRef.kind === 'shelf' : detailViewOf(freshRef) === entry.view);
+  if (!fits) { fail(entry, retryMode, 'notFound'); return; }
+  remapDetail(entry, freshRef, title, sub);
+  if (!request(entry, retryMode)) { fail(entry, retryMode, 'unavailable'); return; }
+  repaintFor(entry);
+ };
+ handler.pages = 0;
+ handler.fail = code => { fail(entry, retryMode, code === 'ambiguous' ? 'ambiguous' : isStaleCode(code) ? 'notFound' : code); };
+ handler.title = entry.title || BROWSE_LINES.itemGone;
+ return handler;
+}
+/* Starts the one recovery for an entry. mode is the request mode the caller wants after the owning feed is refreshed
+   ('first' for a detail that never loaded, 'refresh' if a detail page itself must be reloaded). */
+function recoverStale(entry, mode) {
+ if (!entry || !appleConnected() || AB.gen === null || entry.staleTries >= 1) return false;
+ const origin = entry.detail ? (entry.origin || AB.origins.get(entry.key) || null) : null;
+ if (origin && entry.detail) {
+  const parent = ownerEntry(origin, entry);
+  const pendingParent = parent && parent.reqId !== null ? AB.pending.get(parent.reqId) : null;
+  if (parent && parent.view && viewOn(parent.view) && !(pendingParent && pendingParent.mode === 'more')) {
+   entry.staleTries = 1;
+   touch(parent);
+   const handler = makeRecoveryHandler(entry, origin, mode);
+   parent.after.push(handler);
+   if (parent.reqId !== null) return true;
+   if (request(parent, 'refresh')) { repaintFor(parent); return true; }
+   parent.after.pop();
+  }
+ }
+ // A top-level feed or a detail without its owning card is refreshed itself once with refresh:true.
+ entry.staleTries = 1;
+ if (request(entry, 'refresh')) { repaintFor(entry); return true; }
+ entry.staleTries = 0;
+ return false;
+}
 function fail(entry, mode, code) {
  retire(entry);
- const after = mode === 'more' ? [] : entry.after;
- if (mode === 'more') { entry.more = 'failed'; entry.moreError = code; } else { entry.state = 'failed'; entry.error = code; entry.after = []; }
+ if (mode !== 'more' && isStaleCode(code) && recoverStale(entry, mode)) return;
+ if (mode === 'more') {
+  entry.more = 'failed'; entry.moreError = code;
+  const waiting = entry.after.filter(fn => typeof fn.fail === 'function');
+  if (waiting.length) { entry.after = entry.after.filter(fn => typeof fn.fail !== 'function'); for (const fn of waiting) fn.fail(code); }
+  if (entry.view === 'libraryPlaylists') syncAppleSidebar();
+  repaintFor(entry);
+  return;
+ }
+ const after = entry.after; entry.after = [];
+ const oldSongs = entry.songs;
+ entry.songs = new Set(); entry.items = []; entry.cursor = null; entry.rawCursor = null;
+ entry.state = 'failed';
+ entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
+ entry.staleTries = 0;
+ purgeSongs(oldSongs);
+ for (const fn of after) if (typeof fn.fail === 'function') fn.fail(code);
+ const actions = after.filter(fn => typeof fn.fail !== 'function');
+ if (entry.view === 'libraryPlaylists') syncAppleSidebar();
  repaintFor(entry);
- // A Play or Add to queue from a card was waiting for this list: it says once why nothing happened.
- if (after.length) toast(BROWSE_LINES.listFailed(after[0].title || 'this collection'));
+ // A Play, Add to queue or detail read waiting for this list says once why it could not finish.
+ if (actions.length) toast(code === 'ambiguous' ? BROWSE_LINES.itemAmbiguous : isStaleCode(code) && entry.detail ? BROWSE_LINES.itemGone : BROWSE_LINES.listFailed(actions[0].title || 'this collection'));
 }
 
 /* The entry for a collection, asked for when it has none yet. A failed entry is asked again only by Retry. */
@@ -120,11 +327,33 @@ export function ensureHome() {
  for (const v of HOME_FEEDS) if (viewOn(v)) { const had = colOf(v); const e = ensureCol(v); if (!had && e && e.state === 'loading') asked = true; }
  if (asked) announceLoading('home');
 }
+/* Library at Apple Music: only the chosen section is read, once per account generation; a finished or failed page is
+   asked again by its own Retry, never by a redraw. */
+export function ensureLibrary(source, section) {
+ if (source !== 'apple' || !live || !appleConnected() || AB.gen === null || AB.enabled === null) return;
+ const secs = sectionsFor(AB.enabled);
+ if (!secs.length) return;
+ const sec = activeSection(cleanLibSection(section), secs);
+ const view = SECTION_VIEWS[sec];
+ if (!viewOn(view)) return;
+ const had = colOf(view);
+ const e = ensureCol(view);
+ if (!had && e && e.state === 'loading') announceLoading('lib:' + view);
+}
+/* Liked songs: the Apple Music Favorites feed is read only when the host advertises the view; on a PC-only filter the
+   page stays purely local until the listener picks All or Apple Music. */
+export function ensureLiked(filter = 'all') {
+ if (filter === 'pc' || !live || !appleConnected() || AB.gen === null || AB.enabled === null) return;
+ if (AB.enabled.favorites !== true) return;
+ const had = colOf('favorites');
+ const e = ensureCol('favorites');
+ if (!had && e && e.state === 'loading') announceLoading('liked');
+}
 export function retryCol(entry) {
  if (!entry || entry.reqId !== null) return false;
  if (entry.more === 'failed') {
   // A cursor the host no longer holds cannot be retried: the whole list is read again from its first page.
-  if (entry.moreError === 'invalidRequest' || entry.moreError === 'stale' || entry.moreError === 'notFound') { entry.items = []; entry.cursor = null; entry.more = 'idle'; return request(entry, 'refresh'); }
+  if (entry.moreError === 'invalidRequest' || entry.moreError === 'stale' || entry.moreError === 'notFound') { entry.items = []; entry.cursor = null; entry.rawCursor = null; entry.more = 'idle'; return request(entry, 'refresh'); }
   return request(entry, 'more');
  }
  AB.announced.delete(entry.key);
@@ -156,11 +385,18 @@ export function onAppleBrowsePage(p) {
  if (page.view !== entry.view || !sameRef(page.detail, entry.detail)) { fail(entry, mode, 'unavailable'); return; }
  if (mode === 'more' && entry.collection && (entry.collection.key !== page.collection.key || entry.collection.revision !== page.collection.revision)) { fail(entry, mode, 'stale'); return; }
  retire(entry);
+ const oldSongs = mode === 'more' ? null : entry.songs;
+ if (mode !== 'more') entry.songs = new Set();
  const ordered = ORDERED.includes(entry.view);
  const seen = new Set(mode === 'more' ? entry.items.map(it => itemKey(it, ordered)) : []);
  const fresh = [];
  for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
+ /* The wire cannot distinguish upstream exhaustion from frame trimming or the UI list cap, since both can remove the
+    cursor. The display cursor only decides whether Load more is offered; counts, actions and detail totals always stay
+    bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat a cleared display
+    cursor or an absent raw cursor as proof of exhaustion. */
+ entry.rawCursor = page.cursor;
  if (mode === 'more') {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
   entry.focusFrom = added.length ? entry.items.length : -1;
@@ -172,8 +408,10 @@ export function onAppleBrowsePage(p) {
  } else {
   entry.items = fresh.slice(0, MAX_LIST_ITEMS);
   entry.cursor = page.cursor;
-  entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1;
+  entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
+  purgeSongs(oldSongs);
  }
+ if (entry.view === 'libraryPlaylists') syncAppleSidebar();
  const after = entry.after; entry.after = [];
  repaintFor(entry);
  if (mode === 'more') focusRow(entry);
@@ -194,13 +432,15 @@ export function onAppleBrowseState(p) {
  if (st.generation !== AB.gen) { dropBrowse(); AB.gen = st.generation; }
  AB.enabled = st.enabled;
  leaveDeadRoutes();
- if (route.name === 'home' || route.name === 'appleList') renderView({keepFocus: true});
+ syncAppleSidebar();
+ if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked') renderView({keepFocus: true});
 }
 
 /* Clears every Apple Music page, pending request, list and row the account gave. */
 export function dropBrowse() {
  for (const entry of AB.cols.values()) retire(entry);
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
+ AB.origins.clear();
  clearReg();
  purgeSongs();
 }
@@ -227,20 +467,42 @@ export function onAppleDisconnected() {
  dropBrowse();
  AB.gen = null; AB.enabled = null;
  leaveDeadRoutes();
+ syncAppleSidebar();
 }
 /* An Apple list in history belongs to one account generation. When that ends the route returns to Home and the history
-   forgets it, so Back never opens a page of another account. */
+   forgets it, so Back never opens a page of another account. An Apple Library or Liked view left in history returns to
+   its local parent when the account is gone: Library comes back on this PC and Liked songs on All. */
 export const listRouteValid = r => !!r && r.name === 'appleList' && appleConnected() && AB.gen !== null && r.gen === AB.gen && viewOn(r.view);
 function leaveDeadRoutes() {
- const dead = x => x.route && x.route.name === 'appleList' && !listRouteValid(x.route);
+ const apple = appleConnected() && AB.gen !== null;
+ const dead = x => x.route && ((x.route.name === 'appleList' && !listRouteValid(x.route)) ||
+  (!apple && ((x.route.name === 'library' && x.route.source === 'apple') || (x.route.name === 'liked' && x.route.filter === 'apple'))));
  backStack.splice(0, backStack.length, ...backStack.filter(x => !dead(x)));
  fwdStack.splice(0, fwdStack.length, ...fwdStack.filter(x => !dead(x)));
- if (route.name === 'appleList' && !listRouteValid(route)) { setRoute({name: 'home'}); renderView({keepFocus: true}); }
+ if (route.name === 'appleList' && !listRouteValid(route)) { setRoute({name: 'home'}); renderView({keepFocus: true}); pruneOrigins(); return; }
+ if (!apple && route.name === 'library' && route.source === 'apple') { setRoute({name: 'library', source: 'pc'}); renderView({keepFocus: true}); }
+ else if (!apple && route.name === 'liked' && route.filter === 'apple') { setRoute({name: 'liked', filter: 'all'}); renderView({keepFocus: true}); }
+ pruneOrigins();
 }
 
+/* The live region an entry settles on, when the page on screen is the one showing it; null for any other entry. */
+function pageRegion(entry) {
+ if (route.name === 'home' && HOME_FEEDS.includes(entry.key)) return 'home';
+ if (route.name === 'appleList' && route.id === entry.key) return entry.key;
+ if (route.name === 'library') {
+  const st = libState(route);
+  if (st.source !== 'apple' || entry.detail) return null;
+  const sec = activeSection(cleanLibSection(route.section), sectionsFor(AB.enabled));
+  return SECTION_VIEWS[sec] === entry.view ? 'lib:' + entry.key : null;
+ }
+ if (route.name === 'liked' && !entry.detail && entry.view === 'favorites') return 'liked';
+ return null;
+}
 const repaintFor = entry => {
- if (route.name === 'home' && HOME_FEEDS.includes(entry.key)) { if (entry.state !== 'loading') AB.announced.delete('home'); renderView({keepFocus: true}); }
- else if (route.name === 'appleList' && route.id === entry.key) { if (entry.state !== 'loading') AB.announced.delete(entry.key); renderView({keepFocus: true}); }
+ const region = pageRegion(entry);
+ if (!region) return;
+ if (entry.state !== 'loading') AB.announced.delete(region);
+ renderView({keepFocus: true});
 };
 /* The focus target of item i on a list page: a track row has the key itself, and so does a song card that can't play; any
    other card is reached by its first control (the open button), whose key is the item key plus a suffix. */
@@ -252,7 +514,7 @@ function itemTarget(v, i) {
 function focusRow(entry) {
  const from = entry.focusFrom;
  entry.focusFrom = -1;
- if (route.name !== 'appleList' || route.id !== entry.key) return;
+ if (!pageRegion(entry)) return;
  const v = $('#view'); if (!v || typeof v.querySelector !== 'function') return;
  let el = from >= 0 ? itemTarget(v, from) : null;
  if (!el) {
@@ -268,36 +530,63 @@ export function listRoute(view, detail, title, sub = null) {
  const ref = detail ? cleanRef(detail) : null;
  return {name: 'appleList', id: colKey(view, ref), view, ref, title, sub, gen: AB.gen};
 }
-export function openList(view, detail, title, sub) {
+export function openList(view, detail, title, sub = null, origin = null) {
  if (!viewOn(view)) return;
- go(listRoute(view, detail, title, sub));
+ const ref = detail ? cleanRef(detail) : null;
+ if (detail && !ref) return;
+ if (ref) {
+  const key = colKey(view, ref);
+  if (origin) AB.origins.set(key, origin);
+  // A reference that already failed honestly after its one recovery gets a fresh user-initiated attempt on reopen.
+  const old = AB.cols.get(key);
+  if (old && old.state === 'failed' && (old.error === 'notFound' || old.error === 'ambiguous')) { retire(old); AB.cols.delete(key); }
+ }
+ go(listRoute(view, ref, title, sub));
+ pruneOrigins();
 }
-const tracksView = ref => ref.kind === 'album' ? 'albumTracks' : 'playlistTracks';
+const cardOpenable = item => !!(item && item.kind === 'card' && item.ref && detailViewOf(item.ref));
+const cardOrigin = (entry, item) => entry && item
+ ? {key: entry.key, view: entry.view, detail: entry.detail || null, kind: 'card', item} : null;
 
 /* ---------- Actions ---------- */
 const playableIds = entry => entry.items.filter(it => it.kind === 'song' && it.availability === 'playable').map(it => it.sid);
+/* The row's place among the playable rows, by occurrence: a song listed twice starts from the row that was picked. */
+function rowStartOf(entry, item) {
+ let n = 0;
+ for (const r of entry.items) {
+  if (r.kind !== 'song' || r.availability !== 'playable') continue;
+  if (r === item) return n;
+  n++;
+ }
+ return -1;
+}
 /* Play or queue the loaded songs of a collection. Only rows the host gave as playable go: an upload or unavailable row is
    never sent. A collection with a further page says so, so a partial queue is never presented as the whole playlist. */
-export function playLoaded(entry, title, {queue = false, shuffle = false, at = 0} = {}) {
+function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0} = {}) {
  const ids = playableIds(entry);
  if (!ids.length) { toast(BROWSE_LINES.nothingPlayable(title)); return false; }
  if (queue) { A.queueNext(ids); return true; }
  const start = Math.min(Math.max(0, at), ids.length - 1);
  // The queue path sends the picked song and at most QUEUE_CAP more, so the label names what is really sent.
  const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);
- const cut = entry.cursor !== null || sent < ids.length;
- const label = !cut ? title : title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
+ // The label always names the bounded slice that is sent: the wire cannot prove a whole collection complete.
+ const label = title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
  A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
  return true;
 }
+export function playLoaded(entry, title, opts = {}) { return playLoadedNow(entry, title, opts); }
 /* Play or queue an album or playlist from its card: its first page is read (or reused) and then queued through the existing
    Apple queue path. The answer must still belong to this account, or nothing plays. */
-export function actCollection(ref, title, opts) {
- const view = tracksView(ref);
- if (!viewOn(view)) return;
- const existing = colOf(view, ref);
+export function actCollection(ref, title, opts, origin = null) {
+ const clean = cleanRef(ref);
+ if (!clean || (clean.kind !== 'album' && clean.kind !== 'playlist')) return;
+ const view = detailViewOf(clean);
+ if (!view || !viewOn(view)) return;
+ const key = colKey(view, clean);
+ const existing = colOf(view, clean);
+ if (origin) { AB.origins.set(key, origin); if (existing) existing.origin = origin; }
  if (existing && existing.state === 'done') { touch(existing); playLoaded(existing, title, opts); return; }
- const entry = existing || newEntry(view, ref);
+ const entry = existing || newEntry(view, clean);
  const gen = AB.gen;
  // Each different action waits its turn and runs in the order it was asked (Play, then Add to queue, does both); the same
  // action asked again while the list loads is the same request, so it runs once.
@@ -310,54 +599,62 @@ export function actCollection(ref, title, opts) {
 }
 
 function itemMenu(btn, x) {
- const it = x.item;
- openMenu(btn, [{id: 'queue', label: BROWSE_LINES.addToQueue}], {align: 'right', onPick: () => {
-  if (it.kind === 'song') { if (it.availability === 'playable') A.queueNext([it.sid]); }
-  else actCollection(it.ref, it.title, {queue: true});
- }});
-}
-/* The row's place among the playable rows, by occurrence: a song listed twice starts from the row that was picked. */
-function rowStart(x) {
- let n = 0;
- for (const r of x.entry.items) {
-  if (r.kind !== 'song' || r.availability !== 'playable') continue;
-  if (r === x.item) return n;
-  n++;
+ const queueItem = (it, entry) => {
+  if (it.kind === 'song') {
+   if (it.availability === 'playable') A.queueNext([it.sid]);
+  } else if (it.kind === 'card' && (it.ref.kind === 'album' || it.ref.kind === 'playlist')) {
+   actCollection(it.ref, it.title, {queue: true}, cardOrigin(entry, it));
+  }
+ };
+ if (x.collection) {
+  openMenu(btn, [{id: 'queue', label: BROWSE_LINES.addToQueue}], {align: 'right', onPick: () => actCollection(x.collection, x.title, {queue: true})});
+  return;
  }
- return -1;
+ const it = x.item;
+ openMenu(btn, [{id: 'queue', label: BROWSE_LINES.addToQueue}], {align: 'right', onPick: () => queueItem(it, x.entry)});
 }
 
 /* Clicks on Apple controls. True when the action was one of these. */
 export function browseAct(act, el) {
  const x = regOf(el);
  switch (act) {
-  case 'appleOpen': if (x && x.item && x.item.kind === 'card') openList(tracksView(x.item.ref), x.item.ref, x.item.title, x.item.subtitle); return true;
+  case 'appleOpen': {
+   const it = x && x.item;
+   if (cardOpenable(it)) openList(detailViewOf(it.ref), it.ref, it.title, it.subtitle, cardOrigin(x.entry, it));
+   return true;
+  }
   case 'applePlay': {
    if (!x || !x.item) return true;
    const it = x.item;
-   if (it.kind === 'song') { if (it.availability === 'playable') A.playSong(it.sid); }
-   else if (it.kind === 'card') actCollection(it.ref, it.title, {});
+   if (it.kind === 'song') {
+    if (it.availability === 'playable') A.playSong(it.sid);
+   } else if (it.kind === 'card' && (it.ref.kind === 'album' || it.ref.kind === 'playlist')) {
+    actCollection(it.ref, it.title, {}, cardOrigin(x.entry, it));
+   }
    return true;
   }
   case 'appleMore': {
-   if (!x || !x.item) return true;
+   if (!x || (!x.item && !x.collection)) return true;
    if (el.getAttribute('aria-expanded') === 'true') { closeMenu(); return true; }
    itemMenu(el, x); return true;
   }
   case 'applePlayRow': {
-   if (!x || !x.item || x.item.availability !== 'playable') return true;
-   const at = rowStart(x);
-   if (at >= 0) playLoaded(x.entry, x.title, {at});
+   if (!x || !x.item || x.item.availability !== 'playable' || !x.entry) return true;
+   const at = rowStartOf(x.entry, x.item);
+   if (at >= 0) playLoadedNow(x.entry, x.title, {at});
    return true;
   }
-  case 'appleSeeAll': if (x && x.see) openList(x.see.view, x.see.ref, x.see.title); return true;
+  case 'appleSeeAll': if (x && x.see) openList(x.see.view, x.see.ref, x.see.title, null, x.see.owner || null); return true;
   case 'appleListPlay': case 'appleListShuffle': if (x && x.entry) playLoaded(x.entry, x.title, {shuffle: act === 'appleListShuffle'}); return true;
   case 'appleLoadMore': if (x && x.entry && request(x.entry, 'more')) renderView({keepFocus: true}); return true;
   case 'browseRetry': {
    const entries = x && x.entries ? x.entries : [];
    let any = false;
    for (const e of entries) if (retryCol(e)) any = true;
-   if (any) { if (entries.some(e => e.state === 'loading')) announceLoading(route.name === 'home' ? 'home' : entries[0].key); renderView({keepFocus: true}); }
+   if (any) {
+    if (entries.some(e => e.state === 'loading')) { const region = entries.map(pageRegion).find(Boolean) || entries[0].key; announceLoading(region); }
+    renderView({keepFocus: true});
+   }
    return true;
   }
  }

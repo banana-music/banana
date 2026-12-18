@@ -181,11 +181,11 @@ export function cleanArtistFailed(p) {
                                                                 row, a card or a shelf of at most 10 song rows and cards
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
    No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only echoes back. */
-export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks'];
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
-export const REF_KINDS = ['album', 'playlist', 'shelf'];
+export const REF_KINDS = ['album', 'playlist', 'artist', 'shelf'];
 export const MAX_BROWSE_ROWS = 25;
 export const MAX_SHELF_ITEMS = 10;
 export const MAX_HANDLE_BYTES = 64;
@@ -210,8 +210,8 @@ export function browsePayload(view, detail = null, cursor = null, refresh = fals
  if (!BROWSE_VIEWS.includes(view)) return null;
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return null;
- if ((view === 'playlistTracks' || view === 'albumTracks') && !ref) return null;
- if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks') return null;
+ if ((view === 'playlistTracks' || view === 'albumTracks' || view === 'artistAlbums') && !ref) return null;
+ if (ref && view !== 'recommendations' && view !== 'playlistTracks' && view !== 'albumTracks' && view !== 'artistAlbums') return null;
  if (cursor !== null && (!handle(cursor) || refresh)) return null;
  const p = {view};
  if (ref) p.detail = ref;

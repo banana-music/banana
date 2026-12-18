@@ -101,8 +101,50 @@ export const BROWSE_LINES = {
  playLoaded: 'Play loaded songs',
  shuffleLoaded: 'Shuffle loaded songs',
  shuffle: 'Shuffle',
- gone: 'This Apple Music page is no longer available.'
+ gone: 'This Apple Music page is no longer available.',
+ itemGone: 'This Apple Music item is no longer available.',
+ itemAmbiguous: 'This Apple Music item could not be matched after the list changed.'
 };
+/* Apple Music on Library and Liked songs. */
+export const LIBRARY_LINES = {
+ sources: {pc: 'On this PC', apple: 'Apple Music'},
+ sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
+ filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music'},
+ sourceLabel: 'Library source',
+ sectionLabel: 'Apple Music library',
+ filterLabel: 'Liked songs source',
+ provider: 'Apple Music',
+ favorites: 'Apple Music Favorites',
+ favoritesNote: 'Favorites',
+ favoritesUnavailable: 'Apple Music favorites are unavailable in Banana.',
+ favoritesEmpty: 'No Apple Music favorites yet.',
+ favoritesFailed: 'Couldn\'t load Apple Music favorites.',
+ emptySongs: 'No songs in your Apple Music library yet.',
+ emptyAlbums: 'No albums in your Apple Music library yet.',
+ emptyArtists: 'No artists in your Apple Music library yet.',
+ emptyPlaylists: 'No Apple Music playlists yet.',
+ libraryUnavailable: 'Your Apple Music library isn\'t available in Banana.',
+ notConnected: 'Apple Music isn\'t connected.',
+ openSettings: 'Open Settings',
+ localEmpty: 'Songs you like on this PC show up here.',
+ kindAlbum: 'Album',
+ kindPlaylist: 'Playlist',
+ kindCollection: 'Collection',
+ sidebarShortcut: 'Apple Music playlists',
+ play: 'Play',
+ playLoaded: 'Play loaded songs',
+ shuffle: 'Shuffle',
+ shuffleLoaded: 'Shuffle loaded songs',
+ playGroup: 'Play',
+ shuffleGroup: 'Shuffle',
+ moreOptions: t => 'More options for ' + t,
+ addToQueue: 'Add to queue',
+ groupSongs: n => n + (n === 1 ? ' song' : ' songs'),
+ viewPlaylists: 'See all playlists',
+ detailsLoading: 'Loading Apple Music',
+ playlistSub: 'Apple Music'
+};
+
 /* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
 export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : 'failed';
 

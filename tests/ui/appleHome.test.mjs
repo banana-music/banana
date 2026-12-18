@@ -37,7 +37,7 @@ window.banana.appleBrowse = payload => { const id = ++nextId; env.calls.push(['a
 const browses = () => env.calls.filter(c => c[0] === 'appleBrowse').map(c => c[1]);
 const lastId = view => { for (let i = sentLog.length - 1; i >= 0; i--) if (sentLog[i][1].view === view) return sentLog[i][0]; return null; };
 
-const ALL = { recommendations: true, recent: true, librarySongs: true, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true };
+const ALL = { recommendations: true, recent: true, librarySongs: true, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true, artistAlbums: false };
 let GEN = 1;
 const status = state => onBridge({ op: 'appleStatus', payload: { state } });
 const bstate = (generation = GEN, enabled = ALL) => onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation, enabled } });
@@ -114,7 +114,7 @@ test('the browse payload is exact and refuses shapes the host would refuse', () 
 test('browse messages are kept only in their exact shape, bounded, with hostile text left as text', () => {
   assert.equal(wire.cleanBrowseState({ provider: 'appleMusic', generation: -1, enabled: ALL }), null);
   assert.equal(wire.cleanBrowseState({ provider: 'fixture', generation: 1, enabled: ALL }), null);
-  assert.deepEqual(wire.cleanBrowseState({ provider: 'appleMusic', generation: 2, enabled: { recent: true, recommendations: 'yes', extra: true } }).enabled, { recommendations: false, recent: true, librarySongs: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false });
+  assert.deepEqual(wire.cleanBrowseState({ provider: 'appleMusic', generation: 2, enabled: { recent: true, recommendations: 'yes', extra: true } }).enabled, { recommendations: false, recent: true, librarySongs: false, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false, artistAlbums: false });
   const base = { id: 3, provider: 'appleMusic', generation: 2, view: 'recent', collection: { provider: 'appleMusic', key: 'c1', revision: 0 } };
   const p = wire.cleanBrowsePage({ ...base, items: [
     row(1), row(2, { availability: 'bogus' }), { ...row(3), track: { ...track(3), identity: { local: 'l.' + '0'.repeat(32) } } },
@@ -451,8 +451,10 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.equal(router.route.name, 'appleList');
   assert.deepEqual(env.take().filter(c => c[0] === 'appleBrowse'), []);
   html = view();
-  assert.match(html, /<div class="eyebrow">Apple Music album<\/div><h1>First album<\/h1><div class="meta">Curator a1 · 3 songs<\/div>/);
+  // An Apple album opens on the shared detail header: cover, kind, title, supplied byline, known chips and the provider.
+  assert.match(html, /^<div class="colhead"><span class="art cover">[^]*?<\/span><div class="info"><div class="kind">Album<\/div><h1>First album<\/h1><div class="madeby">Curator a1<\/div><div class="chips"><span class="chip">3 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts">/);
   assert.match(html, /<button class="btn primary" data-act="appleListPlay"/);
+  assert.doesNotMatch(html, /class="albfoot"/, 'no footer totals while the wire cannot prove completion');
   assert.match(html, /<tr tabindex="0" data-song="[^"]+" data-ai="a\d+" data-fk="i1" class="off">[^]*?<button class="rowplay" data-act="applePlayRow" data-ai="a\d+" aria-label="Play Song 12" disabled aria-describedby="arn1">[^]*?<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/);
   back();
 });
@@ -465,7 +467,8 @@ test('a row plays from its own occurrence, so a repeated song starts at the row 
   page(lastId('playlistTracks'), 'playlistTracks', [row(1, { position: 0 }), row(2, { position: 1 }), row(1, { occurrenceKey: 'w1-1-9', position: 2 }), row(3, { position: 3 })], { detail: ref('playlist', 'p9', 'library'), next_cursor: 'k5' });
   const html = view();
   assert.match(html, />Play loaded songs<\/button>/, 'a partial list says so');
-  assert.match(html, /<div class="meta">Made for you · 4 songs shown<\/div>/);
+  assert.match(html, /<div class="kind">Playlist<\/div><h1>Repeat list<\/h1><div class="madeby">Made for you<\/div><div class="chips"><span class="chip">4 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/, 'a partial collection shows only the loaded count, never a made-up total or duration');
+  assert.doesNotMatch(html, /class="albfoot"/, 'no complete-collection footer while another page exists');
   env.take();
   const third = [...html.matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)][2][1];
   browseRowPlay({ dataset: { ai: third } });
@@ -485,7 +488,7 @@ test('a partial or long list names how many songs really go to the queue', () =>
   page(first, 'playlistTracks', rows(0), { ...col, next_cursor: 'k2' });
   loadMore(); page(lastId('playlistTracks'), 'playlistTracks', rows(25), { ...col, next_cursor: 'k3' });
   loadMore(); page(lastId('playlistTracks'), 'playlistTracks', rows(50), { ...col, next_cursor: 'k4' });
-  assert.match(view(), /<div class="meta">Made for you · 75 songs shown<\/div>/);
+  assert.match(view(), /<span class="chip">75 songs shown<\/span><span class="chip">Apple Music<\/span>/);
   const titles = [];
   const real = A.playList;
   A.playList = (ids, at, src, ...rest) => { titles.push(src.title); return real.call(A, ids, at, src, ...rest); };
@@ -663,7 +666,9 @@ test('at 760px and below a list page header stacks and its actions wrap, so Shuf
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('w1', 'Wide album')])]);
   act('appleOpen', 'Open Wide album');
   page(lastId('albumTracks'), 'albumTracks', [row(801, { position: 0 }), row(802, { position: 1 })], { detail: ref('album', 'w1'), next_cursor: 'k2' });
-  assert.match(view(), /<div class="pagehead"><div>[^]*?<\/div><div class="acts"><button class="btn primary" data-act="appleListPlay"[^>]*>[^]*?Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*>[^]*?Shuffle loaded songs<\/button><\/div><\/div>/);
+  assert.match(view(), /^<div class="colhead"><span class="art cover">[^]*?<div class="kind">Album<\/div><h1>Wide album<\/h1><div class="madeby">Curator w1<\/div><div class="chips"><span class="chip">2 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*>[^]*?Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*>[^]*?Shuffle loaded songs<\/button>/);
+  assert.match(block, /\n \.colhead\{flex-direction:column;align-items:flex-start\}/);
+  assert.match(block, /\n \.colacts\{flex-wrap:wrap\}/);
   back();
 });
 
