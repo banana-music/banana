@@ -23,6 +23,7 @@ const { setRoute, go, back, backStack, routeValid } = router;
 const { renderView } = await import('../../ui/js/views/index.js');
 const shared = await import('../../ui/js/views/shared.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
+const { APPLE_FRUIT, SERVICE_PATHS } = await import('../../ui/js/ui/icons.js');
 
 const W = words.BROWSE_LINES;
 const BAD = '"><img src=x onerror=alert(1)>';
@@ -215,6 +216,8 @@ test('Home uses one monochrome Apple Music lockup and subordinate shelf headings
   assert.ok(head);
   assert.equal((head[1].match(/<h2\b/g) || []).length, 1, 'one section heading');
   assert.match(head[1], /<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark"[^>]*aria-hidden="true">/);
+  assert.ok(head[1].includes(APPLE_FRUIT), 'the lockup uses the bare Apple fruit logo');
+  assert.equal(head[1].includes(SERVICE_PATHS.apple), false, 'not the rounded Apple Music note tile');
   assert.match(head[1], /<span class="amword" aria-hidden="true">music<\/span><\/h2>/);
   assert.doesNotMatch(head[1], />Apple Music</, 'the plain provider heading is replaced by the lockup');
   assert.match(html, /<section class="sec" aria-labelledby="ash\d+"><div class="sechead"><h3 id="ash\d+">Top picks for you<\/h3>/);

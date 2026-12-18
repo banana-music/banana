@@ -9,7 +9,7 @@ import {fmt, plural} from '../logic/util.js';
 import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
-import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
+import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
@@ -147,7 +147,7 @@ export function homeShelves() {
  return out;
 }
 
-const appleLockup = '<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.apple + '</svg><span class="amword" aria-hidden="true">music</span></h2>';
+const appleLockup = '<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + APPLE_FRUIT + '</svg><span class="amword" aria-hidden="true">music</span></h2>';
 
 /* The Apple Music section of a connected Home. Feeds load on their own: a finished feed shows while the other still loads. */
 export function appleHomeHtml() {
