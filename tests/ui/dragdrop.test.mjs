@@ -128,18 +128,18 @@ test('cancelWithin drops a drag whose rows are in a redraw; edgeScroll scrolls 8
 /* ---------- Up next ---------- */
 function queue(ids) { Sim.key = 0; S.up = ids.map(id => Sim.entry(id)); Sim.sync(); return S.up.map(e => e.key); }
 
-test('A.move moves a queue entry before another (or to the end) in the demo player, and refuses what is not there', () => {
+test('A.reorder moves a queue entry before another (or to the end) in the demo player, and refuses what is not there', () => {
  const keys = queue(songIds.slice(0, 5));
  assert.equal(A.canMove(), true);
- assert.equal(A.move(keys[3], keys[0]), true);
+ assert.equal(A.reorder(keys[3], keys[0]), true);
  assert.deepEqual(S.up.map(e => e.key), [keys[3], keys[0], keys[1], keys[2], keys[4]], 'up');
- assert.equal(A.move(keys[3], keys[2]), true, 'down: lands just before the entry it was put before');
+ assert.equal(A.reorder(keys[3], keys[2]), true, 'down: lands just before the entry it was put before');
  assert.deepEqual(S.up.map(e => e.key), [keys[0], keys[1], keys[3], keys[2], keys[4]]);
- assert.equal(A.move(keys[0], null), true);
+ assert.equal(A.reorder(keys[0], null), true);
  assert.deepEqual(S.up.map(e => e.key), [keys[1], keys[3], keys[2], keys[4], keys[0]], 'null is the end');
- assert.equal(A.move(keys[0], null), false, 'already there');
- assert.equal(A.move(999, keys[0]), false);
- assert.equal(A.move(keys[1], 999), false);
+ assert.equal(A.reorder(keys[0], null), false, 'already there');
+ assert.equal(A.reorder(999, keys[0]), false);
+ assert.equal(A.reorder(keys[1], 999), false);
 });
 
 test('dropping an Up next row maps the new screen order to one move, also at the end of the rows on screen', () => {
@@ -157,7 +157,7 @@ test('dropping an Up next row maps the new screen order to one move, also at the
  assert.deepEqual(S.up.map(e => e.key), [k2[1], k2[2], k2[3], k2[0], k2[4], k2[5]], 'it lands after the 4th row and before the 5th entry');
 });
 
-test('A.queueAt inserts at the line in the demo player; a live host has no insert command so the songs play next', () => {
+test('A.queueAt inserts at the line in the demo player; a live host has no insert command so the songs join the end of the queue', () => {
  queue(songIds.slice(0, 3));
  const before = S.up.map(e => e.song);
  A.queueAt([songIds[6], songIds[7]], 1);

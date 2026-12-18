@@ -79,7 +79,7 @@ export function playSelected() {
 export function queueSelected() {
  const k = selectionInfo();
  if (!k.play.length) return;
- A.queueNext(k.play);
+ A.addToQueue(k.play);
 }
 /* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was. */
 export function likeSelected() {

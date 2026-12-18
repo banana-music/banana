@@ -13,6 +13,12 @@ pub enum NoticeKind {
     AddedToEnd {
         added: u32,
     },
+    AddedAtEnd {
+        title: PlainText,
+    },
+    Cleared {
+        count: u32,
+    },
     NothingNew,
     Removed {
         title: PlainText,
@@ -61,6 +67,9 @@ impl NoticeKind {
             Self::Added { title, then: Some(then) } => format!("Added {title} · Then {then}"),
             Self::Added { title, then: None } => format!("Added {title} · Next in queue"),
             Self::AddedToEnd { added } => format!("{added} added to the end"),
+            Self::AddedAtEnd { title } => format!("Added {title} · At the end of the queue"),
+            Self::Cleared { count: 1 } => "Cleared 1 song from Up next.".into(),
+            Self::Cleared { count } => format!("Cleared {count} songs from Up next."),
             Self::NothingNew => "All songs already queued".into(),
             Self::Removed { title } => format!("{title} removed"),
             Self::Moved { title, position } => format!("{title} moved to {position}"),
@@ -88,6 +97,9 @@ impl NoticeKind {
                     }
                     text
                 }
+                UndoLabel::Clear { cleared: 1 } => "The cleared song is back in Up next.".into(),
+                UndoLabel::Clear { cleared } =>
+                    format!("{cleared} cleared songs are back in Up next."),
             },
             Self::UndoUnavailable { why, title } => {
                 let reason = match why {

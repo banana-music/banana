@@ -21,7 +21,8 @@ import {MOTION, edgeScroll} from './views/sidebarMotion.js';
    album card. Several selected rows go together, shown as a stack with a count.
    Where it can go: a local playlist in the sidebar (adds the songs, skipping ones already there), the New playlist button
    (creates a playlist holding them), and Up next (the demo player inserts at the line shown; a live host has no insert
-   command, so the songs play next and the tip says so). Provider playlists never take songs: the tip says why.
+   command, so the songs join the end of the queue with its Add to queue command and the tip says so; the row arrows or a
+   drag reorder them from there). Provider playlists never take songs: the tip says why.
    The keyboard equivalents are the batch bar (Add to queue, Add to playlist) and the row menus. */
 const SOURCE = ROW + ', .card[data-song], .findCard[data-song], .plcard[data-route="playlist"], .card:not([data-song])';
 const OWN = '.heart, .rowplay, .findNum, .findPlay, .hoverplay, .textlink, .cardmore, a[href], input, select, textarea, [role=slider], [contenteditable]';
@@ -71,8 +72,8 @@ function targetAt(x, y) {
  if (np) {
   const rows = $$('#np .uprow'), at = rows.findIndex(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
   const i = at < 0 ? rows.length : at;
-  // A live host has no insert command: the songs play next, at the top of the list.
-  return {kind: 'queue', at: live ? 0 : i, row: live ? rows[0] : rows[i], rows, el: $('#np .uplist') || np};
+  // A live host has no insert command: the songs go to the end of the queue (Add to queue), so the line sits after the last row.
+  return {kind: 'queue', at: live ? rows.length : i, row: live ? null : rows[i], rows, el: $('#np .uplist') || np};
  }
  return null;
 }
@@ -84,7 +85,7 @@ export function tipFor(t, ids) {
  if (!ok.length) return t.kind === 'queue' ? 'Nothing here can play' : 'These songs cannot go in a playlist';
  if (t.kind === 'playlist') return 'Add ' + plural(ok.length, 'song', 'songs') + ' to ' + t.title;
  if (t.kind === 'new') return 'New playlist with ' + plural(ok.length, 'song', 'songs');
- return live ? 'Play ' + (ok.length === 1 ? 'it' : plural(ok.length, 'song', 'songs')) + ' next' : 'Add ' + plural(ok.length, 'song', 'songs') + ' to the queue here';
+ return live ? 'Add ' + plural(ok.length, 'song', 'songs') + ' to the end of the queue' : 'Add ' + plural(ok.length, 'song', 'songs') + ' to the queue here';
 }
 export const valid = (t, ids) => !!t && t.kind !== 'refuse' && eligible(t, ids).length > 0;
 
@@ -168,7 +169,7 @@ function drop() {
   const p = newPlaylist(ok); if (p) announce('Created ' + p.title + ' with ' + plural(ok.length, 'song', 'songs'));
  } else {
   A.queueAt(ok, t.at);
-  announce(live ? 'Playing ' + plural(ok.length, 'song', 'songs') + ' next' : plural(ok.length, 'song', 'songs') + ' added to the queue');
+  announce(live ? plural(ok.length, 'song', 'songs') + ' added to the end of the queue' : plural(ok.length, 'song', 'songs') + ' added to the queue');
  }
  const r = t.el.getBoundingClientRect();
  land(d, {x: r.left + r.width / 2, y: r.top + r.height / 2});

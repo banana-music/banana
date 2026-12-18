@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNow startCollection resolveKeepQueue move remove jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleBrowse",
+            "search addSoundCloudLink playNext addToEnd playNow startCollection resolveKeepQueue move remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -661,11 +661,13 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Search,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
+        OpName::AddToEnd,
         OpName::PlayNow,
         OpName::StartCollection,
         OpName::ResolveKeepQueue,
         OpName::Move,
         OpName::Remove,
+        OpName::ClearQueue,
         OpName::Jump,
         OpName::Next,
         OpName::Previous,
@@ -709,7 +711,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 38);
+    assert_eq!(actual.len(), 40);
     assert_eq!(
         actual
             .into_iter()
@@ -717,6 +719,88 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
             .collect::<std::collections::BTreeSet<_>>(),
         expected
     );
+}
+
+#[test]
+fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() {
+    use banana_core::{ids::EntryId, queue::MoveDirection};
+    let track = json!({
+        "identity": {"local": "l.00000000000000000000000000000001"},
+        "title": "Added song",
+        "artist": "Artist",
+        "album": null,
+        "durationMs": 180000,
+        "libraryId": null
+    });
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+
+    let (_, message) = run("addToEnd", json!({"track": track.clone()})).unwrap();
+    match message {
+        Inbound::Command(Command::AddToEnd { track }) => {
+            assert_eq!(track.title.as_str(), "Added song");
+            assert_eq!(track.duration_ms, Some(180_000));
+        }
+        other => panic!("expected AddToEnd, got {other:?}"),
+    }
+    assert_eq!(
+        run("addToEnd", json!({"track": track, "extra": 1})).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(run("addToEnd", json!({})).unwrap_err(), IpcError::Schema);
+    // A page cannot choose the core origin: AddToEnd carries only a track.
+    let mut with_origin = json!({"track": track, "origin": "queued"});
+    assert_eq!(
+        run("addToEnd", with_origin.take()).unwrap_err(),
+        IpcError::Schema
+    );
+
+    let (_, message) = run("move", json!({"entry": 7, "direction": "down"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::Move {
+            entry,
+            direction: MoveDirection::Down,
+        }) if entry == EntryId::from_raw(7)
+    ));
+    assert_eq!(
+        run("move", json!({"entry": 7, "direction": "sideways"})).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(
+        run("move", json!({"entry": "7", "direction": "up"})).unwrap_err(),
+        IpcError::Schema
+    );
+
+    let (_, message) = run("remove", json!({"entry": 9})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::Remove { entry }) if entry == EntryId::from_raw(9)
+    ));
+    assert_eq!(
+        run("remove", json!({"entry": 9, "extra": true})).unwrap_err(),
+        IpcError::Schema
+    );
+
+    for payload in [json!({}), Value::Null] {
+        let (_, message) = run("clearQueue", payload).unwrap();
+        assert!(matches!(message, Inbound::Command(Command::ClearQueue)));
+    }
+    assert_eq!(
+        run("clearQueue", json!({"entry": 1})).unwrap_err(),
+        IpcError::Schema
+    );
+
+    for (sender, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
+        for (op, payload) in [
+            ("addToEnd", json!({"track": track})),
+            ("move", json!({"entry": 7, "direction": "up"})),
+            ("remove", json!({"entry": 7})),
+            ("clearQueue", json!({})),
+        ] {
+            let bytes = input(&envelope(name, op, payload));
+            assert_eq!(decode(&bytes, sender).unwrap_err(), IpcError::NotAllowed);
+        }
+    }
 }
 
 #[test]

@@ -32,7 +32,7 @@ export function moveQueueEntry(ids, info) {
   const next = S.up.slice(at + 1).find(e => e.key !== key);
   beforeKey = next ? next.key : null;
  }
- return A.move(key, beforeKey);
+ return A.reorder(key, beforeKey);
 }
 function refocusEntry(key) {
  const go = () => { const b = $('#np .upbtn[data-key="' + CSS.escape(String(key)) + '"]'); if (b) b.focus({preventScroll: false}); return !!b; };
@@ -42,7 +42,7 @@ function stepQueue(button, delta) {
  const key = +button.dataset.key, i = S.up.findIndex(e => e.key === key), j = i + delta;
  if (i < 0 || j < 0 || j >= S.up.length) return false;
  const before = delta < 0 ? S.up[j].key : (S.up[j + 1] ? S.up[j + 1].key : null);
- if (!A.move(key, before)) return false;
+ if (!A.reorder(key, before)) return false;
  const moved = S.up.find(e => e.key === key), s = moved ? song(moved.song) : null;
  announce((s ? s.title : 'Song') + ' moved to position ' + (j + 1) + ' of ' + S.up.length + ' in Up next');
  refocusEntry(key);
