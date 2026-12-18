@@ -54,7 +54,13 @@ export function sectionMeta(section, entry) {
  if (!n) return '';
  const noun = section === 'songs' ? 'song' : section === 'playlists' ? 'playlist' : section === 'albums' ? 'album' : 'artist';
  const total = Number.isInteger(entry.total) && entry.total > 0 && entry.total <= 1000000 ? entry.total : null;
- if (total !== null) return total.toLocaleString('en-US') + ' ' + (total === 1 ? noun : noun + 's');
+ if (total !== null) {
+  const all = total.toLocaleString('en-US') + ' ' + (total === 1 ? noun : noun + 's');
+  // A list that stopped before Apple's total (the bounded list cap, or a host page that came back trimmed without a
+  // cursor) says how many of the total are on screen instead of claiming the total is loaded.
+  if (entry.cursor === null && n < total) return n.toLocaleString('en-US') + ' of ' + all;
+  return all;
+ }
  const words = plural(n, noun, noun + 's');
  if (entry.cursor !== null && entry.cursor !== undefined) return words.replace(/^(\d+)/, '$1+');
  return words + ' loaded';

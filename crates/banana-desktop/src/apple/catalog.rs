@@ -437,6 +437,16 @@ impl Catalog {
         self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS, Some("editorialArtwork"))
     }
 
+    /// The same optional views without the editorial extension: the fallback when Apple refuses `extend=editorialArtwork`,
+    /// so the latest release and similar artists still arrive while only the banner and wordmark stay absent.
+    pub fn artist_extras_plain(
+        &self,
+        storefront: &StorefrontId,
+        id: &CatalogId,
+    ) -> Result<Pending<AppleArtist>, CatalogError> {
+        self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS, None)
+    }
+
     fn artist_read(
         &self,
         storefront: &StorefrontId,

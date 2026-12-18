@@ -63,7 +63,7 @@ export const DEFAULT_SETTINGS = {
  watchFolders: true, preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
- showService: true, syncPlaylists: 'launch'
+ syncPlaylists: 'launch'
 };
 export const store = (() => {
  let s = null;

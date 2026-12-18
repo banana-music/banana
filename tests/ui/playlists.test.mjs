@@ -661,7 +661,7 @@ test('service liked songs feed Banana\'s Liked songs page and are not playlists'
 
 test('Settings Accounts shows each service state and saves playlist controls as you go', () => {
  assert.ok(SECTIONS.some(([id, label]) => id === 'accounts' && label === 'Accounts'));
- assert.equal(DEFAULT_SETTINGS.showService, true);
+ assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'showService'), false, 'provider rows always show their mark, so there is no toggle');
  assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
  fixture('all');
  setSettingsTab('accounts');
@@ -681,8 +681,7 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana will go back to the service they came from\. Syncing arrives in a later update\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
  assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="true"/);
- assert.match(html, /id="lbl-showService">Show which service each playlist is from<\/div><div class="ld" id="dsc-showService">Provider logos always show beside playlist rows; this keeps the service names with them\.<\/div>/);
- assert.match(html, /class="switch" role="switch" data-set="showService" aria-checked="true"/);
+ assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
  // Failed sync and disconnected rows use the other two states.
  fixture('spotify-failed');
  html = section('accounts');
@@ -697,19 +696,16 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  // Changes save at once and the controls reflect them.
  fixture('all');
  setSetting('syncPlaylists', 'hourly');
- setSetting('showService', false);
  const stored = JSON.parse(localStorage.getItem(KEY));
  assert.equal(stored.settings.syncPlaylists, 'hourly');
- assert.equal(stored.settings.showService, false);
  html = section('accounts');
  assert.match(html, /data-set="syncPlaylists" data-val="hourly" aria-checked="true"/);
  assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="false"/);
- assert.match(html, /data-set="showService" aria-checked="false"/);
- // Turning off "Show which service" removes row marks and service text, keeping the playlists.
- const hidden = listHtml();
- assert.ok(rowIds(hidden).length === 15);
- assert.match(hidden, /svc-logo sm/, 'the provider logo stays on provider rows even when the service name setting is off');
- assert.match(hidden, /svc-stack sm/, 'mixed rows keep their stack');
+ // Provider rows always keep their logo mark and accessible service name, whatever was saved earlier.
+ const current = listHtml();
+ assert.ok(rowIds(current).length === 15);
+ assert.match(current, /svc-logo sm/, 'the provider logo stays on provider rows');
+ assert.match(current, /svc-stack sm/, 'mixed rows keep their stack');
  // Disconnect and reconnect move a fixture account between states.
  assert.equal(applyProviderAction('apple', 'disconnect'), true);
  assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
@@ -738,17 +734,17 @@ test('refreshing Settings restores panel or control focus without scrolling or s
   querySelector: selector => selector === '.sbody' ? panel : null,
   set innerHTML(html) {
    assert.match(html, /id="setPanel" role="tabpanel" tabindex="0"/);
-   assert.match(html, /data-set="showService"/);
+   assert.match(html, /data-set="syncPlaylists"/);
    document.activeElement = outside;
    panel = focusable({}, () => panel);
-   control = focusable({set: 'showService'}, () => panel);
+   control = focusable({set: 'syncPlaylists'}, () => panel);
   }
  };
  const querySelector = document.querySelector;
  t.mock.method(document, 'querySelector', selector => {
   if (selector === '#settings') return dialog;
   if (selector === '#setPanel') return panel;
-  if (selector === '#settings .sbody [data-set="showService"]') return control;
+  if (selector === '#settings .sbody [data-set="syncPlaylists"]') return control;
   return querySelector(selector);
  });
  const oldFocus = document.activeElement;

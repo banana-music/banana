@@ -607,6 +607,43 @@ fn artwork_templates_resolve_to_a_concrete_https_url() {
         all.resolve(64).as_deref(),
         Some("https://a1.mzstatic.com/x/64x64bb.jpg")
     );
+    assert_eq!(
+        all.resolve_editorial(1200, 420, false).as_deref(),
+        Some("https://a1.mzstatic.com/x/1200x420bb.jpg")
+    );
+    assert_eq!(
+        all.resolve_editorial(800, 240, true).as_deref(),
+        Some("https://a1.mzstatic.com/x/800x240bb.png")
+    );
+    let png_fixed =
+        ArtworkTemplate::parse("https://a1.mzstatic.com/x/{w}x{h}bb.png").expect("valid");
+    assert_eq!(
+        png_fixed.resolve_editorial(800, 240, true).as_deref(),
+        Some("https://a1.mzstatic.com/x/800x240bb.png")
+    );
+    let jpg_fixed =
+        ArtworkTemplate::parse("https://a1.mzstatic.com/x/{w}x{h}bb.jpg").expect("valid");
+    assert_eq!(
+        jpg_fixed.resolve_editorial(800, 240, true),
+        None,
+        "no PNG can be derived from a jpg-only template"
+    );
+    assert_eq!(
+        jpg_fixed.resolve_editorial(1200, 420, false).as_deref(),
+        Some("https://a1.mzstatic.com/x/1200x420bb.jpg")
+    );
+    let square = ArtworkTemplate::parse("https://a1.mzstatic.com/x/300x300bb.jpg").expect("valid");
+    assert_eq!(
+        square.resolve_editorial(1200, 420, false),
+        None,
+        "a fixed square is not stretched into a banner"
+    );
+    assert_eq!(square.resolve_editorial(800, 240, true), None);
+    assert_eq!(all.resolve_editorial(0, 420, false), None);
+    assert_eq!(
+        all.resolve_editorial(MAX_ARTWORK_EDGE + 1, 420, false),
+        None
+    );
     assert!(
         ArtworkTemplate::parse("https://a1.mzstatic.com/fixed.jpg").is_some(),
         "no placeholder is fine"
@@ -1620,6 +1657,49 @@ fn library_artists_and_artist_albums_parse_typed_cards_and_clean_text() {
     let too_many: Vec<Value> = (0..=MAX_ITEMS)
         .map(|i| library_artist_item(&format!("r.{i}"), "Artist", None))
         .collect();
+    // Library artists echo include=catalog in their next link: the link still pages when the echoed fixed filter
+    // agrees, and a wrong or foreign include still drops only the cursor.
+    for next in [
+        "/v1/me/library/artists?include=catalog&offset=25&limit=25",
+        "/v1/me/library/artists?offset=25&limit=25&include=catalog",
+        "/v1/me/library/artists?include=%63atalog&offset=25&limit=25",
+    ] {
+        let page = parse_library_artists(
+            &browse_page(vec![library_artist_item("r.one", "One", None)], Some(next)),
+            25,
+            0,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(page.next_offset, Some(25), "{next}");
+    }
+    for next in [
+        "/v1/me/library/artists?include=editorialArtwork&offset=25&limit=25",
+        "/v1/me/library/artists?include=catalog,catalog&offset=25&limit=25",
+        "/v1/me/library/artists?include=catalog&limit=10&offset=25",
+        "/v1/me/library/artists?include=catalog&include=catalog&offset=25",
+    ] {
+        let page = parse_library_artists(
+            &browse_page(vec![library_artist_item("r.one", "One", None)], Some(next)),
+            25,
+            0,
+            None,
+        )
+        .expect("page survives");
+        assert_eq!(page.next_offset, None, "{next}");
+    }
+    // No other library read sends include=catalog, so an echoed include is not a valid next link for them.
+    let songs = parse_library_songs(
+        &browse_page(
+            vec![],
+            Some("/v1/me/library/songs?include=catalog&offset=25&limit=25"),
+        ),
+        25,
+        0,
+        None,
+    )
+    .expect("page survives");
+    assert_eq!(songs.next_offset, None);
     assert_eq!(
         parse_library_artists(&browse_page(too_many, None), 25, 0, None),
         Err(AppleJsonError::TooManyItems)

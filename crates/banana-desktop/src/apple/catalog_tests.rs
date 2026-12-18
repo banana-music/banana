@@ -356,7 +356,10 @@ fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_els
     let _extras = catalog
         .artist_extras(&us(), &catalog_id("5765"))
         .expect("sent");
-    sent_at_least(&link, 2);
+    let _plain = catalog
+        .artist_extras_plain(&us(), &catalog_id("5765"))
+        .expect("sent");
+    sent_at_least(&link, 3);
     let s = link.script();
     for (n, views, extend) in [
         (0, "top-songs", None),
@@ -365,6 +368,7 @@ fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_els
             "latest-release,similar-artists",
             Some("editorialArtwork"),
         ),
+        (2, "latest-release,similar-artists", None),
     ] {
         assert_eq!(s.sent[n].1, "/v1/catalog/us/artists/5765");
         assert_eq!(

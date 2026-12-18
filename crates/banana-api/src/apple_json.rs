@@ -153,6 +153,30 @@ impl ArtworkTemplate {
             .replace("{f}", "jpg");
         (url.len() <= MAX_ARTWORK_URL_BYTES).then_some(url)
     }
+
+    /// A concrete URL for editorial artwork at an explicit box and format (`png` for transparent wordmarks, otherwise
+    /// jpg). Only templates carrying both `{w}` and `{h}` can be resized safely; a fixed thumbnail is refused instead
+    /// of being stretched. A PNG request also needs `{f}` or a literal `.png` target.
+    pub fn resolve_editorial(&self, width: u16, height: u16, png: bool) -> Option<String> {
+        if width == 0 || height == 0 || width > MAX_ARTWORK_EDGE || height > MAX_ARTWORK_EDGE {
+            return None;
+        }
+        if !self.0.contains("{w}") || !self.0.contains("{h}") {
+            return None;
+        }
+        if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
+            return None;
+        }
+        let width = width.to_string();
+        let height = height.to_string();
+        let url = self
+            .0
+            .replace("{w}", &width)
+            .replace("{h}", &height)
+            .replace("{c}", "bb")
+            .replace("{f}", if png { "png" } else { "jpg" });
+        (url.len() <= MAX_ARTWORK_URL_BYTES).then_some(url)
+    }
 }
 
 /// One playable catalog song.
@@ -1491,6 +1515,8 @@ struct NextFilters<'a> {
     /// Requested chart genre, when this shape has an optional genre filter (`genre_filter` true for charts).
     genre: Option<&'a str>,
     genre_filter: bool,
+    /// Library artists are read with `include=catalog`; an echoed `include` is accepted only then and must be catalog.
+    include_catalog: bool,
 }
 
 fn hex_digit(b: u8) -> Option<u8> {
@@ -1577,6 +1603,7 @@ fn next_filter_matches(key: &str, raw_value: &str, filters: &NextFilters<'_>) ->
             // Without a requested language Apple may echo its default tag; it still has to be a valid one.
             None => is_language_tag(&decoded),
         },
+        "include" => filters.include_catalog && decoded == "catalog",
         _ => false,
     }
 }
@@ -2061,6 +2088,7 @@ pub fn parse_library_artists(
     let filters = NextFilters {
         limit: Some(limit),
         language,
+        include_catalog: true,
         ..NextFilters::default()
     };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
@@ -2091,7 +2119,7 @@ pub fn parse_library_artists(
     page.next_offset = page_next(
         root,
         "/v1/me/library/artists",
-        &["limit", "l"],
+        &["limit", "l", "include"],
         offset,
         &filters,
     );
@@ -2303,6 +2331,7 @@ pub fn parse_charts(
         chart: Some(CHART_NAME),
         genre,
         genre_filter: true,
+        ..NextFilters::default()
     };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let results = root

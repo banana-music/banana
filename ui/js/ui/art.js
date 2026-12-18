@@ -29,7 +29,9 @@ export function songCover(id) { const s = song(id); if (!s) return {cover: fallb
    placeholder as a missing cover until the host sends that path again, which means it holds the picture once more. Memory
    only and bounded: the oldest mark goes first. The bound stays well above the covers one screen can show (200 sidebar rows
    beside a full list page): fewer, and failed covers would push each other's marks out and redraw the page without end. */
-export const MAX_BROKEN_ART = 1024;
+/* Wider than one full bounded list page (5000 rows) beside the sidebar rows, so failed covers across a long list plus
+   the sidebar cannot push each other's marks out and make every redraw ask again. Memory only and bounded. */
+export const MAX_BROKEN_ART = 12000;
 const brokenArt = new Set();
 export function markArtBroken(url) {
  const art = artPath(url);

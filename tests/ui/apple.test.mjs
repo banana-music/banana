@@ -12,7 +12,7 @@ const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/s
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
-const { REASONS: QUEUE_REASON_TEXT, reasonText } = await import('../../ui/js/logic/availability.js');
+const { REASONS: QUEUE_REASON_TEXT, reasonShort, reasonText } = await import('../../ui/js/logic/availability.js');
 const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
@@ -1085,9 +1085,12 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
     notInStorefront: 'Not available in your Apple Music region',
     subscriptionInactive: 'Your Apple Music subscription isn\'t active',
     authorizationExpired: 'Apple Music needs you to sign in again',
-    restricted: 'Restricted by Apple Music Content Restrictions. Allow explicit Music & Podcasts on your Apple device; Apple Music on the web follows that setting',
+    restricted: 'Blocked by Apple Music content settings. Check Screen Time on your device and Parental Controls at music.apple.com.',
     connection: 'Couldn\'t reach Apple Music'
   };
+  assert.match(wanted.restricted, /Screen Time on your device/);
+  assert.match(wanted.restricted, /Parental Controls at music\.apple\.com/);
+  assert.doesNotMatch(wanted.restricted, /explicit/i, 'CONTENT_RESTRICTED is not only about explicit ratings');
   assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
   const down = (id, catalog, reason) => entry(id, catalog, {}, { availability: { state: 'unavailable', reason } });
   let n = 60;
@@ -1101,10 +1104,19 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
     assert.ok(np.includes('<span class="warn" role="status">' + esc(text) + '</span>'), reason + ' on Now playing');
     assert.match(np, /<button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="\d+">Retry<\/button>/, reason);
     const row = /<div class="uprow"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
-    assert.ok(row.includes(esc(text)), reason + ' on Up next');
+    assert.ok(row.includes(esc(text)), reason + ' in the Up next tooltip and screen-reader text');
     assert.match(row, /data-act="skipU" data-key="\d+">Skip<\/button><button class="mini" data-act="retryU" data-key="\d+">Retry<\/button>/, reason);
     const bar = nowHtml(song(S.cur.song));
-    assert.ok(bar.includes('<span class="warn">' + esc(text) + '</span>'), reason + ' in the bar');
+    const short = reasonShort(reason);
+    if (short === text) {
+      assert.ok(bar.includes('<span class="warn">' + esc(text) + '</span>'), reason + ' in the bar');
+    } else {
+      assert.ok(
+        bar.includes('<span class="warn" title="' + esc(text) + '"><span aria-hidden="true">' + esc(short) + '</span><span class="sr">' + esc(text) + '</span></span>'),
+        reason + ' shows a short label with the full tooltip and accessible sentence in the bar'
+      );
+      assert.ok(short.length <= 24, reason + ': the short visible label fits the narrow bar and queue rows');
+    }
     assert.match(bar, /data-act="skipCur"[^>]*>Skip<\/button><button class="mini" data-act="retryU"/, reason);
   }
   assert.equal(reasonText('notInStorefrontt'), 'Unavailable', 'unknown reasons stay generic');

@@ -191,6 +191,9 @@ test('library views, sections and references are cleaned and gated; Favorites st
  assert.equal(m.footer, '');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, items: [{ kind: 'song' }] }), '1 song loaded');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', total: 1245, items: [{ kind: 'song' }] }), '1,245 songs', 'Apple total wins when the host received one');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 1245, items: Array.from({ length: 10 }, () => ({ kind: 'song' })) }), '10 of 1,245 songs', 'a list stopped before Apple\'s total says how many are shown');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 10, items: Array.from({ length: 10 }, () => ({ kind: 'song' })) }), '10 songs', 'the full total is not capped wording');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 6200, items: Array.from({ length: browse.MAX_LIST_ITEMS }, () => ({ kind: 'song' })) }), '5,000 of 6,200 songs', 'a capped list says how many of the real total are shown');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', items: Array.from({ length: 100 }, () => ({ kind: 'song' })) }), '100+ songs', 'a verified cursor is a lower bound without a total');
  assert.equal(libLogic.sectionMeta('albums', { state: 'done', cursor: null, total: 25, items: [] }), '', 'no loaded rows draws no meta');
  // Sidebar rows: one per library playlist card, in Apple's order, never a shortcut; only Apple's own count is kept.
@@ -398,7 +401,7 @@ test('Library Apple Music first load quietly follows to 100, shows a known total
  connectApple();
  openLibrary('songs', 'apple');
  capture(() => page(lastId('librarySongs'), 'librarySongs', rows(0, 3), { total: 1245, hold: true }));
- assert.match(view(), /<div class="meta">1,245 songs<\/div>/);
+ assert.match(view(), /<div class="meta">3 of 1,245 songs<\/div>/, 'three loaded rows with no cursor say 3 of 1,245, never just the total');
 });
 
 test('Library Apple Music Load more appends without duplicates, asks with the verified cursor and focuses the first new row', () => {
@@ -621,11 +624,11 @@ test('Apple rows follow further pages quietly, within the bound, and never move 
  assert.equal(appleRowIds(sideHtml()).length, 50);
  for (let n = 3; n <= browse.SIDEBAR_MAX_PAGES; n++) page(lastId('libraryPlaylists'), 'libraryPlaylists', batch(n * 25 - 25), { more: true, next_cursor: 'c' + (n + 1) });
  const e = browse.colOf('libraryPlaylists');
- assert.equal(e.items.length, browse.MAX_LIST_ITEMS);
+ assert.equal(e.items.length, browse.SIDEBAR_MAX_PAGES * 25, 'eight followed pages bring 200 rows');
  env.take();
  renderView({ keepFocus: true });
- assert.deepEqual(browses(), [], 'stops at the page and row bound');
- assert.equal(appleRowIds(sideHtml()).length, browse.MAX_LIST_ITEMS);
+ assert.deepEqual(browses(), [], 'stops at the page bound');
+ assert.equal(appleRowIds(sideHtml()).length, browse.SIDEBAR_MAX_PAGES * 25);
  // A page that adds nothing new ends the follow too.
  connectApple();
  env.take();
@@ -804,7 +807,7 @@ test('Apple rows: eight pages load on their own past the host\'s Load more coold
   assert.equal(browse.colOf('libraryPlaylists').more, 'loading');
   assert.equal(browse.request(browse.colOf('libraryPlaylists'), 'more'), false);
   w.advance(5000);
-  assert.equal(appleRowIds(sideHtml()).length, browse.MAX_LIST_ITEMS);
+  assert.equal(appleRowIds(sideHtml()).length, browse.SIDEBAR_MAX_PAGES * 25);
   assert.equal(w.busy, 0, 'no routine refusal');
   assert.equal(w.sends, browse.SIDEBAR_MAX_PAGES, 'one request a page, up to the bound');
   assert.doesNotMatch(sideHtml(), /plsync/);
@@ -819,7 +822,7 @@ test('Apple rows: new rows give the quiet retries back, a page that always fails
  withWorker(200, at => at > 0 && !once.has(at) && !!once.add(at), w => {
   w.advance(9 * browse.SIDEBAR_RETRY_MS);
   assert.equal(once.size, 7);
-  assert.equal(appleRowIds(sideHtml()).length, 200);
+  assert.equal(appleRowIds(sideHtml()).length, browse.SIDEBAR_MAX_PAGES * 25);
   assert.doesNotMatch(sideHtml(), /plsync/);
  });
  // Page three never loads: the first request and three retries, then only Retry asks again.
@@ -1484,7 +1487,7 @@ test('stale card recovery follows the raw host cursor past a duplicate-only page
  assert.match(tableOf(view()), /Song 541/);
 });
 
-test('stale card recovery refuses a metadata-only candidate when the UI row cap clears the display cursor', () => {
+test('stale card recovery refuses a metadata-only candidate when its bounded fresh scan ends', () => {
  connectApple();
  openLibrary('playlists', 'apple');
  const pref = ref('playlist', 'cap-target', 'library');
@@ -1505,10 +1508,10 @@ test('stale card recovery refuses a metadata-only candidate when the UI row cap 
   page(req[0], 'libraryPlaylists', batch(n * 100, false), { more: true, next_cursor: 'q' + (n + 1) });
  }
  const parent = browse.colOf('libraryPlaylists');
- assert.equal(parent.items.length, browse.MAX_LIST_ITEMS);
- assert.equal(parent.cursor, null, 'the row cap clears Load more');
+ assert.equal(parent.items.length, browse.RECOVERY_MAX_PAGES * 25, 'the fresh scan stops at its page bound, below the larger list cap');
+ assert.equal(parent.cursor, 'q' + (browse.RECOVERY_MAX_PAGES + 1), 'the next page stays unrequested past the bound');
  assert.equal(parent.rawCursor, 'q' + (browse.RECOVERY_MAX_PAGES + 1), 'the raw host cursor remains separate');
- assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'the unique same-title candidate is never opened after a capped scan');
+ assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'the unique same-title candidate is never opened after a bounded scan');
  const html = view();
  assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
  assert.doesNotMatch(html, /browseRetry/);
@@ -1624,7 +1627,9 @@ test('stale card recovery stops honestly when fresh cursor pages are exhausted o
 });
 
 test('capped, trimmed and short null-cursor pages all keep neutral counts, duration and Play actions', () => {
- // Capped: the UI list limit drops the cursor at 200 rows even though the host cursor remained.
+ // Capped: the UI list cap is 5000 rows (well above an ordinary library); at the cap it drops the display cursor and
+ // says how many songs are shown without pretending the list is complete.
+ assert.equal(browse.MAX_LIST_ITEMS, 5000);
  connectApple();
  openLibrary('playlists', 'apple');
  const pref = ref('playlist', 'pcap', 'library');
@@ -1632,18 +1637,20 @@ test('capped, trimmed and short null-cursor pages all keep neutral counts, durat
  browseAct('appleOpen', el(tok('appleOpen', 'Open Capped List')));
  const rowsFrom = (from, count = 25) => Array.from({ length: count }, (_, i) => songRow(1000 + from + i, { pos: from + i, key: 'cap-' + (from + i), ms: 200000 }));
  page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(0), { detail: pref, next_cursor: 'n2' });
- for (let from = 25; from < 200; from += 25) {
-  const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
-  browseAct('appleLoadMore', el(moreAi));
-  page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(from), { detail: pref, more: true, next_cursor: 'n' + (from + 26) });
- }
  const capped = browse.colOf('playlistTracks', pref);
- assert.equal(capped.items.length, 200);
+ const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
+ // Fill the entry to 25 rows below the cap with valid already-adopted rows, then load one real page of 25.
+ capped.items = Array.from({ length: browse.MAX_LIST_ITEMS - 25 }, (_, i) => ({ kind: 'song', key: 'seed-' + i, position: i, availability: 'playable', sid: 'seed' + i, track: { identity: { catalog: 'seed' + i }, libraryId: null, title: 'Seed ' + i, artist: 'Artist', album: 'Album', durationMs: 200000 } }));
+ browseAct('appleLoadMore', el(moreAi));
+ page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(6000), { detail: pref, more: true, next_cursor: 'n3' });
+ assert.equal(capped.items.length, browse.MAX_LIST_ITEMS);
  assert.equal(capped.cursor, null, 'the list cap cleared the cursor');
  assert.equal('complete' in capped, false, 'there is no completion flag to trust');
+ renderView({ keepFocus: true });
  let html = view();
- assert.match(html, /<div class="chips"><span class="chip">200 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
+ assert.match(html, /<div class="chips"><span class="chip">5000 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
  assert.doesNotMatch(html, /class="albfoot"/, 'no total footer on a capped list');
+ assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered once the cap is reached');
  assert.match(html, /data-act="appleListPlay"[^>]*>[\s\S]*?Play<\/button>/, 'capped actions use loaded wording');
  assert.match(html, /data-act="appleListShuffle"[^>]*>[\s\S]*?Shuffle<\/button>/);
  // Trimmed: the host can cut rows and drop the cursor to fit one frame, so a 24-row page with no cursor stays neutral.

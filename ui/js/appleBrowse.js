@@ -26,7 +26,7 @@ import {renderView} from './views/index.js';
 export const BROWSE_TIMEOUT_MS = 15000;
 /* Bounded like the host: at most eight collections, and a list stops offering Load more after eight pages. */
 export const COL_LIMIT = 8;
-export const MAX_LIST_ITEMS = 200;
+export const MAX_LIST_ITEMS = 5000;
 export const RECOVERY_MAX_PAGES = 8;
 /* The host refuses a next page asked for within 250 ms of the last one (its Load more cooldown), so a page that nobody
    clicked for waits a little longer than that. */
@@ -571,7 +571,7 @@ export function onAppleBrowsePage(p) {
   entry.pages = (entry.pages || 1) + 1;
  } else {
   entry.items = fresh.slice(0, MAX_LIST_ITEMS);
-  entry.cursor = page.cursor;
+  entry.cursor = entry.items.length < MAX_LIST_ITEMS ? page.cursor : null;
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
   entry.pages = 1;
   purgeSongs(oldSongs);

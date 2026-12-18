@@ -74,6 +74,11 @@ pub(crate) const MAX_BROWSE_ART_REFS: usize = 36;
 pub(crate) const BROWSE_SHELF_ART_COLS: usize = 6;
 /// The side of a cover, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
+/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a wide JPEG banner for the
+/// header band and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
+/// renditions safely are left to the plain avatar and visible name fallback.
+const EDITORIAL_BANNER_BOX: (u16, u16) = (1200, 420);
+const EDITORIAL_LOGO_BOX: (u16, u16) = (800, 240);
 /// The largest cover kept for search rows, artist pages and browse pages. Playback art has its own larger limit.
 pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;
 
@@ -247,6 +252,17 @@ struct PendingArt {
 
 /// Catalog slots that the optional artist lookups after a search leave free.
 const ARTIST_REF_RESERVE: usize = 2;
+/// Bounded queue of artist pages whose optional extras could not start because the catalog was busy.
+const MAX_QUEUED_ARTIST_EXTRAS: usize = 8;
+
+/// One artist core page waiting for a free optional-views read. `plain` asks for the extras without the editorial
+/// artwork extension after Apple refused it, keeping latest release and similar artists.
+struct QueuedArtistExtras {
+    request: u32,
+    deadline: Instant,
+    page: Box<AppleArtist>,
+    plain: bool,
+}
 /// The most song-to-artist links the worker remembers (and song ids it has asked about). Past this the memory starts over;
 /// a song asked about again only costs one more lookup.
 const MAX_ARTIST_LINKS: usize = 4096;
@@ -260,8 +276,9 @@ enum Waiting {
     /// the `Artist` request with this id.
     Artist(u32, ArtistRead, CatalogId, Instant, Pending<AppleArtist>),
     /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
-    /// this read settles, with them or, when it fails, without them.
-    ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>),
+    /// this read settles, with them or, when it fails, without them. The flag marks a plain retry after Apple refused
+    /// the editorial artwork extension.
+    ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>, bool),
     /// Songs asked for with their artists, to name the artist of search results and browse rows. Holds the ids asked,
     /// so a failed lookup can be asked again later.
     Artists(Vec<CatalogId>, Pending<SongList>),
@@ -518,6 +535,7 @@ struct PlaylistCountJob {
     offset: u32,
     pages: u8,
     count: u32,
+    attempt: u8,
     pending: Option<Pending<TrackPage>>,
 }
 
@@ -639,7 +657,16 @@ struct Browse {
     jobs: Vec<BrowseJob>,
     /// Bounded background playlist count reads for cards without Apple's count.
     counts: Vec<PlaylistCountJob>,
+    /// Stable `generation:library-playlist-id` keys whose count was asked for; an opaque card handle changes on
+    /// refresh, the library id does not.
     count_seen: HashSet<String>,
+    /// Counts learned from complete, all-song playlist reads, by the same stable key, so a refreshed page gets its
+    /// count without reading the playlist again.
+    count_values: HashMap<String, u32>,
+    /// While set, no count read starts before this instant (rate limit or server refusal backoff).
+    counts_not_before: Option<Duration>,
+    /// Consecutive 429/5xx count failures; grows the shared pause and resets on a successful page.
+    count_failures: u8,
     /// Inbound ids still waiting for an answer from an active job.
     active_ids: HashSet<u32>,
     next_handle: u64,
@@ -663,6 +690,9 @@ impl Default for Browse {
             jobs: Vec::new(),
             counts: Vec::new(),
             count_seen: HashSet::new(),
+            count_values: HashMap::new(),
+            counts_not_before: None,
+            count_failures: 0,
             active_ids: HashSet::new(),
             next_handle: 1,
             next_scope: 1,
@@ -725,7 +755,47 @@ impl Browse {
             self.drop_detail_refs(key, page.scope);
         }
         self.cursors.retain(|_, c| &c.key != key);
+        self.drop_count_jobs_for_scopes(&scopes);
         scopes
+    }
+
+    /// Drops queued count jobs belonging to retired/changed page scopes, forgetting their seen keys when no count was
+    /// learned yet so a fresh page can ask once. A refusal-cleared queue keeps its seen keys because it does not pass
+    /// through here.
+    fn drop_count_jobs_for_scopes(&mut self, scopes: &[u64]) {
+        let mut dropped = Vec::new();
+        self.counts.retain(|job| {
+            if scopes.contains(&job.scope) {
+                dropped.push(playlist_count_key(job.generation, job.playlist_id.as_str()));
+                false
+            } else {
+                true
+            }
+        });
+        for key in dropped {
+            if !self.count_values.contains_key(&key) {
+                self.count_seen.remove(&key);
+            }
+        }
+    }
+
+    /// Keeps only count jobs whose scope is live in the current generation, forgetting seen keys of jobs that never
+    /// produced a count so a later page can ask again.
+    fn retain_live_count_jobs(&mut self, generation: u64, live_scopes: &HashSet<u64>) {
+        let mut dropped = Vec::new();
+        self.counts.retain(|job| {
+            if job.generation == generation && live_scopes.contains(&job.scope) {
+                true
+            } else {
+                dropped.push(playlist_count_key(job.generation, job.playlist_id.as_str()));
+                false
+            }
+        });
+        for key in dropped {
+            if !self.count_values.contains_key(&key) {
+                self.count_seen.remove(&key);
+            }
+        }
     }
 
     fn drop_detail_refs(&mut self, owner: &BrowseCollectionKey, owner_scope: u64) {
@@ -774,6 +844,8 @@ pub(crate) struct Worker<P: HelperPort> {
     fail_spawn: Vec<&'static str>,
     storefront: Option<StorefrontId>,
     waiting: Vec<Waiting>,
+    /// Artist pages waiting for a catalog slot to read their optional views; cleared with the account.
+    queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
     deferred_lookups: VecDeque<(u32, WindowRev, Vec<(EntryId, String)>)>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
@@ -843,6 +915,18 @@ fn is_busy(error: &CatalogError) -> bool {
 fn thumb_source(template: Option<&ArtworkTemplate>) -> Option<ArtworkUrl> {
     template
         .and_then(|template| template.resolve(THUMB_EDGE))
+        .and_then(|url| ArtworkUrl::parse(&url))
+}
+
+/// A wide banner or transparent wordmark address from an editorial template, only when the template can be resolved at
+/// that box and format without stretching a fixed thumbnail.
+fn editorial_source(
+    template: Option<&ArtworkTemplate>,
+    (width, height): (u16, u16),
+    png: bool,
+) -> Option<ArtworkUrl> {
+    template
+        .and_then(|template| template.resolve_editorial(width, height, png))
         .and_then(|url| ArtworkUrl::parse(&url))
 }
 
@@ -957,6 +1041,7 @@ impl<P: HelperPort> Worker<P> {
             fail_spawn: Vec::new(),
             storefront: None,
             waiting: Vec::new(),
+            queued_artist_extras: VecDeque::new(),
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
@@ -1078,6 +1163,7 @@ impl<P: HelperPort> Worker<P> {
         for waiting in waiting {
             self.settle(waiting, out);
         }
+        self.drive_artist_extras(out);
         self.settle_browse(out);
         self.drive_browse(out);
         self.drive_deferred_lookups(out);
@@ -1091,7 +1177,13 @@ impl<P: HelperPort> Worker<P> {
             let Some((generation, rev, items)) = self.deferred_lookups.pop_front() else {
                 return;
             };
+            let queued_after_pop = self.deferred_lookups.len();
             self.with_storefront(AfterStorefront::Lookup(generation, rev, items), out);
+            // The catalog can run with a tighter configured slot limit than MAX_IN_FLIGHT. When it has no room,
+            // with_storefront puts this lookup back; stop instead of popping and failing it again in the same poll.
+            if self.deferred_lookups.len() > queued_after_pop {
+                return;
+            }
         }
     }
 
@@ -1306,6 +1398,7 @@ impl<P: HelperPort> Worker<P> {
                     | Waiting::Library(..)
             )
         });
+        self.queued_artist_extras.clear();
         self.artist_of.clear();
         self.artist_asked.clear();
         // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
@@ -1567,9 +1660,9 @@ impl<P: HelperPort> Worker<P> {
         self.finish_art_queue(out);
     }
 
-    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot, the storefront and the
-    /// time budget allow, else the page goes out as it is. The wait for them ends at a deadline inside the page's budget, so
-    /// a slow or lost optional read never costs the core page.
+    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
+    /// budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
+    /// deadline inside the page's budget, so a slow or lost optional read never costs the core page.
     fn artist_core_ready(
         &mut self,
         request: u32,
@@ -1587,11 +1680,15 @@ impl<P: HelperPort> Worker<P> {
             self.emit_artist_page(request, page, out);
             return;
         }
-        if self.catalog.in_flight() >= 2 {
+        if self.storefront.is_none() {
             out.push(WorkerOut::Log(
-                "apple artist extras skipped: catalog busy".into(),
+                "apple artist extras skipped: no storefront".into(),
             ));
             self.emit_artist_page(request, page, out);
+            return;
+        }
+        if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+            self.defer_artist_extras(request, deadline, page, false, out);
             return;
         }
         let extras = self
@@ -1606,12 +1703,106 @@ impl<P: HelperPort> Worker<P> {
                     deadline,
                     Box::new(page),
                     pending,
+                    false,
                 ));
             }
-            Err(_) => self.emit_artist_page(request, page, out),
+            Err(error) => {
+                out.push(WorkerOut::Log(format!(
+                    "apple artist extras not sent: {}",
+                    error_name(&error)
+                )));
+                self.emit_artist_page(request, page, out);
+            }
         }
     }
 
+    /// Queues one core page for optional views while the catalog has no room, bounded by [`MAX_QUEUED_ARTIST_EXTRAS`].
+    /// If the queue is full its oldest page goes out without extras instead of growing without a bound.
+    fn defer_artist_extras(
+        &mut self,
+        request: u32,
+        deadline: Instant,
+        page: AppleArtist,
+        plain: bool,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if Instant::now() >= deadline {
+            self.emit_artist_page(request, page, out);
+            return;
+        }
+        while self.queued_artist_extras.len() >= MAX_QUEUED_ARTIST_EXTRAS {
+            let Some(old) = self.queued_artist_extras.pop_front() else {
+                break;
+            };
+            out.push(WorkerOut::Log(
+                "apple artist extras dropped: queue full".into(),
+            ));
+            self.emit_artist_page(old.request, *old.page, out);
+        }
+        out.push(WorkerOut::Log(if plain {
+            "apple artist extras deferred: retrying without editorial art".into()
+        } else {
+            "apple artist extras deferred: catalog busy".into()
+        }));
+        self.queued_artist_extras.push_back(QueuedArtistExtras {
+            request,
+            deadline,
+            page: Box::new(page),
+            plain,
+        });
+    }
+
+    /// Starts queued optional artist reads once the catalog and browse scheduler have room, and lets expired ones go
+    /// out as their core page alone.
+    fn drive_artist_extras(&mut self, out: &mut Vec<WorkerOut>) {
+        loop {
+            let Some(front) = self.queued_artist_extras.front() else {
+                return;
+            };
+            if Instant::now() >= front.deadline {
+                let Some(queued) = self.queued_artist_extras.pop_front() else {
+                    return;
+                };
+                out.push(WorkerOut::Log(
+                    "apple artist extras gave up: out of time".into(),
+                ));
+                self.emit_artist_page(queued.request, *queued.page, out);
+                continue;
+            }
+            if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+                return;
+            }
+            let Some(queued) = self.queued_artist_extras.pop_front() else {
+                return;
+            };
+            let Some(storefront) = self.storefront.clone() else {
+                self.emit_artist_page(queued.request, *queued.page, out);
+                continue;
+            };
+            let read = if queued.plain {
+                self.catalog
+                    .artist_extras_plain(&storefront, &queued.page.id)
+            } else {
+                self.catalog.artist_extras(&storefront, &queued.page.id)
+            };
+            match read {
+                Ok(pending) => self.waiting.push(Waiting::ArtistExtras(
+                    queued.request,
+                    queued.deadline,
+                    queued.page,
+                    pending,
+                    queued.plain,
+                )),
+                Err(error) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple artist extras not sent: {}",
+                        error_name(&error)
+                    )));
+                    self.emit_artist_page(queued.request, *queued.page, out);
+                }
+            }
+        }
+    }
     /// Reports one artist page, the artists of its songs and the request for its pictures.
     fn emit_artist_page(&mut self, request: u32, page: AppleArtist, out: &mut Vec<WorkerOut>) {
         let songs: Vec<TrackMeta> = page.songs.iter().map(|song| song.track.clone()).collect();
@@ -1679,7 +1870,7 @@ impl<P: HelperPort> Worker<P> {
                 out,
             );
         }
-        if let Some(url) = thumb_source(page.banner.as_ref()) {
+        if let Some(url) = editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false) {
             self.want_art(
                 url,
                 ArtWaiter::Artist {
@@ -1690,7 +1881,7 @@ impl<P: HelperPort> Worker<P> {
                 out,
             );
         }
-        if let Some(url) = thumb_source(page.logo.as_ref()) {
+        if let Some(url) = editorial_source(page.logo.as_ref(), EDITORIAL_LOGO_BOX, true) {
             self.want_art(
                 url,
                 ArtWaiter::Artist {
@@ -2276,6 +2467,9 @@ impl<P: HelperPort> Worker<P> {
         let jobs = std::mem::take(&mut self.browse.jobs);
         self.browse.counts.clear();
         self.browse.count_seen.clear();
+        self.browse.count_values.clear();
+        self.browse.counts_not_before = None;
+        self.browse.count_failures = 0;
         // Also clear from browse reset so any reset path drops covers and moves the store epoch; account generation
         // changes do the same in drop_old_account_work even when no browse collection was active.
         self.art.store.clear_thumbs();
@@ -3200,6 +3394,34 @@ impl<P: HelperPort> Worker<P> {
         let art_refs = art.refs;
         let mut items = items;
         items.truncate(MAX_APPLE_BROWSE_ROWS);
+        // A refreshed library playlist card gets the real count already learned for that stable library id; its
+        // opaque detail handle is new, so a count keyed by the handle would be read again for nothing.
+        for item in &mut items {
+            let AppleBrowseItem::Card(card) = item else {
+                continue;
+            };
+            if card.track_count.is_some()
+                || card.reference.namespace != ResourceNamespace::Library
+                || card.reference.kind != ResourceKind::Playlist
+            {
+                continue;
+            }
+            let known = self
+                .browse
+                .detail_refs
+                .get(&card.reference.id)
+                .and_then(|record| match &record.target {
+                    DetailTarget::LibraryPlaylist(id) => self
+                        .browse
+                        .count_values
+                        .get(&playlist_count_key(job.generation, id))
+                        .copied(),
+                    _ => None,
+                });
+            if let Some(count) = known {
+                card.track_count = Some(count);
+            }
+        }
         let storefront = self
             .storefront
             .as_ref()
@@ -3371,16 +3593,6 @@ impl<P: HelperPort> Worker<P> {
             {
                 continue;
             }
-            let key = format!("{generation}:{}", card.reference.id);
-            if !self.browse.count_seen.insert(key) {
-                continue;
-            }
-            if self.browse.counts.len() >= PLAYLIST_COUNT_JOBS {
-                self.browse
-                    .count_seen
-                    .remove(&format!("{generation}:{}", card.reference.id));
-                break;
-            }
             // The emitted card's reference id is an opaque detail handle; resolve the library playlist id the host
             // asked for from the handle's target record before reading its tracks.
             let playlist_id = self.browse.targets.iter().find_map(|(target, handle)| {
@@ -3392,25 +3604,58 @@ impl<P: HelperPort> Worker<P> {
                     _ => None,
                 }
             });
-            if let Some(playlist_id) = playlist_id {
-                self.browse.counts.push(PlaylistCountJob {
-                    generation,
-                    scope,
-                    collection: collection.clone(),
-                    resource_id: card.reference.id.clone(),
-                    playlist_id,
-                    offset: 0,
-                    pages: 0,
-                    count: 0,
-                    pending: None,
-                });
+            let Some(playlist_id) = playlist_id else {
+                continue;
+            };
+            let key = playlist_count_key(generation, playlist_id.as_str());
+            if !self.browse.count_seen.insert(key.clone()) {
+                continue;
             }
+            if self.browse.counts.len() >= PLAYLIST_COUNT_JOBS {
+                self.browse.count_seen.remove(&key);
+                break;
+            }
+            self.browse.counts.push(PlaylistCountJob {
+                generation,
+                scope,
+                collection: collection.clone(),
+                resource_id: card.reference.id.clone(),
+                playlist_id,
+                offset: 0,
+                pages: 0,
+                count: 0,
+                attempt: 0,
+                pending: None,
+            });
         }
+        let _ = out;
     }
 
     /// Drives background count reads one page at a time, only while the shared catalog has room for playback lookups and
-    /// browse reads. A failed read or one that passes the ten-page bound leaves the card's count unknown.
+    /// browse reads. A 401/403 refusal clears the queue; a 429/5xx or transient failure pauses every count read with a
+    /// growing bounded backoff and retries that job only up to its attempt budget. A job whose page scope is no longer
+    /// live is dropped before any read, and a count is reported only when every page held playable songs only: videos,
+    /// other unsupported entries and unplayable rows make the total neutral instead of undercounting it as songs.
     fn drive_playlist_counts(&mut self, out: &mut Vec<WorkerOut>) {
+        let generation = self.browse.generation;
+        let live_scopes: HashSet<u64> = self
+            .browse
+            .collections
+            .values()
+            .flat_map(|collection| collection.pages.iter().map(|page| page.scope))
+            .collect();
+        self.browse.retain_live_count_jobs(generation, &live_scopes);
+        if self.browse.counts.is_empty() {
+            self.browse.counts_not_before = None;
+            self.browse.count_failures = 0;
+            return;
+        }
+        if let Some(until) = self.browse.counts_not_before {
+            if self.now() < until {
+                return;
+            }
+            self.browse.counts_not_before = None;
+        }
         let mut index = 0;
         while index < self.browse.counts.len() {
             let outcome = match &self.browse.counts[index].pending {
@@ -3423,11 +3668,15 @@ impl<P: HelperPort> Worker<P> {
             };
             let mut job = self.browse.counts.remove(index);
             job.pending = None;
-            if job.generation != self.browse.generation {
+            if job.generation != generation || !live_scopes.contains(&job.scope) {
                 continue;
             }
             match result {
                 Ok(page) => {
+                    self.browse.count_failures = 0;
+                    if page.unsupported != 0 || page.unplayable != 0 || page.malformed != 0 {
+                        continue;
+                    }
                     job.offset = job.offset.saturating_add(page.tracks.len() as u32);
                     job.pages = job.pages.saturating_add(1);
                     job.count = job.count.saturating_add(page.tracks.len() as u32);
@@ -3447,6 +3696,32 @@ impl<P: HelperPort> Worker<P> {
                         self.playlist_count_ready(&job, count, out);
                     }
                 }
+                Err(CatalogError::Unauthorized | CatalogError::Forbidden) => {
+                    // Apple refused the account: no queued count may keep asking. count_seen stays so a later reload
+                    // in this same generation does not start the same refusals again.
+                    self.browse.counts.clear();
+                    self.browse.counts_not_before = None;
+                    self.browse.count_failures = 0;
+                    return;
+                }
+                Err(error) if is_count_transient(&error) => {
+                    // A rate limit or server failure pauses every count read, not just this playlist. The failed job
+                    // is retried in place within its own bounded attempts, then dropped; the shared pause grows with
+                    // consecutive failures, so a large library cannot turn a refusal into a request burst.
+                    self.browse.count_failures = self.browse.count_failures.saturating_add(1);
+                    let delay = playlist_count_backoff(
+                        self.browse.policy.retry_base,
+                        self.browse.count_failures,
+                        error == CatalogError::RateLimited,
+                    );
+                    self.browse.counts_not_before = Some(self.now() + delay);
+                    job.attempt = job.attempt.saturating_add(1);
+                    if job.attempt < self.browse.policy.max_attempts.max(1) {
+                        let at = index.min(self.browse.counts.len());
+                        self.browse.counts.insert(at, job);
+                    }
+                    return;
+                }
                 Err(_) => {}
             }
         }
@@ -3456,11 +3731,12 @@ impl<P: HelperPort> Worker<P> {
         if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
             return;
         }
+        // Drop any job whose page scope retired since the loop above, then start one live job.
         let Some(index) = self
             .browse
             .counts
             .iter()
-            .position(|job| job.pending.is_none())
+            .position(|job| job.pending.is_none() && live_scopes.contains(&job.scope))
         else {
             return;
         };
@@ -3477,7 +3753,6 @@ impl<P: HelperPort> Worker<P> {
             }
         }
     }
-
     /// Records a completed real count on the live cached card and tells the page while its scope is still live.
     fn playlist_count_ready(
         &mut self,
@@ -3485,6 +3760,10 @@ impl<P: HelperPort> Worker<P> {
         count: u32,
         out: &mut Vec<WorkerOut>,
     ) {
+        self.browse.count_values.insert(
+            playlist_count_key(job.generation, job.playlist_id.as_str()),
+            count,
+        );
         let mut scope_live = false;
         for collection in self.browse.collections.values_mut() {
             for page in &mut collection.pages {
@@ -3526,6 +3805,7 @@ impl<P: HelperPort> Worker<P> {
         if let Some(cursor) = &page.next_cursor {
             self.browse.cursors.remove(cursor);
         }
+        self.browse.drop_count_jobs_for_scopes(&[page.scope]);
         self.browse.drop_detail_refs(key, page.scope);
         self.drop_browse_art_scope(page.scope);
         out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
@@ -4004,41 +4284,55 @@ impl<P: HelperPort> Worker<P> {
                     }
                 }
             }
-            Waiting::ArtistExtras(request, deadline, core, pending) => match pending.try_result() {
-                // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
-                None if Instant::now() >= deadline => {
-                    out.push(WorkerOut::Log(
-                        "apple artist extras gave up: out of time".into(),
-                    ));
-                    self.emit_artist_page(request, *core, out);
-                }
-                None => self
-                    .waiting
-                    .push(Waiting::ArtistExtras(request, deadline, core, pending)),
-                Some(Ok(extras)) => {
-                    let mut page = *core;
-                    if extras.latest.is_some() {
-                        page.latest = extras.latest;
+            Waiting::ArtistExtras(request, deadline, core, pending, plain) => {
+                match pending.try_result() {
+                    // Out of time: the core page goes now, and a late answer of the optional read has no one waiting for it.
+                    None if Instant::now() >= deadline => {
+                        out.push(WorkerOut::Log(
+                            "apple artist extras gave up: out of time".into(),
+                        ));
+                        self.emit_artist_page(request, *core, out);
                     }
-                    if extras.banner.is_some() {
-                        page.banner = extras.banner;
+                    None => self.waiting.push(Waiting::ArtistExtras(
+                        request, deadline, core, pending, plain,
+                    )),
+                    Some(Ok(extras)) => {
+                        let mut page = *core;
+                        if extras.latest.is_some() {
+                            page.latest = extras.latest;
+                        }
+                        if extras.banner.is_some() {
+                            page.banner = extras.banner;
+                        }
+                        if extras.logo.is_some() {
+                            page.logo = extras.logo;
+                        }
+                        page.similar = extras.similar;
+                        page.settle_latest_art();
+                        self.emit_artist_page(request, page, out);
                     }
-                    if extras.logo.is_some() {
-                        page.logo = extras.logo;
+                    // The optional views are only extras: the page opens without them. If Apple refused the editorial
+                    // artwork extension, retry the same extras once without it so only the banner and wordmark are lost,
+                    // never the latest release or the similar artists.
+                    Some(Err(error)) => {
+                        out.push(WorkerOut::Log(format!(
+                            "apple artist extras failed: {}",
+                            error_name(&error)
+                        )));
+                        if !plain
+                            && matches!(
+                                error,
+                                CatalogError::Forbidden | CatalogError::InvalidRequest
+                            )
+                            && Instant::now() < deadline
+                        {
+                            self.defer_artist_extras(request, deadline, *core, true, out);
+                        } else {
+                            self.emit_artist_page(request, *core, out);
+                        }
                     }
-                    page.similar = extras.similar;
-                    page.settle_latest_art();
-                    self.emit_artist_page(request, page, out);
                 }
-                // The optional views are only extras: the page opens without them.
-                Some(Err(error)) => {
-                    out.push(WorkerOut::Log(format!(
-                        "apple artist extras failed: {}",
-                        error_name(&error)
-                    )));
-                    self.emit_artist_page(request, *core, out);
-                }
-            },
+            }
             Waiting::Artists(asked, pending) => match pending.try_result() {
                 None => self.waiting.push(Waiting::Artists(asked, pending)),
                 Some(Ok(list)) => {
@@ -4190,6 +4484,39 @@ fn browse_backoff(
         z % (base_ms / 2 + 1)
     };
     delay.saturating_add(Duration::from_millis(jitter))
+}
+
+/// The stable key of one library playlist's count across page refreshes: the library id, never the opaque card handle.
+fn playlist_count_key(generation: u64, playlist_id: &str) -> String {
+    format!("{generation}:{playlist_id}")
+}
+
+/// A count read that Apple or the helper could refuse for now: rate limit, server, timeout or helper overload.
+fn is_count_transient(error: &CatalogError) -> bool {
+    matches!(
+        error,
+        CatalogError::RateLimited
+            | CatalogError::Server
+            | CatalogError::Timeout
+            | CatalogError::Failed
+            | CatalogError::Busy
+            | CatalogError::NotReady
+            | CatalogError::Unwritable
+            | CatalogError::TooManyInFlight
+    )
+}
+
+/// Exponential shared pause after a rate-limited or failed count read, capped at two seconds. The first failure waits one
+/// base interval; each consecutive failure doubles it, and a 429 doubles it once more.
+fn playlist_count_backoff(base: Duration, failures: u8, rate_limited: bool) -> Duration {
+    let shift = failures.saturating_sub(1).min(8);
+    let mut delay = base
+        .saturating_mul(1u32 << shift)
+        .min(Duration::from_secs(2));
+    if rate_limited {
+        delay = delay.saturating_mul(2).min(Duration::from_secs(2));
+    }
+    delay
 }
 
 /// A bounded copy of display text on a character boundary.

@@ -1,5 +1,5 @@
 import {SET, Sim, live} from '../host.js';
-import {keyOk, reasonText} from '../logic/availability.js';
+import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {clamp, fmt} from '../logic/util.js';
 import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
@@ -38,13 +38,20 @@ export function curFixButtons() {
  const dk = S.cur && keyOk(S.cur.key) ? ' data-key="' + esc(S.cur.key) + '"' : ' disabled';
  return '<button class="mini" data-act="skipCur"' + (S.canNext ? '' : ' disabled') + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>';
 }
+/* The bar's reason cell is narrow: a short visible label keeps the whole line readable, with the full instruction as
+   its tooltip and as screen-reader text instead of truncating the only explanation. */
+function warnBar(r) {
+ const full = reasonText(r), short = reasonShort(r);
+ if (short === full) return '<span class="warn">' + esc(full) + '</span>';
+ return '<span class="warn" title="' + esc(full) + '"><span aria-hidden="true">' + esc(short) + '</span><span class="sr">' + esc(full) + '</span></span>';
+}
 export function nowHtml(s) {
  if (!s) return '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
  const un = S.cur && S.cur.unavailable;
  // With the big cover in the sidebar the small cover leaves the bar and the text slides into its place.
  const side = coverInSidebar();
  const art = side ? '' : barCoverHtml(s);
- const reason = un ? '<span class="warn">' + esc(reasonText(un)) + '</span>' : '';
+ const reason = un ? warnBar(un) : '';
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
  const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);

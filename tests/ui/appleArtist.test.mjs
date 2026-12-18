@@ -22,6 +22,7 @@ const { setRoute, go, routeValid } = router;
 const { renderView } = await import('../../ui/js/views/index.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
+const { markArtBroken, artArrived } = await import('../../ui/js/ui/art.js');
 
 const BAD = '"><img src=x onerror=alert(1)>';
 const ESCAPED = '&quot;&gt;&lt;img src=x onerror=alert(1)&gt;';
@@ -366,6 +367,40 @@ test('editorial banner and wordmark replace the header visuals, keep the heading
  });
  assert.equal(artistData.appleArtistOf('5765').banner, ART_A);
  assert.equal(artistData.appleArtistOf('5765').logo, ART_B);
+});
+
+test('a broken wordmark or banner falls back to the visible artist name and the plain header', () => {
+ reset();
+ const { request } = open('5765');
+ withTimers(() => page(request));
+ withTimers(t => {
+  art(request, 'banner', '5765', ART_A);
+  art(request, 'logo', '5765', ART_B);
+  fire(t);
+ });
+ // Both local pictures failed to load: neither placeholder SVG nor a hidden name stays in the heading.
+ markArtBroken(ART_A);
+ markArtBroken(ART_B);
+ renderView({keepFocus: true});
+ let html = view();
+ assert.match(html, /<div class="arthead"><span class="art avatar">/);
+ assert.match(html, /<h1>The Band<\/h1>/, 'the visible heading is the artist name, not a placeholder image');
+ assert.doesNotMatch(html, /artistbanner|wordmark|hasbanner/);
+ // Only the wordmark is broken: the banner stays and the name is visible text again.
+ artArrived(ART_A);
+ renderView({keepFocus: true});
+ html = view();
+ assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner">/);
+ assert.match(html, /<h1>The Band<\/h1>/);
+ assert.doesNotMatch(html, /wordmark|hasbanner"><span class="art artistbanner">[^]*?<span class="sr">The Band/);
+ // Only the banner is broken: the wordmark keeps its screen-reader name and the header drops hasbanner.
+ markArtBroken(ART_A);
+ artArrived(ART_B);
+ renderView({keepFocus: true});
+ html = view();
+ assert.match(html, /<div class="arthead"><span class="art avatar">/);
+ assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true">/);
+ artArrived(ART_A);
 });
 
 test('a late picture for a replaced, pushed out or unfinished page never lands on another page', () => {
