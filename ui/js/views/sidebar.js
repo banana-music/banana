@@ -1,13 +1,13 @@
-import {plural} from '../logic/util.js';
-import {sidebarAppleRow} from '../logic/appleLibrary.js';
-import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, playlistSongCount, rowSrLabel, searchPlaylists, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {SIDEBAR, connectedServices, failedServices, isServiceConnected, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
+import {appleRowOpen} from '../logic/appleLibrary.js';
+import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
-import {artHtml} from '../ui/art.js';
-import {$, esc} from '../ui/dom.js';
+import {artHtml, markArtBroken} from '../ui/art.js';
+import {$, $$, esc} from '../ui/dom.js';
 import {icon, serviceIcon, serviceStack} from '../ui/icons.js';
+import {artFailed} from './index.js';
 
 export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
 /* ---------- Rendering: sidebar ---------- */
@@ -20,13 +20,25 @@ export const PLS = {filter: '', open: false};
 export function sortedPlaylists() {
  return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
 }
-/* The sidebar list: the playlists above plus, while a real Apple Music account is connected, the one Apple Music
-   playlists row. That row is a view of the live account state only: it is never written to Lib.playlists, save() or
-   localStorage, and the provider's full playlist library stays in Library. */
+/* The sidebar list: the library's playlists plus, while a real Apple Music account is connected, one row per playlist of
+   that account's library. Apple rows are views of the live account only: they are never written to Lib.playlists, save()
+   or localStorage, and their Recently played order lives in memory with the account (appleBrowse.js). */
 function sidebarPlaylists() {
- const apple = sidebarAppleRow(SIDEBAR.apple);
- return sortPlaylists(apple ? [...Lib.playlists.values(), apple] : [...Lib.playlists.values()], store.plSort, store.plPlayed);
+ const apple = liveAppleRows();
+ if (!apple.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
+ const played = {...store.plPlayed};
+ for (const r of apple) if (r.played) played[r.id] = r.played;
+ return sortPlaylists([...Lib.playlists.values(), ...apple], store.plSort, played);
 }
+/* Apple's library playlists are still on their way and none from an earlier read can be shown yet. */
+const appleLoading = () => {
+ const a = SIDEBAR.apple;
+ return a.on && a.connected && !!a.enabled && a.enabled.libraryPlaylists === true && (a.state === 'idle' || a.state === 'loading') && !a.rows.length;
+};
+const appleFailed = () => {
+ const a = SIDEBAR.apple;
+ return a.on && a.connected && !!a.enabled && a.enabled.libraryPlaylists === true && a.state === 'failed';
+};
 const lookup = id => Lib.songs.get(id);
 
 export function effectiveServiceFilter() {
@@ -71,7 +83,6 @@ export function applyPlaylistMenuChoice(pick) {
 }
 
 function providerVisible(p) {
- if (p && p.shortcut) return true;
  const source = playlistSource(p);
  if (source === 'banana') return true;
  if (!providerActive()) return true;
@@ -79,15 +90,12 @@ function providerVisible(p) {
  return true;
 }
 
+/* One playlist row. A library playlist goes to its own page; an Apple Music library playlist (a live row, p.ref set) opens
+   its Apple playlist page, the same page its Library card opens. Its count is Apple's own when Apple sent one, otherwise
+   the line says Playlist: a count is never made up. */
 function playlistRow(p, opts) {
- if (p.shortcut) {
-  const current = route.name === 'library' && route.source === 'apple' && (route.section || 'songs') === 'playlists';
-  const line = p.count !== null && p.count !== undefined ? plural(p.count, 'playlist', 'playlists') : SERVICE_NAMES.apple;
-  return '<button class="plrow plshortcut" data-act="appleSidebarPlaylists" data-id="' + esc(p.id) + '" data-fk="pl:apple:shortcut"' + (current ? ' aria-current="page"' : '') + '>' +
-   '<span class="art plappleart" aria-hidden="true">' + serviceIcon('apple') + '</span>' +
-   '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span><span class="s plsub"><span class="cnt">' + esc(line) + '</span></span></span></button>';
- }
- const count = plural(playlistSongCount(p), 'song', 'songs');
+ const apple = playlistSource(p) === 'apple' && !!p.ref;
+ const count = songCountLabel(p);
  const fullServices = playlistServices(p, lookup);
  const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
  const activeServices = fullServices.filter(s => opts.connected.includes(s));
@@ -107,8 +115,9 @@ function playlistRow(p, opts) {
    : '<span class="cnt">' + esc(count) + '</span>';
   body = '<span class="s plsub">' + mark + countHtml + '</span>';
  }
- const current = route.name === 'playlist' && route.id === p.id;
- return '<button class="plrow' + (unavailable ? ' off' : '') + '" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
+ const current = apple ? appleRowOpen(route, p) : route.name === 'playlist' && route.id === p.id;
+ const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="playlist"';
+ return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
 }
 
 function syncFailedCard(service) {
@@ -117,6 +126,23 @@ function syncFailedCard(service) {
  const off = canAct ? '' : ' disabled title="Service recovery is not available in this build yet"';
  return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon(service, 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc('Showing your ' + name + ' playlists from the last sync. Banana retries in a minute.') + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="accountRetry" data-service="' + service + '"' + off + '>Retry</button><button class="plsyncbtn" data-act="accountSignIn" data-service="' + service + '"' + off + '>Sign in again</button></div></div>';
 }
+/* The live Apple Music read failed: the same card, saying only what is true. Rows from an earlier read, or the pages that
+   loaded before a further one failed, stay below it; a
+   quiet retry is promised only while one is really scheduled; an expired sign in offers Sign in again (Settings) only. */
+function appleFailedCard() {
+ const a = SIDEBAR.apple, name = SERVICE_NAMES.apple;
+ const expired = a.error === 'expired' || a.error === 'forbidden';
+ const kept = a.rows.length > 0;
+ let line = expired ? (a.partial ? 'Sign in again to load the rest of your ' + name + ' playlists.' : 'Sign in again to bring your ' + name + ' playlists back.')
+  : a.partial ? (a.error === 'offline' ? 'You\'re offline. ' : '') + 'Some of your ' + name + ' playlists couldn\'t load.'
+  : a.error === 'offline' ? 'You\'re offline.' + (kept ? ' Showing your ' + name + ' playlists from the last sync.' : '')
+  : kept ? 'Showing your ' + name + ' playlists from the last sync.' : 'Your ' + name + ' playlists couldn\'t load.';
+ if (!expired && a.retrying) line += ' Banana retries in a minute.';
+ const retry = expired ? '' : '<button class="plsyncbtn primary" data-act="appleSidebarRetry" data-fk="pl:apple:retry">Retry</button>';
+ return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon('apple', 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc(line) + '</p><div class="plsyncacts">' + retry + '<button class="plsyncbtn' + (expired ? ' primary' : '') + '" data-act="appleSettings" data-fk="pl:apple:signin">Sign in again</button></div></div>';
+}
+/* Rows that hold the list's shape while Apple's playlists load: static, hidden from assistive tech. */
+const appleSkeleton = (n = 4) => '<div class="plskelrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="plskelrow"><span class="art"></span><span class="ln"><span class="t"></span><span class="s"></span></span></div>').join('') + '</div>';
 
 function emptyConnectCard() {
  return '<div class="plconnectcard" role="status"><h3>Bring your playlists in</h3><p>Connect Apple Music, Spotify or SoundCloud and your playlists show up here.</p><button class="plconnectbtn" data-act="plConnect">Connect a service</button></div>';
@@ -132,18 +158,23 @@ function filterPill(multi, chosen) {
 
 export function renderPlaylists() {
  const multi = multiService(), connected = connectedServices(), showService = providerShowService();
- const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true, failed = failedServices();
+ const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true;
+ // The live Apple Music read has its own card; a provider account state for Apple would only say the same thing twice.
+ const appleFail = appleFailed() && (chosen === 'all' || chosen === 'apple');
+ const failed = failedServices().filter(s => !(s === 'apple' && appleFail));
  let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
  list = searchPlaylists(list, PLS.filter);
  const hasQuery = !!PLS.filter.trim();
  const nothingConnected = providerActive() && connected.length === 0;
+ // While Apple's playlists load the list keeps the local rows and holds the Apple rows' place with static rows.
+ const appleWait = !hasQuery && appleLoading() && (chosen === 'all' || chosen === 'apple');
  let html = '';
  if (nothingConnected) html = emptyConnectCard();
  else if (grouped) {
   const sections = groupPlaylists(list, {connected, lookup});
   const order = ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'];
-  for (const service of failed) {
+  for (const service of [...failed, ...(appleFail || appleWait ? ['apple'] : [])]) {
    if (connected.includes(service) && !sections.some(g => g.id === service)) {
     sections.push({id: service, label: SERVICE_NAMES[service], services: [service], playlists: []});
    }
@@ -153,20 +184,59 @@ export function renderPlaylists() {
    const collapsed = store.plCollapsed[g.id] === true;
    const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : g.id === 'banana' ? '<span class="plgroup-ic">' + icon('library') + '</span>' : serviceIcon(g.id, 'lg muted');
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
-   const card = fail ? syncFailedCard(g.id) : '';
-   const rows = g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('');
-   return '<section class="plgroup" aria-label="' + esc(g.label) + '"><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + g.playlists.length + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
+   const card = g.id === 'apple' && appleFail ? appleFailedCard() : fail ? syncFailedCard(g.id) : '';
+   const wait = g.id === 'apple' && appleWait;
+   const rows = g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('') + (wait ? appleSkeleton(3) : '');
+   return '<section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + '><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : g.playlists.length) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
   }).join('') : '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  } else {
+  if (appleFail) html += appleFailedCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
   if (list.length) html += list.map(p => playlistRow(p, {multi, showService, showLogo: true, connected})).join('');
-  else if (hasQuery || !failed.length) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
+  if (appleWait) html += appleSkeleton(list.length ? 2 : 4);
+  else if (!list.length && (hasQuery || (!failed.length && !appleFail))) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  }
- $('#pllist').innerHTML = html;
+ drawList(html, appleWait);
+ markListEdges();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
  scheduleSyncRetries();
  syncSling();
+}
+/* Whether the list goes on above or below what shows, for the fade at that edge (components.css). Run after each draw, on
+   scroll and when the list's own box changes (window size, the sidebar cover, the search field). */
+export function markListEdges() {
+ const el = $('#pllist'), below = el.scrollHeight - el.clientHeight - el.scrollTop;
+ el.classList.toggle('more-up', el.scrollTop > 1);
+ el.classList.toggle('more-dn', below > 1);
+}
+export function watchListEdges() {
+ const el = $('#pllist');
+ el.addEventListener('scroll', markListEdges, {passive: true});
+ if (typeof ResizeObserver === 'function') new ResizeObserver(markListEdges).observe(el);
+}
+/* Draws the list only when its markup changed, and keeps the list's scroll position and a focused row or button across
+   the redraw (a late cover or an Apple page must never move the keyboard or the list). A cover that fails to load is
+   drawn again as its placeholder, never as a broken image. */
+function drawList(html, busy) {
+ const el = $('#pllist');
+ if (el._plHtml === html && el.innerHTML === el._plSet) return;
+ const a = document.activeElement;
+ const had = a && typeof el.contains === 'function' && el.contains(a) && a.dataset ? a.dataset.fk || null : null;
+ const top = el.scrollTop;
+ el.innerHTML = html;
+ el._plHtml = html; el._plSet = el.innerHTML;
+ if (busy) el.setAttribute('aria-busy', 'true'); else el.removeAttribute('aria-busy');
+ if (typeof top === 'number' && el.scrollTop !== top) el.scrollTop = top;
+ if (had) {
+  const again = el.querySelector('[data-fk="' + CSS.escape(had) + '"]');
+  if (again && typeof again.focus === 'function') again.focus({preventScroll: true});
+ }
+ $$('img[data-tint-src]', el).forEach(img => {
+  const failed = () => { if (markArtBroken(img.getAttribute('src'))) artFailed(); };
+  if (img.complete) { if (img.naturalWidth === 0) failed(); return; }
+  img.addEventListener('error', failed, {once: true});
+ });
 }
 export function renderPlSearch() {
  const btn = $('#plSearchBtn'); btn.setAttribute('aria-pressed', PLS.open);

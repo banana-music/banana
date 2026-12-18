@@ -2,10 +2,10 @@ import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
-import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
+import {APPLE_ROW_PREFIX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, libState, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
-import {artArrived, artBroken} from './ui/art.js';
+import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
@@ -28,13 +28,16 @@ export const BROWSE_TIMEOUT_MS = 15000;
 export const COL_LIMIT = 8;
 export const MAX_LIST_ITEMS = 200;
 export const RECOVERY_MAX_PAGES = 8;
+/* The host refuses a next page asked for within 250 ms of the last one (its Load more cooldown), so a page that nobody
+   clicked for waits a little longer than that. */
+export const BROWSE_FOLLOW_MS = 350;
 export const HOME_FEEDS = ['recommendations', 'recent'];
 const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0};
 /* Covers that arrive close together are drawn in one redraw. */
 export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -52,21 +55,131 @@ export const viewOn = view => browseOn() && AB.enabled[view] === true;
 /* Home shows its Apple section only when one of its feeds can be read for the confirmed account. */
 export const homeOn = () => HOME_FEEDS.some(viewOn);
 
-/* Keeps the sidebar's one Apple Music row fed by the live account and the playlists read. Nothing is asked for here. */
+/* ---------- The sidebar's Apple Music playlists ----------
+   While an account is connected and the host advertises the libraryPlaylists read, the page reads the account's library
+   playlists on its own, without Library being opened, and the sidebar lists each one as a row. The read is the same
+   collection entry Library's Playlists section shows, so nothing is asked twice. Further pages are followed quietly (no
+   focus move, no announcement) up to SIDEBAR_MAX_PAGES pages and MAX_LIST_ITEMS rows; a page that adds nothing ends it.
+   The entry is kept out of the least recently used eviction so browsing other lists never drops the sidebar. A failed
+   first or followed page is tried again quietly once a minute, at most SIDEBAR_RETRIES times in a row without the list
+   growing; an expired sign in is never retried. A followed page that failed leaves a partial list, and the sidebar says so. */
+export const SIDEBAR_VIEW = 'libraryPlaylists';
+export const SIDEBAR_MAX_PAGES = 8;
+export const SIDEBAR_RETRY_MS = 60000;
+export const SIDEBAR_RETRIES = 3;
+export const PLAYED_LIMIT = 200;
+const NO_QUIET_RETRY = ['expired', 'forbidden'];
+const isSidebar = entry => entry.view === SIDEBAR_VIEW && !entry.detail;
+/* Why the sidebar's list is missing or not whole: the code of its failed read, or of the next page it still had room for. */
+function sideFailure(entry) {
+ if (entry.state === 'failed') return entry.error;
+ return entry.state === 'done' && entry.more === 'failed' && (entry.pages || 1) < SIDEBAR_MAX_PAGES ? entry.moreError : null;
+}
+/* The cards behind the rows on screen: the loaded ones, else the last good read of this account generation. */
+const sideItems = entry => entry.state === 'done' ? entry.items : AB.sideLast;
+function clearSideRetry() { clearTimeout(AB.sideRetry); AB.sideRetry = 0; }
+function ensureSidebarPlaylists() {
+ if (!viewOn(SIDEBAR_VIEW)) return null;
+ const had = colOf(SIDEBAR_VIEW);
+ if (had) return had;
+ const e = newEntry(SIDEBAR_VIEW, null);
+ request(e, 'first');
+ return e;
+}
+/* After a page of the playlists read: follow its verified cursor while the sidebar still has room. */
+function followSidebar(entry) {
+ if (!isSidebar(entry) || entry.reqId !== null || entry.state !== 'done' || entry.more !== 'idle') return;
+ // pages counts every page the entry holds (first, Load more, recovery or followed), so the bound is the list's, not ours.
+ if (entry.cursor === null || (entry.pages || 1) >= SIDEBAR_MAX_PAGES || !appleConnected()) return;
+ followLater(entry, entry.cursor, true);
+}
+function scheduleSideRetry(entry) {
+ clearSideRetry();
+ const code = sideFailure(entry);
+ if (code === null || NO_QUIET_RETRY.includes(code) || AB.sideRetries >= SIDEBAR_RETRIES) return;
+ const gen = AB.gen;
+ AB.sideRetry = setTimeout(() => {
+  AB.sideRetry = 0;
+  if (AB.gen !== gen || !appleConnected() || colOf(SIDEBAR_VIEW) !== entry || sideFailure(entry) === null) return;
+  AB.sideRetries++;
+  retryCol(entry, {quiet: true});
+  repaintFor(entry);
+ }, SIDEBAR_RETRY_MS);
+ if (AB.sideRetry && typeof AB.sideRetry.unref === 'function') AB.sideRetry.unref();
+}
+/* The Retry on the sidebar's Apple Music card: reads the list again now and resets the quiet retries. */
+export function retrySidebarPlaylists() {
+ const e = colOf(SIDEBAR_VIEW);
+ if (!e) return !!ensureSidebarPlaylists();
+ if (sideFailure(e) === null) return false;
+ clearSideRetry();
+ AB.sideRetries = 0;
+ const ok = retryCol(e, {quiet: true});
+ repaintFor(e);
+ return ok;
+}
+/* Playing an Apple library playlist moves its sidebar row up in Recently played. Kept per playlist reference, so two
+   playlists with the same name never share a play; a refresh gives every playlist a new reference, so each play also keeps
+   its twin key (logic/appleLibrary.js). Two plays never share a time. Memory only, cleared with the account. */
+export function noteApplePlayed(ref) {
+ const e = colOf(SIDEBAR_VIEW);
+ if (!e || !ref) return;
+ const k = refKey(ref);
+ const twins = appleTwins(sideItems(e)), twin = twins.get(k);
+ if (twin === undefined) return;
+ // A play kept under the reference this playlist had before a refresh is replaced by this one.
+ for (const [key, rec] of [...AB.played]) if (key === k || (rec.twin === twin && !twins.has(key))) AB.played.delete(key);
+ AB.playedAt = Math.max(Date.now(), AB.playedAt + 1);
+ AB.played.set(k, {at: AB.playedAt, twin});
+ while (AB.played.size > PLAYED_LIMIT) AB.played.delete(AB.played.keys().next().value);
+ syncAppleSidebar();
+}
+/* The card behind a sidebar row id, with its entry, or null when the row is no longer there. A row kept from the last good
+   read opens with its own reference; those go with the account generation, so a row of another account never resolves. */
+export function sidebarCard(id) {
+ const e = colOf(SIDEBAR_VIEW);
+ if (!e || !viewOn(SIDEBAR_VIEW) || typeof id !== 'string' || !id.startsWith(APPLE_ROW_PREFIX)) return null;
+ const card = sideItems(e).find(it => it.kind === 'card' && it.ref.kind === 'playlist' && appleRowId(it.ref) === id);
+ return card ? {entry: e, card} : null;
+}
+
+/* Keeps the sidebar's Apple Music rows fed by the live account and the playlists read, and starts that read when it can.
+   Rows from the last good read of this account generation stay while a Retry loads or fails, so the list never blanks. */
 let sidebarKey = '';
-export function syncAppleSidebar() {
+/* force: a cover arrived. A cover that failed to load and was sent again keeps its path, and its failure was drawn by a
+   page redraw, not here, so the key alone cannot tell; the sidebar draws only when its markup really changed. */
+export function syncAppleSidebar(force = false) {
  const on = AP.status !== null, connected = appleConnected();
- const e = colOf('libraryPlaylists');
+ const e = connected ? ensureSidebarPlaylists() : null;
+ if (e && e.state === 'done') AB.sideLast = e.items.slice();
+ const rows = e ? sidebarAppleRows(sideItems(e), AB.played) : [];
+ const failure = e ? sideFailure(e) : null;
  const snap = {
   on, connected, enabled: connected && AB.gen !== null ? AB.enabled : null,
-  state: e ? e.state : 'idle',
-  count: null
+  state: failure !== null ? 'failed' : e ? e.state : 'idle', error: failure, partial: failure !== null && e.state === 'done', retrying: !!AB.sideRetry,
+  count: null, rows
  };
- const key = JSON.stringify(snap);
- if (key === sidebarKey) return;
+ const key = JSON.stringify({...snap, rows: rows.map(r => [r.id, r.title, r.trackCount, artKey(r.art), r.played])});
+ if (key === sidebarKey && !force) return;
  sidebarKey = key;
  setSidebarApple(snap);
  if (typeof AB.onSidebar === 'function') AB.onSidebar();
+}
+/* The quiet retries are counted again once the list is whole or longer than it has been since it last was. Loading the same
+   first pages again is no progress, so a next page that always fails cannot keep them going for good. */
+function countSideProgress(entry) {
+ if (entry.reqId === null && !entry.follow && sideFailure(entry) === null) { AB.sideRetries = 0; AB.sideBest = 0; return; }
+ if (entry.items.length > AB.sideBest) { AB.sideRetries = 0; AB.sideBest = entry.items.length; }
+}
+/* The host turned the playlists read off within the same account generation: its list, play order and quiet retry go, and
+   turning it on again reads from the start. A page waiting for this list settles instead of loading for good. */
+function dropSidebar() {
+ const e = colOf(SIDEBAR_VIEW);
+ clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = []; AB.played.clear();
+ if (!e) return;
+ retire(e); AB.cols.delete(e.key); AB.artDirty.delete(e);
+ const after = e.after; e.after = [];
+ for (const fn of after) if (typeof fn.fail === 'function') fn.fail('unavailable');
 }
 
 /* ---------- Page announcements: one polite region outside the view, so a redraw never reads the page again ---------- */
@@ -92,6 +205,7 @@ const regOf = el => { const t = el && el.dataset ? el.dataset.ai : undefined; re
 function retire(entry) {
  if (!entry) return;
  clearTimeout(entry.timer); entry.timer = 0;
+ clearTimeout(entry.follow); entry.follow = 0;
  if (entry.reqId !== null && AB.pending.has(entry.reqId) && AB.pending.get(entry.reqId).entry === entry) AB.pending.delete(entry.reqId);
  entry.reqId = null;
 }
@@ -108,13 +222,15 @@ function pruneOrigins() {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, follow: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
  // dropped with it, unless something still shows or plays them, so the page songs stay bounded with the lists.
+ // The library playlists read feeds the sidebar, which is always on screen, so it is never the one that goes.
  while (AB.cols.size > COL_LIMIT) {
-  const [oldest] = AB.cols.keys();
+  const oldest = [...AB.cols.keys()].find(k => k !== SIDEBAR_VIEW && k !== key);
+  if (oldest === undefined) break;
   const gone = AB.cols.get(oldest);
   retire(gone); AB.cols.delete(oldest);
   purgeSongs(gone.songs);
@@ -127,23 +243,39 @@ function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry)
 /* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice.
    More uses the display cursor by default; recovery passes its raw host cursor explicitly so a cleared Load more cursor
    never stops the scan. */
-export function request(entry, mode = 'first', cursor = null) {
+export function request(entry, mode = 'first', cursor = null, {quiet = false} = {}) {
  if (!entry || !viewOn(entry.view) || entry.reqId !== null) return false;
  const next = mode === 'more' ? (cursor !== null ? cursor : entry.cursor) : null;
- if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
+ // A next page that is waiting for the host's cooldown is already on its way.
+ if (mode === 'more' && (entry.state !== 'done' || next === null || entry.follow)) return false;
  const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
  if (!payload) return false;
+ // Reading the list again from its first page leaves no failed next page behind, or a later Retry would ask for that one.
+ if (mode !== 'more') { entry.more = 'idle'; entry.moreError = null; clearTimeout(entry.follow); entry.follow = 0; }
  const id = send(WIRE.in.browse, payload);
  if (!Number.isSafeInteger(id)) {
   if (mode === 'more') { entry.more = 'failed'; entry.moreError = 'unavailable'; } else { entry.state = 'failed'; entry.error = 'unavailable'; }
+  if (isSidebar(entry)) { scheduleSideRetry(entry); syncAppleSidebar(); }
   return false;
  }
  const gen = AB.gen;
  entry.reqId = id;
  if (mode === 'more') { entry.more = 'loading'; entry.moreError = null; } else { entry.state = 'loading'; entry.error = null; }
- AB.pending.set(id, {entry, gen, mode});
+ AB.pending.set(id, {entry, gen, mode, quiet});
  entry.timer = setTimeout(() => { if (AB.pending.has(id) && AB.pending.get(id).entry === entry) fail(entry, mode, 'timeout'); }, BROWSE_TIMEOUT_MS);
  return true;
+}
+/* Asks for the next page without a click, once the host's cooldown after the last page is over. The entry shows as loading
+   more while it waits. A refresh or the end of the entry (retire) cancels it. */
+function followLater(entry, cursor, quiet) {
+ if (entry.reqId !== null || entry.follow) return;
+ entry.more = 'loading'; entry.moreError = null;
+ entry.follow = setTimeout(() => {
+  entry.follow = 0;
+  if (AB.cols.get(entry.key) !== entry || entry.reqId !== null) return;
+  if (!request(entry, 'more', cursor, {quiet})) fail(entry, 'more', 'unavailable');
+ }, BROWSE_FOLLOW_MS);
+ repaintFor(entry);
 }
 /* ---------- Recovery from an evicted host reference ----------
    The worker keeps a bounded number of collections and pages, and drops older references when it makes room. A detail
@@ -234,12 +366,7 @@ function makeRecoveryHandler(entry, origin, retryMode) {
    const canFollow = parentLive && rawNext !== null && !atBound;
    if (canFollow) {
     freshParent.after.push(handler);
-    if (freshParent.reqId === null && !request(freshParent, 'more', rawNext)) {
-     freshParent.after.pop();
-     fail(entry, retryMode, 'notFound');
-     return;
-    }
-    repaintFor(freshParent);
+    followLater(freshParent, rawNext, false);
     return;
    }
    // A metadata-only candidate is never proof of the same item: refuse it at exhaustion, at the bound or after trimming.
@@ -273,7 +400,9 @@ function recoverStale(entry, mode) {
  const origin = entry.detail ? (entry.origin || AB.origins.get(entry.key) || null) : null;
  if (origin && entry.detail) {
   const parent = ownerEntry(origin, entry);
-  const pendingParent = parent && parent.reqId !== null ? AB.pending.get(parent.reqId) : null;
+  let pendingParent = parent && parent.reqId !== null ? AB.pending.get(parent.reqId) : null;
+  // A page the sidebar is following on its own gives way: recovery refreshes the feed, and its late answer is ignored.
+  if (pendingParent && pendingParent.mode === 'more' && pendingParent.quiet && !parent.after.length) { retire(parent); parent.more = 'idle'; pendingParent = null; }
   if (parent && parent.view && viewOn(parent.view) && !(pendingParent && pendingParent.mode === 'more')) {
    entry.staleTries = 1;
    touch(parent);
@@ -297,7 +426,7 @@ function fail(entry, mode, code) {
   entry.more = 'failed'; entry.moreError = code;
   const waiting = entry.after.filter(fn => typeof fn.fail === 'function');
   if (waiting.length) { entry.after = entry.after.filter(fn => typeof fn.fail !== 'function'); for (const fn of waiting) fn.fail(code); }
-  if (entry.view === 'libraryPlaylists') syncAppleSidebar();
+  if (isSidebar(entry)) { scheduleSideRetry(entry); syncAppleSidebar(); }
   repaintFor(entry);
   return;
  }
@@ -310,7 +439,7 @@ function fail(entry, mode, code) {
  purgeSongs(oldSongs);
  for (const fn of after) if (typeof fn.fail === 'function') fn.fail(code);
  const actions = after.filter(fn => typeof fn.fail !== 'function');
- if (entry.view === 'libraryPlaylists') syncAppleSidebar();
+ if (isSidebar(entry)) { scheduleSideRetry(entry); syncAppleSidebar(); }
  repaintFor(entry);
  // A Play, Add to queue or detail read waiting for this list says once why it could not finish.
  if (actions.length) toast(code === 'ambiguous' ? BROWSE_LINES.itemAmbiguous : isStaleCode(code) && entry.detail ? BROWSE_LINES.itemGone : BROWSE_LINES.listFailed(actions[0].title || 'this collection'));
@@ -353,12 +482,19 @@ export function ensureLiked(filter = 'all') {
  const e = ensureCol('favorites');
  if (!had && e && e.state === 'loading') announceLoading('liked');
 }
-export function retryCol(entry) {
+/* quiet: asked by the sidebar, so a page it brings moves no focus and says nothing. */
+export function retryCol(entry, {quiet = false} = {}) {
  if (!entry || entry.reqId !== null) return false;
+ const ok = retryRequest(entry, quiet);
+ if (ok && isSidebar(entry)) { clearSideRetry(); syncAppleSidebar(); }
+ return ok;
+}
+function retryRequest(entry, quiet) {
  if (entry.more === 'failed') {
   // A cursor the host no longer holds cannot be retried: the whole list is read again from its first page.
   if (entry.moreError === 'invalidRequest' || entry.moreError === 'stale' || entry.moreError === 'notFound') { entry.items = []; entry.cursor = null; entry.rawCursor = null; entry.more = 'idle'; return request(entry, 'refresh'); }
-  return request(entry, 'more');
+  // A page recovery asked for by the raw cursor is asked for by it again when the display cursor is gone.
+  return request(entry, 'more', entry.cursor !== null ? entry.cursor : entry.rawCursor, {quiet});
  }
  AB.announced.delete(entry.key);
  return request(entry, 'first');
@@ -383,7 +519,7 @@ export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
  const pend = page && pendingOf(page.id);
  if (!pend) return;
- const {entry, mode} = pend;
+ const {entry, mode, quiet} = pend;
  // A page from another account or storefront is never shown: its rows are dropped and the list can be asked again.
  if (!appleConnected() || page.generation !== AB.gen || pend.gen !== AB.gen) { fail(entry, mode, 'stale'); return; }
  if (page.view !== entry.view || !sameRef(page.detail, entry.detail)) { fail(entry, mode, 'unavailable'); return; }
@@ -408,18 +544,27 @@ export function onAppleBrowsePage(p) {
   // A page that added nothing is no verified progress: Load more goes away instead of asking for the same page again.
   entry.cursor = added.length && entry.items.length < MAX_LIST_ITEMS ? page.cursor : null;
   entry.more = 'idle'; entry.moreError = null;
-  announce(added.length ? added.length + (added.length === 1 ? ' item' : ' items') + ' added' : 'No more items');
+  // A page the sidebar followed on its own moves no focus and says nothing: nobody asked for it.
+  if (quiet) entry.focusFrom = -1;
+  else announce(added.length ? added.length + (added.length === 1 ? ' item' : ' items') + ' added' : 'No more items');
+  entry.pages = (entry.pages || 1) + 1;
  } else {
   entry.items = fresh.slice(0, MAX_LIST_ITEMS);
   entry.cursor = page.cursor;
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
+  entry.pages = 1;
   purgeSongs(oldSongs);
  }
- if (entry.view === 'libraryPlaylists') syncAppleSidebar();
+ const sidebar = isSidebar(entry);
+ if (sidebar) { clearSideRetry(); syncAppleSidebar(); }
  const after = entry.after; entry.after = [];
  repaintFor(entry);
- if (mode === 'more') focusRow(entry);
+ if (mode === 'more' && !quiet) focusRow(entry);
  for (const run of after) run(entry);
+ if (sidebar && AB.cols.get(entry.key) === entry) {
+  followSidebar(entry);
+  countSideProgress(entry);
+ }
 }
 export function onAppleBrowseFailed(p) {
  const f = cleanBrowseFailed(p);
@@ -470,6 +615,8 @@ function repaintArt() {
  AB.artTimer = 0;
  const dirty = [...AB.artDirty];
  AB.artDirty.clear();
+ // The sidebar rows draw the covers of the playlists read: they take them first, without a page redraw.
+ if (dirty.some(isSidebar)) syncAppleSidebar(true);
  if (route.name === 'appleList' || dirty.some(e => pageRegion(e) !== null)) renderView({keepFocus: true});
 }
 /* The cover of an album or playlist card the page has loaded, for the header of its list page; undefined when none has one. */
@@ -496,6 +643,7 @@ export function onAppleBrowseState(p) {
  // The first generation after connecting replaces no account, so what the page already asked for under it stays.
  if (st.generation !== AB.gen) { dropBrowse(AB.gen !== null); AB.gen = st.generation; }
  AB.enabled = st.enabled;
+ if (!viewOn(SIDEBAR_VIEW)) dropSidebar();
  leaveDeadRoutes();
  syncAppleSidebar();
  if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked') renderView({keepFocus: true});
@@ -505,8 +653,10 @@ export function onAppleBrowseState(p) {
 export function dropBrowse(accountEnded = true) {
  for (const entry of AB.cols.values()) retire(entry);
  clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
+ // The sidebar's Apple rows, their last good read and quiet retry go with the generation; their play order with the account.
+ clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
- if (accountEnded) dropHiRes();
+ if (accountEnded) { dropHiRes(); AB.played.clear(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();
@@ -640,6 +790,7 @@ function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0} = 
  // The label always names the bounded slice that is sent: the wire cannot prove a whole collection complete.
  const label = title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
  A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
+ if (entry.view === 'playlistTracks' && entry.detail) noteApplePlayed(entry.detail);
  return true;
 }
 export function playLoaded(entry, title, opts = {}) { return playLoadedNow(entry, title, opts); }
@@ -686,6 +837,13 @@ function itemMenu(btn, x) {
 export function browseAct(act, el) {
  const x = regOf(el);
  switch (act) {
+  // A sidebar row opens its Apple playlist page exactly as its Library card does, with the read as the card's owner.
+  case 'appleSidebarOpen': {
+   const found = sidebarCard(el && el.dataset ? el.dataset.id : undefined);
+   if (found && cardOpenable(found.card)) openList(detailViewOf(found.card.ref), found.card.ref, found.card.title, found.card.subtitle, cardOrigin(found.entry, found.card));
+   return true;
+  }
+  case 'appleSidebarRetry': retrySidebarPlaylists(); return true;
   case 'appleOpen': {
    const it = x && x.item;
    if (cardOpenable(it)) openList(detailViewOf(it.ref), it.ref, it.title, it.subtitle, cardOrigin(x.entry, it));

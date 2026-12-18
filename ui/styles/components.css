@@ -24,15 +24,21 @@
 .plsearch input{flex:1;min-width:0;background:none;border:0;outline:0;font-size:14px}
 .plsearch input::placeholder{color:var(--faint)}
 .plsearch .iconbtn{width:22px;height:22px}
-.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:4px;margin-top:7px;margin-right:-4px;padding-bottom:6px}
+.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:2px;margin-top:7px;margin-right:-4px;padding-bottom:6px;scroll-padding-block:32px}
 .pllist::-webkit-scrollbar{width:4px}
 .pllist::-webkit-scrollbar-track{background:transparent}
 .pllist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .pllist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
 @supports not selector(::-webkit-scrollbar){.pllist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
+/* More rows above or below (sidebar.js): the list fades out at that edge, so a cut row reads as "scroll", not as the end.
+   The scrollbar's own column never fades. Rows reached by keyboard stop clear of the fade. */
+.pllist.more-up,.pllist.more-dn{--fu:0px;--fd:0px;mask-image:linear-gradient(transparent,#000 var(--fu),#000 calc(100% - var(--fd)),transparent),linear-gradient(#000,#000);mask-size:calc(100% - 4px) 100%,4px 100%;mask-position:0 0,100% 0;mask-repeat:no-repeat}
+.pllist.more-up{--fu:32px}
+.pllist.more-dn{--fd:32px}
 .plrow{flex:none;display:flex;align-items:center;gap:12px;height:52px;padding:0 8px;border-radius:10px;transition:background var(--t-fast)}
-.plrow:hover{background:var(--hover)}
-.plrow[aria-current="page"]{background:var(--s5)}
+/* Rows sit 54px apart (52px rows, 2px gaps) with the reference's own hover and open fills (21, 16-19). */
+.plrow:hover{background:var(--row-hover)}
+.plrow[aria-current="page"]{background:var(--nav-on)}
 .plrow[aria-current="page"] .t{color:var(--accent-text)}
 .plrow .art{width:36px;height:36px;border-radius:6px}
 .plrow .t{font-weight:500;font-size:14px;line-height:18px}
@@ -41,7 +47,7 @@
 .side .grow{flex:1}
 /* Slingshot highlight (slingshot.js): one overlay follows the pointer between the rows, under their text. Once it
    runs, the rows stop painting their own hover; the current page keeps its own fill and hides the overlay. Without the script the plain row hover stays. */
-.sling{position:absolute;z-index:0;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--hover);pointer-events:none;opacity:0}
+.sling{position:absolute;z-index:0;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--row-hover);pointer-events:none;opacity:0}
 .sling.on{opacity:1}
 /* The overlay sits under the rows: the opaque current-page fill hides it and labels stay clean over it. */
 .sling-on .navitem,.sling-on .plrow{position:relative;z-index:1}
@@ -367,8 +373,15 @@ button.byline:hover{background:var(--hover)}
 .svc-stack.lg .svc-dot .svc-logo{width:14px;height:14px;color:#A39C8A}
 .plrow .plsub{display:flex;align-items:center;gap:5px;height:16px;min-width:0}
 .plrow .plsub>.cnt{display:inline-flex;align-items:center;min-width:0;white-space:nowrap}
-.plrow:hover .svc-stack .svc-dot{background:linear-gradient(var(--hover),var(--hover)),var(--side-bg)}
-.plrow[aria-current="page"] .svc-stack .svc-dot{background:var(--s5)}
+.plrow:hover .svc-stack .svc-dot{background:linear-gradient(var(--row-hover),var(--row-hover)),var(--side-bg)}
+.plrow[aria-current="page"] .svc-stack .svc-dot{background:var(--nav-on)}
+/* While Apple Music playlists load: static rows of the real row's size, no shimmer */
+.plskelrows{display:flex;flex-direction:column;gap:2px}
+.plskelrow{flex:none;display:flex;align-items:center;gap:12px;height:52px;padding:0 8px}
+.plskelrow .art{width:36px;height:36px;border-radius:6px;background:var(--s4)}
+.plskelrow .ln{display:flex;flex-direction:column;gap:6px;flex:1}
+.plskelrow .t{width:62%;height:11px;border-radius:6px;background:var(--s4)}
+.plskelrow .s{width:34%;height:9px;border-radius:5px;background:var(--s4)}
 #plFilterPill:empty{display:none}
 #plFilterPill{margin:10px 2px 0}
 .plfilterpill{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:100%;padding:0 5px 0 10px;border:1px solid var(--b2);border-radius:14px;background:var(--s2);color:var(--text);font-size:13px;font-weight:600}
@@ -391,11 +404,15 @@ button.byline:hover{background:var(--hover)}
 .plconnectcard p{margin:0 0 12px;font-size:12px;line-height:17px;color:var(--text2)}
 .plconnectbtn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border-radius:16px;background:var(--text);color:var(--bg);font-size:12px;font-weight:600;white-space:nowrap;transition:filter var(--t-fast)}
 .plconnectbtn:hover{filter:brightness(.95)}
-.plgroup{display:flex;flex-direction:column;gap:4px}
-.plgroup+.plgroup{margin-top:2px}
-.plgroup-head{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 8px;border-radius:8px;color:#A39C8A;font-size:13px;font-weight:600;text-align:left;transition:background var(--t-fast)}
+/* Grouped by service, measured from reference 27: header centres 44px apart when collapsed, 19px above the first row and
+   27px below the last one. Reference 17 packs the same headers 8px closer on both sides; 27 wins where they differ. */
+.plgroup{display:flex;flex-direction:column;gap:0;padding-top:8px}
+.plgroup-head[aria-expanded="true"]{margin-bottom:2px}
+.plgroup-head{display:flex;align-items:center;gap:12px;width:100%;height:34px;padding:0 8px 0 14px;border-radius:8px;color:#A39C8A;font-size:13px;font-weight:600;text-align:left;transition:background var(--t-fast)}
 .plgroup-head:hover,.plgroup-head.hv{background:var(--hover)}
 .plgroup-head>.svc-logo,.plgroup-head>.svc-stack{flex:none}
+.plgroup-head>.svc-stack{margin:0 -2px}
+.plgroup>.plsync{margin-top:4px}
 .plgroup-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plgroup-count{font-size:12px;font-weight:500;color:#A39C8A;font-variant-numeric:tabular-nums}
 .plgroup-ic{display:grid;place-items:center;width:14px;height:14px;color:#A39C8A;flex:none}
@@ -404,7 +421,12 @@ button.byline:hover{background:var(--hover)}
 .plrow.off .t{color:var(--faint)}
 .plrow.off .art{opacity:.55;filter:grayscale(1)}
 .plrow .plsub .reconnect{font-size:11px;line-height:16px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.plgroup-rows{display:flex;flex-direction:column;gap:4px}
+.plgroup-rows{display:flex;flex-direction:column;gap:2px}
+/* The sidebar's sort and filter menu, as in reference 18: flush with the window's left edge (so no line there), 223px
+   wide with its right line, items 36px apart */
+.menu[data-kind="side"]{width:223px;max-width:100vw;border-left:0}
+.menu[data-kind="side"] .sep{margin:6px 2px}
+.menu[data-kind="side"] [role^="menuitem"]{height:36px}
 .menu .mh-sub{margin-top:4px;padding-top:8px}
 .menu .mh-sub:first-child{margin-top:0;padding-top:4px}
 .menu .mi-ic{display:grid;place-items:center;width:14px;height:14px;flex:none}
@@ -436,9 +458,6 @@ button.byline:hover{background:var(--hover)}
 .likesrc+.likesrc{margin-top:36px}
 .likesrc .sechead{align-items:center}
 .likesrc .scmsg{padding:0 2px}
-.plrow .art.plappleart{display:grid;place-items:center;background:var(--s4)}
-.plappleart .svc-logo{width:18px;height:18px;color:var(--text2)}
-.plrow[aria-current="page"] .plappleart .svc-logo{color:var(--accent-text)}
 /* An upload or unavailable Apple row never shows a play mark or hides its number on hover; the note beside it says why */
 .tt tbody tr.off .n .rowplay,.tt tbody tr.off:hover .n .rowplay,.tt tbody tr.off:focus-within .n .rowplay{display:none}
 .tt tbody tr.off:hover .n .num,.tt tbody tr.off:focus-within .n .num{visibility:visible}

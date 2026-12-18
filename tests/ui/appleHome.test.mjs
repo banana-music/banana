@@ -175,9 +175,10 @@ test('signed out, Home shows local music first, then the way to connect in Setti
 test('a confirmed account puts Apple Music first, asks each feed once and shows static placeholders', () => {
   connect();
   const sent = browses();
-  assert.deepEqual(sent, [{ view: 'recommendations', refresh: false }, { view: 'recent', refresh: false }]);
+  // The sidebar lists the account's library playlists, so that read goes out with the confirmed account, once.
+  assert.deepEqual(sent, [{ view: 'libraryPlaylists', refresh: false }, { view: 'recommendations', refresh: false }, { view: 'recent', refresh: false }]);
   renderView({ keepFocus: true });
-  assert.equal(browses().length, 2, 'a redraw never asks again');
+  assert.equal(browses().length, 3, 'a redraw never asks again');
   const html = view();
   assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple">Apple Music<\/h2><\/div>/);
   assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
@@ -259,8 +260,9 @@ test('a failed feed keeps the other shelves and offers Retry for that feed only'
   const real = globalThis.setTimeout;
   globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
   try { connect(); } finally { globalThis.setTimeout = real; }
-  assert.deepEqual(timers.map(t => t[1]), [browse.BROWSE_TIMEOUT_MS, browse.BROWSE_TIMEOUT_MS]);
-  timers[0][0]();
+  // The sidebar's library playlists read first, then the two feeds.
+  assert.deepEqual(timers.map(t => t[1]), [browse.BROWSE_TIMEOUT_MS, browse.BROWSE_TIMEOUT_MS, browse.BROWSE_TIMEOUT_MS]);
+  timers[1][0]();
   assert.match(view(), /Couldn&#39;t load this shelf\./);
 });
 
@@ -520,10 +522,12 @@ test('a list that leaves Apple Music\'s eight loaded lists drops its rows unless
   const [only, shared] = e1.items.map(i => i.sid);
   assert.ok(Lib.songs.has(only) && Lib.songs.has(shared));
   renderView({ keepFocus: true });
-  // Home keeps its two feeds; five more lists push the first album out.
-  for (const id of ['ev3', 'ev4', 'ev5', 'ev6', 'ev7']) browse.ensureCol('albumTracks', ref('album', id));
+  // Home keeps its two feeds and the sidebar its library playlists (the oldest entry, never evicted); four more lists push
+  // the first album out.
+  for (const id of ['ev3', 'ev4', 'ev5', 'ev6']) browse.ensureCol('albumTracks', ref('album', id));
   assert.equal(AB.cols.size, browse.COL_LIMIT);
   assert.equal(browse.colOf('albumTracks', ref('album', 'ev1')), null);
+  assert.ok(browse.colOf('libraryPlaylists'), 'the sidebar read stays although it is the least recently used');
   assert.equal(Lib.songs.has(only), false, 'its own row is gone');
   assert.equal(AB.songs.has(only), false);
   assert.ok(Lib.songs.has(shared), 'a row the second album still lists stays');
@@ -578,7 +582,7 @@ test('a new account generation drops the old pages and refetches; an old page or
   env.take(); sentLog.length = 0;
   GEN++;
   bstate();
-  assert.deepEqual(browses().map(b => b.view).sort(), ['recent', 'recommendations'], 'the new account reads its own feeds');
+  assert.deepEqual(browses().map(b => b.view).sort(), ['libraryPlaylists', 'recent', 'recommendations'], 'the new account reads its own feeds and sidebar playlists');
   assert.doesNotMatch(view(), /Old album/);
   onBridge({ op: 'appleBrowsePage', payload: { id: oldTracks, provider: 'appleMusic', generation: GEN - 1, view: 'albumTracks', detail: ref('album', 'a1'), collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(1)] } });
   onBridge({ op: 'appleBrowsePage', payload: { id: recent, provider: 'appleMusic', generation: GEN - 1, view: 'recent', collection: { provider: 'appleMusic', key: 'x', revision: 0 }, items: [row(4, { track: track(4, { title: 'Other account song' }) })] } });

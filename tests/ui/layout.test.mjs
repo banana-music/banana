@@ -260,20 +260,23 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
 test('the slingshot highlight is a click-through overlay placed with custom properties', () => {
   assert.equal(find('.sling', 'position'), 'absolute');
   assert.equal(find('.sling', 'pointer-events'), 'none');
-  assert.equal(find('.sling', 'background'), 'var(--hover)');
+  // The row hover is the reference's own fill (#1C1B1A on the dark sidebar), the same in the overlay and the plain row.
+  assert.equal(find('.sling', 'background'), 'var(--row-hover)');
+  assert.equal(dark['--row-hover'], '#1C1B1A');
+  assert.equal(dark['--nav-on'], '#221F17', 'the open row and current page fill of the references');
   assert.equal(find('.sling', 'opacity'), '0');
   assert.equal(find('.sling.on', 'opacity'), '1');
   // Stacking: the overlay is under the rows, so the opaque current-page fill hides it and labels stay clean.
   assert.equal(find('.sling', 'z-index'), '0');
   for (const s of ['.sling-on .navitem', '.sling-on .plrow']) { assert.equal(find(s, 'position'), 'relative', s); assert.equal(find(s, 'z-index'), '1', s); }
   assert.equal(find('.navitem[aria-current="page"]', 'background'), 'var(--nav-on)');
-  assert.equal(find('.plrow[aria-current="page"]', 'background'), 'var(--s5)');
+  assert.equal(find('.plrow[aria-current="page"]', 'background'), 'var(--nav-on)');
   for (const k of ['--nav-on', '--s5']) for (const t of [dark, light]) if (t[k]) assert.match(t[k], /^(#[0-9A-Fa-f]{6}|var\(--s\d\))$/, k + ' is an opaque colour');
   for (const [prop, v] of [['left', 'var(--sl,0)'], ['right', 'var(--sr,0)'], ['top', 'var(--st,0)'], ['bottom', 'var(--sb,0)']]) assert.equal(find('.sling', prop), v);
   assert.equal(find('.side', 'position'), 'relative', 'the overlay is placed inside the sidebar');
   // The overlay draws the row hover only once the script runs; without it the plain row hover stays.
   assert.equal(find('.navitem:hover', 'background'), 'var(--hover)');
-  assert.equal(find('.plrow:hover', 'background'), 'var(--hover)');
+  assert.equal(find('.plrow:hover', 'background'), 'var(--row-hover)');
   assert.equal(find('.sling-on .navitem:hover:not([aria-current])', 'background'), 'transparent');
   assert.equal(find('.sling-on .plrow:hover:not([aria-current])', 'background'), 'transparent');
   // Keyboard focus and the current page are untouched: nothing here removes an outline or the active fill.

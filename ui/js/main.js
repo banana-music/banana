@@ -26,10 +26,10 @@ import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
-import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
+import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
-AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's one Apple row current
+AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
 P.onChange = () => { renderPlaylists(); if (route.name === 'playlist' || route.name === 'liked' || route.name === 'library') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
 P.retryHook = service => { if (hasOp('providerAction')) send('providerAction', {service, action: 'retry', quiet: true}); };
 function providerAccountAction(service, action, trusted) {
@@ -54,11 +54,11 @@ document.addEventListener('click', e => {
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
-  // Library source and section controls, Liked songs filters, and the sidebar's Apple Music playlists row.
+  // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
+  // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(b.dataset.source === 'apple' ? 'apple' : 'pc', 'songs')); break;
   case 'libSection': if (route.name === 'library' && route.source === 'apple') go(libRoute('apple', b.dataset.section)); break;
   case 'likedFilter': go(likedRoute(b.dataset.filter)); break;
-  case 'appleSidebarPlaylists': go(libRoute('apple', 'playlists')); break;
   case 'back': back(); break;
   case 'fwd': fwd(); break;
   case 'settings': openSettings(); break;
@@ -203,6 +203,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
+watchListEdges();
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);

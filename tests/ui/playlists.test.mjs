@@ -276,8 +276,11 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.svc-stack \.svc-dot\{[^}]*width:16px;height:16px;border-radius:50%;background:var\(--side-bg\)/);
  assert.match(css, /\.svc-stack \.svc-dot\+\.svc-dot\{margin-left:-6px\}/);
  assert.match(css, /\.svc-stack \.svc-dot:nth-child\(2\)\{z-index:1\}/);
- assert.match(css, /\.plrow:hover \.svc-stack \.svc-dot\{background:linear-gradient\(var\(--hover\),var\(--hover\)\),var\(--side-bg\)\}/);
- assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--s5\)\}/);
+ assert.match(css, /\.plrow:hover \.svc-stack \.svc-dot\{background:linear-gradient\(var\(--row-hover\),var\(--row-hover\)\),var\(--side-bg\)\}/);
+ assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--nav-on\)\}/);
+ // Rows sit 54px apart as in the references: 52px rows with 2px gaps, in the merged list and inside service groups.
+ assert.match(css, /\.plrow\{[^}]*height:52px;padding:0 8px;border-radius:10px/);
+ assert.match(css, /\.pllist\{[^}]*gap:2px/);
  assert.match(css, /\.svc-stack\.lg \.svc-dot \.svc-logo\{width:14px;height:14px;color:#A39C8A\}/);
  // The playlist list scrolls inside the fixed sidebar with a visible 4px cue so lower rows and a
  // short-window sync card stay reachable above the player.
@@ -287,6 +290,12 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.pllist::-webkit-scrollbar\{width:4px\}/);
  assert.match(css, /\.pllist::-webkit-scrollbar-thumb\{background:var\(--b3\);border-radius:4px\}/);
  assert.match(css, /@supports not selector\(::-webkit-scrollbar\)\{\.pllist\{scrollbar-width:thin;scrollbar-color:var\(--b3\) transparent\}\}/);
+ // A cut list fades at the edge it goes on past; the 4px scrollbar column stays solid.
+ assert.match(css, /\.pllist\.more-up,\.pllist\.more-dn\{[^}]*mask-image:linear-gradient\(transparent,#000 var\(--fu\),#000 calc\(100% - var\(--fd\)\),transparent\),linear-gradient\(#000,#000\);mask-size:calc\(100% - 4px\) 100%,4px 100%/);
+ // Group headers as in reference 27: 44px apart collapsed (2px list gap + 8 + 34), 19px from centre to the first row.
+ assert.match(css, /\.plgroup\{[^}]*padding-top:8px\}/);
+ assert.match(css, /\.plgroup-head\{[^}]*gap:12px;width:100%;height:34px;padding:0 8px 0 14px/);
+ assert.match(css, /\.plgroup-head\[aria-expanded="true"\]\{margin-bottom:2px\}/);
  // Short windows compact the fixed sidebar chrome so the card and rows keep their scroll area above the player.
  const responsive = read('ui/styles/responsive.css');
  assert.match(responsive, /@media \(max-height:840px\)\{[^]*?\.side\{padding-top:12px;padding-bottom:12px\}[^]*?\.pllist\{margin-top:4px\}/);
@@ -325,6 +334,19 @@ test('disconnecting a service hides its own playlists and keeps only connected l
  assert.equal((page.match(/class="tr-svc"/g) || []).length, 8);
 });
 
+test('the playlist list says when it goes on above or below what shows', async () => {
+ const {markListEdges} = await import('../../ui/js/views/sidebar.js');
+ const list = env.el('#pllist'), real = list.classList, on = new Set();
+ list.classList = {toggle: (c, v) => { if (v) on.add(c); else on.delete(c); }};
+ const at = (scrollTop, clientHeight, scrollHeight) => { Object.assign(list, {scrollTop, clientHeight, scrollHeight}); markListEdges(); return [...on].sort(); };
+ try {
+  assert.deepEqual(at(0, 500, 500), [], 'everything shows');
+  assert.deepEqual(at(0, 500, 800), ['more-dn']);
+  assert.deepEqual(at(100, 500, 800), ['more-dn', 'more-up']);
+  assert.deepEqual(at(299.5, 500, 800), ['more-up'], 'the end, at a fractional scroll position');
+ } finally { list.classList = real; for (const k of ['clientHeight', 'scrollHeight']) delete list[k]; list.scrollTop = 0; }
+});
+
 test('sort, filter and group menu items, active sort state, filter pill and clearing', () => {
  fixture('all');
  let items = playlistMenuItems();
@@ -339,6 +361,11 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  env.el('#menu').offsetWidth = 208; env.el('#menu').offsetHeight = 320;
  globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
  openMenu(button, items, {align: 'side', onPick() {}});
+ // Reference 18: flush with the window's left edge, 7px under the button; the width belongs to this menu's own style.
+ assert.equal(env.el('#menu').style.left, '0px');
+ assert.equal(env.el('#menu').style.top, '7px');
+ assert.equal(env.el('#menu').dataset.kind, 'side');
+ assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0\}/);
  const menu = env.el('#menu').innerHTML;
  assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
  assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:recent">/);
@@ -346,6 +373,11 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.match(menu, /data-mi="show:spotify">[^]*?<span class="mi-ic"><svg class="svc-logo lg muted"/);
  assert.match(menu, /<button role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-mi="group:service">/);
  assert.equal((menu.match(/role="group"/g) || []).length, 2, 'Sort and Show are named radio groups');
+ closeMenu();
+ // Every other menu keeps its 8px distance from the window edge and its own width.
+ openMenu(button, [{id: 'next', label: 'Play next'}], {onPick() {}});
+ assert.equal(env.el('#menu').style.left, '8px');
+ assert.equal('kind' in env.el('#menu').dataset, false);
  closeMenu();
  assert.equal(playlistSortIsActive(), false);
  // Choosing a sort marks the control active.

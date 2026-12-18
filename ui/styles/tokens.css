@@ -8,7 +8,7 @@
  --sidebar:240px;--np:340px;--bar:88px;--pad:40px;
  /* Shell regions and chrome, measured from the HANDOFF 1920x1080 stills */
  --side-bg:var(--bg);--np-bg:var(--s2);--bar-bg:var(--s3);--bar-line:var(--b2);
- --text-soft:#C9C2B1;--nav-text:var(--text-soft);--nav-on:#221F17;
+ --text-soft:#C9C2B1;--nav-text:var(--text-soft);--nav-on:#221F17;--row-hover:#1C1B1A;
  /* Content views, measured from the HANDOFF stills */
  --ghost-bg:rgba(245,241,230,.04);--ghost-line:rgba(245,241,230,.25);--chip-bg:rgba(245,241,230,.08);--chip-line:rgba(245,241,230,.16);
  --circle:rgba(0,0,0,.28);--circle-off:#5E584A;--circle-off-o:1;
@@ -24,7 +24,7 @@
  --track-off:#D8D0BF;--knob-off:#FFFFFF;
  /* The HANDOFF has no light stills: the light shell keeps its shipped look */
  --side-bg:var(--s1);--np-bg:var(--s1);--bar-bg:var(--s1);--bar-line:var(--b1);
- --text-soft:var(--text2);--nav-text:var(--text);--nav-on:var(--s5);
+ --text-soft:var(--text2);--nav-text:var(--text);--nav-on:var(--s5);--row-hover:var(--hover);
  --ghost-bg:transparent;--ghost-line:var(--b3);--chip-bg:transparent;--chip-line:var(--b3);
  --circle:var(--s3);--circle-off:var(--text);--circle-off-o:.45;
  --field:var(--s3);--field-line:var(--b2);--placeholder:var(--text2);--kbd-bg:var(--s4);--kbd-line:var(--b2);

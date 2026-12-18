@@ -13,12 +13,21 @@ const OWN_STATUS = s => typeof s === 'string' && STATUSES.includes(s);
 
 /* No host sends providerAccounts or providerAction today; these fields stay false until one does. */
 export const P = {active: false, fixture: null, accounts: {}, retryTimers: new Map(), retryDue: new Map(), retryInFlight: new Map(), retryPaused: false, remoteActions: false, retryHook: null, onChange: null};
-/* Live Apple Music account state for the sidebar (real appleStatus + appleBrowseState + the playlists read).
-   appleBrowse.js keeps this small snapshot current; fixtures never touch it. */
-export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', count: null}};
+/* Live Apple Music account state for the sidebar (real appleStatus + appleBrowseState + the library playlists read).
+   appleBrowse.js keeps this small snapshot current, rows included; fixtures never touch it. rows are views of the live
+   account, never library playlists: they are not in Lib.playlists and never saved. error is the failure code of the read,
+   retrying is true while one quiet retry is scheduled, partial when rows loaded and only a further page failed. */
+export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', error: null, partial: false, retrying: false, count: null, rows: []}};
 export function setSidebarApple(snap) {
- SIDEBAR.apple = {on: !!(snap && snap.on), connected: !!(snap && snap.connected), enabled: snap && snap.enabled ? snap.enabled : null, state: snap && snap.state || 'idle', count: snap && typeof snap.count === 'number' ? snap.count : null};
+ SIDEBAR.apple = {
+  on: !!(snap && snap.on), connected: !!(snap && snap.connected), enabled: snap && snap.enabled ? snap.enabled : null,
+  state: snap && snap.state || 'idle', error: snap && typeof snap.error === 'string' ? snap.error : null, partial: !!(snap && snap.partial), retrying: !!(snap && snap.retrying),
+  count: snap && typeof snap.count === 'number' ? snap.count : null,
+  rows: snap && Array.isArray(snap.rows) ? snap.rows.slice() : []
+ };
 }
+/* The Apple Music rows the sidebar may show right now: only for a connected account whose playlists read is on. */
+export const liveAppleRows = () => SIDEBAR.apple.on && SIDEBAR.apple.connected && SIDEBAR.apple.enabled && SIDEBAR.apple.enabled.libraryPlaylists === true ? SIDEBAR.apple.rows : [];
 export const liveAppleConnected = () => SIDEBAR.apple.on && SIDEBAR.apple.connected && (!SIDEBAR.apple.enabled || SIDEBAR.apple.enabled.libraryPlaylists === true);
 
 function defaultAccount(id) {
