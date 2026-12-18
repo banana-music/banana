@@ -6,6 +6,7 @@ import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/sett
 import {plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
+import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -58,7 +59,7 @@ export const pick = (k, label, desc, opts, disabled) => {
 };
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
-export const keys = ks => '<span class="keys" aria-label="' + ks.join(' plus ') + '">' + ks.map(k => '<kbd class="kbd">' + k + '</kbd>').join('') + '</span>';
+export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
 function accountRowsHtml() {
  if (P.active) {
@@ -137,13 +138,12 @@ export function sectionHtml(id) {
    sw('reduceMotion', 'Reduce animations', 'Turns off hover lifts, fades and the playing bars animation. Banana also follows your system setting.')
   ]);
   }
-  case 'shortcuts': return group('Keys', [
-   row('k1', 'Play or pause', '', keys(['Space'])), row('k2', 'Next song', '', keys(['Ctrl', '→'])), row('k3', 'Previous song', '', keys(['Ctrl', '←'])),
-   row('k4', 'Search', '', keys(['/'])), row('k5', 'Like the current song', '', keys(['L'])), row('k6', 'Open settings', '', keys(['Ctrl', ',']))
-  ]) + group('Songs and lists', [
-   row('k7', 'Select or deselect a song', '', keys(['Ctrl', 'Click'])), row('k8', 'Select a range of songs', '', keys(['Shift', 'Click'])), row('k9', 'Select every song on the page', '', keys(['Ctrl', 'A'])),
-   row('k10', 'Clear the selection', '', keys(['Esc'])), row('k11', 'Move a song in Up next or a playlist', '', keys(['Alt', '↑ ↓']))
-  ]) + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
+  case 'shortcuts': {
+   const groups = shortcutGroups(isMacPlatform()).map(g => group(g.title, g.items.map(it => row('sc-' + it.id, it.label, it.desc, keysHtml(it.keys)))));
+   return group('Shortcut sheet', [
+    row('scSheet', 'Keyboard shortcut sheet', 'Open the full list without leaving what you are doing. Press ? or use this button.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
+   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
+  }
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', ''),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
