@@ -177,6 +177,7 @@ function world({ reduced = false, rows = false, surfaces = [] } = {}) {
     settle() { w.settled++; this.st.row = null; }
   } : null;
   const doc = {
+    visibilityState: 'visible',
     addEventListener(t, f, o) { listeners.push({ t, f, o }); },
     removeEventListener(t, f, o) { const i = listeners.findIndex(l => l.t === t && l.f === f && l.o === o); assert.ok(i >= 0, 'removed a listener that was added'); listeners.splice(i, 1); },
     querySelector: s => s === '.side' ? side : s === '.side .sling' ? hl : null,
@@ -186,7 +187,7 @@ function world({ reduced = false, rows = false, surfaces = [] } = {}) {
       return bg;
     }
   };
-  w.side = side; w.hl = hl; w.bg = bg; w.sl = sl;
+  w.doc = doc; w.side = side; w.hl = hl; w.bg = bg; w.sl = sl;
   w.place = (e, x0, y0, x1, y1) => { boxes.push({ el: e, x0, y0, x1, y1 }); return e; };
   w.card = (name, x0, x1, o = {}) => w.place(el(name, { surface: true, ...o }), x0, 100, x1, 200);
   w.row = (name, y0, y1) => {
@@ -491,6 +492,101 @@ test('sidebar rows: a reversal returns the highlight to the row under the pointe
   assert.ok(qa.hovered);
   assert.equal(q.sl.st.row, qa, 'the highlight is back on the row the pointer is on');
   assert.equal(q.pending, null);
+});
+
+test('cancelling also clears the adapted timing of the surface the pointer is really on', () => {
+  for (const type of ['scroll', 'wheel', 'keydown', 'pointerdown', 'pointercancel']) {
+    const w = world(), card = w.card('card', 300, 400);
+    w.run(0, 190, right(100, 1500), () => {});
+    assert.ok(card.hovered && card.vars['--t-fast'], type + ': hovered with adapted timing');
+    w.dispatch(type, {});
+    assert.deepEqual(card.vars, {}, type + ': its timing override is gone');
+    assert.ok(card.hovered, type + ': the hover itself is the browser\'s and stays');
+    assert.equal(w.h.state().hot, 0, type + ': nothing is tracked any more');
+    w.settle(300, 16);
+    assert.equal(w.pending, null);
+  }
+});
+
+test('a control inside a card: leaving both clears both, leaving only the control leaves the card as it was', () => {
+  const w = world(), card = w.card('card', 300, 400), child = w.place(w.el('child', { surface: true, parent: card }), 320, 120, 360, 160);
+  w.run(0, 80, right(100, 1500), () => {});                                         // quick: the timing gets adapted
+  const enter = (target, to) => w.dispatch('pointerover', { pointerType: 'mouse', target, relatedTarget: to });
+  const leave = (target, to) => w.dispatch('pointerout', { pointerType: 'mouse', target, relatedTarget: to });
+  enter(card, w.bg); card.hovered = true;
+  assert.ok(card.vars['--t-fast']);
+  leave(card, child); enter(child, card); child.hovered = true;                     // into the control: the card is not left
+  assert.ok(card.vars['--t-fast'] && child.vars['--t-fast']);
+  assert.equal(w.h.state().hot, 2, 'both are tracked');
+  leave(child, card); child.hovered = false;                                          // back onto the card: only the control is left
+  assert.equal(w.h.state().hot, 1);
+  assert.ok(card.vars['--t-fast'], 'the card is still hovered and keeps its timing');
+  enter(child, card); child.hovered = true;
+  leave(child, w.bg); child.hovered = false; card.hovered = false;                    // straight out of both
+  assert.equal(w.h.state().hot, 0, 'nothing is left tracked');
+  w.settle(100, 16);
+  assert.deepEqual(card.vars, {}, 'the card does not keep its shortened timing');
+  assert.deepEqual(child.vars, {});
+  assert.equal(w.pending, null);
+  // the same, entering the control from outside the card and leaving it through the card
+  const v = world(), c2 = v.card('card', 300, 400), k2 = v.place(v.el('child', { surface: true, parent: c2 }), 320, 120, 360, 160);
+  v.run(0, 80, right(100, 1500), () => {});
+  v.dispatch('pointerover', { pointerType: 'mouse', target: k2, relatedTarget: v.bg }); k2.hovered = true;
+  v.dispatch('pointerout', { pointerType: 'mouse', target: k2, relatedTarget: c2 });
+  v.dispatch('pointerout', { pointerType: 'mouse', target: c2, relatedTarget: v.bg });
+  v.settle(100, 16);
+  assert.deepEqual(k2.vars, {});
+  assert.equal(v.h.state().hot, 0);
+});
+
+test('a surface the page removes under the pointer is forgotten', () => {
+  const w = world(), card = w.card('card', 300, 400);
+  w.run(0, 190, right(100, 1500), () => {});
+  assert.equal(w.h.state().hot, 1);
+  card.isConnected = false;
+  w.move(350, 150, 300); w.frame(304);
+  assert.equal(w.h.state().hot, 0);
+});
+
+test('the sidebar highlight\'s shortened times are cleared by every way out', () => {
+  const run = then => {
+    const w = world({ rows: true }); w.row('a', 100, 144); w.side.hovered = true;
+    w.run(0, 56, t => [100, 10 + 1500 * t / 1000], () => {});
+    assert.ok(w.hl.vars['--t-throw'] && w.hl.vars['--t-trail'], 'adapted while the row is being entered');
+    then(w);
+    return w;
+  };
+  for (const type of ['scroll', 'wheel', 'keydown', 'pointerdown', 'visibilitychange']) {
+    const w = run(x => { if (type === 'visibilitychange') x.doc.visibilityState = 'hidden'; x.dispatch(type, {}); });
+    assert.deepEqual(w.hl.vars, {}, type);
+  }
+  // reached the row for real, then left the sidebar altogether
+  const w = world({ rows: true }), a = w.row('a', 100, 144); w.side.hovered = true;
+  w.run(0, 80, t => [100, 10 + 1500 * t / 1000], () => {});
+  assert.ok(a.hovered && w.hl.vars['--t-throw']);
+  w.settle(120, 16);
+  w.move(600, 400, 400);                                                              // out of the sidebar
+  w.settle(400, 16);
+  assert.deepEqual(w.hl.vars, {}, 'leaving the sidebar clears them');
+  assert.equal(w.pending, null);
+});
+
+test('a hidden document releases the early hover and cancels the queued frame; a visible one does not', () => {
+  const w = world(), card = w.card('card', 300, 400);
+  w.run(0, 120, right(100, 1500), () => {});
+  assert.ok(card.cls.has('hv') && w.pending && card.vars['--t-fast']);
+  w.dispatch('visibilitychange', {});                                                 // still visible: nothing happens
+  assert.ok(card.cls.has('hv') && w.pending);
+  w.doc.visibilityState = 'hidden';
+  w.dispatch('visibilitychange', {});
+  assert.equal(card.cls.has('hv'), false, 'the early class does not survive a hidden page');
+  assert.deepEqual(card.vars, {});
+  assert.equal(w.pending, null, 'and no frame is left queued');
+  assert.equal(w.h.tracker.state.has, false);
+  assert.ok(w.cancelled >= 1);
+  assert.ok(w.listeners.some(l => l.t === 'visibilitychange'));
+  w.h.destroy();
+  assert.equal(w.listeners.length, 0);
 });
 
 test('the page wiring: surfaces, preloads, one start-up call, and no layout or style attribute use', () => {

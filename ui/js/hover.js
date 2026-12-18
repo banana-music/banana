@@ -46,8 +46,9 @@ export function createHover(o = {}) {
  const getSling = o.getSling || (() => slingNow);
  const cfg = o.cfg || CFG, base = o.base || BASE;
  const tr = createTracker(cfg);
- let frame = 0, armed = null, armedN = -1, armedRow = null, restore = null, hit0 = null, q = null, lastWant = 0, cur = null, curRow = null, last = {x: 0, y: 0}, hl = null;
+ let frame = 0, armed = null, armedN = -1, armedRow = null, restore = null, hit0 = null, q = null, lastWant = 0, curRow = null, last = {x: 0, y: 0}, hl = null;
  const linger = new Map();     // surface -> time its timing override may go
+ const hot = new Set();        // every surface the real pointer is in (a control inside a card puts both here) and whose timing was adapted
  const ls = [];                // [target, type, fn, options]: everything to undo in destroy()
  const on = (target, type, fn, opt) => { target.addEventListener(type, fn, opt); ls.push([target, type, fn, opt]); };
 
@@ -115,6 +116,9 @@ export function createHover(o = {}) {
   disarmHv(); disarmRow();
   for (const el of linger.keys()) clearVars(el);
   linger.clear();
+  for (const el of hot) clearVars(el);                      // the surface under the pointer too: its hover stays, its adapted timing goes
+  hot.clear();
+  rowMotion({k: 1});                                         // and the sidebar highlight's times
   hit0 = null; q = null;
  }
  function cancelAll() {
@@ -159,6 +163,7 @@ export function createHover(o = {}) {
   }
   if (hit && hit.el === armed) lastWant = t;
   for (const [el, until] of linger) if (t >= until && el !== armed) { clearVars(el); linger.delete(el); }
+  for (const el of hot) if (el.isConnected === false) hot.delete(el);       // a surface the page removed under the pointer
   if (tr.active(t) || linger.size) frame = raf(tick);
  }
  const wake = () => { if (!frame) frame = raf(tick); };
@@ -187,7 +192,7 @@ export function createHover(o = {}) {
   }
   linger.delete(h.el);
   if (reduced()) { clearVars(h.el); return; }              // no motion: the stock hover, instantly, and nothing to track
-  cur = h.el;
+  hot.add(h.el);
   if (armed === h.el) { armed = null; h.el.classList.remove(CLS); return; }   // :hover takes over from the early class, with no change on screen
   setVars(h.el, motionFor(tr.speedAt(t), cfg));
  }
@@ -195,8 +200,10 @@ export function createHover(o = {}) {
   if (!pointerOk(e)) return;
   const to = e.relatedTarget;
   const from = surfaceOf(e.target);
-  if (from && from.kind === 'hv' && from.el === cur && !(to && from.el.contains && from.el.contains(to))) { lingerAdd(cur, now()); cur = null; wake(); }
-  if (from && from.kind === 'row' && from.el === curRow && !(to && from.el.contains && from.el.contains(to))) curRow = null;
+  // A surface is left when the pointer goes somewhere it does not contain. Going into a control inside a card leaves the
+  // control's neighbours but not the card; leaving both at once leaves both.
+  for (const el of hot) if (!(to && el.contains && el.contains(to))) { hot.delete(el); lingerAdd(el, now()); wake(); }
+  if (from && from.kind === 'row' && from.el === curRow && !(to && from.el.contains && from.el.contains(to))) { curRow = null; if (!armedRow) rowMotion({k: 1}); }
   if (!to) cancelAll();                                     // the pointer left the window
  }
  const stop = () => cancelAll();
@@ -207,6 +214,7 @@ export function createHover(o = {}) {
  on(doc, 'pointerdown', stop, {passive: true});
  on(doc, 'pointercancel', stop);
  on(doc, 'keydown', stop);
+ on(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden' || doc.hidden === true) cancelAll(); });   // no frames for a page nobody sees
  on(doc, 'wheel', stop, {passive: true, capture: true});
  on(doc, 'scroll', stop, {passive: true, capture: true});
  if (o.win) { on(o.win, 'blur', stop); }
@@ -216,7 +224,7 @@ export function createHover(o = {}) {
   for (const [target, type, fn, opt] of ls) target.removeEventListener(type, fn, opt);
   ls.length = 0;
  }
- return {destroy, tick, tracker: tr, state: () => ({armed, armedRow, frame, linger: linger.size})};
+ return {destroy, tick, tracker: tr, state: () => ({armed, armedRow, frame, linger: linger.size, hot: hot.size})};
 }
 
 export let hover = null;
