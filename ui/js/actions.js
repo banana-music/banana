@@ -1,7 +1,7 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, curSong, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits} from './ui/links.js';
@@ -26,16 +26,7 @@ export function songMenuItems(id, opts = {}) {
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
  if (!s.sc) {
-  if (playable) {
-   items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
-   // Local songs start a scored local radio. Apple catalog songs whose host credits named a credited artist can build
-   // Banana's documented Similar artists mix; SoundCloud rows keep only info, copy and share below.
-   if (apple) {
-    if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) items.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
-   } else {
-    items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
-   }
-  }
+  if (playable) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
   // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
   if (!apple || catalog) {
@@ -114,6 +105,22 @@ export function openSongContextMenu(id, at, opts = {}) {
 export function songMenu(id, at) { return openSongContextMenu(id, at); }
 
 /* ---------- Likes, library, playlists ---------- */
+/* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple
+   catalog songs keep the Banana-owned like on this PC, and SoundCloud and unresolved Apple items are left alone. */
+export function likeCurrentShortcut() {
+ const s = curSong();
+ if (!s || s.sc) return false;
+ if (s.apple) {
+  const catalog = s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+  if (!catalog) return false;
+  toggleLike(s.id);
+  return true;
+ }
+ toggleLike(s.id);
+ toast(store.likes.has(s.id) ? 'Added ' + s.title + ' to liked songs' : 'Removed ' + s.title + ' from liked songs');
+ return true;
+}
+
 /* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
    browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
    Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. */

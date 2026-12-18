@@ -1,4 +1,4 @@
-import {newPlaylist, toggleLike} from './actions.js';
+import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
@@ -14,15 +14,16 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {focusHideOnQueueClear, mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
+import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, pickSleepOption, sleepMenuItems, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, looksLikeSoundCloud} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
-import {Lib, S, album, curSong, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
+import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -80,6 +81,8 @@ document.addEventListener('click', e => {
   case 'showCover': toggleCoverInSidebar(true, {focus: keyboardFocus()}); break;
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
+  case 'shortcutHelp': openShortcutSheet(); break;
+  case 'closeShortcuts': closeShortcutSheet(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
   case 'zoomOut': if (nudgeZoom(-1)) refreshSettings(); break;
   case 'zoomIn': if (nudgeZoom(1)) refreshSettings(); break;
@@ -131,7 +134,7 @@ document.addEventListener('click', e => {
   case 'prev': A.prev(); break;
   case 'shuffle': A.shuffle(); break;
   case 'repeat': A.repeat(); break;
-  case 'mute': A.volume(S.muted && !S.volume ? 70 : S.volume, !S.muted); break;
+  case 'mute': toggleMute(); break;
   case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
   case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
   case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
@@ -198,11 +201,61 @@ document.addEventListener('focusout', e => {
  const t = e.target;
  if (t.id === 'plTitle') { const p = store.playlists.find(x => x.id === t.dataset.id); const v = t.textContent.replace(/\s+/g, ' ').trim().slice(0, 100); if (p && v && v !== p.title) { p.title = v; save(); loadLibrary(Lib.data); renderPlaylists(); } else if (p) t.textContent = p.title; }
 });
-const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+function focusSearchBox() {
+ const q = $('#q'); if (!q) return;
+ q.focus(); if (typeof q.select === 'function') q.select();
+}
+function focusPlaylistFind() {
+ if (!PLS.open) { PLS.open = true; renderPlSearch(); renderPlaylists(); }
+ const q = $('#plq'); if (!q) return;
+ q.focus(); if (typeof q.select === 'function') q.select();
+}
+function toggleMute() { A.volume(S.muted && !S.volume ? 70 : S.volume, !S.muted); }
+function runShortcut(action, target) {
+ switch (action) {
+  case 'search': focusSearchBox(); return true;
+  case 'find':
+   if (target && typeof target.closest === 'function' && target.closest('.side')) focusPlaylistFind(); else focusSearchBox();
+   return true;
+  case 'help': openShortcutSheet(); return true;
+  case 'playPause': A.toggle(); return true;
+  case 'next': A.next(); return true;
+  case 'prev': A.prev(); return true;
+  case 'mute': toggleMute(); return true;
+  case 'shuffle': A.shuffle(); return true;
+  case 'repeat': A.repeat(); return true;
+  case 'like': likeCurrentShortcut(); return true;
+  case 'back': back(); return true;
+  case 'fwd': fwd(); return true;
+  case 'togglePanel': {
+   const next = !store.settings.showNowPlaying, a = document.activeElement;
+   setSetting('showNowPlaying', next);
+   if (!next && a && typeof a.closest === 'function' && a.closest('#np')) { const b = $('[data-act="toggleNP"]'); if (b && typeof b.focus === 'function') b.focus(); }
+   return true;
+  }
+  case 'focusQueue': {
+   if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+   const first = $('#np .uprow .upbtn');
+   if (npShown() && first) { first.focus(); return true; }
+   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }
+   toast('Up next is hidden at this window width.');
+   return true;
+  }
+ }
+ return false;
+}
+function moveRowFocus(rows, current, key) {
+ const n = listTargetIndex(rows.indexOf(current), rows.length, key, LIST_PAGE);
+ if (n < 0) return false;
+ const row = rows[n], target = row && typeof row.querySelector === 'function' ? row.querySelector('.upbtn') || row : row;
+ if (target && typeof target.focus === 'function') target.focus();
+ return true;
+}
 document.addEventListener('keydown', e => {
  if (searchKeys(e)) return;
- const t = e.target, settingsOpen = $('#settings').open;
+ const t = e.target, settingsOpen = $('#settings').open, shortcutsOpen = $('#shortcuts').open;
  if (e.key === 'Escape') {
+  if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
@@ -217,6 +270,7 @@ document.addEventListener('keydown', e => {
   const cur = document.activeElement;
   if (cur && typeof cur.closest === 'function' && cur.closest('#menu [data-mi]')) { e.preventDefault(); if (typeof cur.click === 'function') cur.click(); return; }
  }
+ if (!$('#menu').hidden) return;
  if (t.id === 'plTitle' && e.key === 'Enter') { e.preventDefault(); t.blur(); return; }
  if (t.id === 'q' && e.key === 'Enter' && looksLikeSoundCloud(t.value)) { e.preventDefault(); addLink(t.value); return; }
  const rg = t.closest && t.closest('[role=radiogroup],[role=tablist]');
@@ -225,27 +279,33 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); const dir = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
   const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + dir + items.length) % items.length; items[n].focus(); items[n].click(); return;
  }
+ if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
  if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
- if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
+ if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  const rows = $$('.tt tbody tr', t.closest('.tt'));
+  if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
+ }
+ const upRow = t.closest && t.closest('.uprow');
+ if (upRow && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  const rows = $$('#np .uprow');
+  if (moveRowFocus(rows, upRow, e.key)) { e.preventDefault(); return; }
+ }
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
   if (!t || isNativeContextTarget(t)) return;
   const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};
   if (openContextMenuFor(t, {x: r.left + 24, y: r.bottom}, {returnTo: t})) { e.preventDefault(); return; }
  }
- if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }
- if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); fwd(); return; }
- if (typing(t)) return;
- if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowRight') { e.preventDefault(); A.next(); return; }
- if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowLeft') { e.preventDefault(); A.prev(); return; }
- if (e.ctrlKey || e.metaKey || e.altKey) return;
- if (e.key === ' ' && !(t.closest && t.closest('button,[role=switch],[role=radio],[role=tab],[role=slider],a,input,tr'))) { e.preventDefault(); A.toggle(); return; }
- if (e.key === '/') { e.preventDefault(); const q = $('#q'); q.focus(); q.select(); return; }
- if (e.key === 'l' || e.key === 'L') { const s = curSong(); if (s && !s.sc && !s.apple) { toggleLike(s.id); toast(store.likes.has(s.id) ? 'Added ' + s.title + ' to liked songs' : 'Removed ' + s.title + ' from liked songs'); } }
+ if (isTypingTarget(t)) return;
+ // Slider keys ([role=slider] for seek and volume) are left to player/sliders.js; shortcuts.js decides app chords.
+ const action = resolveShortcut(e, shortcutContext(t, {dialogOpen: !!document.querySelector('dialog[open]'), menuOpen: !$('#menu').hidden}));
+ if (!action) return;
+ if (runShortcut(action, t)) e.preventDefault();
 });
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();
+bindShortcutSheet();
 initSliders();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
@@ -273,6 +333,7 @@ try {
 $('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = '<span class="sorticon">' + icon('sort') + '</span>'; $('#plNewBtn').innerHTML = icon('plus');
 $('#plSearchIcon').outerHTML = icon('search'); $('#plSearchClose').innerHTML = icon('x', 2);
 $('#settingsBtn').innerHTML = icon('settings', 2);
+$('#shortcutHelpBtn').innerHTML = icon('help', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
 $('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); });
 $('#searchIcon').outerHTML = icon('search');
