@@ -101,7 +101,7 @@ test('local playlist pages show edit controls, description, folder chip, remove 
  let page = html();
  assert.match(page, /<p class="pldesc">Late night drive<\/p>/);
  assert.match(page, /<span class="chip plfolderchip"><svg[^>]*aria-hidden="true">[^]*?<\/svg>Drives<\/span>/);
- assert.match(page, /data-act="plEditOpen" data-id="local\.pl\.road-trip">Edit details<\/button>/);
+ assert.match(page, /<button class="roundbtn" data-act="plEditOpen" data-id="local\.pl\.road-trip" aria-label="Edit details for Road trip" title="Edit details">/);
  assert.match(page, /data-act="more" data-kind="playlist" data-id="local\.pl\.road-trip"/);
  assert.match(page, /class="plnote plhint">Alt\+Arrow Up or Down moves the focused song\. Right-click a song to move or remove it\.<\/p>/);
  assert.deepEqual(rowIds(page), ['c001', 'c002', 'c003']);
@@ -206,6 +206,14 @@ test('duplicating a local playlist copies tracks, description, cover and folder 
  assert.ok(localPlaylistMenuItems(PID).some(i => i && i.id === 'duplicate') && localPlaylistMenuItems(PID).some(i => i && i.id === 'edit'));
  assert.equal(runLocalPlaylistPick(PID, 'duplicate'), true);
  assert.equal(env.el('#toast').innerHTML.includes('Duplicated Road trip'), true);
+ // Deleting a local playlist still works through the controller and its toast undo restores it.
+ const beforeDelete = store.playlists.length;
+ assert.equal(editor.deletePlaylistRecord(second.id).id, second.id);
+ assert.equal(store.playlists.length, beforeDelete - 1);
+ assert.equal(Lib.playlists.has(second.id), false);
+ env.el('#toast')._undo();
+ assert.equal(store.playlists.length, beforeDelete);
+ assert.ok(Lib.playlists.has(second.id));
 });
 
 test('description, custom cover and folders can be edited through the dialog and saved', () => {
