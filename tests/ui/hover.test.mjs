@@ -459,8 +459,10 @@ test('sidebar rows: the predicted row is entered early, kept when it is reached,
   const m = world({ rows: true }); m.row('a', 100, 144); m.side.hovered = true;
   m.run(0, 40, t => [100, 10 + 1500 * t / 1000], () => {});
   assert.ok(m.enters.length >= 1, 'predicted early');
+  assert.ok(m.hl.vars['--t-throw'] && m.hl.vars['--t-trail'], 'its times were shortened for the approach');
   m.settle(48, 16);
   assert.ok(m.settled >= 1, 'the highlight is put back (hidden) when the pointer stopped short');
+  assert.deepEqual(m.hl.vars, {}, 'and the stock throw and trail times come back with it, not on some later exit');
   assert.equal(m.sl.st.row, null);
   assert.equal(m.pending, null);
 });

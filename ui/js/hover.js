@@ -107,10 +107,11 @@ export function createHover(o = {}) {
   if (!armedRow) return;
   armedRow = null;
   const sl = getSling(), sd = side();
-  if (!sl) { restore = null; return; }
+  if (!sl) { restore = null; rowMotion({k: 1}); return; }
   const home = curRow && curRow.isConnected !== false && hovered(curRow) ? curRow : sd && hovered(sd) && restore && restore.isConnected !== false ? restore : null;
   restore = null;
-  if (home) { if (home !== sl.st.row) sl.enter(home, last.y, last.y); } else sl.settle();
+  // With a row to go back to, the pointer is in the sidebar and its own exit clears the times; with none, nothing holds them.
+  if (home) { if (home !== sl.st.row) sl.enter(home, last.y, last.y); } else { sl.settle(); rowMotion({k: 1}); }
  }
  function release() {
   disarmHv(); disarmRow();
