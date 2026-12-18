@@ -2,7 +2,7 @@
    header may say from the values Apple really sent, where Favorites stands, and the one Apple Music playlists row
    the sidebar shows. No page state lives here. */
 import {fallbackCover} from './color.js';
-import {fmtTotal, plural} from './util.js';
+import {plural} from './util.js';
 import {LIBRARY_LINES as W} from './appleText.js';
 
 export const LIB_SOURCES = ['pc', 'apple'];
@@ -44,13 +44,13 @@ export function activeSection(section, sections) {
 }
 export const sectionLabel = section => W.sections[section] || W.sections.songs;
 
-/* Counts in the page header, from loaded items only. A verified next page adds "shown". */
+/* Counts in the page header, from loaded items only. The wire cannot prove a page whole, so the wording stays bounded. */
 export function sectionMeta(section, entry) {
  if (!entry || entry.state !== 'done') return '';
  const n = Array.isArray(entry.items) ? entry.items.length : 0;
  if (!n) return '';
  const noun = section === 'songs' ? 'song' : section === 'playlists' ? 'playlist' : section === 'albums' ? 'album' : 'artist';
- return plural(n, noun, noun + 's') + (entry.complete === true ? '' : ' shown');
+ return plural(n, noun, noun + 's') + ' shown';
 }
 
 /* Where Apple Music Favorites stands. 'off' when Apple Music is not on this page at all, 'signedOut' before an
@@ -67,7 +67,8 @@ export function favoritesState({appleOn, connected, enabled, entry, supported = 
 }
 
 /* What an Apple Music album or playlist header may say. Only values that are really known: the supplied title and
-   subtitle, the loaded songs, and the total duration when the collection is complete and every song has a time. */
+   subtitle, the loaded songs and the provider. Totals and completion wording wait for a wire that distinguishes
+   exhaustion from host trimming and the UI list cap, so the song count is always marked as what is shown. */
 export function detailMeta(route, entry) {
  const ref = route && route.ref;
  const kind = ref && ref.kind === 'album' ? W.kindAlbum : ref && ref.kind === 'playlist' ? W.kindPlaylist : W.kindCollection;
@@ -76,26 +77,16 @@ export function detailMeta(route, entry) {
  const done = !!(entry && entry.state === 'done');
  const songs = done ? entry.items.filter(it => it.kind === 'song') : [];
  const n = songs.length;
- const complete = done && entry.complete === true;
- const partial = done && !complete;
- let duration = 0, known = n > 0;
- for (const it of songs) {
-  const ms = it.track && it.track.durationMs;
-  if (!(ms > 0)) { known = false; break; }
-  duration += ms;
- }
  const chips = [];
- if (n) chips.push(plural(n, 'song', 'songs') + (partial ? ' shown' : ''));
- if (complete && known) chips.push(fmtTotal(duration));
- const footer = complete && n ? plural(n, 'song', 'songs') + (known ? ' · ' + fmtTotal(duration) : '') : '';
- return {kind, title, byline, chips, footer, partial, complete, count: n, durationKnown: known};
+ if (n) chips.push(plural(n, 'song', 'songs') + ' shown');
+ return {kind, title, byline, chips, footer: '', partial: done, count: n};
 }
 
 /* The deterministic cover of an album or playlist detail: the same seed the card used, so the artwork matches. */
 export const detailCover = route => ({cover: fallbackCover(String(route && route.title || '') + '\u0000' + String(route && route.sub || ''))});
 
 /* The one Apple Music row the sidebar adds: only while an account is connected and the playlists read is on (or the
-   browse state has not arrived yet). It carries the count only when a complete first page is loaded. */
+   browse state has not arrived yet). A verified count may be supplied later; today the page stays neutral. */
 export function sidebarAppleRow(snap) {
  if (!snap || !snap.on || !snap.connected) return null;
  if (snap.enabled !== null && snap.enabled !== undefined && snap.enabled.libraryPlaylists !== true) return null;

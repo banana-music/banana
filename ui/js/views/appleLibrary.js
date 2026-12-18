@@ -108,15 +108,14 @@ export function appleFavoritesMeta() {
  const {state, entry} = favoritesInfo();
  if (state !== 'done' || !entry) return '';
  const n = entry.items.length;
- return n ? plural(n, 'song', 'songs') + (entry.complete === true ? '' : ' shown') : '';
+ return n ? plural(n, 'song', 'songs') + ' shown' : '';
 }
 /* Play and Shuffle for the Apple Music Favorites group or filter page, through the same Apple queue path as Home. */
 export function appleFavoritesActionButtons(entry, group = false) {
  if (!entry || entry.state !== 'done' || !entry.items.some(it => it.kind === 'song' && it.availability === 'playable')) return '';
  const x = reg({entry, title: L.favorites});
- const partial = entry.complete !== true;
- if (group) return '<button class="linkbtn" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:g:apple:play">' + esc(partial ? L.playLoaded : L.play) + '</button><button class="linkbtn" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:g:apple:shuffle">' + esc(partial ? L.shuffleLoaded : L.shuffle) + '</button>';
- return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(partial ? L.playLoaded : L.play) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(partial ? L.shuffleLoaded : L.shuffle) + '</button>';
+ if (group) return '<button class="linkbtn" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:g:apple:play">' + esc(L.playLoaded) + '</button><button class="linkbtn" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:g:apple:shuffle">' + esc(L.shuffleLoaded) + '</button>';
+ return '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="liked:top:play">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="liked:top:shuffle">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>';
 }
 /* The Favorites rows, or the state that stands in for them. Unavailable is a settled state with no Retry button: the
    host has not proven a favorites read, so asking again would not help. Rows are read-only; the table has no hearts. */

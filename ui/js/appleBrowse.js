@@ -3,7 +3,7 @@ import {AA} from './appleArtist.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {MAX_BROWSE_ROWS, WIRE, browsePayload, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
+import {WIRE, browsePayload, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
@@ -56,7 +56,7 @@ export function syncAppleSidebar() {
  const snap = {
   on, connected, enabled: connected && AB.gen !== null ? AB.enabled : null,
   state: e ? e.state : 'idle',
-  count: e && e.state === 'done' && e.complete === true ? e.items.length : null
+  count: null
  };
  const key = JSON.stringify(snap);
  if (key === sidebarKey) return;
@@ -104,7 +104,7 @@ function pruneOrigins() {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, complete: false, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
@@ -157,8 +157,8 @@ function eachFreshItem(entry, fn) {
  }
  return false;
 }
-/* Exact typed references win even when cards reorder. When handles changed, only a unique stable-field match is safe;
-   two indistinguishable cards report ambiguity instead of picking by position. */
+/* Exact typed references win even when cards reorder. A metadata fallback is only a candidate until the whole fresh
+   scan is complete; two indistinguishable cards report ambiguity instead of picking by position. */
 function matchFreshCard(entry, original) {
  const wantRef = cleanRef(original && original.ref), wantKey = cardStableKey(original);
  let exact = null; const candidates = [];
@@ -168,9 +168,7 @@ function matchFreshCard(entry, original) {
   if (wantKey && cardStableKey(it) === wantKey) candidates.push(it);
   return false;
  });
- if (exact) return {item: exact, ambiguous: false};
- if (candidates.length === 1) return {item: candidates[0], ambiguous: false};
- return {item: null, ambiguous: candidates.length > 1};
+ return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
 function matchFreshShelf(entry, origin) {
  const wantRef = cleanRef(origin && origin.ref);
@@ -180,9 +178,7 @@ function matchFreshShelf(entry, origin) {
   if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exact = it; break; }
   if (it.title === origin.shelfTitle) candidates.push(it);
  }
- if (exact) return {item: exact, ambiguous: false};
- if (candidates.length === 1) return {item: candidates[0], ambiguous: false};
- return {item: null, ambiguous: candidates.length > 1};
+ return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
 function remapDetail(entry, freshRef, title, sub) {
  const oldKey = entry.key, newKey = colKey(entry.view, freshRef);
@@ -213,18 +209,20 @@ function ownerEntry(origin, child) {
  if (!parent) parent = newEntry(origin.view, origin.detail || null);
  return parent;
 }
-/* A refresh of the owning feed has arrived: find the same card on its loaded pages. A missing card with more fresh
-   cursor pages is followed within RECOVERY_MAX_PAGES; an exact/unique match remaps the route and re-reads the detail once,
-   while ambiguity, exhaustion or a second refusal settles honestly because staleTries is already one. */
+/* A refresh of the owning feed has arrived: look for the exact typed reference first. When it is not on the loaded
+   pages yet, keep following fresh cursor pages up to RECOVERY_MAX_PAGES before considering a metadata fallback; a unique
+   fallback is accepted only after a completed scan, never after a scan stopped at the bound. Ambiguity, an unverified
+   fallback at the bound, exhaustion or a second refusal settles honestly because staleTries is already one. */
 function makeRecoveryHandler(entry, origin, retryMode) {
  const handler = freshParent => {
   if (!appleConnected() || AB.gen === null || AB.cols.get(entry.key) !== entry) return;
   handler.pages += 1;
   const match = origin.kind === 'shelf' ? matchFreshShelf(freshParent, origin) : matchFreshCard(freshParent, origin.item);
-  if (match.ambiguous) { fail(entry, retryMode, 'ambiguous'); return; }
-  if (!match.item) {
-   const canFollow = freshParent.state === 'done' && freshParent.cursor !== null && handler.pages < RECOVERY_MAX_PAGES
-    && AB.cols.get(freshParent.key) === freshParent;
+  const parentLive = freshParent.state === 'done' && AB.cols.get(freshParent.key) === freshParent;
+  if (!match.exact) {
+   const scanComplete = freshParent.cursor === null;
+   const atBound = handler.pages >= RECOVERY_MAX_PAGES;
+   const canFollow = parentLive && !scanComplete && !atBound;
    if (canFollow) {
     freshParent.after.push(handler);
     if (freshParent.reqId === null && !request(freshParent, 'more')) {
@@ -235,16 +233,22 @@ function makeRecoveryHandler(entry, origin, retryMode) {
     repaintFor(freshParent);
     return;
    }
-   fail(entry, retryMode, 'notFound');
-   return;
+   if (!scanComplete) {
+    // The scan stopped at the page bound with a cursor left: a metadata fallback is unverified, so refuse to act on it.
+    fail(entry, retryMode, (match.fallback || match.ambiguous) ? 'ambiguous' : 'notFound');
+    return;
+   }
+   if (match.ambiguous) { fail(entry, retryMode, 'ambiguous'); return; }
+   if (!match.fallback) { fail(entry, retryMode, 'notFound'); return; }
   }
+  const freshItem = match.exact || match.fallback;
   let freshRef = null, title = entry.title, sub = entry.sub;
   if (origin.kind === 'shelf') {
-   freshRef = cleanRef(match.item.ref);
-   if (match.item.title) title = match.item.title;
+   freshRef = cleanRef(freshItem.ref);
+   if (freshItem.title) title = freshItem.title;
   } else {
-   freshRef = cleanRef(match.item.ref);
-   title = match.item.title; sub = match.item.subtitle;
+   freshRef = cleanRef(freshItem.ref);
+   title = freshItem.title; sub = freshItem.subtitle;
   }
   const fits = freshRef && (origin.kind === 'shelf' ? freshRef.kind === 'shelf' : detailViewOf(freshRef) === entry.view);
   if (!fits) { fail(entry, retryMode, 'notFound'); return; }
@@ -294,7 +298,7 @@ function fail(entry, mode, code) {
  }
  const after = entry.after; entry.after = [];
  const oldSongs = entry.songs;
- entry.songs = new Set(); entry.items = []; entry.cursor = null; entry.complete = false;
+ entry.songs = new Set(); entry.items = []; entry.cursor = null;
  entry.state = 'failed';
  entry.error = code === 'ambiguous' ? 'ambiguous' : entry.detail ? (isStaleCode(code) ? 'notFound' : code) : (isStaleCode(code) ? 'unavailable' : code);
  entry.staleTries = 0;
@@ -387,26 +391,20 @@ export function onAppleBrowsePage(p) {
  const fresh = [];
  for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
- /* A null cursor alone never proves completion: the host drops it when frame trimming cuts rows, and the UI drops it
-    when MAX_LIST_ITEMS is reached. Only a short page (fewer than the 25-row page cap) with no cursor, without UI cap or
-    no-progress trimming, is treated as a verified complete collection. */
- const pageCount = page.items.length;
+ /* The wire cannot distinguish upstream exhaustion from frame trimming or the UI list cap, since both can remove the
+    cursor. The cursor only decides whether Load more is offered; counts, actions and detail totals always stay bounded. */
  if (mode === 'more') {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
-  const capped = added.length < fresh.length;
-  const noProgress = added.length === 0 && pageCount > 0;
   entry.focusFrom = added.length ? entry.items.length : -1;
   entry.items = entry.items.concat(added);
   // A page that added nothing is no verified progress: Load more goes away instead of asking for the same page again.
   entry.cursor = added.length && entry.items.length < MAX_LIST_ITEMS ? page.cursor : null;
   entry.more = 'idle'; entry.moreError = null;
-  entry.complete = !capped && !noProgress && page.cursor === null && pageCount < MAX_BROWSE_ROWS;
   announce(added.length ? added.length + (added.length === 1 ? ' item' : ' items') + ' added' : 'No more items');
  } else {
   entry.items = fresh.slice(0, MAX_LIST_ITEMS);
   entry.cursor = page.cursor;
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
-  entry.complete = page.cursor === null && pageCount < MAX_BROWSE_ROWS;
   purgeSongs(oldSongs);
  }
  if (entry.view === 'libraryPlaylists') syncAppleSidebar();
@@ -567,8 +565,8 @@ function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0} = 
  const start = Math.min(Math.max(0, at), ids.length - 1);
  // The queue path sends the picked song and at most QUEUE_CAP more, so the label names what is really sent.
  const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);
- const cut = entry.complete !== true || sent < ids.length;
- const label = !cut ? title : title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
+ // The label always names the bounded slice that is sent: the wire cannot prove a whole collection complete.
+ const label = title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
  A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
  return true;
 }

@@ -205,11 +205,10 @@ function detailHead(r, entry, tracks) {
  const cover = detailCover(r);
  const loaded = entry.state === 'done';
  const playable = loaded && tracks && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
- const partial = loaded && entry.complete !== true;
  let acts = '';
  if (playable) {
   const x = reg({entry, title: meta.title});
-  acts = '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(partial ? L.playLoaded : L.play) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(partial ? L.shuffleLoaded : L.shuffle) + '</button>' +
+  acts = '<button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(L.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(L.shuffleLoaded) + '</button>' +
    '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
  }
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('');
@@ -231,7 +230,6 @@ export function viewAppleList(r) {
  const tracks = isTracksView(r.view) || (!isAlbums && allSongs);
  const loaded = entry.state === 'done';
  const playable = loaded && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
- const partial = loaded && entry.complete !== true;
  let html = '';
  if (isCollection) {
   html = detailHead(r, entry, tracks);
@@ -239,10 +237,10 @@ export function viewAppleList(r) {
   let acts = '';
   if (playable && tracks) {
    const x = reg({entry, title});
-   acts = '<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(partial ? W.playLoaded : W.play) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(partial ? W.shuffleLoaded : W.shuffle) + '</button></div>';
+   acts = '<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="' + x + '" data-fk="lp">' + icon('play') + esc(W.playLoaded) + '</button><button class="btn ghost" data-act="appleListShuffle" data-ai="' + x + '" data-fk="ls">' + icon('shuffle') + esc(W.shuffleLoaded) + '</button></div>';
   }
   const noun = allSongs ? 'song' : isAlbums ? 'album' : 'item';
-  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + (partial ? ' shown' : '') : '';
+  const count = loaded && entry.items.length ? plural(entry.items.length, noun, noun + 's') + ' shown' : '';
   const meta = [r.sub, count].filter(Boolean).map(esc).join(' · ');
   html = '<div class="pagehead"><div><div class="eyebrow">' + esc(eyebrow) + '</div><h1>' + esc(title) + '</h1>' + (meta ? '<div class="meta">' + meta + '</div>' : '') + '</div>' + acts + '</div>';
  }
@@ -254,7 +252,6 @@ export function viewAppleList(r) {
  if (entry.state === 'failed') return html + failureHtml([entry], W.listFailed(title));
  if (!entry.items.length) return html + '<div class="empty"><p>' + esc(isAlbums ? L.emptyAlbums : W.empty) + '</p></div>';
  html += tracks ? appleTableHtml(entry, title) : appleGridHtml(entry);
- if (isCollection) { const footer = detailMeta(r, entry).footer; if (footer) html += '<div class="albfoot">' + esc(footer) + '</div>'; }
  if (entry.more === 'failed') {
   const x = reg({entries: [entry]});
   html += '<div class="amore"><p role="status">' + esc(browseError(entry.moreError) === 'offline' ? W.offline : W.listFailed(title)) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="lm">' + esc(W.retry) + '</button></div>';

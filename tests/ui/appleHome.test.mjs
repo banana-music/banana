@@ -452,9 +452,9 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.deepEqual(env.take().filter(c => c[0] === 'appleBrowse'), []);
   html = view();
   // An Apple album opens on the shared detail header: cover, kind, title, supplied byline, known chips and the provider.
-  assert.match(html, /^<div class="colhead"><span class="art cover">[^]*?<\/span><div class="info"><div class="kind">Album<\/div><h1>First album<\/h1><div class="madeby">Curator a1<\/div><div class="chips"><span class="chip">3 songs<\/span><span class="chip">10 min<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts">/);
+  assert.match(html, /^<div class="colhead"><span class="art cover">[^]*?<\/span><div class="info"><div class="kind">Album<\/div><h1>First album<\/h1><div class="madeby">Curator a1<\/div><div class="chips"><span class="chip">3 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts">/);
   assert.match(html, /<button class="btn primary" data-act="appleListPlay"/);
-  assert.match(html, /<\/table><div class="albfoot">3 songs · 10 min<\/div>$/, 'the footer totals only a complete collection with known durations');
+  assert.doesNotMatch(html, /class="albfoot"/, 'no footer totals while the wire cannot prove completion');
   assert.match(html, /<tr tabindex="0" data-song="[^"]+" data-ai="a\d+" data-fk="i1" class="off">[^]*?<button class="rowplay" data-act="applePlayRow" data-ai="a\d+" aria-label="Play Song 12" disabled aria-describedby="arn1">[^]*?<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/);
   back();
 });
