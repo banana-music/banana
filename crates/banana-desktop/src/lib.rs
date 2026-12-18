@@ -23,6 +23,8 @@ pub mod soundcloud;
 pub mod taskbar;
 #[cfg(windows)]
 pub mod tray;
+#[cfg(windows)]
+pub mod window_mode;
 
 #[cfg(test)]
 mod art_tests;
