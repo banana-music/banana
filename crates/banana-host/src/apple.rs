@@ -15,10 +15,10 @@ use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot}
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
-    AppleAlbum, AppleArtistFailure, AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem,
-    AppleBrowseRequest, AppleBrowseView, AppleReason, AppleRowAvailability, AppleSearchFailure,
-    AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist, ArtistArtKind,
-    CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
+    AppleAlbum, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled, AppleBrowseFailure,
+    AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleReason, AppleRowAvailability,
+    AppleSearchFailure, AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist,
+    ArtistArtKind, CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
     MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound,
     ResourceProvider, ResourceRef,
 };
@@ -159,6 +159,16 @@ pub enum AppleEvent {
         generation: u64,
         scope: u64,
     },
+    /// The cover of one browse row or card as an `/art/` route path. The router sends it on only while the page scope
+    /// that issued `art_key` is live and the key still names `resource_id` in `collection`.
+    BrowseArt {
+        generation: u64,
+        collection: CollectionScope,
+        scope: u64,
+        art_key: AppleBrowseArtKey,
+        resource_id: String,
+        path: String,
+    },
     BrowseFailed {
         id: u32,
         generation: u64,
@@ -209,6 +219,9 @@ pub(super) struct Apple {
     /// The worker's browse account generation and enabled collections.
     browse_generation: u64,
     browse_enabled: AppleBrowseEnabled,
+    /// Live browse art bindings by page scope: the exact generation, collection scope and art key to resource id map
+    /// the accepted page carried. Entries go with their scope, refresh, eviction or account generation change.
+    browse_art: HashMap<u64, BrowseArtScope>,
     state: Option<(AppleState, Option<AppleReason>)>,
     click: Option<u32>,
     /// An accepted Sign in click is waiting for the worker's status.
@@ -272,6 +285,14 @@ impl std::fmt::Debug for Apple {
             .field("allowed", &self.allowed.len())
             .finish_non_exhaustive()
     }
+}
+
+/// One live browse page scope's art bindings: a page's art key names one row occurrence key or card reference id.
+#[derive(Clone, Debug)]
+struct BrowseArtScope {
+    generation: u64,
+    collection: CollectionScope,
+    keys: HashMap<AppleBrowseArtKey, String>,
 }
 
 /// One allowlisted Apple track and every live origin that still exposes it.
@@ -684,6 +705,7 @@ impl Router {
                         code: AppleBrowseFailure::Malformed,
                     }];
                 };
+                self.remember_browse_art(scope, generation, &collection, &items);
                 let tracks = playable_browse_tracks(&items);
                 self.allow_apple_browse_tracks(scope, tracks);
                 vec![Outbound::AppleBrowsePage {
@@ -703,6 +725,41 @@ impl Router {
                 }
                 Vec::new()
             }
+            AppleEvent::BrowseArt {
+                generation,
+                collection,
+                scope,
+                art_key,
+                resource_id,
+                path,
+            } => {
+                if generation != self.apple.browse_generation
+                    || collection.provider != ResourceProvider::AppleMusic
+                    || !is_art_path(&path)
+                {
+                    return Vec::new();
+                }
+                let live = self.apple.browse_art.get(&scope).is_some_and(|binding| {
+                    binding.generation == generation
+                        && binding.collection == collection
+                        && binding.collection.provider == ResourceProvider::AppleMusic
+                        && binding
+                            .keys
+                            .get(&art_key)
+                            .is_some_and(|known| known == &resource_id)
+                });
+                if !live {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleBrowseArt {
+                    provider: ResourceProvider::AppleMusic,
+                    generation,
+                    collection,
+                    art_key,
+                    resource_id,
+                    art_url: path,
+                }]
+            }
             AppleEvent::BrowseFailed {
                 id,
                 generation,
@@ -720,9 +777,54 @@ impl Router {
         }
     }
 
-    /// Removes one worker page record from the allowlist. A track stays while another live browse scope or a search
-    /// or lookup admission still covers it.
+    /// Records the art keys of one accepted page, nested shelf items included: each key binds to that row's occurrence
+    /// key or that card's opaque reference id for the lifetime of this page scope.
+    fn remember_browse_art(
+        &mut self,
+        scope: u64,
+        generation: u64,
+        collection: &CollectionScope,
+        items: &[AppleBrowseItem],
+    ) {
+        fn collect(items: &[AppleBrowseItem], keys: &mut HashMap<AppleBrowseArtKey, String>) {
+            for item in items {
+                match item {
+                    AppleBrowseItem::Song(row) => {
+                        if let Some(key) = &row.art_key {
+                            keys.entry(key.clone())
+                                .or_insert_with(|| row.occurrence_key.clone());
+                        }
+                    }
+                    AppleBrowseItem::Card(card) => {
+                        if let Some(key) = &card.art_key {
+                            keys.entry(key.clone())
+                                .or_insert_with(|| card.reference.id.clone());
+                        }
+                    }
+                    AppleBrowseItem::Shelf(shelf) => collect(&shelf.items, keys),
+                }
+            }
+        }
+        if collection.provider != ResourceProvider::AppleMusic {
+            self.apple.browse_art.remove(&scope);
+            return;
+        }
+        let mut keys = HashMap::new();
+        collect(items, &mut keys);
+        self.apple.browse_art.insert(
+            scope,
+            BrowseArtScope {
+                generation,
+                collection: collection.clone(),
+                keys,
+            },
+        );
+    }
+
+    /// Removes one worker page record from the allowlist and drops its art bindings. A track stays while another live
+    /// browse scope or a search or lookup admission still covers it.
     fn retire_browse_scope(&mut self, scope: u64) {
+        self.apple.browse_art.remove(&scope);
         let Apple {
             allowed,
             allowed_order,
@@ -735,8 +837,10 @@ impl Router {
         allowed_order.retain(|identity| allowed.contains_key(identity));
     }
 
-    /// Removes every browse page origin (any generation). Tracks admitted by search or lookup stay allowlisted.
+    /// Removes every browse page origin (any generation) and its art bindings. Tracks admitted by search or lookup stay
+    /// allowlisted.
     fn retire_all_browse(&mut self) {
+        self.apple.browse_art.clear();
         let Apple {
             allowed,
             allowed_order,
@@ -970,6 +1074,7 @@ impl Router {
         self.apple.artists.clear();
         self.apple.artist_order.clear();
         self.apple.artist_art.clear();
+        self.apple.browse_art.clear();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let searches =
             self.apple
@@ -1157,6 +1262,12 @@ fn clip_text(text: &str, max_bytes: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Keeps a typed art key only when it still matches the closed handle alphabet and length bound. The serde type already
+/// enforces this; the explicit check makes the host strip any malformed key before it can reach a binding or the page.
+fn valid_browse_art_key(key: Option<AppleBrowseArtKey>) -> Option<AppleBrowseArtKey> {
+    key.filter(|key| AppleBrowseArtKey::new(key.as_str()).is_some())
+}
+
 /// The most rows a page handed to the page carries, nested shelf items included per shelf, with row and card text
 /// clamped so the encoded message stays inside one transport frame.
 fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
@@ -1182,6 +1293,7 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
                 {
                     row.availability = AppleRowAvailability::Unavailable;
                 }
+                row.art_key = valid_browse_art_key(row.art_key);
                 AppleBrowseItem::Song(row)
             }
             AppleBrowseItem::Card(mut card) => {
@@ -1189,7 +1301,7 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
                 card.subtitle = card
                     .subtitle
                     .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
-                card.art_key = None;
+                card.art_key = valid_browse_art_key(card.art_key);
                 AppleBrowseItem::Card(card)
             }
             AppleBrowseItem::Shelf(mut shelf) => {
@@ -3744,6 +3856,7 @@ mod tests {
             position: 0,
             track,
             availability,
+            art_key: None,
         })
     }
 
@@ -3891,6 +4004,413 @@ mod tests {
     }
 
     #[test]
+    fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        router.relay_with_id(200, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let key = |text: &str| AppleBrowseArtKey::new(text).unwrap();
+        let items = vec![
+            AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: "w1-60-0".into(),
+                position: 0,
+                track: apple("701", "Row"),
+                availability: AppleRowAvailability::Playable,
+                art_key: Some(key("b3c-0")),
+            }),
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Library, ResourceKind::Playlist, "d7"),
+                title: "List".into(),
+                subtitle: None,
+                track_count: None,
+                art_key: Some(key("b3c-1")),
+            }),
+            AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d8"),
+                title: "Shelf".into(),
+                items: vec![
+                    AppleBrowseItem::Card(AppleBrowseCard {
+                        reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Album, "d9"),
+                        title: "Album".into(),
+                        subtitle: None,
+                        track_count: None,
+                        art_key: Some(key("b3c-2")),
+                    }),
+                    AppleBrowseItem::Song(AppleBrowseSongRow {
+                        occurrence_key: "w1-60-1".into(),
+                        position: 1,
+                        track: apple("702", "Nested row"),
+                        availability: AppleRowAvailability::Playable,
+                        art_key: Some(key("b3c-3")),
+                    }),
+                ],
+            }),
+        ];
+        let collection = CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c7".into(),
+            revision: 2,
+        };
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 200,
+            generation: 1,
+            scope: 60,
+            collection: collection.clone(),
+            request: request.clone(),
+            items,
+            next_cursor: Some("k1".into()),
+        });
+        let [Outbound::AppleBrowsePage { items: shown, .. }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        // Every page item keeps its typed art key, nested shelf items included.
+        let AppleBrowseItem::Song(row) = &shown[0] else {
+            panic!()
+        };
+        assert_eq!(
+            row.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+            Some("b3c-0")
+        );
+        let AppleBrowseItem::Card(card) = &shown[1] else {
+            panic!()
+        };
+        assert_eq!(
+            card.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+            Some("b3c-1")
+        );
+        let AppleBrowseItem::Shelf(shelf) = &shown[2] else {
+            panic!()
+        };
+        let AppleBrowseItem::Card(nested_card) = &shelf.items[0] else {
+            panic!()
+        };
+        assert_eq!(
+            nested_card.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+            Some("b3c-2")
+        );
+        let AppleBrowseItem::Song(nested_row) = &shelf.items[1] else {
+            panic!()
+        };
+        assert_eq!(
+            nested_row.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+            Some("b3c-3")
+        );
+
+        let art = |router: &mut Router,
+                   generation: u64,
+                   collection: CollectionScope,
+                   scope: u64,
+                   art_key: &str,
+                   resource_id: &str,
+                   path: &str| {
+            router.apple_event(AppleEvent::BrowseArt {
+                generation,
+                collection,
+                scope,
+                art_key: AppleBrowseArtKey::new(art_key).unwrap(),
+                resource_id: resource_id.to_owned(),
+                path: path.to_owned(),
+            })
+        };
+        let path = "/art/0123456789abcdef0123456789abcdef.jpg";
+        // Exact wire payload for a matching row cover.
+        let out = art(
+            &mut router,
+            1,
+            collection.clone(),
+            60,
+            "b3c-0",
+            "w1-60-0",
+            path,
+        );
+        assert_eq!(
+            json_out(&out),
+            serde_json::json!([{
+                "op": "appleBrowseArt",
+                "payload": {
+                    "provider": "appleMusic",
+                    "generation": 1,
+                    "collection": {"provider": "appleMusic", "key": "c7", "revision": 2},
+                    "art_key": "b3c-0",
+                    "resource_id": "w1-60-0",
+                    "art_url": path
+                }
+            }])
+        );
+        // A card, a nested card and a nested row each forward for their own key and resource id.
+        for (art_key, resource_id) in [("b3c-1", "d7"), ("b3c-2", "d9"), ("b3c-3", "w1-60-1")] {
+            let out = art(
+                &mut router,
+                1,
+                collection.clone(),
+                60,
+                art_key,
+                resource_id,
+                path,
+            );
+            assert_eq!(
+                json_out(&out)[0]["payload"]["art_key"],
+                serde_json::json!(art_key),
+                "{out:?}"
+            );
+            assert_eq!(
+                json_out(&out)[0]["payload"]["resource_id"],
+                serde_json::json!(resource_id)
+            );
+        }
+        // Matching errors, another scope, wrong key or resource, a wrong provider and bad paths all drop.
+        let wrong_collection = |change: &str| {
+            let mut changed = collection.clone();
+            match change {
+                "key" => changed.key = "c8".into(),
+                "revision" => changed.revision = 99,
+                "provider" => changed.provider = ResourceProvider::Fixture,
+                _ => unreachable!(),
+            }
+            changed
+        };
+        for (generation, changed, scope, art_key, resource_id, bad_path) in [
+            (2, collection.clone(), 60, "b3c-0", "w1-60-0", path),
+            (1, wrong_collection("key"), 60, "b3c-0", "w1-60-0", path),
+            (
+                1,
+                wrong_collection("revision"),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                path,
+            ),
+            (
+                1,
+                wrong_collection("provider"),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                path,
+            ),
+            (1, collection.clone(), 61, "b3c-0", "w1-60-0", path),
+            (1, collection.clone(), 60, "b3c-9", "w1-60-0", path),
+            (1, collection.clone(), 60, "b3c-0", "d7", path),
+            (1, collection.clone(), 60, "b3c-1", "d99", path),
+            (
+                1,
+                collection.clone(),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                "https://is1-ssl.mzstatic.com/image/a.jpg",
+            ),
+            (
+                1,
+                collection.clone(),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                "banana://localhost/art/0123456789abcdef0123456789abcdef.jpg",
+            ),
+            (
+                1,
+                collection.clone(),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                "/art/0123456789abcdef0123456789abcdef.gif",
+            ),
+        ] {
+            assert!(
+                art(
+                    &mut router,
+                    generation,
+                    changed,
+                    scope,
+                    art_key,
+                    resource_id,
+                    bad_path
+                )
+                .is_empty(),
+                "{generation} {scope} {art_key} {resource_id} {bad_path}"
+            );
+        }
+        // The binding stays live while the scope lives, so a cached page re-served after store eviction may use a new path.
+        let other = "/art/ffffffffffffffffffffffffffffffff.png";
+        let out = art(&mut router, 1, collection.clone(), 60, "b3c-2", "d9", other);
+        assert_eq!(json_out(&out)[0]["payload"]["art_url"], other);
+
+        // Retiring the scope drops every binding it owned.
+        assert!(
+            router
+                .apple_event(AppleEvent::BrowseScopeRetired {
+                    generation: 1,
+                    scope: 60
+                })
+                .is_empty()
+        );
+        assert!(
+            art(
+                &mut router,
+                1,
+                collection.clone(),
+                60,
+                "b3c-0",
+                "w1-60-0",
+                path
+            )
+            .is_empty()
+        );
+        assert!(art(&mut router, 1, collection.clone(), 60, "b3c-2", "d9", path).is_empty());
+
+        // A refreshed page gets a new revision and scope; its binding works until an account generation change clears it.
+        router.relay_with_id(201, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let refreshed = CollectionScope {
+            revision: 3,
+            ..collection.clone()
+        };
+        let refreshed_items = vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+            occurrence_key: "w1-61-0".into(),
+            position: 0,
+            track: apple("703", "Refreshed"),
+            availability: AppleRowAvailability::Playable,
+            art_key: Some(key("b3d-0")),
+        })];
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 201,
+            generation: 1,
+            scope: 61,
+            collection: refreshed.clone(),
+            request: request.clone(),
+            items: refreshed_items,
+            next_cursor: None,
+        });
+        assert_eq!(
+            art(
+                &mut router,
+                1,
+                refreshed.clone(),
+                61,
+                "b3d-0",
+                "w1-61-0",
+                path
+            )
+            .len(),
+            1
+        );
+        browse_state(&mut router, 2, AppleBrowseEnabled::CONNECTED);
+        assert!(
+            art(
+                &mut router,
+                2,
+                refreshed.clone(),
+                61,
+                "b3d-0",
+                "w1-61-0",
+                path
+            )
+            .is_empty(),
+            "an account generation change drops every binding"
+        );
+    }
+
+    #[test]
+    fn browse_art_binds_only_items_that_survive_frame_fitting() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::Recommendations);
+        router.relay_with_id(90, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let quotes = "\"".repeat(banana_ipc::MAX_APPLE_CARD_TEXT_BYTES);
+        let mut expected = HashMap::new();
+        let mut items = Vec::new();
+        for shelf in 0..4u32 {
+            let mut nested = Vec::new();
+            for card in 0..9u32 {
+                let key = AppleBrowseArtKey::new(format!("b15-{shelf}-{card}")).unwrap();
+                let handle = format!("d{shelf}{card}");
+                expected.insert(key.clone(), handle.clone());
+                nested.push(AppleBrowseItem::Card(AppleBrowseCard {
+                    reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Album, &handle),
+                    title: quotes.clone(),
+                    subtitle: Some(quotes.clone()),
+                    track_count: Some(10),
+                    art_key: Some(key),
+                }));
+            }
+            items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(
+                    ResourceNamespace::Catalog,
+                    ResourceKind::Shelf,
+                    &format!("ds{shelf}"),
+                ),
+                title: quotes.clone(),
+                items: nested,
+            }));
+        }
+        let out = router.apple_event(AppleEvent::BrowsePage {
+            id: 90,
+            generation: 1,
+            scope: 15,
+            collection: browse_collection(1),
+            request,
+            items,
+            next_cursor: None,
+        });
+        let [Outbound::AppleBrowsePage { items: emitted, .. }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        let emitted_keys: Vec<AppleBrowseArtKey> = emitted
+            .iter()
+            .flat_map(|item| match item {
+                AppleBrowseItem::Shelf(shelf) => shelf
+                    .items
+                    .iter()
+                    .filter_map(|nested| match nested {
+                        AppleBrowseItem::Card(card) => card.art_key.clone(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let trimmed: Vec<AppleBrowseArtKey> = expected
+            .keys()
+            .filter(|key| !emitted_keys.contains(key))
+            .cloned()
+            .collect();
+        assert!(
+            !trimmed.is_empty(),
+            "the quote-heavy page must be trimmed to prove the binding rule"
+        );
+        let bindings = &router.apple.browse_art[&15].keys;
+        assert_eq!(bindings.len(), emitted_keys.len());
+        for key in &emitted_keys {
+            assert_eq!(bindings.get(key), expected.get(key));
+        }
+        for key in &trimmed {
+            assert!(!bindings.contains_key(key));
+        }
+        let path = "/art/0123456789abcdef0123456789abcdef.jpg";
+        let mut art = |key: AppleBrowseArtKey, resource_id: String| {
+            router.apple_event(AppleEvent::BrowseArt {
+                generation: 1,
+                collection: browse_collection(1),
+                scope: 15,
+                art_key: key,
+                resource_id,
+                path: path.into(),
+            })
+        };
+        let kept = emitted_keys[0].clone();
+        let routed = art(kept.clone(), expected.get(&kept).unwrap().clone());
+        assert_eq!(
+            json_out(&routed)[0]["payload"]["art_key"],
+            serde_json::json!(kept.as_str())
+        );
+        let dropped = trimmed[0].clone();
+        assert!(art(dropped.clone(), expected.get(&dropped).unwrap().clone()).is_empty());
+    }
+
+    #[test]
     fn browse_scope_retirement_and_generation_change_remove_browse_allowlist_entries() {
         let (mut router, _) = router();
         browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
@@ -3903,6 +4423,7 @@ mod tests {
                 position: 0,
                 track: apple("601", "Browse one"),
                 availability: AppleRowAvailability::Playable,
+                art_key: None,
             })
         };
         // Page scope 11 allows the row.
@@ -4732,6 +5253,7 @@ mod tests {
                 position,
                 track: apple("201", "Same recording"),
                 availability: AppleRowAvailability::Playable,
+                art_key: None,
             })
         };
         let items = vec![

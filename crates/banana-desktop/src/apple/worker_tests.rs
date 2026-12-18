@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::apple::catalog::{HelperLink, LinkRecv};
+use crate::art::THUMB_ART_CAP;
 use banana_api::apple_json::ArtworkTemplate;
 use banana_apple::art::ArtError;
 use banana_apple::machine::UnavailableReason as Why;
@@ -16,7 +17,7 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 use banana_core::track::{PlainText, TrackMeta};
-use banana_ipc::{AppleArtistFailure, ArtistArtKind};
+use banana_ipc::{AppleArtistFailure, AppleBrowseArtKey, ArtistArtKind};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,6 +111,10 @@ struct Answers {
     browse_held: VecDeque<Notice>,
     /// Storefront code the storefront read answers with; defaults to `FAKE_STOREFRONT`.
     storefront: Option<&'static str>,
+    /// Artwork templates for browse fixtures; defaults to none so older browse tests see keyless items.
+    browse_art: Art,
+    /// When nonzero, the recommendations fixture returns this many shelves of ten nested playlists each.
+    browse_shelves: usize,
 }
 
 /// Artwork of the songs a search returns.
@@ -121,26 +126,45 @@ enum Art {
     Own,
     /// Every song names the same image.
     Shared,
+    /// A template with `{c}` instead of `bb`, like some real Apple artwork URLs.
+    Crop,
 }
 
 fn template(id: &str, art: Art) -> Option<String> {
     let name = match art {
         Art::None => return None,
-        Art::Own => id,
+        Art::Own | Art::Crop => id,
         Art::Shared => "shared",
     };
+    let crop = if art == Art::Crop { "{c}" } else { "bb" };
     Some(format!(
-        "https://is1-ssl.mzstatic.com/image/thumb/{name}/{{w}}x{{h}}bb.{{f}}"
+        "https://is1-ssl.mzstatic.com/image/thumb/{name}/{{w}}x{{h}}{crop}.{{f}}"
     ))
 }
 
-/// The address a thumbnail of this song is fetched from.
+/// The address a thumbnail of this song is fetched from when Rust resolves the template (`{c}` becomes `bb`).
 fn thumb_url(id: &str, art: Art) -> String {
     template(id, art)
         .expect("a song with art")
         .replace("{w}", "300")
         .replace("{h}", "300")
+        .replace("{c}", "bb")
         .replace("{f}", "jpg")
+}
+
+/// The playback URL the helper sends for a template with `{c}`: it fills w, h and f but leaves `{c}` as sent.
+fn helper_playback_url(id: &str, edge: u16) -> String {
+    let edge = edge.to_string();
+    template(id, Art::Crop)
+        .expect("crop art template")
+        .replace("{w}", &edge)
+        .replace("{h}", &edge)
+        .replace("{f}", "jpg")
+}
+
+/// The worker's canonical source key for a resolved artwork URL.
+fn source_key(url: &str) -> String {
+    art_source_key(&ArtworkUrl::parse(url).expect("valid artwork url"))
 }
 
 /// Synthetic storefront id the fake storefront read answers with.
@@ -189,50 +213,100 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
     (page.0, page.1.limit, page.1.offset)
 }
 
+/// Adds a valid mzstatic artwork template to a synthetic browse item when the test asked for browse art.
+fn with_browse_art(mut item: Value, name: &str, art: Art) -> Value {
+    if let Some(url) = template(name, art) {
+        item["attributes"]["artwork"] = json!({"url": url});
+    }
+    item
+}
+
+fn browse_album_value(id: &str, name: &str, artist: &str, count: Option<u32>, art: Art) -> Value {
+    let mut attributes = json!({"name": name, "artistName": artist});
+    if let Some(count) = count {
+        attributes["trackCount"] = json!(count);
+    }
+    with_browse_art(
+        json!({"id": id, "type": "library-albums", "attributes": attributes}),
+        &format!("browse-{id}"),
+        art,
+    )
+}
+
 /// Synthetic typed page data for one fake browse read.
-fn browse_data(request: &BrowseRequest) -> Value {
+fn browse_data(request: &BrowseRequest, art: Art, shelves: usize) -> Value {
     match request {
+        BrowseRequest::Recommendations(page) if page.offset == 0 && shelves > 0 => {
+            let data: Vec<Value> = (0..shelves)
+                .map(|shelf| {
+                    let items: Vec<Value> = (0..10)
+                        .map(|item| {
+                            with_browse_art(
+                                json!({
+                                    "id": format!("pl.{shelf}.{item}"),
+                                    "type": "playlists",
+                                    "attributes": {"name": format!("Playlist {shelf}-{item}"), "trackCount": item + 1}
+                                }),
+                                &format!("browse-pl.{shelf}.{item}"),
+                                art,
+                            )
+                        })
+                        .collect();
+                    json!({
+                        "id": format!("rec.s{shelf}"),
+                        "type": "personal-recommendation",
+                        "attributes": {"title": {"stringForDisplay": format!("Shelf {shelf}")}},
+                        "relationships": {"contents": {"data": items}}
+                    })
+                })
+                .collect();
+            json!({"data": data})
+        }
         BrowseRequest::LibrarySongs(page) if page.offset == 0 => json!({
             "next": "/v1/me/library/songs?offset=25&limit=25",
             "data": [
-                lib_song("i.one", "Mapped One", Some("101")),
-                lib_song("i.upload", "Upload Only", None)
+                with_browse_art(lib_song("i.one", "Mapped One", Some("101")), "browse-i.one", art),
+                with_browse_art(lib_song("i.upload", "Upload Only", None), "browse-i.upload", art)
             ]
         }),
         BrowseRequest::LibrarySongs(page) if page.offset < 200 => {
             let next = page.offset + 25;
             json!({
                 "next": format!("/v1/me/library/songs?offset={next}&limit=25"),
-                "data": [lib_song(&format!("i.s{}", page.offset), "Mapped Two", Some("102"))]
+                "data": [with_browse_art(lib_song(&format!("i.s{}", page.offset), "Mapped Two", Some("102")), &format!("browse-i.s{}", page.offset), art)]
             })
         }
         BrowseRequest::LibrarySongs(_) => json!({
             "data": [lib_song("i.two", "Mapped Two", Some("102"))]
         }),
-        BrowseRequest::RecentPlayed(_) => json!({
-            "data": [
-                {
-                    "id": "al.100",
-                    "type": "albums",
-                    "attributes": {"name": "Recent Album", "artistName": "Album Artist", "trackCount": 12, "artwork": {"url": FAKE_ALBUM_ART}}
-                },
-                {
-                    "id": "p.recent",
-                    "type": "library-playlists",
-                    "attributes": {"name": "Recent List", "curatorName": "Library"}
-                }
-            ]
-        }),
+        BrowseRequest::RecentPlayed(_) => {
+            let album_art =
+                template("recent-album", art).unwrap_or_else(|| FAKE_ALBUM_ART.to_owned());
+            json!({
+                "data": [
+                    {
+                        "id": "al.100",
+                        "type": "albums",
+                        "attributes": {"name": "Recent Album", "artistName": "Album Artist", "trackCount": 12, "artwork": {"url": album_art}}
+                    },
+                    {
+                        "id": "p.recent",
+                        "type": "library-playlists",
+                        "attributes": {"name": "Recent List", "curatorName": "Library"}
+                    }
+                ]
+            })
+        }
         BrowseRequest::LibraryAlbums(page) if page.offset == 0 => json!({
             "next": "/v1/me/library/albums?offset=25&limit=25",
             "data": [
-                {"id": "l.one", "type": "library-albums", "attributes": {"name": "Library Album One", "artistName": "Album Artist", "trackCount": 10, "artwork": {"url": FAKE_ALBUM_ART}}},
-                {"id": "l.two", "type": "library-albums", "attributes": {"name": "Library Album Two", "artistName": "Second Artist", "trackCount": 4}}
+                browse_album_value("l.one", "Library Album One", "Album Artist", Some(10), art),
+                browse_album_value("l.two", "Library Album Two", "Second Artist", Some(4), art)
             ]
         }),
         BrowseRequest::LibraryAlbums(_) => json!({
             "data": [
-                {"id": "l.three", "type": "library-albums", "attributes": {"name": "Library Album Three", "artistName": "Third Artist"}}
+                browse_album_value("l.three", "Library Album Three", "Third Artist", None, art)
             ]
         }),
         BrowseRequest::LibraryArtists(page) if page.offset == 0 => json!({
@@ -250,19 +324,19 @@ fn browse_data(request: &BrowseRequest) -> Value {
         BrowseRequest::LibraryArtistAlbums { id, page } if page.offset == 0 => json!({
             "next": format!("/v1/me/library/artists/{id}/albums?offset=25&limit=25"),
             "data": [
-                {"id": "l.one", "type": "library-albums", "attributes": {"name": "Library Album One", "artistName": "Album Artist", "trackCount": 10, "artwork": {"url": FAKE_ALBUM_ART}}},
-                {"id": "l.two", "type": "library-albums", "attributes": {"name": "Library Album Two", "artistName": "Album Artist", "trackCount": 4}}
+                browse_album_value("l.one", "Library Album One", "Album Artist", Some(10), art),
+                browse_album_value("l.two", "Library Album Two", "Album Artist", Some(4), art)
             ]
         }),
         BrowseRequest::LibraryArtistAlbums { .. } => json!({
             "data": [
-                {"id": "l.three", "type": "library-albums", "attributes": {"name": "Library Album Three", "artistName": "Album Artist"}}
+                browse_album_value("l.three", "Library Album Three", "Album Artist", None, art)
             ]
         }),
         BrowseRequest::LibraryAlbumTracks { id, .. } if id == "l.one" => json!({
             "data": [
-                lib_song("i.a1", "Mapped Album Track", Some("401")),
-                lib_song("i.aup", "Upload Album Track", None)
+                with_browse_art(lib_song("i.a1", "Mapped Album Track", Some("401")), "browse-i.a1", art),
+                with_browse_art(lib_song("i.aup", "Upload Album Track", None), "browse-i.aup", art)
             ]
         }),
         BrowseRequest::LibraryAlbumTracks { .. } => json!({
@@ -270,8 +344,16 @@ fn browse_data(request: &BrowseRequest) -> Value {
         }),
         BrowseRequest::LibraryPlaylists(page) => {
             let data = json!([
-                {"id": "p.lib1", "type": "library-playlists", "attributes": {"name": "Road trip", "curatorName": "Me"}},
-                {"id": "p.lib2", "type": "library-playlists", "attributes": {"name": "Focus", "trackCount": 3}}
+                with_browse_art(
+                    json!({"id": "p.lib1", "type": "library-playlists", "attributes": {"name": "Road trip", "curatorName": "Me"}}),
+                    "browse-p.lib1",
+                    art
+                ),
+                with_browse_art(
+                    json!({"id": "p.lib2", "type": "library-playlists", "attributes": {"name": "Focus", "trackCount": 3}}),
+                    "browse-p.lib2",
+                    art
+                )
             ]);
             if page.offset == 0 {
                 json!({"next": "/v1/me/library/playlists?offset=25&limit=25", "data": data})
@@ -281,7 +363,7 @@ fn browse_data(request: &BrowseRequest) -> Value {
         }
         BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1" => json!({
             "data": [
-                lib_song("i.t1", "First track", Some("201")),
+                with_browse_art(lib_song("i.t1", "First track", Some("201")), "browse-i.t1", art),
                 lib_song("i.up2", "Upload track", None),
                 lib_song("i.t3", "First again", Some("201"))
             ]
@@ -292,7 +374,7 @@ fn browse_data(request: &BrowseRequest) -> Value {
         BrowseRequest::CatalogPlaylistTracks { .. } | BrowseRequest::CatalogAlbumTracks { .. } => {
             json!({
                 "data": [
-                    {"id": "301", "type": "songs", "attributes": {"name": "Catalog Track", "artistName": "Catalog Artist", "durationInMillis": 180_000, "playParams": {"id": "301", "kind": "song"}}}
+                    with_browse_art(json!({"id": "301", "type": "songs", "attributes": {"name": "Catalog Track", "artistName": "Catalog Artist", "durationInMillis": 180_000, "playParams": {"id": "301", "kind": "song"}}}), "browse-301", art)
                 ]
             })
         }
@@ -303,9 +385,9 @@ fn browse_data(request: &BrowseRequest) -> Value {
                 "type": "personal-recommendation",
                 "attributes": {"title": {"stringForDisplay": "Top Picks"}, "resourceTypes": ["playlists", "albums"]},
                 "relationships": {"contents": {"data": [
-                    {"id": "pl.1", "type": "playlists", "attributes": {"name": "Road Trip", "trackCount": 30}},
-                    {"id": "al.1", "type": "albums", "attributes": {"name": "Album One", "artistName": "Artist"}},
-                    {"id": "1001", "type": "songs", "attributes": {"name": "Song One", "artistName": "Artist", "playParams": {"id": "1001", "kind": "song"}}}
+                    with_browse_art(json!({"id": "pl.1", "type": "playlists", "attributes": {"name": "Road Trip", "trackCount": 30}}), "browse-pl.1", art),
+                    with_browse_art(json!({"id": "al.1", "type": "albums", "attributes": {"name": "Album One", "artistName": "Artist"}}), "browse-al.1", art),
+                    with_browse_art(json!({"id": "1001", "type": "songs", "attributes": {"name": "Song One", "artistName": "Artist", "playParams": {"id": "1001", "kind": "song"}}}), "browse-1001", art)
                 ]}}
             }]
         }),
@@ -318,8 +400,8 @@ fn browse_data(request: &BrowseRequest) -> Value {
         }),
         BrowseRequest::RecommendationContents { id, .. } if id == "rec.one" => json!({
             "data": [
-                {"id": "1002", "type": "songs", "attributes": {"name": "Shelf Song", "artistName": "Artist", "playParams": {"id": "1002", "kind": "song"}}},
-                {"id": "pl.2", "type": "playlists", "attributes": {"name": "Second", "trackCount": 4}}
+                with_browse_art(json!({"id": "1002", "type": "songs", "attributes": {"name": "Shelf Song", "artistName": "Artist", "playParams": {"id": "1002", "kind": "song"}}}), "browse-1002", art),
+                with_browse_art(json!({"id": "pl.2", "type": "playlists", "attributes": {"name": "Second", "trackCount": 4}}), "browse-pl.2", art)
             ]
         }),
         BrowseRequest::RecommendationContents { id, .. } => json!({
@@ -371,7 +453,11 @@ impl HelperLink for Link {
                 a.browse_sent.push((kind.to_owned(), limit, offset));
                 let reply = a.browse_replies.pop_front().unwrap_or(BrowseReply::Ok);
                 let notice = match reply {
-                    BrowseReply::Ok => answer(id, None, browse_data(request)),
+                    BrowseReply::Ok => answer(
+                        id,
+                        None,
+                        browse_data(request, a.browse_art, a.browse_shelves),
+                    ),
                     BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
                     BrowseReply::Malformed => answer(id, None, json!({"data": "not a page"})),
                 };
@@ -1198,11 +1284,11 @@ fn only_the_first_results_get_a_thumbnail_and_only_a_few_download_at_once() {
     assert_eq!(got, ids[..MAX_THUMBS].iter().cloned().collect());
     let most = rig.fetcher.most.load(Ordering::SeqCst);
     assert!(
-        (2..=THUMB_THREADS).contains(&most),
-        "downloads run side by side, but never more than {THUMB_THREADS}: {most}"
+        (2..=MAX_BACKGROUND_ART_DOWNLOADS).contains(&most),
+        "downloads run side by side, but never more than {MAX_BACKGROUND_ART_DOWNLOADS}: {most}"
     );
-    assert!(rig.worker.thumb_running.is_empty());
-    assert!(rig.worker.thumb_queue.is_empty() && rig.worker.thumb_waiters.is_empty());
+    assert!(rig.worker.art_running.is_empty());
+    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_waiters.is_empty());
 }
 
 #[test]
@@ -1217,17 +1303,17 @@ fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
         rig.worker.queue_thumbs(q as u32 + 1, &songs, &mut out);
     }
     // 100 images were asked for; four are downloading and no more than the cap are waiting.
-    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
-    assert_eq!(rig.worker.thumb_queue.len(), THUMB_QUEUE_CAP);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
     assert_eq!(
-        rig.worker.thumb_waiters.len(),
-        THUMB_QUEUE_CAP + THUMB_THREADS,
+        rig.worker.art_waiters.len(),
+        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
         "a dropped image keeps no waiter"
     );
     // The oldest waiting images went: the first search's, after its first four that were already downloading.
     let waiting: HashSet<&str> = rig
         .worker
-        .thumb_queue
+        .art_queue
         .iter()
         .map(|url| url.as_str())
         .collect();
@@ -1238,7 +1324,7 @@ fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
 
 #[test]
 fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
-    for (broken, size) in [(true, 0), (false, THUMB_MAX_BYTES as usize + 1)] {
+    for (broken, size) in [(true, 0), (false, COVER_MAX_BYTES as usize + 1)] {
         let mut rig = new_rig(&[]);
         rig.fetcher.broken.store(broken, Ordering::SeqCst);
         rig.fetcher.size.store(size, Ordering::SeqCst);
@@ -1254,8 +1340,8 @@ fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
         let mut late = late;
         late.extend(rig.drain(Duration::from_millis(300)));
         assert!(covers(&late).is_empty(), "{late:?}");
-        assert!(rig.worker.thumb_running.is_empty());
-        assert!(rig.worker.thumb_waiters.is_empty());
+        assert!(rig.worker.art_running.is_empty());
+        assert!(rig.worker.art_waiters.is_empty());
         // A good image after that works again.
         rig.fetcher.broken.store(false, Ordering::SeqCst);
         rig.fetcher.size.store(0, Ordering::SeqCst);
@@ -1268,7 +1354,7 @@ fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
     let mut rig = new_rig(&[]);
     rig.fetcher
         .size
-        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
     rig.send(load(Some(slot(1, "a1")), [None, None]));
     rig.send(now_playing(
         "a1",
@@ -1340,6 +1426,49 @@ fn arts(out: &[WorkerOut]) -> Vec<(EntryId, String)> {
         .collect()
 }
 
+/// The browse cover events in some output: generation, collection, scope, art key, resource id and route path.
+fn browse_arts(
+    out: &[WorkerOut],
+) -> Vec<(u64, CollectionScope, u64, AppleBrowseArtKey, String, String)> {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::BrowseArt {
+                generation,
+                collection,
+                scope,
+                art_key,
+                resource_id,
+                path,
+            } => Some((
+                *generation,
+                collection.clone(),
+                *scope,
+                art_key.clone(),
+                resource_id.clone(),
+                path.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn item_art_key(item: &AppleBrowseItem) -> Option<AppleBrowseArtKey> {
+    match item {
+        AppleBrowseItem::Song(row) => row.art_key.clone(),
+        AppleBrowseItem::Card(card) => card.art_key.clone(),
+        AppleBrowseItem::Shelf(_) => None,
+    }
+}
+
+fn item_resource_id(item: &AppleBrowseItem) -> Option<String> {
+    match item {
+        AppleBrowseItem::Song(row) => Some(row.occurrence_key.clone()),
+        AppleBrowseItem::Card(card) => Some(card.reference.id.clone()),
+        AppleBrowseItem::Shelf(_) => None,
+    }
+}
+
 #[test]
 fn a_search_thumbnail_and_the_playing_song_share_one_download_search_first() {
     let mut rig = new_rig(&[]);
@@ -1348,7 +1477,7 @@ fn a_search_thumbnail_and_the_playing_song_share_one_download_search_first() {
     rig.send(search(7));
     rig.until(|seen| !events(seen).is_empty());
     // The thumbnail is downloading now. The song plays from that result and wants the same image.
-    assert_eq!(rig.worker.thumb_running.len(), 1);
+    assert_eq!(rig.worker.art_running.len(), 1);
     rig.send(load(Some(slot(1, "101")), [None, None]));
     let mut out = rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
     assert!(
@@ -1390,7 +1519,7 @@ fn a_search_thumbnail_and_the_playing_song_share_one_download_playback_first() {
     got.sort();
     assert_eq!(got, [(7, "101".to_owned()), (7, "102".to_owned())]);
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
 }
 
 #[test]
@@ -1399,7 +1528,7 @@ fn an_image_too_big_for_a_thumbnail_is_still_fetched_for_the_playing_song() {
     rig.fetcher.delay.store(300, Ordering::SeqCst);
     rig.fetcher
         .size
-        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
     answer_search(&rig, &["101"], Art::Own);
     rig.send(search(7));
     rig.until(|seen| !events(seen).is_empty());
@@ -1418,8 +1547,8 @@ fn an_image_too_big_for_a_thumbnail_is_still_fetched_for_the_playing_song() {
         [thumb_url("101", Art::Own), thumb_url("101", Art::Own)]
     );
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.thumb_waiters.is_empty());
-    assert!(rig.worker.thumb_running.is_empty() && rig.worker.art_in_flight.is_empty());
+    assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.art_running.is_empty() && rig.worker.art_in_flight.is_empty());
 }
 
 #[test]
@@ -1430,12 +1559,12 @@ fn a_playing_song_takes_over_a_thumbnail_that_is_still_waiting_for_a_thread() {
     let mut out = Vec::new();
     rig.worker
         .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
-    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
-    assert_eq!(rig.worker.thumb_queue.len(), 6);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), 6);
     // w9 has not started. The playing song wants it now.
     rig.send(load(Some(slot(1, "w9")), [None, None]));
     rig.send(now_playing("w9", Some(&thumb_url("w9", Art::Own))));
-    assert_eq!(rig.worker.thumb_queue.len(), 5, "it left the queue");
+    assert_eq!(rig.worker.art_queue.len(), 5, "it left the queue");
     assert_eq!(rig.worker.art_in_flight.len(), 1);
     let out = rig.until(|seen| covers(seen).len() == 10 && !arts(seen).is_empty());
     let mut urls = fetched(&rig);
@@ -1451,7 +1580,7 @@ fn a_playing_song_takes_over_a_thumbnail_that_is_still_waiting_for_a_thread() {
         "the track in the results got its cover from that fetch"
     );
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
 }
 
 #[test]
@@ -1461,7 +1590,7 @@ fn an_oversized_image_the_playing_song_fetched_first_is_never_a_search_thumbnail
     // Valid for playback, one byte over what a search thumbnail may be.
     rig.fetcher
         .size
-        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
     rig.send(load(Some(slot(1, "101")), [None, None]));
     rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
     answer_search(&rig, &["101"], Art::Own);
@@ -1474,7 +1603,7 @@ fn an_oversized_image_the_playing_song_fetched_first_is_never_a_search_thumbnail
     let late = rig.drain(Duration::from_millis(200));
     assert!(covers(&late).is_empty());
     assert_eq!(fetched(&rig), [thumb_url("101", Art::Own)], "one request");
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
 }
 
 #[test]
@@ -1482,7 +1611,7 @@ fn an_oversized_image_already_in_the_main_list_gives_no_cover_and_no_new_downloa
     let mut rig = new_rig(&[]);
     rig.fetcher
         .size
-        .store(THUMB_MAX_BYTES as usize + 1, Ordering::SeqCst);
+        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
     rig.send(load(Some(slot(1, "101")), [None, None]));
     rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
     rig.until(|seen| !arts(seen).is_empty());
@@ -1517,7 +1646,7 @@ fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_ba
     let mut out = Vec::new();
     rig.worker
         .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
-    assert_eq!(rig.worker.thumb_queue.len(), 6);
+    assert_eq!(rig.worker.art_queue.len(), 6);
     // w9 is waiting for a thread; the song takes it over, and its fetch thread does not start.
     rig.send(load(Some(slot(1, "w9")), [None, None]));
     let out = rig.send(now_playing("w9", Some(&thumb_url("w9", Art::Own))));
@@ -1529,12 +1658,12 @@ fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_ba
     assert!(rig.worker.art_in_flight.is_empty());
     assert!(
         rig.worker
-            .thumb_waiters
-            .contains_key(&thumb_url("w9", Art::Own)),
+            .art_waiters
+            .contains_key(&source_key(&thumb_url("w9", Art::Own))),
         "its search waiter is still there"
     );
     assert_eq!(
-        rig.worker.thumb_queue.len(),
+        rig.worker.art_queue.len(),
         6,
         "and its download is queued again"
     );
@@ -1547,7 +1676,7 @@ fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_ba
     rig.send(search(8));
     let out = rig.until(|seen| covers(seen).iter().any(|(q, ..)| *q == 8));
     assert_eq!(covers(&out).iter().filter(|(q, ..)| *q == 8).count(), 1);
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
 }
 
 #[test]
@@ -1563,14 +1692,14 @@ fn signing_out_drops_the_waiting_thumbnails_and_the_song_waiting_for_one() {
     assert_eq!(rig.worker.play_after_thumb.len(), 1);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(rig.worker.play_after_thumb.is_empty());
-    assert!(rig.worker.thumb_queue.is_empty() && rig.worker.thumb_waiters.is_empty());
+    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_waiters.is_empty());
     // The downloads that were running end without a word for anyone.
     let late = rig.drain(Duration::from_millis(500));
     assert!(
         covers(&late).is_empty() && arts(&late).is_empty(),
         "{late:?}"
     );
-    assert!(rig.worker.thumb_running.is_empty());
+    assert!(rig.worker.art_running.is_empty());
 }
 
 #[test]
@@ -1581,9 +1710,9 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
     let mut out = Vec::new();
     rig.worker
         .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
-    assert_eq!(rig.worker.thumb_running.len(), THUMB_THREADS);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
     // The same account (or another) signs in again and searches while w0 and w1 are still downloading, and w6 is new.
     let again = numbered("w", 2)
         .into_iter()
@@ -1592,16 +1721,13 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
     rig.worker
         .queue_thumbs(8, &songs_with_art(&again, Art::Own), &mut out);
     assert_eq!(
-        rig.worker.thumb_queue.len(),
+        rig.worker.art_queue.len(),
         1,
         "only the new image is queued: {:?}",
-        rig.worker.thumb_queue
+        rig.worker.art_queue
     );
-    assert_eq!(
-        rig.worker.thumb_queue[0].as_str(),
-        thumb_url("w6", Art::Own)
-    );
-    assert!(rig.worker.thumb_running.len() <= THUMB_THREADS);
+    assert_eq!(rig.worker.art_queue[0].as_str(), thumb_url("w6", Art::Own));
+    assert!(rig.worker.art_running.len() <= MAX_BACKGROUND_ART_DOWNLOADS);
     let out = rig.until(|seen| covers(seen).len() == 3);
     let mut got: Vec<_> = covers(&out).into_iter().map(|(q, id, _)| (q, id)).collect();
     got.sort();
@@ -1618,10 +1744,10 @@ fn a_search_after_sign_out_waits_for_the_old_download_instead_of_starting_a_seco
     unique.dedup();
     assert_eq!(urls, unique, "no image was downloaded twice");
     assert!(
-        rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS,
-        "never more than {THUMB_THREADS} downloads at once"
+        rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS,
+        "never more than {MAX_BACKGROUND_ART_DOWNLOADS} downloads at once"
     );
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
 }
 
 // ---------- artists of results, and artist pages ----------
@@ -1862,8 +1988,8 @@ fn a_full_artist_page_stays_inside_the_download_caps() {
     let out = rig.until(|seen| pictures(seen).len() == 1 + 24 + 20);
     assert_eq!(pictures(&out).len(), 45);
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 45);
-    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS);
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS);
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
 }
 
 #[test]
@@ -3318,6 +3444,911 @@ fn library_albums_artists_and_artist_albums_open_through_typed_references() {
         );
     }
     assert_eq!(generation, 1);
+}
+
+#[test]
+fn browse_pages_emit_typed_art_keys_then_cover_events_in_display_order() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.send(browse_msg(120, req(AppleBrowseView::Recommendations)));
+    let out = rig.until(|seen| page_for(seen, 120).is_some() && browse_arts(seen).len() == 3);
+    let page_event = events(&out)
+        .iter()
+        .position(|event| matches!(event, AppleEvent::BrowsePage { id: 120, .. }))
+        .expect("page event");
+    let first_art = events(&out)
+        .iter()
+        .position(|event| matches!(event, AppleEvent::BrowseArt { .. }))
+        .expect("art event");
+    assert!(
+        page_event < first_art,
+        "the page with its keys goes out before any cover path: {out:?}"
+    );
+    let page = page_for(&out, 120).expect("recommendations page");
+    let scope = page.2;
+    let [AppleBrowseItem::Shelf(shelf)] = page.4.as_slice() else {
+        panic!("one recommendation shelf expected: {out:?}");
+    };
+    assert_eq!(shelf.items.len(), 3);
+    let expected_keys: Vec<AppleBrowseArtKey> = (0..3)
+        .map(|index| AppleBrowseArtKey::new(format!("b{scope:x}-{index}")).unwrap())
+        .collect();
+    let keys: Vec<AppleBrowseArtKey> = shelf
+        .items
+        .iter()
+        .map(|item| item_art_key(item).expect("nested art key"))
+        .collect();
+    assert_eq!(keys, expected_keys);
+    let mut expected_pairs: Vec<(String, String)> = shelf
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item_art_key(item).unwrap().as_str().to_owned(),
+                item_resource_id(item).unwrap(),
+            )
+        })
+        .collect();
+    expected_pairs.sort();
+    let arts = browse_arts(&out);
+    assert_eq!(arts.len(), 3);
+    let mut got_pairs = Vec::new();
+    for (event_generation, collection, event_scope, key, resource_id, path) in &arts {
+        assert_eq!(*event_generation, generation);
+        assert_eq!(collection.provider, ResourceProvider::AppleMusic);
+        assert_eq!(collection.revision, 1);
+        assert_eq!(*event_scope, scope);
+        assert!(
+            path.starts_with("/art/") && path.ends_with(".png"),
+            "{path}"
+        );
+        got_pairs.push((key.as_str().to_owned(), resource_id.clone()));
+    }
+    got_pairs.sort();
+    assert_eq!(got_pairs, expected_pairs);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 3);
+    let mut expected_urls = vec![
+        thumb_url("browse-pl.1", Art::Own),
+        thumb_url("browse-al.1", Art::Own),
+        thumb_url("browse-1001", Art::Own),
+    ];
+    expected_urls.sort();
+    assert_eq!(fetched(&rig), expected_urls);
+
+    // Library artists carry no artwork attribute, so their cards stay keyless and start no download.
+    let count_before = rig.fetcher.count.load(Ordering::SeqCst);
+    let out = rig.browse(121, req(AppleBrowseView::LibraryArtists));
+    let artists = page_for(&out, 121).expect("library artists page");
+    assert!(
+        artists.4.iter().all(|item| item_art_key(item).is_none()),
+        "library artist cards stay keyless"
+    );
+    let late = rig.drain(Duration::from_millis(100));
+    assert!(browse_arts(&late).is_empty());
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), count_before);
+
+    // Library album cards keep art keys in display order and correlate to their opaque reference ids.
+    rig.send(browse_msg(122, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| page_for(seen, 122).is_some() && browse_arts(seen).len() == 2);
+    let albums = page_for(&out, 122).expect("library albums page");
+    let album_scope = albums.2;
+    let (AppleBrowseItem::Card(first), AppleBrowseItem::Card(second)) =
+        (&albums.4[0], &albums.4[1])
+    else {
+        panic!("album cards expected: {out:?}");
+    };
+    let expected_first = format!("b{album_scope:x}-0");
+    let expected_second = format!("b{album_scope:x}-1");
+    assert_eq!(
+        first.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+        Some(expected_first.as_str())
+    );
+    assert_eq!(
+        second.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+        Some(expected_second.as_str())
+    );
+    let mut got: Vec<(String, String)> = browse_arts(&out)
+        .into_iter()
+        .map(|(_, _, event_scope, key, resource_id, _)| {
+            assert_eq!(event_scope, album_scope);
+            (key.as_str().to_owned(), resource_id)
+        })
+        .collect();
+    got.sort();
+    let mut expected = vec![
+        (
+            first.art_key.as_ref().unwrap().as_str().to_owned(),
+            first.reference.id.clone(),
+        ),
+        (
+            second.art_key.as_ref().unwrap().as_str().to_owned(),
+            second.reference.id.clone(),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn browse_art_refs_cover_each_shelf_preview_and_stay_capped() {
+    // Three shelves of ten: each shelf's first six preview cards carry keys in display order; its hidden tail is keyless.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    {
+        let mut link = rig.link.0.lock().unwrap();
+        link.browse_art = Art::Own;
+        link.browse_shelves = 3;
+    }
+    rig.send(browse_msg(130, req(AppleBrowseView::Recommendations)));
+    let visible = 3 * BROWSE_SHELF_ART_COLS;
+    let out = rig.until(|seen| page_for(seen, 130).is_some() && browse_arts(seen).len() == visible);
+    let page = page_for(&out, 130).expect("recommendations page");
+    let scope = page.2;
+    let mut expected_pairs = Vec::new();
+    for (shelf_index, item) in page.4.iter().enumerate() {
+        let AppleBrowseItem::Shelf(shelf) = item else {
+            panic!("shelf expected")
+        };
+        assert_eq!(
+            shelf.items.len(),
+            MAX_APPLE_SHELF_ITEMS,
+            "the page keeps every shelf item even when only the preview gets covers"
+        );
+        for (index, nested) in shelf.items.iter().enumerate() {
+            let key = item_art_key(nested);
+            if index < BROWSE_SHELF_ART_COLS {
+                let expected =
+                    format!("b{scope:x}-{}", shelf_index * BROWSE_SHELF_ART_COLS + index);
+                assert_eq!(
+                    key.as_ref().map(AppleBrowseArtKey::as_str),
+                    Some(expected.as_str()),
+                    "shelf {shelf_index} item {index}"
+                );
+                expected_pairs.push((expected, item_resource_id(nested).expect("resource id")));
+            } else {
+                assert_eq!(
+                    key, None,
+                    "hidden shelf item {shelf_index}:{index} stays keyless"
+                );
+            }
+        }
+    }
+    let arts = browse_arts(&out);
+    assert_eq!(arts.len(), visible);
+    let mut got_pairs: Vec<(String, String)> = Vec::new();
+    for (event_generation, collection, event_scope, key, resource_id, path) in &arts {
+        assert_eq!(*event_generation, generation);
+        assert_eq!(collection.provider, ResourceProvider::AppleMusic);
+        assert_eq!(collection.revision, 1);
+        assert_eq!(*event_scope, scope);
+        assert!(
+            path.starts_with("/art/") && path.ends_with(".png"),
+            "{path}"
+        );
+        got_pairs.push((key.as_str().to_owned(), resource_id.clone()));
+    }
+    expected_pairs.sort();
+    got_pairs.sort();
+    assert_eq!(got_pairs, expected_pairs);
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        visible,
+        "hidden shelf tails start no download"
+    );
+    assert!(
+        rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS,
+        "background covers share the four slots"
+    );
+    rig.drain(Duration::from_millis(50));
+    assert!(rig.worker.art_running.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty());
+
+    // Seven shelves of ten reach the 36-cover page cap: the first six shelves get their preview keys, later shelves
+    // stay keyless.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    {
+        let mut link = rig.link.0.lock().unwrap();
+        link.browse_art = Art::Own;
+        link.browse_shelves = 7;
+    }
+    rig.send(browse_msg(131, req(AppleBrowseView::Recommendations)));
+    let out = rig.until(|seen| {
+        page_for(seen, 131).is_some() && browse_arts(seen).len() == MAX_BROWSE_ART_REFS
+    });
+    let page = page_for(&out, 131).expect("recommendations page");
+    let scope = page.2;
+    let mut key_index = 0usize;
+    for (shelf_index, item) in page.4.iter().enumerate() {
+        let AppleBrowseItem::Shelf(shelf) = item else {
+            panic!("shelf expected")
+        };
+        for (index, nested) in shelf.items.iter().enumerate() {
+            let key = item_art_key(nested);
+            if index < BROWSE_SHELF_ART_COLS && key_index < MAX_BROWSE_ART_REFS {
+                assert_eq!(
+                    key.as_ref().map(AppleBrowseArtKey::as_str),
+                    Some(format!("b{scope:x}-{key_index}").as_str()),
+                    "key {key_index}"
+                );
+                key_index += 1;
+            } else {
+                assert_eq!(
+                    key, None,
+                    "shelf {shelf_index} item {index} past the page cover cap"
+                );
+            }
+        }
+    }
+    assert_eq!(key_index, MAX_BROWSE_ART_REFS);
+    let arts = browse_arts(&out);
+    assert_eq!(arts.len(), MAX_BROWSE_ART_REFS);
+    assert!(
+        arts.iter().all(
+            |(event_generation, _, event_scope, _, _, path)| *event_generation == generation
+                && *event_scope == scope
+                && path.starts_with("/art/")
+        ),
+        "{arts:?}"
+    );
+    let keys: HashSet<String> = arts
+        .iter()
+        .map(|(_, _, _, key, _, _)| key.as_str().to_owned())
+        .collect();
+    assert_eq!(keys.len(), MAX_BROWSE_ART_REFS);
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        MAX_BROWSE_ART_REFS
+    );
+    rig.drain(Duration::from_millis(50));
+    assert!(rig.worker.art_running.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_waiters.is_empty());
+}
+
+#[test]
+fn cached_browse_pages_reuse_keys_and_requeue_evicted_covers_while_refresh_gets_new_keys() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.send(browse_msg(140, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| page_for(seen, 140).is_some() && browse_arts(seen).len() == 2);
+    let first = page_for(&out, 140).expect("albums page");
+    let old_scope = first.2;
+    let old_keys: Vec<String> = first
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert_eq!(old_keys.len(), 2);
+    let old_paths: Vec<String> = browse_arts(&out)
+        .into_iter()
+        .map(|(_, _, _, _, _, path)| path)
+        .collect();
+
+    // A warm cached visit reports the same page keys and held cover paths with no new download.
+    let count_before = rig.fetcher.count.load(Ordering::SeqCst);
+    let out = rig.browse(141, req(AppleBrowseView::LibraryAlbums));
+    let warm = page_for(&out, 141).expect("warm albums page");
+    assert_eq!(warm.2, old_scope);
+    let warm_keys: Vec<String> = warm
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert_eq!(warm_keys, old_keys);
+    let warm_arts = browse_arts(&out);
+    assert_eq!(warm_arts.len(), 2);
+    assert_eq!(
+        warm_arts
+            .iter()
+            .map(|(_, _, _, _, _, path)| path.clone())
+            .collect::<HashSet<_>>(),
+        old_paths.iter().cloned().collect::<HashSet<_>>()
+    );
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), count_before);
+
+    // Evict both cover records from the bounded store; re-serving the cached page re-queues the same keys.
+    for n in 0..THUMB_ART_CAP {
+        rig.worker.art.store.insert_thumb(
+            &format!("https://is1-ssl.mzstatic.com/evict/{n}/300x300bb.jpg"),
+            ArtKind::Jpeg,
+            vec![1],
+        );
+    }
+    for index in ["l.one", "l.two"] {
+        assert_eq!(
+            rig.worker.art.store.find_source(&source_key(&thumb_url(
+                &format!("browse-{index}"),
+                Art::Own
+            ))),
+            None
+        );
+    }
+    let page_out = rig.send(browse_msg(142, req(AppleBrowseView::LibraryAlbums)));
+    let requeued = page_for(&page_out, 142).expect("cached albums page is served at once");
+    let mut out = rig.until(|seen| browse_arts(seen).len() == 2);
+    out.extend(page_out);
+    assert_eq!(requeued.2, old_scope);
+    let requeued_keys: Vec<String> = requeued
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert_eq!(requeued_keys, old_keys);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), count_before + 2);
+
+    // Refresh replaces the page chain: a new scope and new keys, with the old scope retired.
+    rig.send(browse_msg(
+        143,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibraryAlbums)
+        },
+    ));
+    let out = rig
+        .until(|seen| pages(seen).iter().any(|page| page.0 == 143) && browse_arts(seen).len() == 2);
+    let refreshed = page_for(&out, 143).expect("refreshed albums page");
+    assert_eq!(refreshed.1, generation);
+    assert_ne!(refreshed.2, old_scope);
+    let new_keys: Vec<String> = refreshed
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        new_keys,
+        [
+            format!("b{:x}-0", refreshed.2),
+            format!("b{:x}-1", refreshed.2)
+        ]
+    );
+    assert!(new_keys.iter().all(|key| !old_keys.contains(key)));
+    assert!(browse_arts(&out).iter().all(|(_, _, scope, key, ..)| {
+        *scope == refreshed.2 && new_keys.contains(&key.as_str().to_owned())
+    }));
+}
+
+#[test]
+fn browse_art_waiters_stop_on_sign_out_and_page_retirement_without_stale_events() {
+    // Sign out while browse covers are downloading: no stale BrowseArt event is reported.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(200, Ordering::SeqCst);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.send(browse_msg(150, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 150));
+    assert!(browse_arts(&out).is_empty(), "covers are still downloading");
+    assert_eq!(rig.worker.art_waiters.len(), 2);
+    rig.send(auth(AuthState::SignedOut));
+    assert!(rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
+    let late = rig.drain(Duration::from_millis(500));
+    assert!(browse_arts(&late).is_empty(), "{late:?}");
+    assert!(rig.worker.art_running.is_empty());
+
+    // Refresh retiring the old page scope drops its waiters; only the new scope's keys may produce art events.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.send(browse_msg(151, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 151));
+    let old = page_for(&out, 151).expect("old albums page");
+    let old_keys: HashSet<String> = old
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    rig.send(browse_msg(
+        152,
+        AppleBrowseRequest {
+            refresh: true,
+            ..req(AppleBrowseView::LibraryAlbums)
+        },
+    ));
+    let out = rig
+        .until(|seen| pages(seen).iter().any(|page| page.0 == 152) && browse_arts(seen).len() == 2);
+    let refreshed = page_for(&out, 152).expect("refreshed albums page");
+    let new_keys: HashSet<String> = refreshed
+        .4
+        .iter()
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert!(new_keys.is_disjoint(&old_keys));
+    for (_, _, scope, key, ..) in browse_arts(&out) {
+        assert_eq!(scope, refreshed.2);
+        assert!(
+            new_keys.contains(key.as_str()),
+            "stale key {}",
+            key.as_str()
+        );
+    }
+}
+
+#[test]
+fn browse_covers_are_purged_from_the_shared_store_on_sign_out_and_generation_change() {
+    let covers =
+        ["browse-l.one", "browse-l.two"].map(|name| source_key(&thumb_url(name, Art::Own)));
+    let loaded = |id: u32| {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        let generation = sign_in_browse(&mut rig);
+        rig.link.0.lock().unwrap().browse_art = Art::Own;
+        rig.send(browse_msg(id, req(AppleBrowseView::LibraryAlbums)));
+        let out = rig.until(|seen| page_for(seen, id).is_some() && browse_arts(seen).len() == 2);
+        assert_eq!(browse_arts(&out).len(), 2);
+        for key in &covers {
+            assert!(
+                rig.worker.art.store.find_source(key).is_some(),
+                "cover held before cleanup: {key}"
+            );
+        }
+        (rig, generation)
+    };
+
+    // The page's Sign out bumps the generation and drops browse covers, keeping the main list.
+    let (mut rig, generation) = loaded(155);
+    let main_key = source_key("https://is1-ssl.mzstatic.com/playing.jpg");
+    rig.worker
+        .art
+        .store
+        .insert(&main_key, ArtKind::Jpeg, vec![1, 2, 3]);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert_eq!(rig.worker.browse.generation, generation + 1);
+    for key in &covers {
+        assert_eq!(
+            rig.worker.art.store.find_source(key),
+            None,
+            "browse cover purged on sign out: {key}"
+        );
+    }
+    assert!(rig.worker.art.store.find_source(&main_key).is_some());
+
+    // A helper-reported sign out purges them too.
+    let (mut rig, _) = loaded(156);
+    rig.send(auth(AuthState::SignedOut));
+    for key in &covers {
+        assert_eq!(
+            rig.worker.art.store.find_source(key),
+            None,
+            "browse cover purged on helper sign out: {key}"
+        );
+    }
+
+    // A helper replacement raises the generation and purges the old account's browse covers.
+    let (mut rig, generation) = loaded(157);
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Recovering)));
+    assert_ne!(rig.worker.browse.generation, generation);
+    for key in &covers {
+        assert_eq!(
+            rig.worker.art.store.find_source(key),
+            None,
+            "browse cover purged on generation change: {key}"
+        );
+    }
+}
+
+#[test]
+fn missing_failed_or_oversized_browse_covers_leave_placeholders() {
+    for (broken, size) in [(true, 0), (false, COVER_MAX_BYTES as usize + 1)] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        sign_in_browse(&mut rig);
+        rig.fetcher.broken.store(broken, Ordering::SeqCst);
+        rig.fetcher.size.store(size, Ordering::SeqCst);
+        rig.link.0.lock().unwrap().browse_art = Art::Own;
+        rig.send(browse_msg(160, req(AppleBrowseView::LibraryAlbums)));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 160));
+        let page = page_for(&out, 160).expect("albums page");
+        assert!(page.4.iter().filter_map(item_art_key).count() == 2);
+        let fetcher = Arc::clone(&rig.fetcher);
+        let late = rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 2);
+        let mut late = late;
+        late.extend(rig.drain(Duration::from_millis(250)));
+        assert!(browse_arts(&late).is_empty(), "{late:?}");
+        rig.drain(Duration::from_millis(100));
+        assert!(rig.worker.art_running.is_empty());
+        assert!(rig.worker.art_waiters.is_empty());
+        assert!(rig.worker.art_queue.is_empty());
+    }
+}
+
+#[test]
+fn search_and_browse_covers_share_one_scheduler_in_either_arrival_order() {
+    // Search first: its background download of the shared source is joined by browse waiters.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    {
+        let mut link = rig.link.0.lock().unwrap();
+        link.search_art = Art::Shared;
+        link.browse_art = Art::Shared;
+    }
+    answer_search(&rig, &["101", "102"], Art::Shared);
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::SearchResults { .. }))
+    });
+    assert_eq!(rig.worker.art_running.len(), 1);
+    rig.send(browse_msg(170, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| {
+        pages(seen).iter().any(|page| page.0 == 170)
+            && covers(seen).len() == 2
+            && browse_arts(seen).len() == 2
+    });
+    assert_eq!(
+        out.iter()
+            .filter(|out| matches!(out, WorkerOut::Event(AppleEvent::SearchResults { .. })))
+            .count(),
+        0
+    );
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "one shared download"
+    );
+    assert_eq!(
+        fetched(&rig),
+        [thumb_url("shared", Art::Shared)],
+        "the search and both browse cards share one source URL"
+    );
+
+    // Browse first: search joins the running background cover for the same source.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    {
+        let mut link = rig.link.0.lock().unwrap();
+        link.search_art = Art::Shared;
+        link.browse_art = Art::Shared;
+    }
+    rig.send(browse_msg(171, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 171));
+    assert!(browse_arts(&out).is_empty());
+    assert_eq!(rig.worker.art_running.len(), 1);
+    rig.send(search(8));
+    let out = rig.until(|seen| covers(seen).len() == 2 && browse_arts(seen).len() == 2);
+    assert_eq!(covers(&out).len(), 2);
+    assert_eq!(browse_arts(&out).len(), 2);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 1);
+    assert_eq!(fetched(&rig), [thumb_url("shared", Art::Shared)]);
+}
+
+#[test]
+fn crop_and_size_differences_dedupe_by_canonical_source() {
+    let bb = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg";
+    let crop = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300{c}.jpg";
+    let bigger = "https://is1-ssl.mzstatic.com/image/thumb/101/600x600{c}.jpg";
+    let query = "https://is1-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg?x=1";
+    assert_eq!(source_key(crop), source_key(bb));
+    assert_eq!(source_key(bigger), source_key(bb));
+    assert_eq!(source_key(query), source_key(bb));
+    assert_ne!(
+        source_key(bb),
+        source_key("https://is1-ssl.mzstatic.com/image/thumb/102/300x300bb.jpg")
+    );
+    assert_ne!(
+        source_key(bb),
+        source_key("https://is2-ssl.mzstatic.com/image/thumb/101/300x300bb.jpg")
+    );
+
+    // Playback first with the helper's unresolved {c} URL; the search template resolves to bb and joins the same fetch.
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    answer_search(&rig, &["101"], Art::Crop);
+    let play = helper_playback_url("101", 600);
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", Some(&play)));
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    rig.send(search(7));
+    let out = rig.until(|seen| covers(seen).len() == 1 && arts(seen).len() == 1);
+    assert_eq!(covers(&out)[0].1, "101");
+    assert_eq!(arts(&out)[0].0, EntryId::from_raw(1));
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "one download for both views"
+    );
+    assert_eq!(fetched(&rig), [play]);
+
+    // Search first with Rust's 300x300bb URL; playback with the helper's 600x600{c} URL joins the running cover.
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    answer_search(&rig, &["101"], Art::Crop);
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::SearchResults { .. }))
+    });
+    assert_eq!(rig.worker.art_running.len(), 1);
+    let play = helper_playback_url("101", 600);
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", Some(&play)));
+    let out = rig.until(|seen| covers(seen).len() == 1 && arts(seen).len() == 1);
+    assert_eq!(covers(&out)[0].1, "101");
+    assert_eq!(arts(&out)[0].0, EntryId::from_raw(1));
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        1,
+        "one download for both views"
+    );
+    assert_eq!(
+        fetched(&rig),
+        [thumb_url("101", Art::Crop)],
+        "the running search cover was not fetched again"
+    );
+    assert!(rig.worker.art_running.is_empty() && rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.play_after_thumb.is_empty());
+}
+
+#[test]
+fn playback_first_oversized_or_small_cover_serves_browse_and_search_under_one_byte_rule() {
+    for (size, want_cover) in [(COVER_MAX_BYTES as usize + 1, false), (0, true)] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        sign_in_browse(&mut rig);
+        rig.fetcher.delay.store(200, Ordering::SeqCst);
+        rig.fetcher.size.store(size, Ordering::SeqCst);
+        rig.link.0.lock().unwrap().browse_art = Art::Shared;
+        answer_search(&rig, &["101"], Art::Shared);
+        let source = thumb_url("shared", Art::Shared);
+        rig.send(load(Some(slot(1, "101")), [None, None]));
+        rig.send(now_playing("101", Some(&source)));
+        assert_eq!(rig.worker.art_in_flight.len(), 1);
+        rig.send(browse_msg(180, req(AppleBrowseView::LibraryAlbums)));
+        let out = rig.until(|seen| {
+            !arts(seen).is_empty()
+                && pages(seen).iter().any(|page| page.0 == 180)
+                && (!want_cover || browse_arts(seen).len() == 2)
+        });
+        assert_eq!(arts(&out).len(), 1);
+        if want_cover {
+            // The browse cards get the shared image from the same foreground fetch.
+            assert_eq!(browse_arts(&out).len(), 2);
+        } else {
+            let late = rig.drain(Duration::from_millis(150));
+            assert!(browse_arts(&late).is_empty(), "{late:?}");
+        }
+        assert_eq!(
+            rig.fetcher.count.load(Ordering::SeqCst),
+            1,
+            "no second download"
+        );
+        assert_eq!(fetched(&rig), [source]);
+    }
+}
+
+#[test]
+fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
+    // Browse cover downloading first: playback joins through play_after_thumb and adopts the cover copy.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(200, Ordering::SeqCst);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.send(browse_msg(190, req(AppleBrowseView::LibraryAlbums)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 190));
+    assert!(browse_arts(&out).is_empty());
+    assert_eq!(
+        rig.worker.art_running.len(),
+        2,
+        "both album covers are downloading"
+    );
+    let play_url = thumb_url("browse-l.one", Art::Own);
+    rig.send(load(Some(slot(1, "l.one")), [None, None]));
+    rig.send(now_playing("l.one", Some(&play_url)));
+    let out = rig.until(|seen| !arts(seen).is_empty() && browse_arts(seen).len() == 2);
+    assert_eq!(arts(&out).len(), 1);
+    assert_eq!(browse_arts(&out).len(), 2);
+    assert_eq!(
+        fetched(&rig).iter().filter(|url| *url == &play_url).count(),
+        1,
+        "one download for the shared source"
+    );
+    assert!(rig.worker.play_after_thumb.is_empty());
+
+    // Browse covers queued first: playback takes over a queued source and still serves the browse waiters.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.fetcher.delay.store(200, Ordering::SeqCst);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    rig.link.0.lock().unwrap().browse_shelves = 3;
+    rig.send(browse_msg(191, req(AppleBrowseView::Recommendations)));
+    rig.until(|seen| pages(seen).iter().any(|page| page.0 == 191));
+    let queued_url = thumb_url("browse-pl.2.5", Art::Own);
+    assert!(
+        rig.worker
+            .art_queue
+            .iter()
+            .any(|url| url.as_str() == queued_url),
+        "the last visible preview card of the third shelf waits in the shared queue"
+    );
+    // Three shelves of ten preview only six cards each: 18 covers in all.
+    let visible = 3 * BROWSE_SHELF_ART_COLS;
+    rig.send(load(Some(slot(1, "pl.2.5")), [None, None]));
+    rig.send(now_playing("pl.2.5", Some(&queued_url)));
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    assert!(
+        !rig.worker
+            .art_queue
+            .iter()
+            .any(|url| url.as_str() == queued_url),
+        "playback took the queued source over"
+    );
+    let out = rig.until(|seen| !arts(seen).is_empty() && browse_arts(seen).len() == visible);
+    assert_eq!(arts(&out).len(), 1);
+    assert!(
+        browse_arts(&out)
+            .iter()
+            .any(|(_, _, _, key, _, _)| key.as_str().ends_with("-17")),
+        "the taken-over cover still reaches its browse waiter"
+    );
+}
+
+#[test]
+fn browse_and_search_queue_shares_the_sixty_source_cap_with_search_priority() {
+    let collection = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "c9".into(),
+        revision: 1,
+    };
+    let browse_refs = |prefix: &str, count: usize, start: usize| -> Vec<BrowseArtRef> {
+        (start..start + count)
+            .map(|n| BrowseArtRef {
+                art_key: AppleBrowseArtKey::new(format!("b9-{prefix}{n}")).unwrap(),
+                resource_id: format!("r-{prefix}{n}"),
+                source: ArtworkUrl::parse(&format!(
+                    "https://is1-ssl.mzstatic.com/image/thumb/browse-{prefix}{n}/300x300bb.jpg"
+                ))
+                .unwrap(),
+            })
+            .collect()
+    };
+    let browse_key = |prefix: &str, n: usize| {
+        source_key(&format!(
+            "https://is1-ssl.mzstatic.com/image/thumb/browse-{prefix}{n}/300x300bb.jpg"
+        ))
+    };
+    let search_keys: Vec<String> = numbered("s-", MAX_THUMBS)
+        .iter()
+        .map(|id| source_key(&thumb_url(id, Art::Own)))
+        .collect();
+
+    // Search fills the queue first. A later Home/Library browse load drops its own new sources before it can evict
+    // queued search work the user is waiting on.
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    for q in 0..4 {
+        rig.worker.queue_thumbs(
+            q + 1,
+            &songs_with_art(&numbered(&format!("{q}-"), MAX_THUMBS), Art::Own),
+            &mut out,
+        );
+    }
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    let queued_before: Vec<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
+    let refs = browse_refs("a", MAX_BROWSE_ART_REFS, 0);
+    rig.worker
+        .queue_browse_art(1, collection.clone(), 9, &refs, &mut out);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    assert_eq!(
+        rig.worker.art_waiters.len(),
+        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
+        "every remaining search waiter stays and the dropped browse sources keep none"
+    );
+    let queued_after: Vec<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
+    assert_eq!(
+        queued_after, queued_before,
+        "the browse load evicted none of the queued search sources"
+    );
+    assert!(
+        !rig.worker
+            .art_waiters
+            .keys()
+            .any(|key| key.contains("/browse-a")),
+        "dropped browse sources have no waiter left"
+    );
+    assert!(
+        rig.worker
+            .art_queue
+            .iter()
+            .all(|url| !url.as_str().contains("/browse-a")),
+        "when the search queue is full a new browse source waits for nobody"
+    );
+
+    // Browse fills the queue first. A search load evicts the oldest queued browse sources, never the new search
+    // sources, and a later browse load again drops browse sources before touching queued search work.
+    let mut rig = new_rig(&[]);
+    let mut out = Vec::new();
+    let refs = browse_refs("b", 70, 0);
+    rig.worker
+        .queue_browse_art(1, collection.clone(), 10, &refs, &mut out);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(
+        rig.worker.art_queue.len(),
+        MAX_BACKGROUND_ART_QUEUE - MAX_BACKGROUND_ART_DOWNLOADS,
+        "70 browse sources leave 4 running and 56 queued before any search arrives"
+    );
+    assert_eq!(
+        rig.worker.art_waiters.len(),
+        MAX_BACKGROUND_ART_QUEUE,
+        "the oldest browse sources dropped at the initial cap"
+    );
+    assert!(!rig.worker.art_waiters.contains_key(&browse_key("b", 0)));
+    assert!(rig.worker.art_waiters.contains_key(&browse_key("b", 10)));
+    assert!(rig.worker.art_waiters.contains_key(&browse_key("b", 69)));
+
+    rig.worker.queue_thumbs(
+        1,
+        &songs_with_art(&numbered("s-", MAX_THUMBS), Art::Own),
+        &mut out,
+    );
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    assert_eq!(
+        rig.worker.art_waiters.len(),
+        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
+        "every queued search source and the remaining browse sources keep a waiter"
+    );
+    let queued_keys: HashSet<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
+    for key in &search_keys {
+        assert!(
+            queued_keys.contains(key),
+            "search source {key} stays queued"
+        );
+        assert!(rig.worker.art_waiters.contains_key(key));
+    }
+    // Queue order before search: browse 14..69. The 25 search sources push out the oldest 21 browse sources, 14..34.
+    assert!(!rig.worker.art_waiters.contains_key(&browse_key("b", 34)));
+    for n in [35, 69] {
+        let key = browse_key("b", n);
+        assert!(queued_keys.contains(&key), "browse source {n} stays queued");
+        assert!(rig.worker.art_waiters.contains_key(&key));
+    }
+
+    // One more browse load: its own new sources wait, and the remaining oldest browse sources go first; search stays.
+    let refs = browse_refs("c", 5, 0);
+    rig.worker
+        .queue_browse_art(1, collection, 11, &refs, &mut out);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    let queued_keys: HashSet<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
+    for n in 35..40 {
+        assert!(
+            !rig.worker.art_waiters.contains_key(&browse_key("b", n)),
+            "oldest browse source {n} dropped"
+        );
+    }
+    assert!(queued_keys.contains(&browse_key("b", 40)));
+    for key in &search_keys {
+        assert!(
+            queued_keys.contains(key),
+            "search source {key} still queued"
+        );
+        assert!(rig.worker.art_waiters.contains_key(key));
+    }
 }
 
 #[test]
@@ -5232,8 +6263,8 @@ fn a_full_artist_page_with_similar_artists_stays_inside_the_download_caps() {
     let out = rig.until(|seen| pictures(seen).len() == want);
     assert_eq!(pictures(&out).len(), want);
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), want);
-    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= THUMB_THREADS);
-    assert!(rig.worker.thumb_waiters.is_empty() && rig.worker.thumb_queue.is_empty());
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS);
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
     let kinds: HashSet<_> = pictures(&out)
         .into_iter()
         .filter(|(_, kind, ..)| *kind == ArtistArtKind::Similar)

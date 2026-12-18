@@ -429,6 +429,17 @@ pub enum Outbound {
         detail: Option<ResourceRef>,
         code: AppleBrowseFailure,
     },
+    /// The cover of one browse row or card, sent after its page. `art_key` is the typed handle the page carried on that
+    /// item, `resource_id` is its scoped occurrence key or opaque card reference id, and `art_url` is a local art route
+    /// path (`/art/<32 hex>.jpg|png`, never a remote URL).
+    AppleBrowseArt {
+        provider: ResourceProvider,
+        generation: u64,
+        collection: CollectionScope,
+        art_key: AppleBrowseArtKey,
+        resource_id: String,
+        art_url: String,
+    },
 }
 
 /// Which music source a reference or collection belongs to. Apple Music is the first remote provider; `OnThisPc` is
@@ -522,6 +533,8 @@ pub struct AppleBrowseRequest {
 
 /// Longest detail or cursor handle, in bytes.
 pub const MAX_APPLE_BROWSE_HANDLE_BYTES: usize = 64;
+/// Longest browse art key, in bytes.
+pub const MAX_APPLE_BROWSE_ART_KEY_BYTES: usize = 64;
 /// Most rows one page carries.
 pub const MAX_APPLE_BROWSE_ROWS: usize = 25;
 /// Longest card title or subtitle, in bytes.
@@ -537,6 +550,51 @@ fn is_handle_text(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_art_key_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_APPLE_BROWSE_ART_KEY_BYTES
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Why a string is not a valid [`AppleBrowseArtKey`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid Apple browse art key")]
+pub struct AppleBrowseArtKeyError;
+
+/// Opaque host and worker issued handle for one browse item's cover: 1 to 64 ASCII bytes from `[A-Za-z0-9_-]`. It is
+/// never a URL, path or raw Apple id, and serializes as a plain JSON string.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AppleBrowseArtKey(String);
+
+impl AppleBrowseArtKey {
+    /// Builds a key from text that matches the closed alphabet and length bound.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        is_art_key_text(&text).then_some(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AppleBrowseArtKey {
+    type Error = AppleBrowseArtKeyError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text).ok_or(AppleBrowseArtKeyError)
+    }
+}
+
+impl From<AppleBrowseArtKey> for String {
+    fn from(key: AppleBrowseArtKey) -> Self {
+        key.0
+    }
 }
 
 impl AppleBrowseRequest {
@@ -686,6 +744,8 @@ pub struct AppleBrowseSongRow {
     pub position: u32,
     pub track: banana_core::track::TrackMeta,
     pub availability: AppleRowAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_key: Option<AppleBrowseArtKey>,
 }
 
 /// An album or playlist card with a typed resource reference, bounded text and optional count or art key.
@@ -699,7 +759,7 @@ pub struct AppleBrowseCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub art_key: Option<String>,
+    pub art_key: Option<AppleBrowseArtKey>,
 }
 
 /// One Apple recommendation shelf: a bounded title, a typed reference for its contents route, and at most
