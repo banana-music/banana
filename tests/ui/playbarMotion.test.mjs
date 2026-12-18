@@ -237,22 +237,30 @@ test('a drag sends the host one message per changed second or percent, never one
  A.seekPreview = ms => calls.preview.push(ms);
  A.seek = ms => { calls.seek.push(ms); real.seek.call(A, ms); };
  A.seekCancel = () => { calls.cancel++; };
- A.volume = (v, m) => { calls.volume.push(Math.round(v)); real.volume.call(A, v, m); };
+ A.volume = (v, m, silent) => { if (!silent) calls.volume.push(Math.round(v)); real.volume.call(A, v, m, silent); };
+ const realNow = performance.now.bind(performance); let clock = 1e6;
+ performance.now = () => clock;
+ const wait = ms => { clock += ms; };
  try {
   const r = rig();
   // Seek: 50 moves at one spot are one preview (the press) and the release is one seek.
   r.fire('pointerdown', { target: r.seek, clientX: 300 });
-  for (let i = 0; i < 50; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 300 });
+  for (let i = 0; i < 50; i++) { wait(10); r.fire('pointermove', { target: { closest: () => null }, clientX: 300 }); }
   assert.equal(calls.preview.length, 1, 'the press sent one preview, 50 moves at the same spot sent none');
   // A few pixels that stay inside the same rounded second send nothing; the page still follows the pointer.
   const secondPx = 400 / (dur / 1000);
-  for (let i = 0; i < 20; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + (i % 2 ? 0.1 : -0.1) * secondPx });
+  for (let i = 0; i < 20; i++) { wait(10); r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + (i % 2 ? 0.1 : -0.1) * secondPx }); }
   assert.equal(calls.preview.length, 1, 'moves inside one second send nothing');
   assert.equal(bar.seekPreviewMs !== null, true, 'the bar still shows the dragged time');
   // A new second sends once.
+  wait(100);
   r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
   r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
   assert.equal(calls.preview.length, 2, 'a different second sends one preview, however many moves follow');
+  // A hand that shakes across a rounding edge changes the second on every event: at most one message per 40 ms.
+  for (let i = 0; i < 40; i++) { wait(10); r.fire('pointermove', { target: { closest: () => null }, clientX: 300 + (6 + (i % 2) * 2) * secondPx }); }
+  assert.ok(calls.preview.length - 2 <= 11, 'shaking across the edge sent ' + (calls.preview.length - 2) + ' previews in 400 ms');
+  assert.ok(calls.preview.length - 2 >= 5, 'but it still follows');
   r.fire('pointerup', { target: { closest: () => null }, clientX: 300 + 3 * secondPx });
   assert.equal(calls.seek.length, 1, 'the release always sends its one seek');
   // A release on the very second last previewed still sends the commit.
@@ -270,17 +278,23 @@ test('a drag sends the host one message per changed second or percent, never one
   // Volume: 50 moves at one spot send the press once; each new percent sends once; the release always sends.
   calls.volume.length = 0;
   r.fire('pointerdown', { target: r.vol, clientX: 700 + 60 });
-  for (let i = 0; i < 50; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 });
+  for (let i = 0; i < 50; i++) { wait(10); r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 }); }
   assert.deepEqual(calls.volume, [50], 'one volume message for the press, none for 50 moves at the same percent');
-  for (let i = 0; i < 20; i++) r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 + (i % 2 ? 0.2 : -0.2) });
+  for (let i = 0; i < 20; i++) { wait(10); r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 60 + (i % 2 ? 0.2 : -0.2) }); }
   assert.deepEqual(calls.volume, [50], 'sub-percent moves send nothing');
+  wait(100);
   r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 72 });
   r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 72 });
   assert.deepEqual(calls.volume, [50, 60], 'a new percent sends once');
+  // Moves between two sends still move the page's own volume; only the host is not told.
+  wait(1);
+  r.fire('pointermove', { target: { closest: () => null }, clientX: 700 + 84 });
+  assert.equal(S.volume, 70, 'the page follows at once');
+  assert.deepEqual(calls.volume, [50, 60], 'but the host heard nothing inside the 40 ms gap');
   r.fire('pointerup', { target: { closest: () => null }, clientX: 700 + 72 });
   assert.deepEqual(calls.volume, [50, 60, 60], 'the release always sends the final volume, even at a percent already sent');
   assert.equal(S.volume, 60);
- } finally { Object.assign(A, real); }
+ } finally { Object.assign(A, real); performance.now = realNow; }
 });
 
 test('the speaker shows its waves above 0 and 50%, and an X when muted or at 0; the slider fill follows', () => {

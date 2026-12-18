@@ -152,11 +152,12 @@ export const A = {
  clear() { if (!S.up.length) return; if (!live) { Sim.clear(); return; } quiet(Math.min(S.up.length, 100), 'removed', 'Up next cleared'); for (const e of S.up.slice(0, 100)) send('remove', {entry: e.key}); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
- volume(v, muted) {
+ // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
+ volume(v, muted, silent = false) {
   S.volume = clamp(Math.round(v), 0, 100);
   S.muted = !!muted || S.volume === 0;
   S.volumeEdited = true;
-  if (live) send('setVolume', {percent: S.volume, muted: S.muted});
+  if (live && !silent) send('setVolume', {percent: S.volume, muted: S.muted});
   renderVolume();
  },
  skipUnavailable(key) { noteSongDirection('next'); if (live) send('skipUnavailable', {entry: key}); },
