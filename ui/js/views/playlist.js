@@ -22,7 +22,7 @@ export function viewPlaylist(id) {
  const libraryButton = p.songIds.length && !mixed ? libButton(p.songIds) : '';
  const editButton = local ? '<button class="roundbtn" data-act="plEditOpen" data-id="' + esc(id) + '" aria-label="Edit details for ' + esc(p.title) + '" title="Edit details">' + icon('edit') + '</button>' : '';
  const mixedNote = mixed ? '<p class="plnote">Adding songs to mixed playlists is coming in a later update.</p>' : '';
- const hint = local && p.songIds.length ? '<p class="plnote plhint">Alt+Arrow Up or Down moves the focused song. Right-click a song to move or remove it.</p>' : '';
+ const hint = local && p.songIds.length ? '<p class="plnote plhint">Drag a song, or press Alt+Arrow Up or Down, to move it. Right-click a song to move or remove it.</p>' : '';
  const description = local && p.description ? '<p class="pldesc">' + esc(p.description) + '</p>' : '';
  return '<div class="colhead">' + artHtml({cover: p.cover, art: p.art}, 'cover') + '<div class="info"><div class="kind">Playlist</div>' +
   (local ? '<h1><span class="sr">Playlist name</span><span id="plTitle" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="Playlist name" data-id="' + esc(id) + '">' + esc(p.title) + '</span></h1>' : '<h1>' + esc(p.title) + '</h1>') +

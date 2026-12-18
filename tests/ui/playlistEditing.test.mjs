@@ -103,7 +103,7 @@ test('local playlist pages show edit controls, description, folder chip, remove 
  assert.match(page, /<span class="chip plfolderchip"><svg[^>]*aria-hidden="true">[^]*?<\/svg>Drives<\/span>/);
  assert.match(page, /<button class="roundbtn" data-act="plEditOpen" data-id="local\.pl\.road-trip" aria-label="Edit details for Road trip" title="Edit details">/);
  assert.match(page, /data-act="more" data-kind="playlist" data-id="local\.pl\.road-trip"/);
- assert.match(page, /class="plnote plhint">Alt\+Arrow Up or Down moves the focused song\. Right-click a song to move or remove it\.<\/p>/);
+ assert.match(page, /class="plnote plhint">Drag a song, or press Alt\+Arrow Up or Down, to move it\. Right-click a song to move or remove it\.<\/p>/);
  assert.deepEqual(rowIds(page), ['c001', 'c002', 'c003']);
  const removeButtons = [...page.matchAll(/<button class="rowremove"[^>]*data-act="removeFromPlaylist"[^>]*>/g)].map(m => m[0]);
  assert.equal(removeButtons.length, 3);
@@ -356,6 +356,7 @@ test('playlist editing styles and dialog markup keep the existing UI system', ()
  assert.match(css, /\.tt \.rowremove\{/);
  assert.match(css, /\.rowremove:hover,\.rowremove\.hv\{/);
  assert.match(settings, /\.pledit\{[^}]*width:min\(560px/);
+ assert.match(settings, /@media \(max-height:640px\)\{\.pledit\{padding:18px 24px\}/, 'the short-height dialog keeps Save and Cancel on screen');
  assert.match(index, /<dialog id=plEdit aria-labelledby=plEditTitle><\/dialog>/);
  assert.match(index, /<link rel="modulepreload" href="\/js\/playlistEditing\.js">/);
  assert.match(index, /<link rel="modulepreload" href="\/js\/logic\/playlistEditing\.js">/);
