@@ -41,7 +41,7 @@ export function boxOf(row, side) {
  const list = row.closest?.('#pllist')?.getBoundingClientRect();
  const top = list ? Math.max(list.top, r.top) : r.top;
  const bottom = list ? Math.min(list.bottom, r.bottom) : r.bottom;
- if (z === 1) return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: top - s.top - k.t, b: s.bottom - k.b - r.bottom};
+ if (z === 1) return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: top - s.top - k.t, b: s.bottom - k.b - bottom};
  return {l: (r.left - s.left) / z - k.l, r: (s.right - r.right) / z - k.r, t: (top - s.top) / z - k.t, b: (s.bottom - bottom) / z - k.b};
 }
 /* Overshoot is a share of the travel, so a long throw (a fast flick past rows) uses a softer curve than a neighbour move. */

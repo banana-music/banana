@@ -37,6 +37,13 @@ const all = Object.values(css).flatMap(rules);
 const decl = (body, prop) => { const m = new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*([^;]+)').exec(body); return m ? m[1].trim() : null; };
 const find = (selector, prop, media = null) => all.filter(([m, sels, body]) => m === media && sels.includes(selector) && decl(body, prop) !== null).map(([, , body]) => decl(body, prop)).pop() ?? null;
 
+test('short narrow details pair the cover with the title and give actions the full row', () => {
+  assert.match(css['responsive.css'], /@media \(max-height:720px\)\{\s*@container main \(max-width:760px\)/);
+  assert.equal(find('.colhead', 'display', 'main:760'), 'grid');
+  assert.equal(find('.colhead .cover', 'grid-row', 'main:760'), '1/4');
+  assert.equal(find('.colhead .colacts', 'grid-column', 'main:760'), '1/-1');
+});
+
 test('long titles and album names do not size the song table', () => {
   assert.equal(find('.tt .ti', 'contain'), 'inline-size');
   assert.equal(find('.tt td.al>.ellipsis', 'contain'), 'inline-size');

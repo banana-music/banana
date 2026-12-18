@@ -501,6 +501,9 @@ test('playlist scroll retargets a connected row immediately and clips to the vis
   sling.scroll();
   assert.equal(sling.st.row, b);
   assert.deepEqual(last(), {cls: 'sling on', t: 130, b: 725});
+  b.top = 366;
+  sling.scroll();
+  assert.deepEqual(last(), {cls: 'sling on', t: 366, b: 500}, '100% zoom clips the last 18px at the list bottom');
   point.el = other('group');
   sling.scroll();
   assert.equal(sling.st.row, null);
