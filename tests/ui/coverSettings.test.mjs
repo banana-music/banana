@@ -552,7 +552,7 @@ test('Reduce animations swaps the cover with no flying layer and no text slide',
  env.classes.delete('reduce-motion');
 });
 
-test('the Now playing cover folds away and back instead of vanishing when the cover moves', () => {
+test('the Now playing cover folds away and back instead of vanishing when the cover moves', async () => {
  // The move measures the panel cover before the redraw drops it, then folds it.
  const NP = read('ui/js/player/nowplaying.js');
  assert.match(NP, /const panelCover = next \? rectOf\(\$\('#np \.bigart'\)\) : null;\n rememberCover\(next\);\n resetNPKey\(\);\n onPlayerChange\(\);\n foldPanelCover\(next, s, panelCover\);/);
@@ -606,7 +606,48 @@ test('the Now playing cover folds away and back instead of vanishing when the co
   env.classes.delete('reduce-motion');
   // No measured panel cover (it was not shown): nothing to fold.
   assert.equal(cover.foldPanelCover(true, { id: 'c001' }, null), false);
- } finally { np.querySelector = realQuery; env.classes.delete('reduce-motion'); }
+  // Reduce animations turned on in the middle of an unfold, from the app setting: the real cover's animation stops at once.
+  const { applyMotion } = await import('../../ui/js/motion.js');
+  const app = env.el('#app');
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  const unfold = anims.at(-1);
+  cover.slideBar(1);
+  assert.equal(app.classList.contains('cover-left'), true);
+  store.settings.reduceMotion = true; applyMotion();
+  assert.equal(unfold.cancelled, true, 'the unfold is settled when the setting turns on');
+  assert.equal(app.classList.contains('cover-left'), false, 'and the text slide ends');
+  store.settings.reduceMotion = false; applyMotion();
+  // From the OS: the same.
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  const unfold2 = anims.at(-1);
+  env.os.set('(prefers-reduced-motion: reduce)', true);
+  assert.equal(unfold2.cancelled, true, 'the unfold is settled when the OS asks for less motion');
+  // Already reduced: turning it on again settles nothing new, and a flight in progress is ended too.
+  env.os.set('(prefers-reduced-motion: reduce)', false);
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), true);
+  const fold = anims.at(-1);
+  store.settings.reduceMotion = true; applyMotion();
+  assert.equal(fold.cancelled, true);
+  assert.equal(copy.removed, true, 'the folding copy goes at once');
+ } finally { np.querySelector = realQuery; store.settings.reduceMotion = false; env.os.set('(prefers-reduced-motion: reduce)', false); env.classes.delete('reduce-motion'); }
+});
+
+test('reduced motion turning on ends a cover flight in progress at once, revealing its destination', () => {
+ const app = env.el('#app');
+ const realAppend = app.append;
+ const layers = [];
+ const realCreate = document.createElement;
+ document.createElement = () => { const el = realCreate(); el.removed = false; el.remove = () => { el.removed = true; }; el.animate = () => ({ cancel() {} }); layers.push(el); return el; };
+ app.append = () => {};
+ env.classes.delete('reduce-motion');
+ let revealed = 0;
+ try {
+  assert.equal(cover.flyCover({ left: 0, top: 0, width: 56, height: 56 }, { id: 'c001' }, { left: 0, top: 400, width: 208, height: 208 }, () => { revealed++; }, true), true);
+  assert.equal(revealed, 0);
+  env.os.set('(prefers-reduced-motion: reduce)', true);
+  assert.equal(layers.at(-1).removed, true, 'the flying layer is gone');
+  assert.equal(revealed, 1, 'and the cover where it lands is shown');
+ } finally { document.createElement = realCreate; app.append = realAppend; env.os.set('(prefers-reduced-motion: reduce)', false); env.classes.delete('reduce-motion'); }
 });
 
 // A last check that main.js does not depend on a Settings node in the sidebar.

@@ -269,6 +269,49 @@ test('requests and remembered layers stay bounded', () => {
   assert.equal(HR.big.size + HR.asked.size + HR.pending.size + HR.loaded.size + HR.renewed.size, 0);
 });
 
+test('a hidden Now playing cover asks for nothing, the visible sidebar cover still asks, and showing the panel asks then', async () => {
+  const np = await import('../../ui/js/player/nowplaying.js');
+  const { S, store } = await import('../../ui/js/state.js');
+  const A4 = '/art/' + '4'.repeat(32) + '.jpg', A5 = '/art/' + '5'.repeat(32) + '.jpg';
+  hiRes.dropHiRes();
+  connect();
+  // The breakpoint is the one the stylesheet hides the panel at.
+  assert.equal(np.NP_NARROW, '(max-width:1180px)');
+  assert.match(read('ui/styles/responsive.css'), /@media \(max-width:1180px\)\{[^\n]*\.app \.np\{display:none\}/);
+  assert.match(read('ui/styles/layout.css'), /\.app\.no-np \.np\{display:none\}/);
+  appleSong('hr9', A4);
+  store.settings.showNowPlaying = false; store.coverInSidebar = false;
+  S.cur = { song: 'hr9', key: 'q9' };
+  try {
+    np.onPlayerChange();
+    assert.ok(env.el('#np').innerHTML.includes('data-big="' + A4 + '"'), 'the hidden panel is still drawn');
+    assert.equal(askedFor(A4).length, 0, 'Now playing turned off: nothing asked');
+    // Turned on, but the window is too narrow for the panel: still nothing.
+    env.os.set(np.NP_NARROW, true);
+    store.settings.showNowPlaying = true; np.syncNPShown();
+    assert.equal(askedFor(A4).length, 0, 'squeezed out by the window: nothing asked');
+    // The window widens: the panel shows and its cover asks, once.
+    env.os.set(np.NP_NARROW, false);
+    assert.deepEqual(askedFor(A4).map(([, p]) => p), [{ art_url: A4 }]);
+    np.syncNPShown(); np.onPlayerChange();
+    assert.equal(askedFor(A4).length, 1);
+    // With the panel off, the big cover in the sidebar is on screen and asks for its own.
+    appleSong('hr10', A5);
+    store.settings.showNowPlaying = false; np.syncNPShown();
+    store.coverInSidebar = true;
+    S.cur = { song: 'hr10', key: 'q10' };
+    np.onPlayerChange();
+    assert.ok(env.el('#sideCover').innerHTML.includes('data-big="' + A5 + '"'));
+    assert.equal(askedFor(A5).length, 1, 'the sidebar cover asks');
+    assert.ok(!env.el('#np').innerHTML.includes('data-big'), 'the panel draws no cover of its own then');
+    // The setting turned back on goes through applySettings, which tells the panel.
+    assert.match(read('ui/js/appearance.js'), /\$\('#app'\)\.classList\.toggle\('no-np', !st\.showNowPlaying\);\n[^\n]*\n syncNPShown\(\);/);
+  } finally {
+    S.cur = null; store.settings.showNowPlaying = true; store.coverInSidebar = false; env.os.set(np.NP_NARROW, false);
+    np.onPlayerChange(); hiRes.dropHiRes();
+  }
+});
+
 test('the layer fades in over the same box, and reduced motion shows it at once', () => {
   const css = read('ui/styles/components.css');
   assert.match(css, /\.art>img\.hi\{position:absolute;inset:0;display:block;opacity:0;transition:opacity [^;}]+;pointer-events:none\}/);

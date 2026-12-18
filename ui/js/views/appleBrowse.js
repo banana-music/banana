@@ -232,10 +232,17 @@ function detailHead(r, entry, tracks) {
   '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + '</div></div>';
 }
 
+const isCollectionRoute = r => !!(r && r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));
+/* Called when a picture on an Apple list page has loaded and been sampled: an album or playlist page takes its tint from its
+   header's real cover then, instead of keeping the placeholder's tint it was drawn with. Other list pages have no tint. */
+export function tintAppleList(r) {
+ if (isCollectionRoute(r)) setTint(headTint(r));
+}
+
 export function viewAppleList(r) {
  noteN = 0;
  const isAlbums = r.view === 'artistAlbums' && r.ref && r.ref.kind === 'artist';
- const isCollection = !!(r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));
+ const isCollection = isCollectionRoute(r);
  setTint(isCollection ? headTint(r) : null);
  const entry = ensureCol(r.view, r.ref);
  const title = r.title || W.section;

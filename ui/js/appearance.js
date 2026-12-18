@@ -3,6 +3,7 @@ import {hslToRgb, lum, parseColor, rgbToHsl, rgba} from './logic/color.js';
 import {applyMotion} from './motion.js';
 import {renderBar} from './player/bar.js';
 import {settleSongPlace} from './player/songTransition.js';
+import {syncNPShown} from './player/nowplaying.js';
 import {curSong, store} from './state.js';
 import {coverTint, songCover} from './ui/art.js';
 import {$} from './ui/dom.js';
@@ -23,6 +24,8 @@ export function applySettings() {
  applyMotion();
  $('#app').classList.toggle('no-np', !st.showNowPlaying);
  if (!st.showNowPlaying) settleSongPlace('np');
+ // Now playing shown again: its cover is drawn again and asks for its large form only now.
+ syncNPShown();
  applyAccent();
  if (wasLight !== light) renderView({keepFocus: true});
  renderBar(); measureShelves();

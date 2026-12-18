@@ -8,7 +8,7 @@ import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
-import {viewAppleList} from './appleBrowse.js';
+import {tintAppleList, viewAppleList} from './appleBrowse.js';
 import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
@@ -55,8 +55,13 @@ export function renderView(opts = {}) {
  const kept = restoreFk(v, fk);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
- // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then.
- const sampled = img => { sampleImage(img); if (route.name === 'appleArtist') tintAppleArtist(route.id); };
+ // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,
+ // and an Apple album or playlist page its tint from the header cover that replaced the placeholder.
+ const sampled = img => {
+  sampleImage(img);
+  if (route.name === 'appleArtist') tintAppleArtist(route.id);
+  else if (route.name === 'appleList') tintAppleList(route);
+ };
  // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image.
  const failed = img => { if (markArtBroken(img.getAttribute('src'))) artFailed(); };
  $$('img[data-tint-src]', v).forEach(img => {

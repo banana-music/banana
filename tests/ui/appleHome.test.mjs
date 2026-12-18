@@ -834,6 +834,93 @@ test('covers go with the account: after sign-out an old cover message changes no
   assert.deepEqual(imgs(viewHome()), []);
 });
 
+// ---------- review fixes: the live player, account changes and the detail tint ----------
+
+const sidOf = n => [...Lib.byIdent.entries()].find(([k]) => k.includes('c' + n))[1];
+
+test('a late browse cover for the song already playing redraws the player at once, and only for songs it shows', async () => {
+  const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [row(951, { artKey: 'b9-0' }), row(952, { artKey: 'b9-1' }), row(953, { artKey: 'b9-2' })])]);
+  const playing = sidOf(951), queued = sidOf(952);
+  S.cur = { song: playing, key: 'q951' }; S.up = [{ song: queued, key: 'q952' }];
+  try {
+    onPlayerChange();
+    const np = () => env.el('#np').innerHTML, bar = () => env.el('#barNow').outerHTML;
+    assert.doesNotMatch(np(), /<img/, 'the player drew the placeholder before the cover came');
+    assert.doesNotMatch(bar(), /<img/);
+    // The cover arrives after the player was drawn: Now playing and the player bar take it with no other redraw.
+    bart(rec, 'b9-0', 'w1-1-951', ART1);
+    assert.match(np(), new RegExp('<span class="art bigart" data-big="' + escRe(ART1) + '"><img alt="" src="' + escRe(ART1) + '" data-tint-src>'));
+    assert.match(bar(), new RegExp('<img alt="" src="' + escRe(ART1) + '"'));
+    // A song in Up next gets its cover in the list beside it.
+    bart(rec, 'b9-1', 'w1-1-952', ART2);
+    assert.match(np(), new RegExp('<div class="uprow" role="listitem" data-song="' + escRe(queued) + '"><button class="upbtn"[^>]*><span class="art "><img alt="" src="' + escRe(ART2) + '"'));
+    // A song the player does not show changes nothing there.
+    const before = np();
+    bart(rec, 'b9-2', 'w1-1-953', ART2);
+    assert.equal(np(), before);
+  } finally { S.cur = null; S.up = []; onPlayerChange(); }
+});
+
+test('a new account generation turns kept artist links into plain text, and the same generation keeps them', async () => {
+  const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
+  const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [row(961), row(962)])]);
+  const kept = sidOf(961);
+  // The song stays in the player, so the page keeps it across the account change.
+  S.cur = { song: kept, key: 'q961' };
+  try {
+    onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: 'c961', artist: '7001' }] } });
+    onPlayerChange();
+    const link = '<button class="textlink" data-act="go" data-route="appleArtist" data-id="7001">Artist 961</button>';
+    assert.equal(artistLinkHtml(song(kept)), link);
+    assert.ok(env.el('#np').innerHTML.includes(link), 'Now playing links the artist');
+    // The host repeats the same generation (a settings change): the links stay.
+    bstate();
+    assert.equal(artistLinkHtml(song(kept)), link);
+    // The host moves to a new generation after reauthorizing (it cleared its artist allowlist): no stale link stays live.
+    GEN++; bstate();
+    assert.equal(song(kept).appleArtists, undefined);
+    assert.equal(artistLinkHtml(song(kept)), 'Artist 961');
+    assert.doesNotMatch(env.el('#np').innerHTML, /data-route="appleArtist"/, 'the player redrew without the link');
+    // Named again, then the connection drops and comes back under a newer generation: also cleared.
+    onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: 'c961', artist: '7001' }] } });
+    assert.equal(artistLinkHtml(song(kept)), link);
+    status('unavailable');
+    assert.equal(artistLinkHtml(song(kept)), link, 'a dropped connection alone does not decide it');
+    status('connected'); GEN++; bstate();
+    assert.equal(artistLinkHtml(song(kept)), 'Artist 961');
+  } finally { S.cur = null; onPlayerChange(); }
+});
+
+test('an Apple album page takes its tint from the header cover once that picture has loaded', async () => {
+  const { tintCache } = await import('../../ui/js/ui/art.js');
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('tn1', 'Tinted album', { artKey: 'b10-0' })])]);
+  bart(rec, 'b10-0', 'tn1', ART2);
+  act('appleOpen', 'Open Tinted album');
+  const id = lastId('albumTracks');
+  const tint = env.el('#tint');
+  const v = env.el('#view'), realAll = v.querySelectorAll;
+  // The header picture is still loading when the page is drawn: the tint is the placeholder's.
+  const listeners = {};
+  const img = { complete: false, naturalWidth: 0, getAttribute: k => k === 'src' ? ART2 : null, addEventListener: (t, f) => { listeners[t] = f; } };
+  v.querySelectorAll = sel => sel === 'img[data-tint-src]' ? [img] : [];
+  try {
+    page(id, 'albumTracks', [row(971, { position: 0 })], { detail: ref('album', 'tn1') });
+    renderView({ keepFocus: true });
+    const placeholderTint = tint.style.background;
+    assert.ok(listeners.load, 'the header cover is waited for');
+    // It loads and is sampled: the page tint follows the real cover.
+    tintCache.set(ART2, 'rgb(200,40,40)');
+    listeners.load();
+    assert.match(tint.style.background, /rgba\(200, ?40, ?40/);
+    assert.notEqual(tint.style.background, placeholderTint);
+  } finally { v.querySelectorAll = realAll; tintCache.delete(ART2); back(); }
+});
+
 test('leaving Apple Music ends every waiting timer and request', () => {
   status('notInstalled');
   assert.equal(AB.pending.size, 0);

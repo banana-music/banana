@@ -49,11 +49,13 @@ export function wantHiRes(art) {
 }
 
 /* A large cover's markup: the thumbnail as artHtml draws it, with its high-resolution layer when the page has one, and a
-   request for it when not. Only for the large surfaces named above. */
-export function bigArtHtml(src, cls = '') {
+   request for it when not. Only for the large surfaces named above. `shown` is false for a surface the layout hides (Now
+   playing turned off or squeezed out by a narrow window): it still draws a layer it already has, but asks for nothing, so a
+   hidden cover never takes the host's download slot. It asks once it is drawn shown. */
+export function bigArtHtml(src, cls = '', shown = true) {
  const art = artUrl(src && src.art);
  if (!art || artBroken(art)) return artHtml(src, cls);
- wantHiRes(art);
+ if (shown) wantHiRes(art);
  const hi = hiResOf(art);
  return artHtml(src, cls, {big: true, hi, hiShown: !!hi && HR.loaded.has(hi)});
 }

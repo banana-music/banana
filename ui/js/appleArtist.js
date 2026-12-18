@@ -51,11 +51,13 @@ export function dropAppleArtists() {
  AA.cache.clear(); AA.pending.clear();
  clearTimeout(AA.artTimer); AA.artTimer = 0;
 }
-/* After a sign out the host forgets the artists it named, so the page stops linking them. */
+/* After a sign out or a new account generation the host forgets the artists it named, so the page stops linking them: the
+   player and any page drawing those songs show their artists as plain text until the host names them again. */
 export function forgetArtistLinks() {
  let any = false;
  for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
- if (any) onPlayerChange();
+ if (any) { onPlayerChange(); repaintLinks(); }
+ return any;
 }
 
 /* Sends one artist request and starts its entry. Asking again for the same artist starts it over. The caller draws the page.

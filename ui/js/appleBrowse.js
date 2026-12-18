@@ -1,5 +1,5 @@
 import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
-import {AA} from './appleArtist.js';
+import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
@@ -34,7 +34,7 @@ const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set()};
 /* Covers that arrive close together are drawn in one redraw. */
 export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -483,10 +483,16 @@ export function cardArt(ref) {
  return undefined;
 }
 
-/* A new generation voids every page, cursor, handle and pending request of the old one. */
+/* A new generation voids every page, cursor, handle and pending request of the old one. It also voids the artist links of
+   songs the page keeps (the queue, a search, an artist page): the host forgets the artists it named when the account changes
+   or signs in again, so a kept link would open nothing or another account's artist. AB.seen is the last generation the page
+   saw at all, kept across a disconnect, so a reconnect under a new generation is caught too; the first one of a run replaces
+   nothing. The host names the artists again with the next page or search that shows those songs. */
 export function onAppleBrowseState(p) {
  const st = cleanBrowseState(p);
  if (!st) return;
+ if (AB.seen !== null && st.generation !== AB.seen) forgetArtistLinks();
+ AB.seen = st.generation;
  // The first generation after connecting replaces no account, so what the page already asked for under it stays.
  if (st.generation !== AB.gen) { dropBrowse(AB.gen !== null); AB.gen = st.generation; }
  AB.enabled = st.enabled;

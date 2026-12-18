@@ -1,5 +1,5 @@
 import {bigArtHtml} from '../appleHiRes.js';
-import {motionReduced} from '../motion.js';
+import {motionReduced, whenMotionReduced} from '../motion.js';
 import {albumTitle, curSong, flushSave, save, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
@@ -22,7 +22,7 @@ export function rememberCover(open) { store.coverInSidebar = !!open; save(); flu
 export const coverArt = s => artHtml(songCover(s.id));
 /* The same cover where it is shown large (Now playing and the sidebar): an Apple Music song's cover also gets its
    high-resolution form laid over it. Other songs draw exactly as before. */
-export const bigCoverArt = (s, cls = '') => s && s.apple ? bigArtHtml(songCover(s.id), cls) : artHtml(songCover(s.id), cls);
+export const bigCoverArt = (s, cls = '', shown = true) => s && s.apple ? bigArtHtml(songCover(s.id), cls, shown) : artHtml(songCover(s.id), cls);
 
 function coverOpen(s, big = false) {
  const art = big ? bigCoverArt(s) : coverArt(s);
@@ -163,3 +163,13 @@ export function flyCover(from, s, to, reveal, growing) {
  anim.onfinish = end; anim.oncancel = end;
  return true;
 }
+
+/* Reduced motion turned on (the setting or the OS) while the cover moves: the fold, the unfold of the real panel cover, the
+   flying layer and the text slide all end at once in their final state, as the instant swap would have left them. */
+export function settleCoverMotion() {
+ if (folding) folding.cancel();
+ if (flying) flying.cancel();
+ clearTimeout(slideTimer); slideTimer = 0;
+ const app = $('#app'); if (app && app.classList) app.classList.remove('cover-left', 'cover-right');
+}
+whenMotionReduced(settleCoverMotion);
