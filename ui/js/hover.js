@@ -107,11 +107,11 @@ export function createHover(o = {}) {
   if (!armedRow) return;
   armedRow = null;
   const sl = getSling(), sd = side();
-  if (!sl) { restore = null; rowMotion({k: 1}); return; }
+  rowMotion({k: 1});             // whichever way it goes back: a miss ends the approach, and a gap exit fires no row exit to clear these later
+  if (!sl) { restore = null; return; }
   const home = curRow && curRow.isConnected !== false && hovered(curRow) ? curRow : sd && hovered(sd) && restore && restore.isConnected !== false ? restore : null;
   restore = null;
-  // With a row to go back to, the pointer is in the sidebar and its own exit clears the times; with none, nothing holds them.
-  if (home) { if (home !== sl.st.row) sl.enter(home, last.y, last.y); } else { sl.settle(); rowMotion({k: 1}); }
+  if (home) { if (home !== sl.st.row) sl.enter(home, last.y, last.y); } else sl.settle();
  }
  function release() {
   disarmHv(); disarmRow();

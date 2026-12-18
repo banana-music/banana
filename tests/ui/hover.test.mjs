@@ -496,6 +496,22 @@ test('sidebar rows: a reversal returns the highlight to the row under the pointe
   assert.equal(q.pending, null);
 });
 
+test('sidebar rows: a miss that restores the previous row, then a leave from a gap, leaves no shortened times', () => {
+  const w = world({ rows: true }), a = w.row('a', 100, 144), b = w.row('b', 200, 244);
+  w.sl.st.row = a;                                                   // the highlight sits on a; the pointer is in the gap below it
+  w.run(0, 16, t => [100, 150 + 1500 * t / 1000], () => {});         // quick, heading for b
+  assert.ok(w.enters.some(e => e[0] === 'b') && w.hl.vars['--t-throw'] && w.hl.vars['--t-trail'], 'b was entered early with shortened times');
+  assert.equal(a.hovered, false);
+  w.settle(40, 16);                                                  // it stops short of b: a gets the highlight back
+  assert.equal(w.sl.st.row, a, 'the previous row is restored, not hidden');
+  assert.equal(w.settled, 0);
+  assert.deepEqual(w.hl.vars, {}, 'the stock times come back with the restore');
+  w.move(600, 400, 400);                                             // out of the sidebar from the gap: no row exit fires
+  w.settle(400, 16);
+  assert.deepEqual(w.hl.vars, {}, 'and nothing is left after the exit');
+  assert.equal(w.pending, null);
+});
+
 test('cancelling also clears the adapted timing of the surface the pointer is really on', () => {
   for (const type of ['scroll', 'wheel', 'keydown', 'pointerdown', 'pointercancel']) {
     const w = world(), card = w.card('card', 300, 400);
