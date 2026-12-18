@@ -2,6 +2,7 @@ import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, recoverBrokenArt, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
+import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {markArtBroken, sampleImage} from '../ui/art.js';
 import {$, $$} from '../ui/dom.js';
@@ -15,6 +16,7 @@ import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
 import {allowsApple, searchCols, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
+import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
 
 /* The control that has focus inside the view, by its data-fk key: a redraw (an answer arriving, a resize, a refresh) draws
@@ -36,6 +38,8 @@ function restoreFk(v, fk) {
 export function renderView(opts = {}) {
  ctxs.clear(); clearReg(); measureCols();
  const v = $('#view');
+ // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
+ cancelWithin(v);
  const fk = fkOf(v);
  let html;
  switch (route.name) {
@@ -81,6 +85,7 @@ export function renderView(opts = {}) {
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
  if (focused && !kept) restoreFocus(v, focused);
  renderNav(); renderPlaylists(); markPlaying();
+ selectionAfterRender(route);
 }
 
 /* Pictures that fail together are redrawn once. */

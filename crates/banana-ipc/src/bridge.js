@@ -7,7 +7,7 @@
 
     const ops = [
         "search", "addSoundCloudLink", "playNext", "addToEnd", "playNow", "startCollection", "resolveKeepQueue",
-        "move", "remove", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
+        "move", "moveTo", "remove", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "setSetting", "windowTheme", "addFolder", "removeFolder", "rescan", "clearArtCache",

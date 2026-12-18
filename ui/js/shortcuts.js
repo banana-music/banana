@@ -46,6 +46,13 @@ const CATALOG = [
   {id: 'listEnds', label: 'First or last row in a list', keys: [['Home'], ['End']]},
   {id: 'listPage', label: 'Page up or down a long list', keys: [['PgUp'], ['PgDn']]}
  ]},
+ {title: 'Songs and selection', items: [
+  {id: 'select', label: 'Select or deselect a song', keys: [['Mod', 'Click']]},
+  {id: 'selectRange', label: 'Select a range of songs', keys: [['Shift', 'Click']]},
+  {id: 'selectAll', label: 'Select every song on the page', keys: [['Mod', 'A']], desc: 'Not while typing in a field.'},
+  {id: 'clearSelection', label: 'Clear the selection', keys: [['Esc']]},
+  {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar', keys: [['Alt', '↑'], ['Alt', '↓']], desc: 'Dragging a row does the same with the pointer.'}
+ ]},
  {title: 'Interface', items: [
   {id: 'panel', label: 'Show or hide the Now playing panel', keys: [['Alt', 'Shift', 'R']]},
   {id: 'queue', label: 'Focus the Up next queue', keys: [['Alt', 'Shift', 'Q']], desc: 'Show the panel if it is hidden, then jump to the queue.'},

@@ -40,6 +40,7 @@ pub enum OpName {
     StartCollection,
     ResolveKeepQueue,
     Move,
+    MoveTo,
     Remove,
     ClearQueue,
     Jump,
@@ -1042,6 +1043,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | StartCollection
                 | ResolveKeepQueue
                 | Move
+                | MoveTo
                 | Remove
                 | ClearQueue
                 | Jump
