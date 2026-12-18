@@ -6,40 +6,53 @@ import {$, $$} from './ui/dom.js';
 import {appleCredits} from './ui/links.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
+import {copySongField, openSongInfo, shareSong, songInfo} from './songInfo.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
    Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
    action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
-   do work, and a SoundCloud transient item has no menu. */
+   do work, and a SoundCloud transient item keeps only Song info, copy and share (no play, like or library writes). */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
+const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
- if (!s || s.sc) return [];
+ if (!s) return [];
  const playable = opts.playable !== false;
  const apple = !!s.apple;
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- if (playable) items.push({id: 'play', label: 'Play now'}, {id: 'next', label: 'Play next'}, {id: 'queue', label: 'Add to queue'});
- // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
- // unresolved Apple row is left without a like item rather than storing a transient id.
- if (!apple || catalog) items.push({id: 'like', label: isLikedSong(id) ? 'Unlike song' : 'Like song'});
- if (!apple && !isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
- const mine = apple ? [] : localPlaylists();
- if (mine.length) {
-  items.push('-');
-  for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title});
+ if (!s.sc) {
+  if (playable) items.push({id: 'play', label: 'Play now'}, {id: 'next', label: 'Play next'}, {id: 'queue', label: 'Add to queue'});
+  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
+  // unresolved Apple row is left without a like item rather than storing a transient id.
+  if (!apple || catalog) items.push({id: 'like', label: isLikedSong(id) ? 'Unlike song' : 'Like song'});
+  if (!apple && !isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
+  const mine = apple ? [] : localPlaylists();
+  if (mine.length) {
+   if (items.length) items.push('-');
+   for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title});
+  }
+  const nav = [];
+  if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
+  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
+  addBlock(items, nav);
  }
- const nav = [];
- if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
- if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
- if (nav.length) items.push('-', ...nav);
+ const model = songInfo(id, s);
+ const extra = [{id: 'info', label: 'Song info and credits'}, {id: 'copyInfo', label: 'Copy song info'}, {id: 'copyTitle', label: 'Copy title'}, {id: 'copyArtistTitle', label: 'Copy artist and title'}];
+ if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path'});
+ if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link'});
+ extra.push({id: 'share', label: 'Share'});
+ addBlock(items, extra);
  return items;
 }
 export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
+ if (pick === 'info') return openSongInfo(id);
+ if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
+ if (pick === 'share') { shareSong(id); return true; }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next' || pick === 'queue') { if (opts.playable !== false) A.queueNext([id]); return true; }
  if (pick === 'like') { toggleLike(id); return true; }

@@ -94,12 +94,12 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labels.includes('Go to album'), false, 'a search result has no album page');
  assert.equal(labels.includes('Go to artist'), false, 'without host artist ids there is no artist page');
  assert.equal(labels.some(l => l.startsWith('Add to ') && l !== 'Add to queue'), false, 'a transient Apple song is never added to a local playlist');
- assert.deepEqual(labelsOf(songMenuItems(id, { playable: false })), ['Like song'], 'an unavailable row keeps only what works');
+ assert.deepEqual(labelsOf(songMenuItems(id, { playable: false })), ['Like song', 'Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share'], 'an unavailable row keeps likes and the info, copy and share actions');
  const upload = appleTrackId({ identity: { libraryUpload: 'i.upload' }, title: 'Upload', artist: 'U', album: null, durationMs: 0 });
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(songMenuItems(sc.id), [], 'a SoundCloud item keeps the native menu');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share'], 'a SoundCloud item offers info, copy including its real link, and share but no playback or library writes');
  Lib.songs.delete(sc.id);
 });
 

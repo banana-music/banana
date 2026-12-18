@@ -3,7 +3,6 @@ import {appleContextTarget, openApplePlaylistContextMenu} from './appleBrowse.js
 import {openSongContextMenu} from './actions.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
-import {isSc} from './soundcloud.js';
 import {Lib, song} from './state.js';
 import {openMenu} from './ui/menu.js';
 
@@ -79,7 +78,7 @@ export function openContextMenuFor(el, at, opts = {}) {
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;
-  if (!id || isSc(id) || !song(id)) return false;
+  if (!id || !song(id)) return false;
   const unavailable = songEl.dataset.unavailable === 'true' || !!(songEl.classList && songEl.classList.contains('off'));
   return openSongContextMenu(id, at, {playable: !unavailable, returnTo: opts.returnTo || songEl});
  }

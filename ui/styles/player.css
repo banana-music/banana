@@ -1,7 +1,10 @@
 /* Now playing panel */
 .np{grid-area:np;position:relative;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 23px 0 24px}
-.nphead{display:flex;align-items:center;justify-content:space-between;height:82px;flex:none}
-.nphead h2{font:500 14px/1 var(--ui);color:var(--text2)}
+.nphead{display:flex;align-items:center;justify-content:space-between;gap:4px;height:82px;flex:none}
+.nphead h2{font:500 14px/1 var(--ui);color:var(--text2);margin-right:auto}
+.nphead .iconbtn{flex:none}
+.nphead .sleepbtn.sleepon{width:auto;min-width:28px;display:flex;align-items:center;gap:5px;padding:0 8px;color:var(--accent-text);background:var(--s5)}
+.sleepleft{font-size:12px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .np .iconbtn{color:var(--text2)}
 .np .bigart{width:100%;aspect-ratio:1;border-radius:12px;margin-top:-6px}
 .np .bigart.blank{display:grid;place-items:center;background:var(--s4)}
