@@ -54,6 +54,7 @@ export function measureCols() { shelfCols = Math.min(SHELF_MAX, colsFor(176)); c
 /* ---------- Views ---------- */
 export function setTint(color, mode) {
  const t = $('#tint'), rgb = parseColor(color);
+ t.classList.toggle('active', !!rgb);
  if (!rgb) { t.style.background = 'none'; return; }
  const light = document.documentElement.classList.contains('light');
  // Fitted to the HANDOFF stills: one soft glow from the top left, about 285px deep, fading out
