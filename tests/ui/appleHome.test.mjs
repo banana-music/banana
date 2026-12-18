@@ -753,18 +753,23 @@ test('Home cards and rows draw the local cover the host sends for their key, and
 
 test('an album page shows its card cover in the header and its rows get their own covers', () => {
   const { rec } = connect();
+  const hiAsks = () => env.calls.filter(c => c[0] === 'appleHiResArt').map(c => c[1]);
+  const asked0 = hiAsks().length;
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('hd1', 'Header album', { artKey: 'b3-0' }), card('hd2', 'No cover album')])]);
   bart(rec, 'b3-0', 'hd1');
   const cardSvg = /aria-label="Open No cover album"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
+  assert.equal(hiAsks().length, asked0, 'Home cards never ask for a large cover');
   act('appleOpen', 'Open Header album');
   const id = lastId('albumTracks');
   page(id, 'albumTracks', [row(911, { position: 0, artKey: 'b4-0' }), row(912, { position: 1 })], { detail: ref('album', 'hd1') });
   let html = view();
-  assert.match(html, new RegExp('^<div class="colhead"><span class="art cover"><img alt="" src="' + escRe(ART1) + '" data-tint-src></span><div class="info"><div class="kind">Album</div><h1>Header album</h1>'));
+  assert.match(html, new RegExp('^<div class="colhead"><span class="art cover" data-big="' + escRe(ART1) + '"><img alt="" src="' + escRe(ART1) + '" data-tint-src></span><div class="info"><div class="kind">Album</div><h1>Header album</h1>'));
   assert.equal(imgs(html).length, 1, 'rows wait for their own covers');
   bart(id, 'b4-0', 'w1-1-911', ART2);
   renderView({ keepFocus: true });
   assert.deepEqual(imgs(view()), [ART1, ART2]);
+  // The header asks once for its own cover's large form; the row covers never ask.
+  assert.deepEqual(hiAsks().slice(asked0), [{ art_url: ART1 }]);
   // A card without a cover keeps the same placeholder in the header as on its card.
   back();
   act('appleOpen', 'Open No cover album');

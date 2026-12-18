@@ -143,9 +143,16 @@ pub const THUMB_ART_CAP: usize = 150;
 /// Total bytes the shared cover list may hold. The oldest covers go first.
 pub const THUMB_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// How many high-resolution covers stay in memory. Only the large covers on screen ask for one (an album or playlist header,
+/// Now playing and the sidebar cover), so a few cover the current song and the page being read.
+pub const HIRES_ART_CAP: usize = 4;
+/// Total bytes the high-resolution list may hold. A 3000 px cover at Apple's highest JPEG quality is about 9.5 MB.
+pub const HIRES_ART_MAX_BYTES: usize = 64 * 1024 * 1024;
+
 /// Artwork the host downloaded for a SoundCloud link or an Apple item, kept in memory only:
 /// never written to disk, bounded by [`MEMORY_ART_CAP`] images and [`MEMORY_ART_MAX_BYTES`] bytes in the main list,
-/// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes.
+/// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes, plus
+/// [`HIRES_ART_CAP`] high-resolution covers and [`HIRES_ART_MAX_BYTES`] bytes. Each list evicts only its own entries.
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
@@ -160,6 +167,8 @@ struct MemoryArtState {
     /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
     /// insert their bytes after it.
     epoch: u64,
+    /// High-resolution covers for the large surfaces, oldest first.
+    hires: std::collections::VecDeque<MemoryArtEntry>,
 }
 
 fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
@@ -173,6 +182,8 @@ struct MemoryArtEntry {
     kind: ArtKind,
     source: String,
     bytes: Arc<[u8]>,
+    /// The checked Apple address the image was downloaded from, when it came from one: a large cover is derived from it.
+    origin: Option<String>,
 }
 
 impl Default for MemoryArt {
@@ -197,7 +208,7 @@ impl MemoryArt {
     /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
     pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_main(&mut state, source, kind, bytes.into())
+        self.insert_main(&mut state, source, kind, bytes.into(), None)
     }
 
     /// The current cleanup epoch. A fetch captures this before it starts and passes it to [`MemoryArt::insert_at`] or
@@ -215,7 +226,8 @@ impl MemoryArt {
         bytes: Vec<u8>,
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        (state.epoch == epoch).then(|| self.insert_main(&mut state, source, kind, bytes.into()))
+        (state.epoch == epoch)
+            .then(|| self.insert_main(&mut state, source, kind, bytes.into(), None))
     }
 
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
@@ -261,8 +273,91 @@ impl MemoryArt {
             kind,
             source: source.to_owned(),
             bytes: bytes.into(),
+            origin: None,
         });
         route_path(&key, kind)
+    }
+
+    /// Records the address an image held at `path` came from, in the main or cover list, when none is recorded yet. A
+    /// path that is not held changes nothing.
+    pub fn set_origin(&self, path: &str, origin: &str) {
+        let Some((key, kind)) = parse_path(path) else {
+            return;
+        };
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        if let Some(entry) = state
+            .entries
+            .iter_mut()
+            .chain(state.thumbs.iter_mut())
+            .find(|entry| entry.key == key && entry.kind == kind)
+            && entry.origin.is_none()
+        {
+            entry.origin = Some(origin.to_owned());
+        }
+    }
+
+    /// The address the image at `path` was downloaded from, while it is still held in the main or cover list.
+    pub fn origin_of(&self, path: &str) -> Option<String> {
+        let (key, kind) = parse_path(path)?;
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .find(|entry| entry.key == key && entry.kind == kind)
+            .and_then(|entry| entry.origin.clone())
+    }
+
+    /// Stores a high-resolution cover in its own list, capped at [`HIRES_ART_CAP`] entries and [`HIRES_ART_MAX_BYTES`]
+    /// bytes; the main and cover lists are left alone. An image already held under `source` keeps its key. Nothing is
+    /// stored, and `None` comes back, when a [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
+    pub fn insert_hires(
+        &self,
+        epoch: u64,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if state.epoch != epoch {
+            return None;
+        }
+        if let Some(found) = state
+            .hires
+            .iter()
+            .find(|e| e.source == source && e.kind == kind)
+        {
+            return Some(route_path(&found.key, kind));
+        }
+        let key = self.fresh_key(&mut state);
+        let mut total = list_bytes(&state.hires);
+        while !state.hires.is_empty()
+            && (state.hires.len() >= HIRES_ART_CAP
+                || total.saturating_add(bytes.len()) > HIRES_ART_MAX_BYTES)
+        {
+            if let Some(old) = state.hires.pop_front() {
+                total = total.saturating_sub(old.bytes.len());
+            }
+        }
+        state.hires.push_back(MemoryArtEntry {
+            key,
+            kind,
+            source: source.to_owned(),
+            bytes: bytes.into(),
+            origin: None,
+        });
+        Some(route_path(&key, kind))
+    }
+
+    /// The route path of a high-resolution cover held under `source`, or `None`.
+    pub fn find_hires(&self, source: &str) -> Option<String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .hires
+            .iter()
+            .find(|e| e.source == source)
+            .map(|e| route_path(&e.key, e.kind))
     }
 
     /// The route path of an image already held under `source`, in either list, or `None`.
@@ -271,11 +366,13 @@ impl MemoryArt {
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
     }
 
-    /// Drops every shared search, artist and browse cover and bumps the cleanup epoch atomically, leaving the main list
-    /// alone. Fetches that started before this reset can no longer insert their bytes when they complete.
+    /// Drops every shared search, artist and browse cover and every high-resolution cover, and bumps the cleanup epoch
+    /// atomically, leaving the main list alone. Fetches that started before this reset can no longer insert their bytes
+    /// when they complete, so one account's covers cannot be reused by the next.
     pub fn clear_thumbs(&self) {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         state.thumbs.clear();
+        state.hires.clear();
         state.epoch = state.epoch.wrapping_add(1);
     }
 
@@ -296,12 +393,12 @@ impl MemoryArt {
         if let Some(found) = state.entries.iter().find(|entry| entry.source == source) {
             return Some(route_path(&found.key, found.kind));
         }
-        let (kind, bytes) = state
+        let (kind, bytes, origin) = state
             .thumbs
             .iter()
             .find(|entry| entry.source == source)
-            .map(|entry| (entry.kind, Arc::clone(&entry.bytes)))?;
-        Some(self.insert_main(&mut state, source, kind, bytes))
+            .map(|entry| (entry.kind, Arc::clone(&entry.bytes), entry.origin.clone()))?;
+        Some(self.insert_main(&mut state, source, kind, bytes, origin))
     }
 
     fn find<'a>(
@@ -333,6 +430,7 @@ impl MemoryArt {
         source: &str,
         kind: ArtKind,
         bytes: Arc<[u8]>,
+        origin: Option<String>,
     ) -> String {
         if let Some(found) = state
             .entries
@@ -356,14 +454,15 @@ impl MemoryArt {
             kind,
             source: source.to_owned(),
             bytes,
+            origin,
         });
         route_path(&key, kind)
     }
 
-    /// Every image held, in both lists.
+    /// Every image held, in all three lists.
     pub fn len(&self) -> usize {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        state.entries.len() + state.thumbs.len()
+        state.entries.len() + state.thumbs.len() + state.hires.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -376,6 +475,7 @@ impl MemoryArt {
             .entries
             .iter()
             .chain(state.thumbs.iter())
+            .chain(state.hires.iter())
             .find(|entry| entry.key == *key && entry.kind == kind)
             .map(|entry| Arc::clone(&entry.bytes))
     }
@@ -395,6 +495,21 @@ pub enum Held {
 /// The page's path for a key: the route without its origin.
 fn route_path(key: &ArtKey, kind: ArtKind) -> String {
     format!("/art/{}.{}", key.to_hex(), kind.extension())
+}
+
+/// Reads a page path (`/art/<32 lowercase hex>.jpg|png`) back into its key, or `None` for anything else.
+pub fn parse_path(path: &str) -> Option<(ArtKey, ArtKind)> {
+    let rest = path.as_bytes().strip_prefix(b"/art/")?;
+    if rest.len() != KEY_HEX_LEN + 4 {
+        return None;
+    }
+    let (hex, extension) = rest.split_at(KEY_HEX_LEN);
+    let kind = match extension {
+        b".jpg" => ArtKind::Jpeg,
+        b".png" => ArtKind::Png,
+        _ => return None,
+    };
+    Some((ArtKey::from_hex_bytes(hex)?, kind))
 }
 
 /// The library's artwork files plus the in-memory SoundCloud artwork, behind

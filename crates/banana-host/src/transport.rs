@@ -82,6 +82,7 @@ pub(super) fn write_message(
         | Outbound::AppleBrowsePage { .. }
         | Outbound::AppleBrowseFailed { .. }
         | Outbound::AppleBrowseArt { .. }
+        | Outbound::AppleHiResArt { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

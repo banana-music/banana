@@ -477,7 +477,8 @@ impl Router {
             | Inbound::AppleRetry
             | Inbound::AppleSearch { .. }
             | Inbound::AppleArtist { .. }
-            | Inbound::AppleBrowse(_) => {
+            | Inbound::AppleBrowse(_)
+            | Inbound::AppleHiResArt { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

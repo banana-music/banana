@@ -1,3 +1,4 @@
+import {bigArtHtml} from '../appleHiRes.js';
 import {motionReduced} from '../motion.js';
 import {albumTitle, curSong, flushSave, save, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
@@ -19,9 +20,12 @@ export function rememberCover(open) { store.coverInSidebar = !!open; save(); flu
 
 /* The current song's artwork box, the same cover the Now playing view shows. */
 export const coverArt = s => artHtml(songCover(s.id));
+/* The same cover where it is shown large (Now playing and the sidebar): an Apple Music song's cover also gets its
+   high-resolution form laid over it. Other songs draw exactly as before. */
+export const bigCoverArt = (s, cls = '') => s && s.apple ? bigArtHtml(songCover(s.id), cls) : artHtml(songCover(s.id), cls);
 
-function coverOpen(s) {
- const art = coverArt(s);
+function coverOpen(s, big = false) {
+ const art = big ? bigCoverArt(s) : coverArt(s);
  return s.albumId
   ? '<button class="open" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '" aria-label="Open ' + esc(albumTitle(s)) + '">' + art + '</button>'
   : art;
@@ -34,7 +38,7 @@ export function barCoverHtml(s) {
 
 /* The big cover at the bottom of the sidebar: the cover opens the song's album, the down arrow brings it back. */
 export function sideCoverHtml(s) {
- return coverOpen(s) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
+ return coverOpen(s, true) + '<button class="coverarrow down" data-act="hideCover" aria-label="Hide bigger cover" title="Hide bigger cover">' + icon('down', 2.4) + '</button>';
 }
 
 /* Hide the sidebar cover while there is no current song. Keep the saved choice for the next song. */

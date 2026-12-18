@@ -2,6 +2,7 @@ import {newPlaylist, songMenu, toggleLike} from './actions.js';
 import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
+import {installHiRes} from './appleHiRes.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -208,6 +209,7 @@ mqDark.addEventListener('change', applySettings);
 initMotion();
 initSlingshot();
 initHover();
+installHiRes(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);

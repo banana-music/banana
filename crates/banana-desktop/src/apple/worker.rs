@@ -32,7 +32,7 @@ use banana_api::apple_json::{
     LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
     RecommendationsPage, SongList, TrackPage,
 };
-use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
+use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, MAX_HIRES_ART_BYTES, hires_url, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
 use banana_apple::supervisor::Notice;
@@ -96,9 +96,22 @@ pub(crate) enum WorkerMsg {
         epoch: u64,
         path: Option<String>,
     },
+    /// A high-resolution cover download finished.
+    HiRes(HiResDone),
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
     Stop,
+}
+
+/// A finished high-resolution cover download, with the account generation and store epoch that started it.
+#[derive(Debug)]
+pub(crate) struct HiResDone {
+    pub(crate) generation: u32,
+    pub(crate) epoch: u64,
+    /// The derived high-resolution address, which is also its key in the store.
+    pub(crate) source: String,
+    /// The image type and bytes, or `None` when the download could not be used.
+    pub(crate) image: Option<(ArtKind, Vec<u8>)>,
 }
 
 /// What the worker hands to the core thread.
@@ -146,10 +159,31 @@ impl ArtPipe {
             banana_apple::art::ArtKind::Png => ArtKind::Png,
         };
         // Stored under the canonical source key, so a cover resolved by Rust and a playback URL resolved by the helper
-        // find the same image even when their raw URL strings differ.
-        put(&self.store, &art_source_key(url), kind, bytes)
+        // find the same image even when their raw URL strings differ. The address it came from is kept beside it, so a
+        // large cover can be derived for the path the page shows.
+        let path = put(&self.store, &art_source_key(url), kind, bytes)?;
+        self.store.set_origin(&path, url.as_str());
+        Some(path)
+    }
+
+    /// A high-resolution cover: its type and bytes, or `None` when it could not be fetched or is not a JPEG or PNG within
+    /// [`MAX_HIRES_ART_BYTES`]. The worker stores it only while the account that asked is still the current one.
+    fn fetch_hires(&self, url: &ArtworkUrl) -> Option<(ArtKind, Vec<u8>)> {
+        let bytes = self.fetcher.fetch_hires(url).ok()?;
+        if bytes.len() as u64 > MAX_HIRES_ART_BYTES {
+            return None;
+        }
+        let kind = match sniff(&bytes)? {
+            banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
+            banana_apple::art::ArtKind::Png => ArtKind::Png,
+        };
+        Some((kind, bytes))
     }
 }
+
+/// How many high-resolution sources that could not be used are remembered, so the page asking again does not download
+/// them again. Cleared with the account.
+pub(crate) const MAX_HIRES_FAILED: usize = 64;
 
 /// Who is waiting for a downloaded cover: a search result row, an item of an artist page or a browse row or card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -725,6 +759,13 @@ pub(crate) struct Worker<P: HelperPort> {
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
     pub(crate) artist_policy: ArtistPolicy,
+    /// High-resolution covers: one downloads at a time, and at most one more waits (the newest asked); a waiting one that
+    /// is pushed out ends its requests at once. Each source maps to the page requests that wait for it, with the path the
+    /// page showed. Sources that could not be used are remembered, so the page asking again gets an answer at once.
+    pub(crate) hires_running: Option<String>,
+    pub(crate) hires_queued: Option<ArtworkUrl>,
+    pub(crate) hires_waiters: HashMap<String, Vec<(u32, String)>>,
+    pub(crate) hires_failed: HashSet<String>,
 }
 
 /// The lines of `new` that come after what `old` already showed: the ring only grows at its end and drops its oldest lines.
@@ -893,6 +934,10 @@ impl<P: HelperPort> Worker<P> {
             artist_of: HashMap::new(),
             artist_asked: HashSet::new(),
             artist_policy: ArtistPolicy::default(),
+            hires_running: None,
+            hires_queued: None,
+            hires_waiters: HashMap::new(),
+            hires_failed: HashSet::new(),
         }
     }
 
@@ -989,6 +1034,7 @@ impl<P: HelperPort> Worker<P> {
                     self.start_background_art(out);
                 }
             }
+            WorkerMsg::HiRes(done) => self.hires_done(done, out),
             WorkerMsg::Stop => {}
         }
     }
@@ -1041,6 +1087,140 @@ impl<P: HelperPort> Worker<P> {
                     out,
                 );
             }
+            AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
+        }
+    }
+
+    // ---------- high-resolution covers ----------
+
+    /// The page shows the cover at `path` large and asks for its high-resolution form. Only a cover the worker downloaded
+    /// from a checked Apple address has one: the address is derived from it ([`hires_url`]), never taken from the page.
+    /// One held already answers at once; one that failed before ends at once; otherwise the request waits for its
+    /// download, which starts now or after the one running.
+    fn hires_art(&mut self, request: u32, path: String, out: &mut Vec<WorkerOut>) {
+        let failed = |out: &mut Vec<WorkerOut>| {
+            out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+        };
+        if !self.signed_in {
+            return failed(out);
+        }
+        let Some(hi) = self
+            .art
+            .store
+            .origin_of(&path)
+            .and_then(|origin| ArtworkUrl::parse(&origin))
+            .and_then(|origin| hires_url(&origin))
+        else {
+            return failed(out);
+        };
+        let key = hi.as_str().to_owned();
+        if let Some(hires_path) = self.art.store.find_hires(&key) {
+            out.push(WorkerOut::Event(AppleEvent::HiResArt {
+                request,
+                path,
+                hires_path,
+            }));
+            return;
+        }
+        if self.hires_failed.contains(&key) {
+            return failed(out);
+        }
+        let known = self.hires_waiters.contains_key(&key);
+        self.hires_waiters
+            .entry(key.clone())
+            .or_default()
+            .push((request, path));
+        if known {
+            return;
+        }
+        if self.hires_running.is_none() {
+            self.start_hires(hi, out);
+        } else if let Some(old) = self.hires_queued.replace(hi) {
+            // Only the newest large cover waits: the one it pushes out ends its requests, and the page keeps its thumbnail.
+            for (request, _) in self.hires_waiters.remove(old.as_str()).unwrap_or_default() {
+                out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+            }
+        }
+    }
+
+    fn start_hires(&mut self, hi: ArtworkUrl, out: &mut Vec<WorkerOut>) {
+        let key = hi.as_str().to_owned();
+        let generation = self.account_gen;
+        let epoch = self.art.store.epoch();
+        let art = Arc::clone(&self.art);
+        let tx = self.tx.clone();
+        let source = key.clone();
+        let started = self.spawn("apple-hires", move || {
+            let image = art.fetch_hires(&hi);
+            let _ = tx.send(WorkerMsg::HiRes(HiResDone {
+                generation,
+                epoch,
+                source,
+                image,
+            }));
+        });
+        if started {
+            self.hires_running = Some(key);
+        } else {
+            out.push(WorkerOut::Log("apple hires fetch not started".into()));
+            for (request, _) in self.hires_waiters.remove(&key).unwrap_or_default() {
+                out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+            }
+            if let Some(next) = self.hires_queued.take() {
+                self.start_hires(next, out);
+            }
+        }
+    }
+
+    /// A high-resolution download ended. It is kept and reported only for the account that asked, under the store epoch it
+    /// started in: one that finishes after a sign-out or a new sign-in is dropped without a word. One that could not be
+    /// used is remembered, so it is not asked again in a loop.
+    fn hires_done(&mut self, done: HiResDone, out: &mut Vec<WorkerOut>) {
+        let HiResDone {
+            generation,
+            epoch,
+            source,
+            image,
+        } = done;
+        if self.hires_running.as_deref() == Some(source.as_str()) {
+            self.hires_running = None;
+        }
+        if generation == self.account_gen {
+            let waiters = self.hires_waiters.remove(&source).unwrap_or_default();
+            let stored =
+                image.map(|(kind, bytes)| self.art.store.insert_hires(epoch, &source, kind, bytes));
+            match stored {
+                // The store epoch moved under the same account (a browse reset): nothing is kept or reported, and the
+                // source is not marked failed, so the page may ask again.
+                Some(None) => {
+                    for (request, _) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+                    }
+                }
+                Some(Some(hires_path)) => {
+                    for (request, path) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArt {
+                            request,
+                            path,
+                            hires_path: hires_path.clone(),
+                        }));
+                    }
+                }
+                None => {
+                    if self.hires_failed.len() >= MAX_HIRES_FAILED {
+                        self.hires_failed.clear();
+                    }
+                    self.hires_failed.insert(source);
+                    for (request, _) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+                    }
+                }
+            }
+        }
+        if self.hires_running.is_none()
+            && let Some(next) = self.hires_queued.take()
+        {
+            self.start_hires(next, out);
         }
     }
 
@@ -1084,6 +1264,11 @@ impl<P: HelperPort> Worker<P> {
         });
         self.artist_of.clear();
         self.artist_asked.clear();
+        // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
+        // running finishes and is dropped by its generation.
+        self.hires_queued = None;
+        self.hires_waiters.clear();
+        self.hires_failed.clear();
     }
 
     fn send(&mut self, command: &HelperCommand, out: &mut Vec<WorkerOut>) {

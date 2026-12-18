@@ -17,8 +17,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', hiResArt: 'appleHiResArt'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -333,6 +333,20 @@ export function cleanBrowseArt(p) {
  const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
  if (art === undefined) return null;
  return {generation: p.generation, collection: {key: c.key, revision: c.revision}, artKey: p.art_key, resourceId: p.resource_id, art};
+}
+
+/* Large covers (added to the contract above):
+     appleHiResArt {art_url}                   page to host: the local art path of a cover the page shows large; never an address
+     appleHiResArt {request, art_url, hires_url}   host to page: request is the id of that message, art_url the path asked
+                                               for and hires_url the local path of its high-resolution form. A request that
+                                               fails gets no answer: the page keeps the cover it shows.
+   One answer, or null. Exactly these three fields; anything but local art route paths drops the whole message. */
+const HIRES_FIELDS = ['request', 'art_url', 'hires_url'];
+export function cleanHiResArt(p) {
+ if (!record(p) || Object.keys(p).some(k => !HIRES_FIELDS.includes(k)) || !u32(p.request)) return null;
+ const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
+ const hiRes = own(p, 'hires_url') ? artUrl(p.hires_url) : undefined;
+ return art && hiRes ? {request: p.request, art, hiRes} : null;
 }
 
 /* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */

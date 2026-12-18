@@ -118,6 +118,10 @@
 /* Cover art */
 .art{display:block;position:relative;overflow:hidden;background:var(--s4);flex:none}
 .art>svg,.art>img{width:100%;height:100%;object-fit:cover}
+/* A large cover's high-resolution layer: over the thumbnail, the same box, invisible until loaded, then faded in. Reduced
+   motion turns transitions off, so it appears at once. */
+.art>img.hi{position:absolute;inset:0;display:block;opacity:0;transition:opacity var(--t-trail) var(--ease);pointer-events:none}
+.art>img.hi.in{opacity:1}
 .card .art{aspect-ratio:1;border-radius:10px;width:100%}
 .card{position:relative;min-width:0}
 .card .open{display:block;width:100%;border-radius:10px}

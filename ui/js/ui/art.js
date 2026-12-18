@@ -44,8 +44,19 @@ export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
  // draws the cover.
  const art = artPath(src && src.art);
- const img = art && !brokenArt.has(art) ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
- return '<span class="art ' + cls + '">' + img + '</span>';
+ const ok = art && !brokenArt.has(art);
+ const img = ok ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
+ // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
+ // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
+ const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';
+ const hi = ok && opts.big ? hiImgHtml(artPath(opts.hi), opts.hiShown) : '';
+ return '<span class="art ' + cls + '"' + big + '>' + img + hi + '</span>';
+}
+/* The high-resolution layer of a large cover: no tint sampling (the cover beneath keeps the tint), hidden from assistive
+   technology, and drawn already shown when the page has loaded it before, so a redraw does not fade it again. */
+export function hiImgHtml(hi, shown) {
+ const path = artPath(hi);
+ return path && !brokenArt.has(path) ? '<img class="hi' + (shown ? ' in' : '') + '" alt="" aria-hidden="true" src="' + esc(path) + '">' : '';
 }
 export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};
 

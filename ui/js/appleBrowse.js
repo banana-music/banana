@@ -1,5 +1,6 @@
 import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA} from './appleArtist.js';
+import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
@@ -486,17 +487,20 @@ export function cardArt(ref) {
 export function onAppleBrowseState(p) {
  const st = cleanBrowseState(p);
  if (!st) return;
- if (st.generation !== AB.gen) { dropBrowse(); AB.gen = st.generation; }
+ // The first generation after connecting replaces no account, so what the page already asked for under it stays.
+ if (st.generation !== AB.gen) { dropBrowse(AB.gen !== null); AB.gen = st.generation; }
  AB.enabled = st.enabled;
  leaveDeadRoutes();
  syncAppleSidebar();
  if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked') renderView({keepFocus: true});
 }
 
-/* Clears every Apple Music page, pending request, list and row the account gave. */
-export function dropBrowse() {
+/* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */
+export function dropBrowse(accountEnded = true) {
  for (const entry of AB.cols.values()) retire(entry);
  clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
+ // Large covers go with the account generation too: the host forgot them and their requests.
+ if (accountEnded) dropHiRes();
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();

@@ -97,7 +97,17 @@ pub enum AppleRequest {
         id: u32,
         request: AppleBrowseRequest,
     },
+    /// The high-resolution form of the cover the page shows at `path`, a local art route path. `request` is the id of the
+    /// page's `appleHiResArt` message. The worker derives the source from the cover it downloaded, never from the page.
+    HiResArt {
+        request: u32,
+        path: String,
+    },
 }
+
+/// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is
+/// then dropped.
+pub const APPLE_HIRES_REQUESTS: usize = 8;
 
 /// What the Apple worker reports back.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +157,17 @@ pub enum AppleEvent {
         kind: ArtistArtKind,
         id: CatalogId,
         path: String,
+    },
+    /// The high-resolution cover for a page request: the path the page showed and the large image's path.
+    HiResArt {
+        request: u32,
+        path: String,
+        hires_path: String,
+    },
+    /// No high-resolution cover for this request: none can be derived, the download failed, or a newer request took its
+    /// place. The page keeps the cover it shows.
+    HiResArtFailed {
+        request: u32,
     },
     /// The credited artists of some songs, as `(song, artists)` in Apple's order. Only songs the router knows are passed
     /// on, and every artist passed on may be opened.
@@ -239,6 +260,9 @@ pub(super) struct Apple {
     /// Artist requests the page made that no answer has settled yet, as (request id, artist asked for), oldest first. An
     /// artist page or failure is accepted only for a request in here, once, and only for the artist that was asked for.
     artist_requests: VecDeque<(u32, CatalogId)>,
+    /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
+    /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
+    hires_requests: VecDeque<(u32, String)>,
     /// The latest artist pages and the pictures of each that are not sent yet: the artist, its albums and its songs by kind
     /// and catalog id. A picture is accepted only for a page and an item in here, and once.
     artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,
@@ -632,6 +656,33 @@ impl Router {
                     request,
                     code: failure,
                 }]
+            }
+            AppleEvent::HiResArt {
+                request,
+                path,
+                hires_path,
+            } => {
+                let Some(at) = self
+                    .apple
+                    .hires_requests
+                    .iter()
+                    .position(|(id, asked)| *id == request && *asked == path)
+                else {
+                    return Vec::new();
+                };
+                self.apple.hires_requests.remove(at);
+                if !is_art_path(&hires_path) {
+                    return Vec::new();
+                }
+                vec![Outbound::AppleHiResArt {
+                    request,
+                    art_url: path,
+                    hires_url: hires_path,
+                }]
+            }
+            AppleEvent::HiResArtFailed { request } => {
+                self.apple.hires_requests.retain(|(id, _)| *id != request);
+                Vec::new()
             }
             AppleEvent::TrackArtists(pairs) => {
                 let mut tracks = Vec::new();
@@ -1114,6 +1165,8 @@ impl Router {
         self.apple.artist_order.clear();
         self.apple.artist_art.clear();
         self.apple.browse_art.clear();
+        // A large cover the old account asked for is never answered: the page keeps the cover it shows.
+        self.apple.hires_requests.clear();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let searches =
             self.apple
@@ -1281,6 +1334,23 @@ impl Router {
                 self.apple.requests.push(AppleRequest::Browse {
                     id,
                     request: request.clone(),
+                });
+                Vec::new()
+            }
+            Inbound::AppleHiResArt { art_url } => {
+                // Nothing to answer while Apple Music is not connected: the page keeps the cover it shows.
+                if !is_art_path(art_url)
+                    || !matches!(self.apple.state, Some((AppleState::Connected, _)))
+                {
+                    return Some(Vec::new());
+                }
+                self.apple.hires_requests.push_back((id, art_url.clone()));
+                while self.apple.hires_requests.len() > APPLE_HIRES_REQUESTS {
+                    self.apple.hires_requests.pop_front();
+                }
+                self.apple.requests.push(AppleRequest::HiResArt {
+                    request: id,
+                    path: art_url.clone(),
                 });
                 Vec::new()
             }
@@ -2703,6 +2773,109 @@ mod tests {
                 .apple_event(AppleEvent::TrackArtists(vec![(cid("100"), Vec::new())]))
                 .is_empty()
         );
+    }
+
+    const SHOWN: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+    const LARGE: &str = "/art/fedcba9876543210fedcba9876543210.jpg";
+
+    fn ask_hires(router: &mut Router, id: u32, path: &str) -> Vec<Outbound> {
+        router.relay_with_id(
+            id,
+            Inbound::AppleHiResArt {
+                art_url: path.to_owned(),
+            },
+        )
+    }
+
+    fn hires_done(router: &mut Router, request: u32, path: &str, hires: &str) -> Vec<Outbound> {
+        router.apple_event(AppleEvent::HiResArt {
+            request,
+            path: path.to_owned(),
+            hires_path: hires.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_large_cover_is_asked_for_by_its_shown_path_and_answered_once_for_that_request() {
+        let (mut router, _) = router();
+        assert!(ask_hires(&mut router, 3, SHOWN).is_empty());
+        assert_eq!(
+            router.take_apple_requests(),
+            [AppleRequest::HiResArt {
+                request: 3,
+                path: SHOWN.into()
+            }]
+        );
+        // An answer for another request, or for another path, is not passed on and leaves the request waiting.
+        assert!(hires_done(&mut router, 4, SHOWN, LARGE).is_empty());
+        assert!(hires_done(&mut router, 3, LARGE, LARGE).is_empty());
+        let out = hires_done(&mut router, 3, SHOWN, LARGE);
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Outbound::AppleHiResArt { request: 3, art_url, hires_url }]
+                    if art_url == SHOWN && hires_url == LARGE
+            ),
+            "{out:?}"
+        );
+        // Answered once: a second answer for the same request is dropped.
+        assert!(hires_done(&mut router, 3, SHOWN, LARGE).is_empty());
+        // A worker answer that is not a local art path is never handed to the page.
+        assert!(ask_hires(&mut router, 5, SHOWN).is_empty());
+        router.take_apple_requests();
+        assert!(
+            hires_done(
+                &mut router,
+                5,
+                SHOWN,
+                "https://is1-ssl.mzstatic.com/image/thumb/a/b/10000x10000-999.jpg"
+            )
+            .is_empty()
+        );
+        assert!(hires_done(&mut router, 5, SHOWN, LARGE).is_empty());
+        // A failure ends the request quietly: the page keeps its thumbnail, and a late answer is dropped.
+        assert!(ask_hires(&mut router, 6, SHOWN).is_empty());
+        router.take_apple_requests();
+        assert!(
+            router
+                .apple_event(AppleEvent::HiResArtFailed { request: 6 })
+                .is_empty()
+        );
+        assert!(hires_done(&mut router, 6, SHOWN, LARGE).is_empty());
+    }
+
+    #[test]
+    fn large_cover_requests_need_a_connection_a_local_path_and_stay_bounded() {
+        let (mut router, _) = router();
+        // Not a path the host issues: nothing is sent and nothing waits.
+        for bad in [
+            "https://is1-ssl.mzstatic.com/image/thumb/a/b/300x300bb.jpg",
+            "/art/0123456789ABCDEF0123456789ABCDEF.jpg",
+            "/art/../x.jpg",
+        ] {
+            assert!(ask_hires(&mut router, 1, bad).is_empty());
+        }
+        assert!(router.take_apple_requests().is_empty());
+        // Only the newest requests wait: the oldest ones are forgotten and their late answers are dropped.
+        for id in 10..10 + APPLE_HIRES_REQUESTS as u32 + 2 {
+            assert!(ask_hires(&mut router, id, SHOWN).is_empty());
+        }
+        assert_eq!(router.take_apple_requests().len(), APPLE_HIRES_REQUESTS + 2);
+        assert!(hires_done(&mut router, 10, SHOWN, LARGE).is_empty());
+        assert!(hires_done(&mut router, 11, SHOWN, LARGE).is_empty());
+        assert_eq!(hires_done(&mut router, 12, SHOWN, LARGE).len(), 1);
+        // Signing out forgets every waiting request: a late answer for the old account is not passed on.
+        assert!(ask_hires(&mut router, 30, SHOWN).is_empty());
+        router.relay_with_id(31, Inbound::AppleSignOut);
+        router.take_apple_requests();
+        assert!(hires_done(&mut router, 30, SHOWN, LARGE).is_empty());
+        // Not connected: nothing is asked.
+        router.apple_event(AppleEvent::Status {
+            state: AppleState::Recovering,
+            reason: None,
+        });
+        assert!(ask_hires(&mut router, 32, SHOWN).is_empty());
+        assert!(router.take_apple_requests().is_empty());
     }
 
     #[test]
