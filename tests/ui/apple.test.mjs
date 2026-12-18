@@ -66,7 +66,8 @@ test('nothing about Apple Music shows until the host sends appleStatus', () => {
   snapshot(entry(1, '700'));
   assert.equal(song(S.cur.song).apple, undefined);
   renderNP();
-  assert.match(env.el('#np').innerHTML, /data-act="like"/);
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/, 'Now playing has no heart: the play bar heart is the one like button');
+  assert.match(nowHtml(song(S.cur.song)), /data-act="like"/, 'the play bar heart likes an ordinary catalog song');
   // Typing a search sends the plain search only.
   setRoute({ name: 'search', q: 'seed' });
   env.take();
@@ -1156,7 +1157,8 @@ test('a catalog item of the demo library is not an Apple song, even while Apple 
   snapshot(entry(99, 'demo-song-1'));
   assert.equal(song(S.cur.song).apple, undefined);
   renderNP();
-  assert.match(env.el('#np').innerHTML, /data-act="like"/, 'the demo keeps its like button');
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-act="like"/, 'Now playing has no heart');
+  assert.match(nowHtml(song(S.cur.song)), /data-act="like"/, 'the demo keeps its like button in the play bar');
   // The card and the search line still follow the status in the demo.
   status('notSetUp');
   assert.match(card(), /Apple Music isn&#39;t set up on this PC/);

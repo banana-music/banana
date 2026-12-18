@@ -1165,7 +1165,7 @@ function rowStartOf(entry, item) {
 function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0} = {}) {
  const ids = playableIds(entry);
  if (!ids.length) { toast(BROWSE_LINES.nothingPlayable(title)); return false; }
- if (queue) { A.queueNext(ids); return true; }
+ if (queue) { A.addToQueue(ids); return true; }
  const start = Math.min(Math.max(0, at), ids.length - 1);
  // The queue path sends the picked song and at most QUEUE_CAP more, so the label names what is really sent.
  const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);

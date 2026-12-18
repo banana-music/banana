@@ -324,21 +324,30 @@ impl Pager {
 /// that fits IPC; `upcoming_count` still describes the whole queue.
 pub(crate) fn snapshot(snapshot: QueueSnapshot) -> Outbound {
     let mut message = Outbound::Snapshot(snapshot);
-    let (mut picks, mut lane) = match &mut message {
-        Outbound::Snapshot(QueueSnapshot::Open { picks, lane, .. }) => {
-            (std::mem::take(picks), std::mem::take(lane))
-        }
+    let (mut picks, mut lane, mut tail) = match &mut message {
+        Outbound::Snapshot(QueueSnapshot::Open {
+            picks, lane, tail, ..
+        }) => (
+            std::mem::take(picks),
+            std::mem::take(lane),
+            std::mem::take(tail),
+        ),
         _ => return message,
     };
     let mut budget = message_budget(&message);
     fit_prefix(&mut picks, &mut budget);
     fit_prefix(&mut lane, &mut budget);
+    fit_prefix(&mut tail, &mut budget);
     if let Outbound::Snapshot(QueueSnapshot::Open {
-        picks: p, lane: l, ..
+        picks: p,
+        lane: l,
+        tail: t,
+        ..
     }) = &mut message
     {
         *p = picks;
         *l = lane;
+        *t = tail;
     }
     message
 }

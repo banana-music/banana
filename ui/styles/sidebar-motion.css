@@ -1,0 +1,82 @@
+/* Sidebar motion: handoffs-2026-12-18/sidebar ported onto the real playlist sidebar. Timings, easings, clip paths and sizes are
+   the handoff's (--k, its time scale, is 1 on html so the body-level sort menu sees it too: the app runs at real speed). Class names changed to fit Banana's own:
+   .nav.search-open > .side.pl-search-open, .row > .plr, .row-in > .plr-in, .list > .pllist, .empty > .plnomatch.
+   Colours come from Banana's tokens; in the dark theme they resolve to the handoff's values (accent #FFD23F, field #161410,
+   field line #2A2620, lifted row #1F1C16). Standard easing cubic-bezier(.2,.8,.2,1); exit easing cubic-bezier(.4,0,1,1).
+   Reduced motion (setting or OS, .reduce-motion on <html>) removes every animation and transition below via motion.css while
+   the folds, the order changes and the drag all still work. */
+html{--k:1}
+.side{--sf-bg:#161410;--sf-line:#2A2620;--lift-bg:#1F1C16;--lift-shadow:rgba(0,0,0,.55)}
+:root.light .side{--sf-bg:var(--s3);--sf-line:var(--b2);--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3)}
+
+/* 1. Search opens from its icon. The field is always in the page inside .sf, a grid whose row grows from 0fr to 1fr and so
+   pushes the list down. Opening: the box reveals from the icon's side with a clip-path in 220 ms, its opacity in 110 ms, its
+   text fades in over 120 ms after 60 ms. Closing: the reverse in 160 ms with the exit easing, the text out in 80 ms; the
+   field is visibility:hidden once closed, so it cannot be tabbed into. */
+.sf{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows calc(160*1ms*var(--k)) cubic-bezier(.4,0,1,1),visibility 0s linear calc(160*1ms*var(--k))}
+.sf-in{min-height:0;overflow:hidden}
+.sf-box{display:flex;align-items:center;gap:10px;height:40px;margin:4px 0 2px;padding:0 6px 0 12px;box-sizing:border-box;background:var(--sf-bg);border:1px solid var(--sf-line);border-radius:10px;color:var(--text2);
+ clip-path:inset(0 0 0 calc(100% - 96px) round 10px);opacity:0;transition:clip-path calc(160*1ms*var(--k)) cubic-bezier(.4,0,1,1),opacity calc(160*1ms*var(--k)) cubic-bezier(.4,0,1,1)}
+.sf-box svg{width:17px;height:17px}
+.sf-input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);caret-color:var(--accent);font:inherit;font-size:14px;outline:none;opacity:0;transition:opacity calc(80ms*var(--k))}
+.sf-input::placeholder{color:var(--faint)}
+.sf-x{width:26px;height:26px;border-radius:6px;flex:none}
+.sf-x svg{width:14px;height:14px}
+.pl-search-open .sf{grid-template-rows:1fr;visibility:visible;transition:grid-template-rows calc(220*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),visibility 0s}
+.pl-search-open .sf-box{clip-path:inset(0 0 0 0 round 10px);opacity:1;transition:clip-path calc(220*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),opacity calc(220*.5ms*var(--k)) cubic-bezier(.2,.8,.2,1),border-color calc(120ms*var(--k)),box-shadow calc(120ms*var(--k))}
+/* Focus shows on the whole field, never as a ring inside it: the border turns accent with a soft 3px halo over 120 ms. */
+.sf-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,210,63,.14)}
+.sf-input:focus,.sf-input:focus-visible{outline:none}
+.pl-search-open .sf-input{opacity:1;transition:opacity calc(120*1ms*var(--k)) calc(60*1ms*var(--k))}
+input[type="search"].sf-input::-webkit-search-cancel-button{display:none}
+
+/* 2. Rows fold away as you type: a row that stops matching gets .gone, its grid row animates from 1fr to 0fr in 160 ms, it
+   fades out in 120 ms and its button shrinks to .96. The rows below slide up with the collapse, so nothing jumps. Matching
+   letters are <mark>: accent text, no background. "No playlist matches ..." fades in over 120 ms, rising 4px. */
+.pllist>:not(.plr){margin-bottom:2px}
+.plr{display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.plr-in{min-height:0;overflow:hidden}
+/* The row's 2px gap is its own margin inside the clipping wrapper, so a folded row takes it along (rows sit 54px apart). */
+.plr-in>.plrow{margin-bottom:2px}
+.plr.gone{grid-template-rows:0fr;opacity:0}
+.plr.gone .plr-in>.plrow{transform:scale(.96);transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.plr-in>.plrow{transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),box-shadow calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),background var(--t-fast)}
+/* The row wrapper clips, so the focus ring is drawn inside the row. */
+.plr-in>.plrow:focus-visible,.plr-in>.plgroup-head:focus-visible{outline-offset:-2px}
+.plrow mark{background:none;color:var(--accent-text)}
+.plnomatch{opacity:0;transform:translateY(-4px);transition:opacity calc(120*1ms*var(--k)),transform calc(120*1ms*var(--k))}
+.plnomatch.show{opacity:1;transform:none}
+.plnomatch:not(.show){height:0;margin:0!important;padding:0;overflow:hidden}
+
+/* 3. The sort menu grows from its button: menuIn 140 ms from scale .94 and translateY(-4px), the origin under the button
+   (menu.js sets it); menuOut 100 ms with the exit easing, then the menu is hidden. The check mark moves to the pick: opacity
+   0 to 1 and scale .4 to 1 over 140 ms, with a little overshoot. */
+.menu[data-kind="side"]{animation:menuIn calc(140*1ms*var(--k)) cubic-bezier(.2,.8,.2,1) both}
+.menu[data-kind="side"].closing{animation:menuOut calc(100*1ms*var(--k)) cubic-bezier(.4,0,1,1) both;pointer-events:none}
+@keyframes menuIn{from{opacity:0;transform:scale(.94) translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes menuOut{from{opacity:1;transform:none}to{opacity:0;transform:scale(.97) translateY(-2px)}}
+.menu[data-kind="side"] [role^="menuitem"] .tick{visibility:visible;opacity:0;transform:scale(.4);transition:opacity calc(140*1ms*var(--k)),transform calc(140*1ms*var(--k)) cubic-bezier(.2,1.6,.4,1)}
+.menu[data-kind="side"] [aria-checked="true"] .tick{opacity:1;transform:none}
+
+/* 4. Rows glide to their new order (FLIP): the script animates each moved row from translateY(old - new) to none (240 ms, the
+   standard easing, 12 ms stagger for up to 8 rows). While it runs the list has .sorting, which turns the fold transitions
+   off. The sort icon gives a small squash, 2px down and scaleY .85, over 240 ms. */
+.pllist.sorting .plr{transition:none}
+.sorticon{display:flex;transition:transform calc(240*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+#plSortBtn.ticked .sorticon{animation:sortTick calc(240*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+@keyframes sortTick{0%{transform:none}40%{transform:translateY(2px) scaleY(.85)}100%{transform:none}}
+
+/* 5. Drag to reorder: the script sets translateY on the rows; CSS does the lift (120 ms), the make-way slide (160 ms) and the
+   settle (200 ms with a small overshoot). The lifted row scales its button to 1.03, takes the lifted background and a
+   0 12px 30px shadow, and the grabbing cursor shows everywhere in the list. */
+.pllist.drag-on .plr{transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.pllist.drag-on .plr.lifted{position:relative;z-index:3;transition:none}
+.plr.lifted .plr-in,.plr.dropping .plr-in{overflow:visible}
+.plr.lifted .plr-in>.plrow{transform:scale(1.03);background:var(--lift-bg)!important;box-shadow:0 12px 30px var(--lift-shadow);cursor:grabbing;transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),box-shadow calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),background calc(120*1ms*var(--k))}
+.pllist.drag-on .plr.dropping{position:relative;z-index:3;transition:transform calc(200*1ms*var(--k)) cubic-bezier(.3,1.3,.5,1)}
+.pllist.drag-on,.pllist.drag-on *{cursor:grabbing!important;user-select:none}
+.plr.dropping .plr-in>.plrow{transition:transform calc(200*1ms*var(--k)) cubic-bezier(.3,1.3,.5,1),box-shadow calc(200*1ms*var(--k)),background calc(120*1ms*var(--k))}
+
+/* Reduced motion: nothing animates or transitions; the rows still fold, reorder and drag (motion.css also removes it). */
+.reduce-motion .sf,.reduce-motion .sf *,.reduce-motion .plr,.reduce-motion .plr *,.reduce-motion .plnomatch,.reduce-motion .menu[data-kind="side"],.reduce-motion .menu[data-kind="side"] *,.reduce-motion .sorticon{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.sf,.sf *,.plr,.plr *,.plnomatch,.menu[data-kind="side"],.menu[data-kind="side"] *,.sorticon{animation:none!important;transition:none!important}}

@@ -4,10 +4,24 @@
 .find h1{font-size:40px;line-height:1.2;overflow-wrap:anywhere}
 .find h2{font-size:24px;line-height:30px}
 .findFilters,.findRecent,.findFilters [role=tablist]{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.findFilters,.findRecent{margin:22px 0 32px}
-.findFilters button,.findRecent button{display:flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;height:36px;border-radius:18px;background:var(--hover);font-weight:600;font-size:13px}
-.findRecent button{height:40px;max-width:100%;overflow:hidden;overflow-wrap:anywhere}
-.findFilters button:hover:enabled,.findRecent button:hover{background:var(--hover2)}
+.findFilters{margin:22px 0 32px}
+.findRecentHead{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:22px 0 14px}
+.findRecentHead h2{min-width:0}
+.findRecentHead .linkbtn{flex:none;font-size:13px;font-weight:600}
+.findRecent{margin:0 0 32px}
+.findFilters button{display:flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;height:36px;border-radius:18px;background:var(--hover);font-weight:600;font-size:13px}
+.findRecentItem{display:inline-flex;align-items:center;max-width:100%;min-width:0;height:40px;border-radius:20px;background:var(--hover);overflow:hidden}
+.findRecentItem:hover,.findRecentItem:focus-within{background:var(--hover2)}
+.findRecent .findRecentChip,.findRecent .findRecentRemove{display:flex;align-items:center;justify-content:center;background:transparent;font-weight:600;font-size:13px;border-radius:0}
+.findRecent .findRecentChip{gap:8px;height:40px;padding:0 6px 0 16px;max-width:100%;min-width:0;overflow:hidden;overflow-wrap:anywhere}
+.findRecent .findRecentChip>span:first-child{flex:none}
+.findRecent .findRecentRemove{width:32px;height:40px;flex:none;padding:0;color:var(--text2)}
+.findRecent .findRecentRemove:hover{color:var(--text)}
+.findRecent .findRecentRemove svg{width:13px;height:13px}
+/* The chip container clips its children, so focused chip and remove controls draw the ring just inside their own edge. */
+.findRecent .findRecentChip:focus-visible{border-radius:20px 0 0 20px;outline:2px solid var(--text);outline-offset:-2px}
+.findRecent .findRecentRemove:focus-visible{border-radius:0 20px 20px 0;outline:2px solid var(--text);outline-offset:-2px}
+.findFilters button:hover:enabled{background:var(--hover2)}
 .findFilters button:disabled{opacity:.4}
 .findFilters button span{color:var(--faint);font-size:12px}
 .findFilters button[aria-selected=true]:enabled{background:var(--text);color:var(--bg)}

@@ -4,6 +4,7 @@ import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
+import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 
@@ -14,7 +15,7 @@ export function heartBtn(id, extra = '') {
  const key = catalog ? ' data-like-key="apple:' + esc(catalog) + '"' : '';
  // Local songs keep their existing wording. Apple search likes are Banana-owned on this PC, never Apple Music Favorites.
  const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
- return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + icon('heart') + '</button>';
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '') {
  return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';

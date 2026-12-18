@@ -9,8 +9,6 @@
 .nptitle{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-top:21px}
 .nptitle h3{font-size:24px;line-height:30px}
 .nptitle .sub{font-size:14px;color:var(--text2);margin-top:3px}
-.nptitle .heart{flex:none;margin-top:3px;margin-right:5px}
-.nptitle .heart svg{width:14px;height:14px}
 .np .rule{flex:none;margin:18px 0 24px}
 .uphead{display:flex;align-items:center;justify-content:space-between;flex:none;margin-bottom:10px}
 .uphead h2{font:600 14px/1 var(--ui);color:var(--text2)}
@@ -21,7 +19,7 @@
 .uplist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .uplist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
 @supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
-.uprow{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
+.uprow{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0}
 .upbtn:hover .tl{text-decoration:underline}
 .uprow .art{width:40px;height:40px;border-radius:5px}
@@ -29,9 +27,17 @@
 .uprow .tl{font-size:14px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
 .uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums}
+/* Per-row queue controls: reorder inside a zone and remove. They wrap onto their own line under the row so the title,
+   duration and unavailable Skip/Retry keep the full width at 300px and 340px. Boundary arrows stay focusable but aria-disabled. */
+.upacts{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex:0 0 100%;margin-left:0}
+.upact{display:grid;place-items:center;width:22px;height:28px;border-radius:6px;color:var(--text2);flex:none;transition:background var(--t-fast),color var(--t-fast)}
+.upact:not([aria-disabled="true"]):not(:disabled):hover,.upact:not([aria-disabled="true"]):not(:disabled).hv{background:var(--hover2);color:var(--text)}
+.upact[aria-disabled="true"],.upact[aria-disabled="true"].hv{color:var(--faint);opacity:.55;cursor:default;background:none}
+.upact:disabled{opacity:.35;cursor:default}
+.upact svg{width:14px;height:14px}
 /* An unavailable row also holds Skip and Retry, so its short status may wrap to a second line instead of being cut
-   ("Blocked by Apple" must stay whole); the two lines fit the row's 52px with the title. Past two lines it ends in an
-   ellipsis; the full sentence stays the tooltip and screen-reader text. */
+   ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
+   Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */
 .uprow .warn{font-size:12px;color:var(--text2);white-space:normal;overflow-wrap:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
@@ -68,6 +74,10 @@
 .now .ar .warn{font-size:12px}
 .now .starting{color:var(--accent-text);font-weight:600}
 .now .open{border-radius:6px}
+/* The play bar heart: the one like button for the current song. It sits right after the title and artist, never moves and
+   never shrinks; the shared heart (components.css) supplies the pop and burst. */
+.now>.heart,.nowin+.heart{flex:none;width:40px;height:40px;margin-left:4px}
+.now>.heart svg,.nowin+.heart svg{width:19px;height:19px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
    windows and just past the 960px and 1180px steps), title and reason stack beside the cover with Skip
    and Retry under them; under 170px the cover leaves too. Sized by .now itself, so every bar tier is
@@ -120,15 +130,13 @@
 .ctl:hover:not(:disabled),.ctl.hv:not(:disabled){background:var(--hover2)}
 .ctl:disabled{opacity:.4}
 .ctl[aria-pressed="true"],.ctl.on{color:var(--accent-text)}
-.ctl.big{width:48px;height:48px;background:var(--accent);color:var(--on-accent);margin:0}
+.ctl.big{width:52px;height:52px;background:var(--accent);color:var(--on-accent);margin:0}
 .ctl.big:hover:not(:disabled),.ctl.big.hv:not(:disabled){background:var(--accent);filter:brightness(1.06)}
-.ctl.big svg{width:20px;height:20px}
-.prog{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) minmax(40px,auto);align-items:center;width:100%}
+.prog{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) minmax(40px,auto);align-items:center;column-gap:10px;width:100%}
 .prog .tm{font-size:12px;color:var(--text2);font-variant-numeric:tabular-nums}
 .prog .tm:last-child{text-align:right}
 .right{display:flex;align-items:center;justify-content:flex-end;gap:16px}
 .right .ctl svg{width:20px;height:20px}
-.vol{width:120px}
 
 /* Range inputs */
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:16px;background:transparent;margin:0;cursor:pointer;--p:0%;--fill:var(--accent)}
@@ -140,5 +148,3 @@ input[type=range]::-moz-range-thumb{width:12px;height:12px;border:0;border-radiu
 input[type=range]:focus-visible{outline:none}
 input[type=range]:focus-visible::-webkit-slider-thumb{outline:2px solid var(--text);outline-offset:2px}
 input[type=range]:disabled{cursor:default;--fill:var(--faint);opacity:.55}
-.vol input[type=range]{--fill:var(--text)}
-#seek::-webkit-slider-thumb{opacity:1}

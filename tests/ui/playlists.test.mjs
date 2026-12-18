@@ -25,10 +25,14 @@ const { openMenu, closeMenu } = await import('../../ui/js/ui/menu.js');
 
 const DOT = String.fromCharCode(0xb7);
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
-const fixture = name => { PLS.open = false; PLS.filter = ''; store.plSort = 'recent'; return applyProviderFixture(name); };
+const fixture = name => { PLS.open = false; PLS.filter = ''; store.plSort = 'custom'; store.plOrder = []; return applyProviderFixture(name); };
 const listHtml = () => { renderPlaylists(); return env.el('#pllist').innerHTML; };
-const rowIds = html => [...html.matchAll(/class="plrow[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
-const groupIds = html => [...html.matchAll(/class="plgroup"[^>]*aria-label="([^"]+)"/g)].map(m => m[1]);
+// Rows and groups a search folds away stay in the list with class gone (they fold, see sidebar-motion.css), so these helpers
+// list what shows; allRowIds lists everything in the list.
+const allRowIds = html => [...html.matchAll(/class="plrow[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
+const unfolded = html => html.replace(/<div class="plr (?:plg )?gone"[^]*?<\/(?:section|button)><\/div><\/div>/g, '');
+const rowIds = html => allRowIds(unfolded(html));
+const groupIds = html => [...unfolded(html).matchAll(/class="plgroup"[^>]*aria-label="([^"]+)"/g)].map(m => m[1]);
 
 function withTimers(fn) {
  const timers = [];
@@ -245,7 +249,7 @@ test('one connected service keeps today\'s single-service look and the legacy pa
  assert.doesNotMatch(html, /svc-stack/);
  assert.match(html, /Golden Hour[\s\S]*?<span class="sr">Apple Music, 9 songs<\/span>/);
  const items = playlistMenuItems();
- assert.deepEqual(items.map(i => i.id || i.heading), ['Sort by', 'sort:recent', 'sort:name', 'sort:songs']);
+ assert.deepEqual(items.map(i => i.id || i.heading), ['Sort by', 'sort:custom', 'sort:recent', 'sort:name', 'sort:songs']);
  assert.ok(!items.some(i => i.id === 'show:spotify' || i.id === 'group:service'));
  assert.equal(playlistSortIsActive(), false);
  assert.equal(effectiveServiceFilter(), 'all');
@@ -281,7 +285,9 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--nav-on\)\}/);
  // Rows sit 54px apart as in the references: 52px rows with 2px gaps, in the merged list and inside service groups.
  assert.match(css, /\.plrow\{[^}]*height:52px;padding:0 8px;border-radius:10px/);
- assert.match(css, /\.pllist\{[^}]*gap:2px/);
+ // The rows' 2px gaps now sit inside each row wrapper (a margin on the row), so a folded row takes its gap with it.
+ assert.match(css, /\.pllist\{[^}]*gap:0/);
+ assert.match(read('ui/styles/sidebar-motion.css'), /\.plr-in\{min-height:0;overflow:hidden\}[^]*\.plr-in>\.plrow\{margin-bottom:2px\}/);
  assert.match(css, /\.svc-stack\.lg \.svc-dot \.svc-logo\{width:14px;height:14px;color:#A39C8A\}/);
  // The playlist list scrolls inside the fixed sidebar with a visible 4px cue so lower rows and a
  // short-window sync card stay reachable above the player.
@@ -351,8 +357,9 @@ test('the playlist list says when it goes on above or below what shows', async (
 test('sort, filter and group menu items, active sort state, filter pill and clearing', () => {
  fixture('all');
  let items = playlistMenuItems();
- assert.deepEqual(items.map(i => typeof i === 'string' ? i : i.heading || i.id), ['Sort by', 'sort:recent', 'sort:name', 'sort:songs', '-', 'Show', 'show:all', 'show:apple', 'show:spotify', 'show:soundcloud', '-', 'group:service']);
- assert.equal(items.find(i => i.id === 'sort:recent').checked, true);
+ assert.deepEqual(items.map(i => typeof i === 'string' ? i : i.heading || i.id), ['Sort by', 'sort:custom', 'sort:recent', 'sort:name', 'sort:songs', '-', 'Show', 'show:all', 'show:apple', 'show:spotify', 'show:soundcloud', '-', 'group:service']);
+ assert.equal(items.find(i => i.id === 'sort:custom').checked, true, 'Custom order is the default');
+ assert.equal(items.find(i => i.id === 'sort:recent').checked, false);
  assert.equal(items.find(i => i.id === 'show:all').checked, true);
  assert.equal(items.find(i => i.id === 'group:service').checkbox, true);
  assert.equal(items.find(i => i.id === 'group:service').checked, false);
@@ -369,7 +376,7 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0\}/);
  const menu = env.el('#menu').innerHTML;
  assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
- assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:recent">/);
+ assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:custom">/);
  assert.match(menu, /<\/div><div class="sep" role="separator"><\/div><div role="group" aria-labelledby="menu-g-show"><div class="mh mh-sub" id="menu-g-show">Show<\/div>/);
  assert.match(menu, /data-mi="show:spotify">[^]*?<span class="mi-ic"><svg class="svc-logo lg muted"/);
  assert.match(menu, /<button role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-mi="group:service">/);
@@ -400,10 +407,12 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  items = playlistMenuItems();
  assert.equal(items.find(i => i.id === 'show:spotify').checked, true);
  assert.match(items.find(i => i.id === 'show:spotify').icon, /class="svc-logo lg muted"/);
- // Back to all clears the pill; back to recent is the default state.
+ // Back to all clears the pill; back to Custom order is the default state (Recently played is a choice).
  applyPlaylistMenuChoice('show:all');
  assert.equal(env.el('#plFilterPill').innerHTML, '');
  applyPlaylistMenuChoice('sort:recent');
+ assert.equal(playlistSortIsActive(), true);
+ applyPlaylistMenuChoice('sort:custom');
  assert.equal(playlistSortIsActive(), false);
  // Group by service also turns the sort control active.
  applyPlaylistMenuChoice('group:service');
@@ -414,7 +423,7 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(applyPlaylistMenuChoice('unknown'), false);
  // Stored choices are checked against explicit allowlists before they reach the store.
  assert.equal(applyPlaylistMenuChoice('sort:bogus'), false);
- assert.equal(store.plSort, 'recent');
+ assert.equal(store.plSort, 'custom');
  assert.equal(applyPlaylistMenuChoice('sort:name '), false);
  assert.equal(applyPlaylistMenuChoice('show:bogus'), false);
  assert.equal(applyPlaylistMenuChoice('show:spotify:extra'), false);
@@ -444,7 +453,7 @@ test('grouped mode shows one section per service, drops service logos inside ser
  const sections = [...html.matchAll(/<section class="plgroup"[^]*?<\/section>/g)].map(m => m[0]);
  const apple = sections[0], spotify = sections[1], soundcloud = sections[2], mixed = sections[3];
  assert.match(apple, /aria-expanded="true"[^]*?aria-controls="plgroup-apple"/);
- assert.match(apple, /<div class="plgroup-rows" id="plgroup-apple" role="group" aria-label="Apple Music">/);
+ assert.match(apple, /<div class="plgroup-rows" id="plgroup-apple" role="group" aria-label="Apple Music" data-mk="r">/);
  assert.match(apple, /<svg class="svc-logo lg muted"/);
  assert.doesNotMatch(apple, /class="svc-stack/);
  assert.equal((apple.slice(apple.indexOf('plgroup-rows')).match(/<svg class="svc-logo sm"/g) || []).length, 4, 'grouped rows keep the provider mark');
@@ -485,8 +494,9 @@ test('playlist search covers every service, respects the filter and hides empty 
  fixture('all');
  PLS.open = true; PLS.filter = 'ro';
  renderPlSearch();
- assert.match(env.el('#plSearchRow').innerHTML, /value="ro"/);
- assert.match(env.el('#plSearchRow').innerHTML, /aria-label="Find a playlist"/);
+ // The field is always in the page (index.html); renderPlSearch only opens it and keeps its text.
+ assert.equal(env.el('#plq').value, 'ro');
+ assert.match(read('ui/index.html'), /<input class=sf-input id=plq type=search placeholder="Find a playlist" aria-label="Find a playlist"/);
  let html = listHtml();
  assert.deepEqual(rowIds(html), ['pl.bedroom-demos', 'pl.heavy-rotation', 'pl.underground-finds', 'pl.2016-throwback']);
  // Respect the active Spotify filter: only the Spotify-owned throwback matches.
@@ -499,10 +509,13 @@ test('playlist search covers every service, respects the filter and hides empty 
  applyPlaylistMenuChoice('group:service');
  html = listHtml();
  assert.deepEqual(groupIds(html), ['Apple Music', 'Spotify', 'SoundCloud']);
- assert.ok(!html.includes('>Mixed<'));
- // A search with no matches keeps the empty line.
+ assert.ok(!unfolded(html).includes('>Mixed<'), 'the Mixed group has no match and folds away with its rows');
+ assert.match(html, /<div class="plr plg gone" data-mk="g:mixed" inert>/);
+ // A search with no matches shows the empty line (the folded rows stay in the list).
  PLS.filter = 'zzzz-no-playlist';
- assert.match(listHtml(), /No playlists match\./);
+ html = listHtml();
+ assert.deepEqual(rowIds(html), []);
+ assert.match(html, /<p class="plempty plnomatch show" data-mk="nomatch" role="status">No playlist matches \u201czzzz-no-playlist\u201d\.<\/p>/);
  PLS.open = false; PLS.filter = '';
  renderPlSearch();
 });
@@ -720,7 +733,7 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.match(prod, /Connecting this service is coming in a later update\./);
  assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
  resetProviderState(); loadLibrary(DEMO);
- store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'recent';
+ store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'custom'; store.plOrder = [];
 });
 
 test('refreshing Settings restores panel or control focus without scrolling or stealing focus', t => {

@@ -65,7 +65,7 @@ export function runLocalPlaylistPick(id, pick) {
   A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}, pick === 'shuffle');
   return true;
  }
- if (pick === 'queue') { A.queueNext(p.songIds, p); return true; }
+ if (pick === 'queue') { A.addToQueue(p.songIds, p); return true; }
  if (pick === 'open') { go({name: 'playlist', id}); return true; }
  return false;
 }

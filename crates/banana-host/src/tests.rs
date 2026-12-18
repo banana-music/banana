@@ -1118,6 +1118,137 @@ fn demo_start_collection_opens_the_golden_hour_lane_with_nine_tracks() {
 }
 
 #[test]
+fn add_to_end_appends_after_play_next_and_lane_and_clear_queue_is_undoable() {
+    use banana_core::notice::NoticeKind;
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));
+    let next = format!(r#"{{"track":{TRACK_A}}}"#);
+    let end = format!(r#"{{"track":{TRACK_B}}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "playNext", &next));
+    let added = router.handle(Sender::Ui, &wire("ui", 3, "addToEnd", &end));
+    let undo_token = added
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            Outbound::Notice(notice) => match &notice.kind {
+                NoticeKind::AddedAtEnd { title } => {
+                    assert_eq!(title.as_str(), "Bravo");
+                    notice.undo
+                }
+                other => panic!("expected AddedAtEnd, got {other:?}"),
+            },
+            _ => None,
+        })
+        .expect("add to end carries an Undo token");
+    assert!(undo_token.0 > 0);
+    let QueueSnapshot::Open {
+        current,
+        picks,
+        lane,
+        tail,
+        upcoming_count,
+        ..
+    } = router.snapshot()
+    else {
+        panic!("open snapshot");
+    };
+    let current_id = current.expect("current stays loaded").entry.id;
+    assert_eq!(
+        picks
+            .iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Alpha"]
+    );
+    assert_eq!(lane.len(), 8, "the collection lane is untouched");
+    assert_eq!(
+        tail.iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo"]
+    );
+    assert_eq!(upcoming_count, 10);
+    // A second Add to queue joins the end, after the first, in wire order.
+    router.handle(Sender::Ui, &wire("ui", 4, "addToEnd", &next));
+    let QueueSnapshot::Open { tail, .. } = router.snapshot() else {
+        panic!("open snapshot");
+    };
+    assert_eq!(
+        tail.iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha"]
+    );
+    let extra = format!(r#"{{"track":{TRACK_B},"origin":"queued"}}"#);
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &wire("ui", 5, "addToEnd", &extra))),
+        Some(IpcError::Schema)
+    );
+    // Clear removes every upcoming group, keeps the current song, and one Undo from its notice restores all.
+    let cleared = router.handle(Sender::Ui, &wire("ui", 6, "clearQueue", "{}"));
+    let clear_token = cleared
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            Outbound::Notice(notice) => match notice.kind {
+                NoticeKind::Cleared { count } => {
+                    assert_eq!(count, 11);
+                    notice.undo
+                }
+                ref other => panic!("expected Cleared, got {other:?}"),
+            },
+            _ => None,
+        })
+        .expect("clear carries an Undo token");
+    let QueueSnapshot::Open {
+        current,
+        picks,
+        lane,
+        tail,
+        upcoming_count,
+        can_next,
+        ..
+    } = router.snapshot()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!(current.unwrap().entry.id, current_id);
+    assert!(picks.is_empty() && lane.is_empty() && tail.is_empty());
+    assert_eq!((upcoming_count, can_next), (0, false));
+    router.handle(
+        Sender::Ui,
+        &wire(
+            "ui",
+            7,
+            "undo",
+            &format!(
+                r#"{{"scope":{{"kind":"notice","token":{}}}}}"#,
+                clear_token.0
+            ),
+        ),
+    );
+    let QueueSnapshot::Open {
+        picks,
+        lane,
+        tail,
+        upcoming_count,
+        ..
+    } = router.snapshot()
+    else {
+        panic!("open snapshot");
+    };
+    assert_eq!(upcoming_count, 11);
+    assert_eq!(picks.len(), 1);
+    assert_eq!(lane.len(), 8);
+    assert_eq!(
+        tail.iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha"]
+    );
+}
+
+#[test]
 fn demo_unknown_collection_is_not_allowed_and_leaves_the_queue_alone() {
     let mut router = Router::new(HostMode::Demo);
     let outbound = router.handle(
