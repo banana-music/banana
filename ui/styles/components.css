@@ -1,10 +1,8 @@
 /* Sidebar */
 .side{grid-area:side;position:relative;display:flex;flex-direction:column;padding:18px 16px 18px;min-height:0;overflow:hidden}
-.brand{display:flex;align-items:center;gap:11px;height:38px;padding:0 7px;margin-bottom:20px;font:700 22px/1 var(--display);letter-spacing:-.01em}
-.brand svg{width:34px;height:27.2px}
-.brand .bn-np{overflow:visible}
-.brand .bn-np g{fill:#FFD23F}
-:root.light .brand .bn-np g{fill:#1A1813}
+.brand{display:flex;align-items:center;height:38px;padding:0 7px;margin-bottom:20px;font:700 22px/1 var(--display);letter-spacing:-.02em}
+:root.light .brand .bn-np g{fill:var(--text)}
+:root.light .brand .bn-brand__layer:not(.bn-brand__layer--blue) .bn-brand__word{color:var(--text)}
 .nav{display:flex;flex-direction:column;gap:4px}
 .navitem{display:flex;align-items:center;gap:12px;height:44px;padding:0 12px;border-radius:10px;font-weight:500;font-size:15px;color:var(--nav-text);transition:background var(--t-fast)}
 .navitem svg{width:20px;height:20px}

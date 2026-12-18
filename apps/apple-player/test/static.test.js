@@ -81,16 +81,12 @@ test('secrets: the user token is never touched and the developer token is never 
   const web = read('web', 'controller.js') + read('web', 'player.js');
   const code = web.replace(/\/\/.*$/gm, '');
   assert.ok(!/musicUserToken|getMusicUserToken|media-user-token|userToken/i.test(code));
-  // The controller never touches storage. The page glue reads exactly one value: MusicKit's saved answer from Apple about
-  // explicit content restrictions (`music.<team>.itre`), found by key name. Nothing is written or removed.
-  const ctlCode = read('web', 'controller.js').replace(/\/\/.*$/gm, '');
-  assert.ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|getItem|\.key\(/.test(ctlCode));
-  const glue = read('web', 'player.js').replace(/\/\/.*$/gm, '');
-  assert.ok(!/sessionStorage|indexedDB|document\.cookie|setItem|removeItem|\.clear\(/.test(glue));
-  assert.equal((glue.match(/localStorage/g) || []).length, 1, 'one storage handle');
-  assert.equal((glue.match(/getItem\(/g) || []).length, 1, 'one value read');
-  assert.ok(glue.includes('/^music\\.[0-9a-z]{1,32}\\.itre$/.test(key)'), 'only the restrictions answer key');
-  assert.match(glue, /if \(typeof key === 'string' && \/\^music\\\.\[0-9a-z\]\{1,32\}\\\.itre\$\/\.test\(key\)\) \{\s*var value = store\.getItem\(key\);/, 'the value is read only for a matching key');
+  // Neither the controller nor the page glue touches storage: the helper forces MusicKit's restriction flag off without
+  // reading or writing Apple's saved itre answer.
+  for (const [name, src] of [['controller', read('web', 'controller.js')], ['player glue', read('web', 'player.js')]]) {
+    const body = src.replace(/\/\/.*$/gm, '');
+    assert.ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|getItem|setItem|removeItem|\.clear\(|\.key\(/.test(body), name + ' never touches storage');
+  }
   assert.ok(!/console\./.test(code));
   const ctl = read('web', 'controller.js').replace(/\/\/.*$/gm, '');
   assert.equal((ctl.match(/p\.developerToken/g) || []).length, 1, 'developer token is read exactly once');

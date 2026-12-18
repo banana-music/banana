@@ -17,6 +17,8 @@ const { localPlaylistMenuItems, localPlaylistTarget, openLocalPlaylistContextMen
 const { renderPlaylists } = await import('../../ui/js/views/sidebar.js');
 const { localLikedIds } = await import('../../ui/js/views/library.js');
 const { heartBtn } = await import('../../ui/js/views/shared.js');
+const { resultsHtml } = await import('../../ui/js/views/search.js');
+const { AB, appleContextTarget, openApplePlaylistContextMenu } = await import('../../ui/js/appleBrowse.js');
 const { resetProviderState } = await import('../../ui/js/providers.js');
 const router = await import('../../ui/js/router.js');
 const { setRoute } = router;
@@ -334,4 +336,138 @@ test('main menu click returns focus to the opener or context row and closes the 
   assert.equal(menu.hidden, true);
   assert.ok(row.focused > 0, 'focus returns to the row after picking an item');
  } finally { document.body.contains = realContains; store.likes.delete('d101'); }
+});
+
+/* The redesigned search grid (views/search.js) draws local and Apple songs in .findRow and playlist cards in .findCard.
+   These fixtures mirror the catalog() shape those rows and cards receive from expanded Apple search. */
+const searchRef = (kind, id, ns = 'catalog') => ({ provider: 'appleMusic', namespace: ns, kind, id });
+function searchFixture(appleId) {
+ const golden = Lib.playlists.get('pl.golden-hour');
+ return {
+  songs: [
+   { id: 'c007', title: 'Harbor', artist: 'North Hall', album: 'Shoreline', time: '3:00', src: 'local', pop: 30 },
+   { id: 'c003', title: 'Harbor (Live)', artist: 'North Hall', album: 'Live', time: '4:00', src: 'local', pop: 25 },
+   { id: appleId, title: 'Harbor Nights', artist: 'Apple Artist', album: 'Apple Album', time: '3:00', src: 'apple', pop: 20 }
+  ],
+  artists: [{ id: 'apple:artist:8001', name: 'Harbor Artist', srcs: ['apple'], pop: 20, ref: searchRef('artist', 'ar1'), catalogId: '8001' }],
+  albums: [{ id: 'apple:album:9001', title: 'Harbor Album', artist: 'Apple Artist', year: '2025', src: 'apple', pop: 20, ref: searchRef('album', 'al1'), catalogId: '9001' }],
+  playlists: [
+   { id: 'apple:playlist:7001', name: 'Harbor Mix', owner: 'Apple Music', total: 5, songs: [], src: 'apple', pop: 20, ref: searchRef('playlist', 'p1'), catalogId: 'pl.harbor' },
+   { id: 'apple:playlist:7002', name: 'Harbor Library', owner: 'Me', total: 3, songs: [], src: 'library', pop: 6, ref: searchRef('playlist', 'pLib', 'library'), catalogId: 'pl.lib' },
+   { id: 'pl.golden-hour', name: 'Harbor Golden', songs: golden.songIds, total: golden.songIds.length, src: 'library', pop: 6 }
+  ]
+ };
+}
+
+test('redesigned search song rows and top song card show hearts and open working menus', () => {
+ resetDemo();
+ for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+ const appleId = appleTrackId({ identity: { catalog: '9101' }, title: 'Harbor Nights', artist: 'Apple Artist', album: 'Apple Album', durationMs: 180000 });
+ const data = searchFixture(appleId);
+ const html = resultsHtml('harbor', data, 4);
+ // The local top result is a .findCard song card with its own heart and data-song for the context menu.
+ assert.match(html, /<div class="findCard findTop song" data-accent="[^"]*" data-song="c007">/);
+ assert.match(html, /<button class="heart findHeart" data-act="like" data-id="c007" aria-pressed="false" aria-label="Like Harbor">/);
+ // The local row and the Apple transient row both keep their heart; the Apple heart names Banana, not Apple Music.
+ assert.match(html, /<div class="findRow" data-song="c003">[\s\S]*?<button class="heart " data-act="like" data-id="c003" aria-pressed="false" aria-label="Like Harbor \(Live\)">/);
+ assert.ok(html.includes('<div class="findRow" data-song="' + appleId + '">'));
+ assert.ok(html.includes('data-act="like" data-id="' + appleId + '" data-like-key="apple:9101" aria-pressed="false" aria-label="Like Harbor Nights in Banana"'));
+ // Right-click context menus resolve from the same data-song attributes on the new rows and top card.
+ menu.offsetWidth = 208; menu.offsetHeight = 220;
+ const appleRow = { dataset: { song: appleId }, classList: { contains: () => false }, closest(sel) { return sel === '[data-song]' ? appleRow : null; } };
+ env.take();
+ assert.equal(openContextMenuFor(appleRow, { x: 100, y: 140 }), true);
+ let items = menu.innerHTML;
+ for (const mi of ['play', 'next', 'queue', 'like']) assert.ok(items.includes('data-mi="' + mi + '"'), 'Apple search row menu has ' + mi);
+ assert.doesNotMatch(items, /Go to album|Go to artist/, 'search rows without host links do not claim album or artist pages');
+ const localRow = fakeRow('c003');
+ assert.equal(openContextMenuFor(localRow, { x: 100, y: 140 }), true);
+ items = menu.innerHTML;
+ for (const label of ['Play now', 'Play next', 'Add to queue', 'Like song', 'Go to album', 'Go to artist']) assert.ok(items.includes('>' + label + '<'), label);
+ const topCard = { dataset: { song: 'c007' }, classList: { contains: () => false }, closest(sel) { return sel === '[data-song]' ? topCard : null; } };
+ assert.equal(openContextMenuFor(topCard, { x: 80, y: 90 }), true);
+ assert.match(menu.innerHTML, /data-mi="play"[\s\S]*Play now/);
+ // Clicking the Apple search heart goes through the shared local-like path, updates every matching row and never plays.
+ const appleHeart = { dataset: { act: 'like', id: appleId }, disabled: false, closest(sel) { return sel === '[data-act]' ? appleHeart : null; } };
+ const twoHearts = Array.from({ length: 2 }, () => ({ attrs: {}, cls: new Set(), setAttribute(k, v) { this.attrs[k] = v; }, classList: { add(c) { this.cls.add(c); }, remove(c) { this.cls.delete(c); } } }));
+ for (const h of twoHearts) h.classList = { add: c => h.cls.add(c), remove: c => h.cls.delete(c) };
+ const realQ = document.querySelectorAll;
+ document.querySelectorAll = sel => sel === '.heart[data-like-key="apple:9101"]' ? twoHearts : [];
+ try {
+  env.take();
+  fire('click', { target: appleHeart });
+  assert.equal(store.appleLikes['9101'].title, 'Harbor Nights');
+  assert.deepEqual(env.take().filter(([op]) => op === 'playNow' || op === 'playNext'), [], 'the search heart click never starts playback');
+  assert.ok(twoHearts.every(h => h.attrs['aria-pressed'] === 'true'));
+  assert.ok(twoHearts.every(h => h.cls.has('pop')));
+ } finally { document.querySelectorAll = realQ; }
+ const liked = resultsHtml('harbor', data, 4);
+ assert.ok(liked.includes('data-like-key="apple:9101" aria-pressed="true" aria-label="Unlike Harbor Nights in Banana"'));
+ for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
+});
+
+test('redesigned search playlist cards open working menus while artist and album cards stay native', () => {
+ resetDemo();
+ const beforeSaved = store.appleSaved;
+ store.appleSaved = [];
+ onBridge({ op: 'appleStatus', payload: { state: 'connected' } });
+ onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 9, enabled: { search: true, playlistTracks: true } } });
+ try {
+  const data = searchFixture('x-missing');
+  const html = resultsHtml('harbor', data, 4);
+  const tokenFor = pred => { const hit = [...AB.reg].find(([, x]) => pred(x)); assert.ok(hit, 'a search card token exists'); return hit[0]; };
+  const asCard = ai => {
+   const btn = { dataset: { ai } };
+   const card = { classList: { contains: () => false }, closest(sel) { return sel === '.findCard' ? card : null; }, querySelector(sel) { return sel.includes('findOpen') || sel.includes('findPlay') || sel.includes('data-ai') ? btn : null; } };
+   return card;
+  };
+  menu.offsetWidth = 208; menu.offsetHeight = 220;
+  // Apple catalog playlist card: Play, Shuffle, Add to queue, Open and Save playlist.
+  const catalogToken = tokenFor(x => x.ref?.kind === 'playlist' && x.name === 'Harbor Mix');
+  const catalogTarget = appleContextTarget(asCard(catalogToken));
+  assert.equal(catalogTarget.kind, 'playlist');
+  assert.equal(catalogTarget.from, 'card');
+  assert.equal(catalogTarget.item.catalogId, 'pl.harbor');
+  env.take();
+  assert.equal(openApplePlaylistContextMenu(catalogTarget, { x: 100, y: 140 }), true);
+  let items = menu.innerHTML;
+  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open', 'Save playlist']) assert.ok(items.includes('>' + label + '<'), label);
+  menu._onPick('save');
+  assert.equal(store.appleSaved.length, 1);
+  assert.equal(store.appleSaved[0].catalogId, 'pl.harbor');
+  assert.equal('ref' in store.appleSaved[0], false, 'saving from search stores metadata only');
+  // The Apple library playlist card never offers Save or Remove from sidebar.
+  const libToken = tokenFor(x => x.ref?.kind === 'playlist' && x.name === 'Harbor Library');
+  const libTarget = appleContextTarget(asCard(libToken));
+  assert.equal(openApplePlaylistContextMenu(libTarget, { x: 80, y: 120 }), true);
+  items = menu.innerHTML;
+  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
+  assert.doesNotMatch(items, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
+  // Apple album and artist cards have no supported playlist/song menu and keep the native menu.
+  // The artist card's open button points at the Apple artist page and carries no registry token, so it resolves no menu.
+  const albumCard = asCard(tokenFor(x => x.ref?.kind === 'album'));
+  const artistCard = asCard(undefined);
+  for (const card of [albumCard, artistCard]) {
+   assert.equal(appleContextTarget(card), null);
+   assert.equal(openContextMenuFor(card, { x: 60, y: 70 }), false);
+  }
+  // Local playlist card in the search grid uses the local playlist menu and its Open item routes to the playlist.
+  const localCard = {
+   classList: { contains: () => false },
+   closest(sel) { return sel === '.findCard' ? localCard : sel === '[data-song]' ? null : null; },
+   querySelector(sel) { return sel === '.findOpen' ? { dataset: { act: 'go', route: 'playlist', id: 'pl.golden-hour' } } : null; }
+  };
+  assert.equal(localPlaylistTarget(localCard).id, 'pl.golden-hour');
+  assert.equal(openContextMenuFor(localCard, { x: 70, y: 90 }), true);
+  items = menu.innerHTML;
+  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(items.includes('>' + label + '<'), label);
+  menu._onPick('open');
+  assert.deepEqual(router.route, { name: 'playlist', id: 'pl.golden-hour' });
+  // A local playlist card with a matching title is present in the rendered grid with a playlist route, not an Apple findOpen action.
+  assert.match(html, /data-act="go" data-route="playlist" data-id="pl.golden-hour"/);
+ } finally {
+  onBridge({ op: 'appleStatus', payload: { state: 'signedOut' } });
+  store.appleSaved = beforeSaved;
+  save(); flushSave();
+ }
 });

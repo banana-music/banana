@@ -460,6 +460,18 @@ function newEntry(view, detail) {
  pruneOrigins();
  return entry;
 }
+// One retained search page lets typing rerank immediately. Retire only the old
+// request, keeping its displayed songs alive until the replacement is adopted.
+export function requestCatalog(query, retry = false) {
+ if (!viewOn('search') || !browsePayload('search', null, null, false, query)) return;
+ const entry = colOf('search') || newEntry('search', null);
+ if (entry.query === query && !retry) return;
+ retire(entry);
+ touch(entry);
+ entry.query = query;
+ request(entry);
+ repaintFor(entry);
+}
 function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry); }
 
 /* Sends one page request for an entry. mode is first, more or refresh. A request already on its way is never sent twice.
@@ -475,7 +487,7 @@ export function request(entry, mode = 'first', cursor = null, {quiet = false} = 
   clearTimeout(entry.follow); entry.follow = 0;
  }
  if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
- const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
+ const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh', entry.query);
  if (!payload) return false;
  // Reading the list again from its first page leaves no failed next page behind, or a later Retry would ask for that one.
  if (mode !== 'more') { entry.more = 'idle'; entry.moreError = null; clearTimeout(entry.follow); entry.follow = 0; }
@@ -672,6 +684,12 @@ function fail(entry, mode, code) {
  retire(entry);
  // A cover recovery that failed changes nothing: the list and its rows stay as they are, and the next try waits its turn.
  if (mode === 'art') return;
+ if (entry.view === 'search') {
+  entry.state = 'failed';
+  entry.error = code;
+  repaintFor(entry);
+  return;
+ }
  if (mode !== 'more' && isStaleCode(code) && recoverStale(entry, mode)) return;
  if (mode === 'more') {
   entry.more = 'failed'; entry.moreError = code;
@@ -914,7 +932,7 @@ export function recoverArt(entry, now = Date.now()) {
  if (rec && now - rec.first >= ART_RECOVER_WINDOW_MS) AB.artRec.delete(entry.key);
  const cur = AB.artRec.get(entry.key);
  if (cur && (now - cur.at < ART_RECOVER_MS || cur.tries >= ART_RECOVER_TRIES)) return false;
- const payload = browsePayload(entry.view, entry.detail, null, false);
+ const payload = browsePayload(entry.view, entry.detail, null, false, entry.query);
  if (!payload) return false;
  const id = send(WIRE.in.browse, payload);
  if (!Number.isSafeInteger(id)) return false;
@@ -997,10 +1015,14 @@ export function onAppleBrowseState(p) {
  // The first generation after connecting replaces no account, so what the page already asked for under it stays.
  if (st.generation !== AB.gen) { dropBrowse(AB.gen !== null); AB.gen = st.generation; }
  AB.enabled = st.enabled;
+ if (!st.enabled.search && colOf('search')) {
+  const old = colOf('search');
+  retire(old); AB.cols.delete(old.key); purgeSongs(old.songs);
+ }
  if (!viewOn(SIDEBAR_VIEW)) dropSidebar();
  leaveDeadRoutes();
  syncAppleSidebar();
- if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked') renderView({keepFocus: true});
+ if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked' || route.name === 'search') renderView({keepFocus: true});
 }
 
 /* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */
@@ -1059,6 +1081,7 @@ function leaveDeadRoutes() {
 
 /* The live region an entry settles on, when the page on screen is the one showing it; null for any other entry. */
 function pageRegion(entry) {
+ if (route.name === 'search' && (entry.view === 'search' || isSidebar(entry))) return 'search';
  if (route.name === 'home' && HOME_FEEDS.includes(entry.key)) return 'home';
  if (route.name === 'appleList' && route.id === entry.key) return entry.key;
  if (route.name === 'library') {
@@ -1217,6 +1240,20 @@ export function appleContextTarget(el) {
   const x = regOf(more);
   if (x && x.collection && x.collection.kind === 'playlist' && cleanRef(x.collection)) return {kind: 'playlist', from: 'collection', x, anchor: more || colEl};
   return null;
+ }
+ // The redesigned search grid draws Apple album, artist and playlist cards as .findCard. Only playlist cards have a
+ // working Apple menu; album/artist cards fall through with no custom menu rather than pretending to be local items.
+ const findEl = el.closest('.findCard');
+ if (findEl) {
+  const more = findEl.querySelector ? findEl.querySelector('[data-act="findOpen"], [data-act="findPlay"], [data-ai]') : null;
+  const x = regOf(more);
+  if (!x || !x.ref || x.ref.kind !== 'playlist') return null;
+  const title = x.name || x.title || '';
+  if (!title) return null;
+  const item = {kind: 'card', ref: x.ref, title, subtitle: x.owner || x.subtitle || null, genre: x.genre,
+   trackCount: Number.isInteger(x.total) ? x.total : (Number.isInteger(x.trackCount) ? x.trackCount : null),
+   catalogId: isCatalogId(x.catalogId) ? x.catalogId : null};
+  return {kind: 'playlist', from: 'card', item, entry: null, anchor: more || findEl};
  }
  const cardEl = el.closest('.card.acard, .card.aplcard');
  if (!cardEl) return null;

@@ -13,7 +13,7 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {onPlayerChange, toggleCoverInSidebar} from './player/nowplaying.js';
+import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
@@ -25,7 +25,7 @@ import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
-import {onSearchInput} from './views/search.js';
+import {onSearchInput, searchAction, searchKeys} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
@@ -54,6 +54,7 @@ document.addEventListener('click', e => {
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
+ if (searchAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
@@ -171,6 +172,7 @@ document.addEventListener('focusout', e => {
 });
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener('keydown', e => {
+ if (searchKeys(e)) return;
  const t = e.target, settingsOpen = $('#settings').open;
  if (e.key === 'Escape') {
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
@@ -230,6 +232,8 @@ installHiRes(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
+addEventListener('pagehide', unmountSonicBrand);
+addEventListener('pageshow', e => { if (e.persisted) mountSonicBrand(); });
 addEventListener('pageshow', resumeSyncRetries);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
@@ -238,6 +242,7 @@ try {
 $('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = icon('sort'); $('#plNewBtn').innerHTML = icon('plus');
 $('#settingsBtn').innerHTML = icon('settings', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
+$('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); });
 $('#searchIcon').outerHTML = icon('search');
 loadLibrary(DEMO);
 renderDemoNote();
@@ -247,6 +252,7 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
 }
 applySettings();
 renderView({keepFocus: true});
+mountSonicBrand();
 onPlayerChange();
 if (live) {
  connectHost();

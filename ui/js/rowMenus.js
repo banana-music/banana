@@ -22,6 +22,13 @@ export function localPlaylistTarget(el) {
  if (!el || typeof el.closest !== 'function') return null;
  const card = el.closest('.plrow[data-act="go"][data-route="playlist"], .plcard[data-act="go"][data-route="playlist"]');
  if (card) return card.dataset.id && Lib.playlists.has(card.dataset.id) ? {id: card.dataset.id, anchor: card} : null;
+ // The redesigned search grid draws local playlist cards as .findCard with a go-to-playlist open button.
+ const find = el.closest('.findCard');
+ if (find) {
+  const open = typeof find.querySelector === 'function' ? find.querySelector('.findOpen') : null;
+  const d = open && open.dataset;
+  if (d && d.act === 'go' && d.route === 'playlist' && d.id && Lib.playlists.has(d.id)) return {id: d.id, anchor: open};
+ }
  const col = el.closest('.colhead');
  if (col) {
   const more = typeof col.querySelector === 'function' ? col.querySelector('button[data-act="more"][data-kind="playlist"]') : null;

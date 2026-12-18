@@ -211,7 +211,7 @@ export function cleanArtistFailed(p) {
    Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names a cover the host may send
    later; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
    echoes back. */
-export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums'];
+export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'search'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
 export const REF_NAMESPACES = ['catalog', 'library'];
@@ -256,7 +256,12 @@ export const refKey = r => r ? r.namespace + '.' + r.kind + '.' + r.id : '';
 export const sameRef = (a, b) => (!a && !b) || (!!a && !!b && refKey(a) === refKey(b));
 
 /* The exact appleBrowse payload, or null when the shape would be refused. The host checks it again. */
-export function browsePayload(view, detail = null, cursor = null, refresh = false) {
+export function browsePayload(view, detail = null, cursor = null, refresh = false, query = undefined) {
+ if (view === 'search') {
+  if (detail || cursor || typeof query !== 'string' || !query.trim() || /[\x00-\x1f\x7f]/.test(query) || new TextEncoder().encode(query).length > 256) return null;
+  return {view, query:query.trim(), refresh:!!refresh};
+ }
+ if (query !== undefined) return null;
  if (!BROWSE_VIEWS.includes(view)) return null;
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return null;
@@ -307,12 +312,17 @@ function cleanCard(c) {
 }
 /* A shelf keeps its title as Apple gave it (possibly empty: the page then does not name it) and at most MAX_SHELF_ITEMS song
    rows and cards. A shelf never nests another shelf. */
-function cleanShelf(s) {
+function cleanShelf(s, search = false) {
  const ref = record(s) ? cleanRef(s.reference) : null;
  if (!ref || ref.kind !== 'shelf') return null;
  const items = [];
- for (const it of (Array.isArray(s.items) ? s.items : []).slice(0, MAX_SHELF_ITEMS)) {
+ for (const it of (Array.isArray(s.items) ? s.items : []).slice(0, search ? 25 : MAX_SHELF_ITEMS)) {
   const x = record(it) ? (it.kind === 'song' ? cleanRow(it) : it.kind === 'card' ? cleanCard(it) : null) : null;
+  if (search && x?.kind === 'card') {
+   if (x.ref.namespace !== 'catalog' || !isAppleId(it.catalogId)) continue;
+   x.catalogId = it.catalogId;
+   if (x.ref.kind === 'album' && Number.isInteger(it.year) && it.year >= 1000 && it.year < 3000) x.year = it.year;
+  }
   if (x) items.push(x);
  }
  return {kind: 'shelf', ref, title: clip(s.title, MAX_CARD_TEXT).trim(), items};
@@ -339,6 +349,11 @@ export function cleanBrowsePage(p) {
  if (!s) return null;
  const c = p.collection;
  if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
+ if (s.view === 'search') {
+  if (s.detail || p.next_cursor != null || !Array.isArray(p.items)) return null;
+  const items = p.items.slice(0,4).filter(it => it?.kind === 'shelf').map(it => cleanShelf(it,true)).filter(Boolean);
+  return {...s, collection:{key:c.key,revision:c.revision},items,cursor:null};
+ }
  const out = {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
  if (u32(p.total) && p.total <= 1000000) out.total = p.total;
  return out;

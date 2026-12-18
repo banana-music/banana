@@ -89,10 +89,10 @@ A `playback-failed` message starts with MusicKit's own error reason when it has 
 With the flag on, MusicKit itself removes explicit songs from a queue before asking Apple for them. Neither part carries
 a token or any account data.
 
-The helper keeps Apple's own sign-in answer for that flag and replaces only MusicKit's storefront guess (on for br, ch, gt,
-hu, id, in, it, kr, la, lt, my, ru, sg and tr when Apple sent no answer). It does this after configure, after sign-in
-and before every `setQueue`. After a sign-out in the same page MusicKit ignores the next answer, so the guess is kept
-until the helper starts again; such a failure ends with `[web restrictions flag on, storefront default]`.
+The helper forces that flag off as Cider does: it sets MusicKit's storekit `_restrictedEnabled` to false after configure,
+after authorization, and before every `setQueue`. Explicit songs are therefore not removed client-side, and Apple's
+server remains the authority: a song it refuses still fails as `CONTENT_RESTRICTED`, ending with
+`[web restrictions flag off]`. Forcing the flag reads or writes no stored answer, token or account data.
 
 Refusals that answer a command carry its id, so a host that waits for one request never has to wait out its timeout:
 

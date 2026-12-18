@@ -1,0 +1,211 @@
+{
+ "cases": [
+  {
+   "query": "His World",
+   "source": "all",
+   "top": "song:s2",
+   "songs": [
+    "s2",
+    "s3",
+    "s6",
+    "s11",
+    "s1",
+    "s8",
+    "s4",
+    "s5",
+    "s7",
+    "s9",
+    "s10",
+    "s16"
+   ],
+   "artists": [
+    "crush40",
+    "nwtb",
+    "thai",
+    "littlev",
+    "ali",
+    "matty",
+    "kairi",
+    "laura",
+    "allie",
+    "dinnick"
+   ],
+   "albums": [
+    "allie",
+    "littlev",
+    "anime",
+    "sth1",
+    "bestc40",
+    "gotta",
+    "gotta2",
+    "spin3",
+    "remix",
+    "laura",
+    "d3"
+   ],
+   "yours": [
+    "y2017(2)",
+    "yrock(1)",
+    "ydemo(1)"
+   ],
+   "others": [
+    "sc1(2)",
+    "am1(2)",
+    "sp1(2)",
+    "am2(1)",
+    "sp2(2)"
+   ],
+   "counts": {
+    "songs": 12,
+    "artists": 10,
+    "albums": 11,
+    "playlists": 8
+   }
+  },
+  {
+   "query": "crush",
+   "source": "all",
+   "top": "artist:crush40",
+   "songs": [
+    "s12",
+    "s2",
+    "s13",
+    "s15",
+    "s14"
+   ],
+   "artists": [
+    "crush40"
+   ],
+   "albums": [
+    "bestc40",
+    "unleash"
+   ],
+   "yours": [
+    "yrock(3)",
+    "y2017(2)",
+    "yfav(1)"
+   ],
+   "others": [
+    "am2(4)",
+    "am1(4)",
+    "sp1(2)"
+   ],
+   "counts": {
+    "songs": 5,
+    "artists": 1,
+    "albums": 2,
+    "playlists": 6
+   }
+  },
+  {
+   "query": "crush",
+   "source": "spotify",
+   "top": "artist:crush40",
+   "songs": [
+    "s14"
+   ],
+   "artists": [
+    "crush40"
+   ],
+   "albums": [
+    "unleash"
+   ],
+   "yours": [
+    "yrock(1)"
+   ],
+   "others": [
+    "sp1(1)"
+   ],
+   "counts": {
+    "songs": 1,
+    "artists": 1,
+    "albums": 1,
+    "playlists": 2
+   }
+  },
+  {
+   "query": "his world",
+   "source": "soundcloud",
+   "top": "playlist:sc1",
+   "songs": [
+    "s9"
+   ],
+   "artists": [
+    "dinnick"
+   ],
+   "albums": [
+    "d3"
+   ],
+   "yours": [],
+   "others": [
+    "sc1(1)"
+   ],
+   "counts": {
+    "songs": 1,
+    "artists": 1,
+    "albums": 1,
+    "playlists": 1
+   }
+  },
+  {
+   "query": "zzzz",
+   "source": "all",
+   "top": null,
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 0
+   }
+  },
+  {
+   "query": "",
+   "source": "all",
+   "top": null,
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 0
+   }
+  },
+  {
+   "query": "musicas",
+   "source": "all",
+   "top": "playlist:yfav",
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [
+    "yfav(0)"
+   ],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 1
+   }
+  }
+ ],
+ "cardsPerRow": [
+  [
+   1540,
+   8
+  ],
+  [
+   1180,
+   6
+  ]
+ ]
+}
