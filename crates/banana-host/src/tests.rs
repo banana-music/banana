@@ -414,9 +414,12 @@ mod wave5_local {
                     .iter()
                     .all(|message| banana_ipc::to_ui_script(message).is_ok())
         );
-        assert!(outbound.iter().any(|message| matches!(message,
+        assert!(
+            outbound.iter().any(|message| matches!(message,
             Outbound::Snapshot(QueueSnapshot::Open { upcoming_count: 4999, lane, .. })
-            if lane.len() < 4999 && !lane.is_empty())));
+            if lane.len() < 4999 && lane.len() >= 25)),
+            "the first 25 typical upcoming entries fit one snapshot frame"
+        );
         let QueueSnapshot::Open { upcoming_count, .. } = router.snapshot() else {
             panic!("open queue");
         };

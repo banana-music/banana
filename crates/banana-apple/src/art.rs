@@ -30,15 +30,33 @@ const HIRES_TIMEOUT: Duration = Duration::from_secs(60);
 pub const HIRES_RENDITION: &str = "10000x10000-999.jpg";
 
 /// The high-resolution form of an Apple cover: the same `https://*.mzstatic.com/image/thumb/...` image with only its final
-/// rendition segment (`<w>x<h><crop>[-<quality>].<ext>`, for example `300x300bb.jpg`) replaced by [`HIRES_RENDITION`].
-/// `None` for anything else: another path, a query or fragment, a last segment of another shape, or a result that is not a
-/// valid [`ArtworkUrl`]. Directory names are never read, so a `300x300` inside the path is left alone.
+/// rendition segment (`<w>x<h><crop>[-<quality>].<ext>`, for example `300x300bb.jpg`, `300x300SC.DN02.jpg` or
+/// `4320x1080cc.jpg`) replaced by [`HIRES_RENDITION`]. Editorial playlist artwork may carry Apple's `?l=<language>`
+/// selector; that exact language query is kept. `None` for anything else: another path, any other query or a fragment,
+/// a last segment of another shape, or a result that is not a valid [`ArtworkUrl`]. Directory names are never read, so
+/// a `300x300` inside the path is left alone.
 pub fn hires_url(url: &ArtworkUrl) -> Option<ArtworkUrl> {
     let text = url.as_str();
-    if text.contains(['?', '#']) {
+    if text.contains('#') {
         return None;
     }
-    let rest = text.strip_prefix("https://")?;
+    let (path_text, query_suffix) = match text.find('?') {
+        Some(at) => {
+            let query = &text[at + 1..];
+            let language = query.strip_prefix("l=")?;
+            if language.is_empty()
+                || language.len() > 12
+                || !language
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            (&text[..at], &text[at..])
+        }
+        None => (text, ""),
+    };
+    let rest = path_text.strip_prefix("https://")?;
     let path_at = rest.find('/')?;
     let path = &rest[path_at..];
     let image = path.strip_prefix("/image/thumb/")?;
@@ -53,12 +71,13 @@ pub fn hires_url(url: &ArtworkUrl) -> Option<ArtworkUrl> {
     if !is_rendition(last) {
         return None;
     }
-    let base = &text[..text.len() - last.len()];
-    ArtworkUrl::parse(&format!("{base}{HIRES_RENDITION}"))
+    let base = &path_text[..path_text.len() - last.len()];
+    ArtworkUrl::parse(&format!("{base}{HIRES_RENDITION}{query_suffix}"))
 }
 
-/// `<1-5 digits>x<1-5 digits>`, then an optional two-letter crop code (`bb`, `cc`, `sr`, ...), then an optional quality
-/// `-<1-3 digits>`, then `.jpg`, `.jpeg` or `.png`.
+/// `<1-5 digits>x<1-5 digits>`, then either no crop, a two-letter lowercase crop (`bb`, `cc`, `sr`), or an editorial
+/// descriptor such as `SC.DN02` or `AM.RSAB01` (2 to 4 ASCII letters, a dot, 2 to 16 ASCII alphanumerics), then an
+/// optional quality `-<1-3 digits>`, then `.jpg`, `.jpeg` or `.png`.
 fn is_rendition(segment: &str) -> bool {
     let digits = |s: &str| -> usize { s.bytes().take_while(u8::is_ascii_digit).count() };
     let w = digits(segment);
@@ -73,11 +92,10 @@ fn is_rendition(segment: &str) -> bool {
         return false;
     }
     let mut rest = &rest[h..];
-    let crop = rest.bytes().take_while(u8::is_ascii_lowercase).count();
-    if crop != 0 && crop != 2 {
-        return false;
-    }
-    rest = &rest[crop..];
+    rest = match rendition_crop(rest) {
+        Some(after) => after,
+        None => return false,
+    };
     if let Some(quality) = rest.strip_prefix('-') {
         let q = digits(quality);
         if !(1..=3).contains(&q) {
@@ -86,6 +104,55 @@ fn is_rendition(segment: &str) -> bool {
         rest = &quality[q..];
     }
     matches!(rest, ".jpg" | ".jpeg" | ".png")
+}
+
+fn rendition_crop(rest: &str) -> Option<&str> {
+    // No crop code: an extension or a quality suffix follows the size directly.
+    if rest.is_empty() || rest.starts_with('-') || rest.starts_with('.') {
+        return Some(rest);
+    }
+    let bytes = rest.as_bytes();
+    let letters = bytes.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+    if letters == 0 {
+        return None;
+    }
+    let after_letters = &rest[letters..];
+    if let Some(after_dot) = after_letters.strip_prefix('.') {
+        // Plain lowercase crop directly before the extension: `bb.jpg`.
+        if letters == 2
+            && bytes[..2].iter().all(u8::is_ascii_lowercase)
+            && looks_like_extension(after_dot)
+        {
+            return Some(after_letters);
+        }
+        // Editorial code: `SC.DN02`, `AM.RSAB01`. A dot must be followed by the code before the optional quality/extension.
+        if !(2..=4).contains(&letters) {
+            return None;
+        }
+        let code_len = after_dot
+            .bytes()
+            .take_while(u8::is_ascii_alphanumeric)
+            .count();
+        if !(2..=16).contains(&code_len) {
+            return None;
+        }
+        return Some(&after_dot[code_len..]);
+    }
+    // Plain two-letter lowercase crop before an optional quality or extension: `bb`, `bb-999.jpg`.
+    if letters == 2
+        && bytes[..2].iter().all(u8::is_ascii_lowercase)
+        && (rest.len() == 2 || matches!(bytes[2], b'-' | b'.'))
+    {
+        return Some(&rest[2..]);
+    }
+    None
+}
+
+fn looks_like_extension(rest: &str) -> bool {
+    let extension_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+    extension_len > 0
+        && rest[extension_len..].is_empty()
+        && matches!(&rest[..extension_len], "jpg" | "jpeg" | "png")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,9 +535,40 @@ mod tests {
     }
 
     #[test]
+    fn editorial_playlist_renditions_and_language_queries_have_a_large_form() {
+        let base =
+            "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/49/f0/f6/editorial/source/";
+        for (tail, want) in [
+            ("300x300SC.DN02.jpg", "10000x10000-999.jpg"),
+            ("300x300SC.DN01.jpeg", "10000x10000-999.jpg"),
+            ("300x300AM.RSAB01.jpeg", "10000x10000-999.jpg"),
+            ("1080x1080SC.CAESS02.jpg", "10000x10000-999.jpg"),
+            ("4320x1080cc.jpg", "10000x10000-999.jpg"),
+            ("300x300SC.DN02.jpg?l=en-US", "10000x10000-999.jpg?l=en-US"),
+            ("300x300bb.jpg?l=en-GB", "10000x10000-999.jpg?l=en-GB"),
+        ] {
+            let hi = hires_url(&art(&format!("{base}{tail}"))).unwrap_or_else(|| panic!("{tail}"));
+            assert_eq!(hi.as_str(), format!("{base}{want}"), "{tail}");
+        }
+        for bad in [
+            "300x300SC.DN02.jpg?x=1",
+            "300x300SC.DN02.jpg?l=",
+            "300x300SC.DN02.jpg?l=en-US&x=1",
+            "300x300SC.DN02.jpg?l=en_US",
+            "300x300SC.DN02.jpg?l=en-US#f",
+            "300x300SC.jpg",
+            "300x300SC.DN02.webp",
+            "300x300TOOLONG.DN02.jpg",
+            "300x300SC.DN02.jpg?",
+        ] {
+            assert!(hires_url(&art(&format!("{base}{bad}"))).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn anything_but_a_thumb_rendition_has_no_high_resolution_form() {
         for bad in [
-            // Query strings and fragments are refused, not stripped.
+            // Query strings are refused, except Apple's exact `?l=<language>` editorial selector.
             "https://is1-ssl.mzstatic.com/image/thumb/Music/a/300x300bb.jpg?x=1",
             "https://is1-ssl.mzstatic.com/image/thumb/Music/a/300x300bb.jpg#f",
             // Other paths: not under /image/thumb/, or nothing between it and the rendition.

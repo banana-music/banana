@@ -4,7 +4,7 @@
 import {fallbackCover} from './color.js';
 import {plural} from './util.js';
 import {LIBRARY_LINES as W} from './appleText.js';
-import {refKey} from './appleWire.js';
+import {cleanGenre, cleanRef, genreFromSubtitle, refKey, sameRef} from './appleWire.js';
 
 export const LIB_SOURCES = ['pc', 'apple'];
 export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
@@ -74,13 +74,19 @@ export function detailMeta(route, entry) {
  const ref = route && route.ref;
  const kind = ref && ref.kind === 'album' ? W.kindAlbum : ref && ref.kind === 'playlist' ? W.kindPlaylist : W.kindCollection;
  const title = route && typeof route.title === 'string' && route.title ? route.title : W.provider;
- const byline = route && typeof route.sub === 'string' ? route.sub : '';
+ const rawByline = route && typeof route.sub === 'string' ? route.sub : '';
+ const suppliedGenre = cleanGenre(route && route.genre);
+ const bylineGenre = genreFromSubtitle(rawByline);
+ const genre = suppliedGenre || bylineGenre || '';
+ // A raw `Apple Music: genre` subtitle becomes the genre chip, never a byline; real bylines like `Curated by ...` stay.
+ const byline = bylineGenre ? '' : rawByline;
  const done = !!(entry && entry.state === 'done');
  const songs = done ? entry.items.filter(it => it.kind === 'song') : [];
  const n = songs.length;
  const chips = [];
  if (n) chips.push(plural(n, 'song', 'songs') + ' shown');
- return {kind, title, byline, chips, footer: '', partial: done, count: n};
+ if (genre) chips.push(genre);
+ return {kind, title, byline, chips, genre, footer: '', partial: done, count: n};
 }
 
 /* The deterministic cover of an album or playlist detail: the same seed the card used, so the artwork matches. */
@@ -132,3 +138,80 @@ export function sidebarAppleRows(items, played) {
 }
 /* True when a route is the Apple playlist page of this sidebar row. */
 export const appleRowOpen = (route, row) => !!(route && row && row.ref && route.name === 'appleList' && route.view === 'playlistTracks' && route.ref && refKey(route.ref) === refKey(row.ref));
+
+/* ---------- Saved catalog playlists ----------
+   A Banana-owned list of Apple playlist cards saved from a More menu, kept in the page's local saved state (never an
+   Apple library write). A record keeps the typed opaque reference, supplied title/subtitle/genre and count, plus the time
+   it was saved. Host handles can change on refresh, so a record re-links to a live loaded card by exact reference first,
+   then by the stable supplied fields; handles stay opaque and are never constructed. */
+export const SAVED_APPLE_MAX = 100;
+export const APPLE_SAVED_PREFIX = 'appleSaved:';
+const SAVED_ID = /^appleSaved:\d{1,6}$/;
+export const isSavedAppleId = id => typeof id === 'string' && SAVED_ID.test(id);
+const savedText = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+export function cleanSavedApplePlaylists(list) {
+ const out = [], ids = new Set();
+ for (const raw of Array.isArray(list) ? list : []) {
+  if (out.length >= SAVED_APPLE_MAX) break;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+  if (typeof raw.id !== 'string' || !SAVED_ID.test(raw.id) || ids.has(raw.id)) continue;
+  const ref = cleanRef(raw.ref);
+  if (!ref || ref.kind !== 'playlist') continue;
+  const title = savedText(raw.title, 200);
+  if (!title) continue;
+  const subtitle = savedText(raw.subtitle, 512) || null;
+  const genre = cleanGenre(raw.genre) || genreFromSubtitle(subtitle);
+  const trackCount = Number.isInteger(raw.trackCount) && raw.trackCount > 0 && raw.trackCount < 100000 ? raw.trackCount : null;
+  const savedAt = Number.isFinite(raw.savedAt) ? raw.savedAt : 0;
+  ids.add(raw.id);
+  const rec = {id: raw.id, ref, title, subtitle, trackCount, savedAt};
+  if (genre) rec.genre = genre;
+  out.push(rec);
+ }
+ return out;
+}
+function savedMetaMatches(rec, card) {
+ if (!rec || !card || card.kind !== 'card' || !card.ref || card.ref.kind !== 'playlist') return false;
+ return rec.title === card.title && (rec.subtitle || '') === (card.subtitle || '');
+}
+export function savedCardMatch(rec, card) {
+ if (!rec || !card || card.kind !== 'card' || !card.ref || card.ref.kind !== 'playlist') return false;
+ if (sameRef(rec.ref, card.ref)) return true;
+ return savedMetaMatches(rec, card);
+}
+/* The saved record for a playlist card or the collection route shown in a More menu, or null. */
+export function savedPlaylistFor(saved, item) {
+ if (!Array.isArray(saved) || !item) return null;
+ const ref = cleanRef(item.ref);
+ if (ref && ref.kind === 'playlist') {
+  for (const rec of saved) if (sameRef(rec.ref, ref)) return rec;
+ }
+ const card = {kind: 'card', ref: ref || null, title: savedText(item.title, 200), subtitle: savedText(item.subtitle, 512) || null, trackCount: Number.isInteger(item.trackCount) ? item.trackCount : null};
+ for (const rec of saved) if (savedMetaMatches(rec, card)) return rec;
+ return null;
+}
+/* Sidebar rows for the saved records, using a live loaded card's current reference, art and supplied values when one
+   matches by reference or stable fields. */
+export function savedAppleRows(saved, cards, played) {
+ const live = (Array.isArray(cards) ? cards : []).filter(c => c && c.kind === 'card' && c.ref && c.ref.kind === 'playlist');
+ const out = [];
+ for (const rec of Array.isArray(saved) ? saved : []) {
+  if (!rec || !rec.ref) continue;
+  const card = live.find(c => savedCardMatch(rec, c)) || null;
+  const ref = card ? cleanRef(card.ref) || rec.ref : rec.ref;
+  const title = (card && card.title) || rec.title;
+  const sub = (card && card.subtitle) || rec.subtitle || '';
+  const genre = (card && card.genre) || rec.genre;
+  const trackCount = card && card.trackCount != null ? card.trackCount : rec.trackCount;
+  const at = played && played.get(rec.id);
+  const row = {
+   id: rec.id, title, sub, source: 'apple', ref, order: 1000 + out.length,
+   trackCount: Number.isInteger(trackCount) && trackCount > 0 ? trackCount : null,
+   cover: fallbackCover(title + '\u0000' + sub), art: card && typeof card.art === 'string' ? card.art : undefined,
+   played: Number.isFinite(at) ? at : 0
+  };
+  if (genre) row.genre = genre;
+  out.push(row);
+ }
+ return out;
+}

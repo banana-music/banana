@@ -222,6 +222,24 @@ export const HANDLE = /^[A-Za-z0-9_-]{1,64}$/;
 const handle = v => typeof v === 'string' && HANDLE.test(v);
 const gen = v => Number.isSafeInteger(v) && v >= 0;
 const clip = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+const MAX_GENRE = 40;
+
+/* A playlist genre from Apple's own data. `"Apple Music: rock"` carries the genre after the provider prefix; keep the
+   supplied word and title-case it (`Rock`), never invent one. Anything else is not a genre. */
+export function genreFromSubtitle(subtitle) {
+ if (typeof subtitle !== 'string') return undefined;
+ const m = /^\s*Apple\s+Music\s*:\s*(.+?)\s*$/i.exec(subtitle);
+ if (!m) return undefined;
+ const text = m[1].replace(/\s+/g, ' ').trim();
+ if (!text || text.length > MAX_GENRE || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+ return text.replace(/(^|[\s/-])(\p{L})/gu, (_, pre, ch) => pre + ch.toUpperCase());
+}
+export function cleanGenre(value) {
+ if (typeof value !== 'string') return undefined;
+ const text = value.replace(/\s+/g, ' ').trim();
+ if (!text || text.length > MAX_GENRE || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+ return text;
+}
 
 /* A typed reference the host issued, or null. Only an Apple Music reference of a kind the page can open is kept; the four
    fields are copied, so an extra field never travels back to the host. */
@@ -276,6 +294,8 @@ function cleanCard(c) {
  if (!title) return null;
  const sub = clip(c.subtitle, MAX_CARD_TEXT).trim();
  const card = {kind: 'card', ref, title, subtitle: sub || null, trackCount: u32(c.trackCount) && c.trackCount > 0 && c.trackCount < 100000 ? c.trackCount : null};
+ const genre = genreFromSubtitle(sub);
+ if (genre) card.genre = genre;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }

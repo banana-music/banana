@@ -316,10 +316,17 @@ button.byline:hover{background:var(--hover)}
    shelf size, the card More button, static loading placeholders and the calm failure lines. Yellow stays the action colour. */
 .src{margin-top:56px}
 .src:first-of-type{margin-top:0}
-.srchead{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}
+.srchead{display:flex;align-items:center;gap:12px;margin-bottom:18px}
 .srchead h2{font-size:30px;line-height:1.15}
 .srchead+.sec{margin-top:0}
 .sechead h3{font-size:24px;font-weight:700}
+/* Apple Music Home: one monochrome inline lockup as the section heading, a thin rule, then subordinate shelf headings. */
+.applesrc .srchead{padding-bottom:16px;margin-bottom:24px;border-bottom:1px solid var(--b1)}
+.applesrc .srchead+.amsg{margin-top:0}
+.srchead h2.applelock{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var(--apple-ink);letter-spacing:-.01em}
+.applelock .applemark{display:block;flex:none;width:24px;height:24px}
+.applelock .amword{font-family:var(--ui);font-size:26px;line-height:1;font-weight:600}
+.applesrc .sechead h3{font-size:18px;font-weight:600;color:var(--text2)}
 .hero h3{font-size:48px;line-height:1.1;margin:7px 0 8px}
 .cardmore{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast)}
 .cardmore svg{width:18px;height:18px}

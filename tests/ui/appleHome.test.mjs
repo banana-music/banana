@@ -160,7 +160,7 @@ test('signed out, Home shows local music first, then the way to connect in Setti
   assert.ok(html.indexOf('<div class="hero">') >= 0 && html.indexOf('<div class="hero">') < html.indexOf(W.connect), 'local music comes first');
   assert.ok(html.indexOf(W.connect) < html.indexOf('Jump back in'), 'the line is not left below every shelf');
   assert.equal((html.match(/Connect Apple Music to see/g) || []).length, 1);
-  assert.match(html, /<\/div><\/section><section class="sec" aria-labelledby="src-apple"><div class="sechead"><h2 id="src-apple">Apple Music<\/h2>/, 'right after the featured playlist section');
+  assert.match(html, /<\/div><\/section><section class="sec applesrc" aria-labelledby="src-apple"><div class="srchead"><h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="amword" aria-hidden="true">music<\/span><\/h2><\/div>/, 'right after the featured playlist section');
   assert.match(html, /<p>Connect Apple Music to see your recommendations and library\.<\/p><button class="btn ghost" data-act="appleSettings"[^>]*>Open Settings<\/button>/);
   assert.deepEqual(browses(), [], 'no Apple data is asked for before the account is confirmed');
   // Connected but no browse state yet: no section, no request, no private data.
@@ -180,7 +180,7 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   renderView({ keepFocus: true });
   assert.equal(browses().length, 3, 'a redraw never asks again');
   const html = view();
-  assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple">Apple Music<\/h2><\/div>/);
+  assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src applesrc" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="amword" aria-hidden="true">music<\/span><\/h2><\/div>/);
   assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
   assert.equal((html.match(/class="card skel"/g) || []).length, 12, 'two shelves of six placeholders');
   assert.match(html, /<div class="shelf" data-cols="6" aria-hidden="true">/);
@@ -193,6 +193,32 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   for (const h of ['Jump back in', 'Recently added', 'Artists you play most', 'Your playlists']) assert.match(html, new RegExp('<h3>' + h + '</h3>'), h);
   assert.match(html, /<div class="hero"><div class="copy"><div class="eyebrow">Your playlist<\/div><h3>/);
   assert.equal((html.match(/<h1\b/g) || []).length, 1, 'one page heading');
+});
+
+test('Home uses one monochrome Apple Music lockup and subordinate shelf headings with a thin rule', () => {
+  const css = read('ui/styles/components.css'), tokens = read('ui/styles/tokens.css');
+  assert.match(tokens, /--apple-ink:#F6F2EA/);
+  assert.match(tokens, /:root\.light\{[\s\S]*?--apple-ink:#171513/);
+  assert.match(css, /\.applesrc \.srchead\{padding-bottom:16px;margin-bottom:24px;border-bottom:1px solid var\(--b1\)\}/);
+  assert.match(css, /\.srchead h2\.applelock\{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var\(--apple-ink\)/);
+  assert.match(css, /\.applelock \.applemark\{display:block;flex:none;width:24px;height:24px\}/);
+  assert.match(css, /\.applelock \.amword\{font-family:var\(--ui\);font-size:26px;line-height:1;font-weight:600\}/);
+  assert.match(css, /\.applesrc \.sechead h3\{font-size:18px;font-weight:600;color:var\(--text2\)\}/);
+  assert.doesNotMatch(css.slice(css.indexOf('.srchead h2.applelock'), css.indexOf('.hero h3')), /gradient|background/);
+  assert.match(css, /\.applesrc \.srchead\+\.amsg\{margin-top:0\}/);
+  // Connected Home: one accessible name for the lockup, its mark and word are decorative, and every shelf H3 gets the smaller treatment.
+  const { rec, recent } = connect();
+  page(rec, 'recommendations', REC());
+  page(recent, 'recent', [row(1)]);
+  const html = view();
+  const head = /<div class="srchead">(.*?)<\/div>/.exec(html);
+  assert.ok(head);
+  assert.equal((head[1].match(/<h2\b/g) || []).length, 1, 'one section heading');
+  assert.match(head[1], /<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark"[^>]*aria-hidden="true">/);
+  assert.match(head[1], /<span class="amword" aria-hidden="true">music<\/span><\/h2>/);
+  assert.doesNotMatch(head[1], />Apple Music</, 'the plain provider heading is replaced by the lockup');
+  assert.match(html, /<section class="sec" aria-labelledby="ash\d+"><div class="sechead"><h3 id="ash\d+">Top picks for you<\/h3>/);
+  assert.match(html, /<div class="srchead"><h2 id="src-local">On this PC<\/h2><\/div>/, 'local sections keep their own heading');
 });
 
 test('each feed shows as soon as it arrives; shelves follow the plan order and Apple titles', () => {

@@ -255,11 +255,11 @@ test('the small player-bar cover has an up arrow that is hidden until hover or k
  assert.doesNotMatch(nowHtml(null), /barcover|coverarrow|showCover/);
 });
 
-test('the up arrow moves the cover to the sidebar, drops the panel cover and shows 8 Up next rows', () => {
+test('the up arrow moves the cover to the sidebar, drops the panel cover and shows every Up next row', () => {
  resetCover();
  startLongQueue();
- assert.equal(S.up.length, 11, 'more than eight songs are queued');
- assert.equal(upRows(), 4, 'the Now playing view beside its big cover shows 4 songs');
+ assert.equal(S.up.length, 11, 'eleven songs are queued');
+ assert.equal(upRows(), 11, 'the Now playing view beside its big cover shows all eleven songs');
  assert.match(html('#np'), /class="art bigart"/);
  assert.equal(env.el('#np').classList.contains('cover-side'), false);
  assert.equal(env.el('#sideCover').hidden, true);
@@ -271,7 +271,7 @@ test('the up arrow moves the cover to the sidebar, drops the panel cover and sho
  assert.equal(stored().coverInSidebar, true, 'written at once, so a reload right after keeps it');
  const np = html('#np');
  assert.doesNotMatch(np, /bigart/, 'the Now playing view drops its own big cover');
- assert.equal(upRows(), 8, 'Up next shows 8 songs');
+ assert.equal(upRows(), 11, 'Up next shows all eleven songs');
  assert.equal(env.el('#np').classList.contains('cover-side'), true);
  assert.match(np, /^<div class="nphead">.*?<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">Low Tide<\/h3><div class="sub ellipsis">.*?Shoreline.*?<\/div><\/div><button class="heart /, 'title, artist, album and the like button move to the top');
  assert.ok(np.indexOf('nptitle') < np.indexOf('class="rule"') && np.indexOf('class="rule"') < np.indexOf('class="uphead"'), 'title block sits above the rule and queue');
@@ -287,9 +287,30 @@ test('the up arrow moves the cover to the sidebar, drops the panel cover and sho
  // Moving the cover leaves the route, page and panel visibility alone.
  assert.deepEqual(router.route, { name: 'home' });
  assert.equal(store.settings.showNowPlaying, true);
- // Eight rows are drawn, not the whole eleven-song queue: the 9th song (Salt Lines) is not among them.
- assert.ok(html('#np').includes('aria-label="Play First Light by Mae Ellis now"'), 'the 8th song is drawn');
- assert.equal(html('#np').includes('Salt Lines'), false, 'only the first 8 queued songs are drawn while the cover is in the sidebar');
+ // All eleven queued songs are drawn while the cover is in the sidebar.
+ assert.ok(html('#np').includes('aria-label="Play First Light by Mae Ellis now"'), 'the last song is drawn');
+ assert.ok(html('#np').includes('Salt Lines'), 'no queued song is dropped at eleven');
+});
+
+test('Up next renders at most 25 queued songs in both cover modes and scrolls inside its own list', () => {
+ resetCover();
+ const ids = DEMO.songs.map(s => s.id);
+ assert.ok(ids.length > 26);
+ Sim.start(ids, 0, { kind: 'playlist', id: 'pl.golden-hour', title: 'Golden Hour' });
+ assert.equal(S.up.length, ids.length - 1);
+ assert.equal(upRows(), 25, 'the rail renders at most 25 rows beside the big cover');
+ const np = html('#np');
+ assert.ok(np.includes('data-song="' + ids[25] + '"'), 'the 25th queued song is drawn');
+ assert.equal(np.includes('data-song="' + ids[26] + '"'), false, 'the 26th queued song is not drawn');
+ const list = selectorBody('.uplist');
+ assert.match(decl(list, 'overflow-y'), /^(?:auto|scroll)$/);
+ assert.match(decl(list, 'min-height'), /^0(?:px)?$/);
+ assert.match(read('ui/styles/player.css'), /\.uplist::-webkit-scrollbar\{width:4px\}/);
+ fireClick('showCover');
+ assert.equal(upRows(), 25, 'the sidebar cover mode still caps at 25 rows');
+ assert.ok(html('#np').includes('data-song="' + ids[25] + '"'));
+ fireClick('hideCover');
+ resetCover();
 });
 
 test('the down arrow restores everything, and the choice survives a reload', async () => {
@@ -306,7 +327,7 @@ test('the down arrow restores everything, and the choice survives a reload', asy
  assert.equal(env.el('#app').classList.contains('cover-side'), false);
  assert.equal(env.el('#np').classList.contains('cover-side'), false);
  assert.match(html('#np'), /class="art bigart"/, 'the Now playing cover returns');
- assert.equal(upRows(), 4, 'Up next goes back to 4 songs');
+ assert.equal(upRows(), 11, 'Up next goes back to all eleven songs');
  assert.match(env.el('#barNow').outerHTML, /^<div class="now" id="barNow"><div class="barcover">.*data-act="showCover"/, 'the small cover returns to the player bar');
  assert.equal(router.route.name, 'home', 'the hide arrow never navigates');
 
@@ -379,7 +400,7 @@ test('clicking the big cover opens the song album, and nothing playing hides the
  Sim.start(LONG_QUEUE.slice(), 0, { kind: 'playlist', id: 'pl.golden-hour', title: 'Golden Hour' });
  assert.equal(env.el('#sideCover').hidden, false);
  assert.doesNotMatch(html('#np'), /class="art bigart"/);
- assert.equal(upRows(), 8);
+ assert.equal(upRows(), 11);
 });
 
 test('the big cover follows the song wherever it lives', () => {
@@ -395,7 +416,7 @@ test('the big cover follows the song wherever it lives', () => {
  assert.notEqual(sideAfter, sideBefore, 'the big sidebar cover changes with the song');
  assert.match(sideAfter, /data-id="al\.afterglow" aria-label="Open Afterglow"/);
  assert.match(html('#np'), /<h3 class="ellipsis">Blue Hour<\/h3>/);
- assert.equal(upRows(), 8, 'seven songs are left after one skip, all shown while the cover is in the sidebar');
+ assert.equal(upRows(), 10, 'ten songs are left after one skip, all shown while the cover is in the sidebar');
  assert.doesNotMatch(env.el('#barNow').outerHTML, /barcover/, 'the bar stays without its small cover');
  // Back in the panel it changes with the song too.
  fireClick('hideCover');

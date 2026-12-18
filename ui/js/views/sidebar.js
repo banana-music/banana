@@ -1,6 +1,6 @@
 import {appleRowOpen} from '../logic/appleLibrary.js';
 import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -24,7 +24,7 @@ export function sortedPlaylists() {
    that account's library. Apple rows are views of the live account only: they are never written to Lib.playlists, save()
    or localStorage, and their Recently played order lives in memory with the account (appleBrowse.js). */
 function sidebarPlaylists() {
- const apple = liveAppleRows();
+ const apple = liveAppleRows().concat(savedAppleRows());
  if (!apple.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
  const played = {...store.plPlayed};
  for (const r of apple) if (r.played) played[r.id] = r.played;
