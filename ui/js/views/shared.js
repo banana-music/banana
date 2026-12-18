@@ -1,14 +1,21 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {S, albumTitle, artistName, isLocal, song, store, totalMs} from '../state.js';
+import {S, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 
 /* ---------- Rendering: shared pieces ---------- */
-export function heartBtn(id, extra = '') { const on = store.likes.has(id); const s = song(id); return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '" aria-pressed="' + on + '" aria-label="' + (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '') + '">' + icon('heart') + '</button>'; }
+export function heartBtn(id, extra = '') {
+ const on = isLikedSong(id), s = song(id);
+ const catalog = s && s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ const key = catalog ? ' data-like-key="apple:' + esc(catalog) + '"' : '';
+ // Local songs keep their existing wording. Apple search likes are Banana-owned on this PC, never Apple Music Favorites.
+ const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + icon('heart') + '</button>';
+}
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;
  const rows = ids.map((id, i) => {
@@ -35,7 +42,7 @@ export const ctxs = new Map();
 export function songCard(id) {
  const s = song(id); if (!s) return '';
  const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
- return '<div class="card"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button><span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button><span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
 }
 export function albumCard(a, sub) {
  return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + esc(sub) + '</span></div>';

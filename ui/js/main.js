@@ -1,5 +1,5 @@
-import {newPlaylist, songMenu, toggleLike} from './actions.js';
-import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
+import {newPlaylist, toggleLike} from './actions.js';
+import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
@@ -16,12 +16,13 @@ import {keyboardFocus} from './player/cover.js';
 import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
+import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {initSlingshot} from './slingshot.js';
-import {addLink, isSc, looksLikeSoundCloud} from './soundcloud.js';
+import {addLink, looksLikeSoundCloud} from './soundcloud.js';
 import {Lib, S, album, curSong, flushSave, isLocal, loadLibrary, save, seekDrag, setSeekDrag, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
-import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
+import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput, searchAction, searchKeys} from './views/search.js';
@@ -47,7 +48,7 @@ function providerAccountAction(service, action, trusted) {
 /* ---------- Events ---------- */
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const opener = menuOpener; closeMenu(); if (pick) pick(mi.dataset.mi); if (opener && document.body.contains(opener)) opener.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function') backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -145,9 +146,11 @@ document.addEventListener('dblclick', e => {
  A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
 document.addEventListener('contextmenu', e => {
- // A SoundCloud or Apple Music item has no song menu: it cannot be liked, added to a playlist or played next by id.
- const el = e.target.closest('[data-song]'); if (!el || isSc(el.dataset.song) || isApple(el.dataset.song)) return;
- e.preventDefault(); songMenu(el.dataset.song, {x: e.clientX, y: e.clientY});
+ // Song and playlist rows open a working options menu at the pointer. Text fields, search inputs and contenteditable
+ // titles keep the browser's native menu; an empty area keeps it too and just closes any custom menu.
+ const at = {x: e.clientX, y: e.clientY};
+ if (openContextMenuFor(e.target, at)) { e.preventDefault(); return; }
+ closeMenu();
 });
 document.addEventListener('input', e => {
  const t = e.target;
@@ -182,6 +185,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Tab') { closeMenu(true); return; }
   e.preventDefault(); const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items[n].focus(); return;
  }
+ if (!$('#menu').hidden && (e.key === 'Enter' || e.key === ' ')) {
+  const cur = document.activeElement;
+  if (cur && typeof cur.closest === 'function' && cur.closest('#menu [data-mi]')) { e.preventDefault(); if (typeof cur.click === 'function') cur.click(); return; }
+ }
  if (t.id === 'plTitle' && e.key === 'Enter') { e.preventDefault(); t.blur(); return; }
  if (t.id === 'q' && e.key === 'Enter' && looksLikeSoundCloud(t.value)) { e.preventDefault(); addLink(t.value); return; }
  const rg = t.closest && t.closest('[role=radiogroup],[role=tablist]');
@@ -194,7 +201,11 @@ document.addEventListener('keydown', e => {
  if (settingsOpen || $('#keep').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
- if (t.matches && t.matches('[data-song]') && !isSc(t.dataset.song) && !isApple(t.dataset.song) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); const r = t.getBoundingClientRect(); songMenu(t.dataset.song, {x: r.left + 60, y: r.bottom}); return; }
+ if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+  if (!t || isNativeContextTarget(t)) return;
+  const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};
+  if (openContextMenuFor(t, {x: r.left + 24, y: r.bottom}, {returnTo: t})) { e.preventDefault(); return; }
+ }
  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); back(); return; }
  if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); fwd(); return; }
  if (typing(t)) return;

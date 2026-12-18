@@ -1,5 +1,5 @@
 import {DEMO} from './demo.js';
-import {identKey} from './logic/clean.js';
+import {APPLE_ID, identKey} from './logic/clean.js';
 import {SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 import {RESIZE} from './shellResize.js';
@@ -18,6 +18,8 @@ export function loadLibrary(data) {
  for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
  for (const p of data.playlists || []) Lib.playlists.set(p.id, {...p, mine: true});
  for (const p of store.playlists) Lib.playlists.set(p.id, {...p, mine: true, local: true});
+ // Liked Apple search songs saved in Banana on this PC reappear in Liked songs after a restart.
+ ensureAppleLikeSongs();
 }
 export const song = id => Lib.songs.get(id);
 export const album = id => Lib.albums.get(id);
@@ -68,6 +70,79 @@ function readAppleSaved() {
   return Array.isArray(list) ? list : [];
  } catch { return []; }
 }
+/* Banana-owned local likes for songs found through Apple Music search. Apple gives Banana no rating write, so these
+   are kept on this PC only and never pretend to be Apple Music Favorites. They are keyed by the stable catalog id so a
+   repeat search, duplicate rows and Liked songs share one state, and the small metadata copy lets Liked songs draw them
+   after a restart. Values only: no host token, URL or reference is stored. Writes and reads both keep at most
+   APPLE_LIKES_MAX entries, oldest likedAt first to go, so the persisted list never loses the newest likes on reload. */
+export const APPLE_LIKES_MAX = 500;
+function readAppleLikes(raw) {
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+ const valid = [];
+ for (const [key, rec] of Object.entries(raw)) {
+  if (!APPLE_ID.test(key) || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+  const title = typeof rec.title === 'string' ? rec.title.slice(0, 256).trim() : '';
+  if (!title) continue;
+  const text = v => typeof v === 'string' ? v.slice(0, 256) : '';
+  const ms = Number.isFinite(rec.durationMs) && rec.durationMs > 0 ? Math.min(Math.round(rec.durationMs), 86400000) : 0;
+  const likedAt = Number.isFinite(rec.likedAt) && rec.likedAt > 0 ? Math.min(Math.round(rec.likedAt), Number.MAX_SAFE_INTEGER) : 0;
+  valid.push([key, {catalog: key, title, artist: text(rec.artist), album: text(rec.album), durationMs: ms, likedAt}]);
+ }
+ valid.sort((a, b) => a[1].likedAt - b[1].likedAt);
+ const out = {};
+ for (const [key, rec] of valid.slice(-APPLE_LIKES_MAX)) out[key] = rec;
+ return out;
+}
+/* Newest-like stamps for Apple likes. Taking the later of now and the latest saved stamp plus one keeps new likes
+   strictly increasing even when several likes happen in the same millisecond or the clock moves backwards. */
+export function nextAppleLikeAt() {
+ let latest = 0;
+ for (const rec of Object.values(store.appleLikes)) {
+  const t = Number(rec && rec.likedAt);
+  if (Number.isFinite(t) && t > latest) latest = Math.floor(t);
+ }
+ return Math.max(Date.now(), latest + 1);
+}
+export function trimAppleLikes() {
+ const keys = Object.keys(store.appleLikes);
+ let drop = keys.length - APPLE_LIKES_MAX;
+ if (drop <= 0) return;
+ keys.sort((a, b) => (Number(store.appleLikes[a] && store.appleLikes[a].likedAt) || 0) - (Number(store.appleLikes[b] && store.appleLikes[b].likedAt) || 0));
+ for (const key of keys) {
+  if (drop-- <= 0) break;
+  delete store.appleLikes[key];
+ }
+}
+export function ensureAppleLikeSongs() {
+ for (const cat of Object.keys(store.appleLikes)) {
+  const rec = store.appleLikes[cat];
+  const k = identKey({catalog: cat});
+  if (Lib.byIdent.has(k)) continue;
+  const id = 'appleLike:' + cat;
+  if (!Lib.songs.has(id)) {
+   const s = {id, title: rec.title, artistName: rec.artist || '', albumName: rec.album || '', durationMs: rec.durationMs || 0, identity: {catalog: cat}, transient: true, apple: true};
+   Lib.songs.set(id, s);
+  }
+  Lib.byIdent.set(k, id);
+ }
+}
+export function appleLikedIds() {
+ ensureAppleLikeSongs();
+ const out = [];
+ for (const cat of Object.keys(store.appleLikes)) {
+  const id = Lib.byIdent.get(identKey({catalog: cat}));
+  if (id && Lib.songs.has(id)) out.push(id);
+ }
+ return out;
+}
+/* Whether a song has a Banana like: local songs use their page id in store.likes as before; Apple search/browse songs
+   use the catalog id in store.appleLikes. */
+export function isLikedSong(id) {
+ const s = Lib.songs.get(id);
+ if (s && s.apple && s.identity && typeof s.identity.catalog === 'string') return !!store.appleLikes[s.identity.catalog];
+ return store.likes.has(id);
+}
+
 export const DEFAULT_SETTINGS = {
  gapless: true, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
@@ -88,6 +163,7 @@ export const store = (() => {
   settings,
   library: new Set(Array.isArray(s.library) ? s.library : seed.library),
   likes: new Set(Array.isArray(s.likes) ? s.likes : seed.likes),
+  appleLikes: readAppleLikes(s.appleLikes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
   recent: Array.isArray(s.recent) ? s.recent : seed.recent.slice(),
   plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
@@ -108,8 +184,9 @@ export const store = (() => {
 })();
 export let saveTimer = 0;
 function write() {
+ trimAppleLikes();
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }

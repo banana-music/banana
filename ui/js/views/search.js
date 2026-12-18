@@ -19,6 +19,8 @@ import {appleSearch, appleSearchHtml} from '../apple.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
 const cap = s => s[0].toUpperCase() + s.slice(1);
+// Local songs and Apple catalog songs both take a Banana like heart; SoundCloud and other transient rows do not.
+const likeable = s => !!s && !s.sc && (!s.transient || !!s.apple);
 const sourceName = id => sources.find(x => x.id === id)?.name || 'All sources';
 const logo = id => {
  const s = sources.find(x => x.id === id);
@@ -64,7 +66,7 @@ function catalog(q) {
    if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),src:'apple',pop});
    return;
   }
-  const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,src:'apple',pop};
+  const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,src:'apple',pop,catalogId};
   if (kind === 'artist') {
    const key = normalize(it.title), local = key && localArtists.get(key);
    const artist = {name:it.title,...base,catalogId,srcs:['apple']};
@@ -149,10 +151,12 @@ function card(x, top = false) {
  const accent = cover?.[2] || '#766243';
  const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}">
+ const topSong = top && x.kind === 'song' ? song(x.id) : null;
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
+ ${topSong && likeable(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
 function rows(list, full) {
@@ -164,7 +168,7 @@ function rows(list, full) {
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
-   ${s && !s.transient ? heartBtn(x.id) : ''}</div>`;
+   ${likeable(s) ? heartBtn(x.id) : ''}</div>`;
  }).join('') + '</div>';
 }
 export function resultsHtml(q, data, cols, filter='all', selected='all', status='') {

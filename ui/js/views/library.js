@@ -5,7 +5,7 @@ import {LIBRARY_LINES as L} from '../logic/appleText.js';
 import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {providerLikedIds} from '../providers.js';
-import {Lib, isLocal, song, store, totalMs} from '../state.js';
+import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, song, store, totalMs} from '../state.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleFavoritesActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
@@ -18,7 +18,8 @@ export function libraryIds() {
 /* The local likes, in the page's existing order. With PR #69's provider fixtures active this also carries the fixture
    account's liked ids, exactly as before; a live account's Apple Music Favorites come from the browse feed instead. */
 export function localLikedIds() {
- return [...new Set([...store.likes, ...providerLikedIds()])].filter(id => song(id)).reverse();
+ ensureAppleLikeSongs();
+ return [...new Set([...store.likes, ...appleLikedIds(), ...providerLikedIds()])].filter(id => song(id)).reverse();
 }
 
 /* Apple Music is a source on Library and Liked songs only while an account is connected or signing in is the one thing
@@ -49,7 +50,9 @@ export function viewLibrary(r) {
 
 /* Liked songs. Gated off it is the one local list as before. With Apple Music available it gains the source filter All /
    On this PC / Apple Music. In All two source headings keep the local likes first and Apple Music Favorites second;
-   Apple rows are read-only (no local heart, no local menu) and Favorites is never invented or collapsed by title. */
+   host Apple rows are read-only (no local heart, no local menu) and Favorites is never invented or collapsed by title.
+   A Banana-owned like on an Apple search song lives in the local likes list, clearly labelled in Banana, not as a
+   synced Apple favorite. */
 export function viewLiked(r) {
  const local = localLikedIds();
  if (!appleLibraryAvailable()) return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.');

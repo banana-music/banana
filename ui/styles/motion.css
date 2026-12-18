@@ -37,6 +37,7 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 /* Slider thumbs fade in on hover; * does not reach that pseudo-element */
 .reduce-motion input[type=range]::-webkit-slider-thumb{transition:none!important}
 .reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
+.reduce-motion .heart:hover,.reduce-motion .heart.pop svg{transform:none;animation:none!important}
 .reduce-motion .hoverplay{transform:none}
 .reduce-motion .ctl.big:active:not(:disabled){transform:none}
 /* The bigger cover swaps places with no flying layer and no text slide when motion is reduced. */

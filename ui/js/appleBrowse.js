@@ -347,11 +347,11 @@ function cardOwner(card, ref) {
  }
  return null;
 }
-function openSavedPlaylist(id) {
- if (!savedRecords().some(r => r.id === id)) return;
+function savedPlaylistTarget(id) {
+ if (!savedRecords().some(r => r.id === id)) return null;
  relinkSaved();
  const rec = savedRecords().find(r => r.id === id);
- if (!rec) return;
+ if (!rec) return null;
  const cards = livePlaylistCards();
  const match = resolveSavedCard(rec, savedRefs.get(id) || null, cards);
  let origin = null, item = null, ref = null;
@@ -367,10 +367,25 @@ function openSavedPlaylist(id) {
   const conflict = isCatalogPlaylist(runRef) && cards.some(card => sameRef(cleanRef(card.ref), runRef));
   if (isCatalogPlaylist(runRef) && !conflict) { ref = runRef; item = {...rec, ref}; }
  }
+ return {rec, ref, item, origin};
+}
+function removeSavedById(id) {
+ const saved = savedRecords();
+ if (!saved.some(r => r.id === id)) return false;
+ savedRefs.delete(id);
+ store.appleSaved = cleanSavedApplePlaylists(saved.filter(r => r.id !== id));
+ save();
+ syncAppleSidebar();
+ return true;
+}
+function openSavedPlaylist(id) {
+ const target = savedPlaylistTarget(id);
+ if (!target) return;
+ const {rec, ref, item, origin} = target;
  // A saved record after a restart has no live match and no reference this run issued: fail locally, never send an old ref.
  if (!isCatalogPlaylist(ref)) { toast(BROWSE_LINES.itemGone); return; }
  if (ref && !savedRefs.has(id)) savedRefs.set(id, ref);
- openList('playlistTracks', ref, item.title, item.subtitle, origin, item.genre);
+ openList('playlistTracks', ref, item.title || rec.title, item.subtitle ?? rec.subtitle ?? null, origin, item.genre || rec.genre);
 }
 /* The quiet retries are counted again once the list is whole or longer than it has been since it last was. Loading the same
    first pages again is no progress, so a next page that always fails cannot keep them going for good. */
@@ -1202,6 +1217,110 @@ function itemMenu(btn, x) {
   else if (id === 'unsave' && info) removeApplePlaylist(info);
  };
  openMenu(btn, items, {align: 'right', onPick: pickItem});
+}
+
+/* ---------- Context menus for Apple playlist cards, headers and sidebar rows ----------
+   The row menu and the More button share the same working actions. A catalog playlist can be saved or removed from the
+   sidebar; a library playlist never offers Save/Remove. A saved row with no live reference only offers removal, so no
+   dead playback item appears. */
+export function appleContextTarget(el) {
+ if (!el || typeof el.closest !== 'function') return null;
+ const rowEl = el.closest('.plrow[data-act="appleSidebarOpen"]');
+ if (rowEl) {
+  const id = rowEl.dataset.id;
+  if (!id) return null;
+  if (isSavedAppleId(id)) return {kind: 'playlist', from: 'saved', id, anchor: rowEl};
+  const found = sidebarCard(id);
+  if (found && found.card && found.card.kind === 'card' && found.card.ref && found.card.ref.kind === 'playlist') return {kind: 'playlist', from: 'sidebar', card: found.card, entry: found.entry, anchor: rowEl};
+  return null;
+ }
+ const colEl = el.closest('.colhead');
+ if (colEl) {
+  const more = colEl.querySelector ? colEl.querySelector('[data-act="appleMore"]') : null;
+  const x = regOf(more);
+  if (x && x.collection && x.collection.kind === 'playlist' && cleanRef(x.collection)) return {kind: 'playlist', from: 'collection', x, anchor: more || colEl};
+  return null;
+ }
+ // The redesigned search grid draws Apple album, artist and playlist cards as .findCard. Only playlist cards have a
+ // working Apple menu; album/artist cards fall through with no custom menu rather than pretending to be local items.
+ const findEl = el.closest('.findCard');
+ if (findEl) {
+  const more = findEl.querySelector ? findEl.querySelector('[data-act="findOpen"], [data-act="findPlay"], [data-ai]') : null;
+  const x = regOf(more);
+  if (!x || !x.ref || x.ref.kind !== 'playlist') return null;
+  const title = x.name || x.title || '';
+  if (!title) return null;
+  const item = {kind: 'card', ref: x.ref, title, subtitle: x.owner || x.subtitle || null, genre: x.genre,
+   trackCount: Number.isInteger(x.total) ? x.total : (Number.isInteger(x.trackCount) ? x.trackCount : null),
+   catalogId: isCatalogId(x.catalogId) ? x.catalogId : null};
+  return {kind: 'playlist', from: 'card', item, entry: null, anchor: more || findEl};
+ }
+ const cardEl = el.closest('.card.acard, .card.aplcard');
+ if (!cardEl) return null;
+ let aiEl = cardEl.querySelector ? cardEl.querySelector('[data-act="appleOpen"], [data-act="applePlay"], [data-act="appleMore"]') : null;
+ if (!aiEl && cardEl.querySelector) aiEl = cardEl.querySelector('[data-ai]');
+ const x = regOf(aiEl);
+ if (!x || !x.item) return null;
+ if (x.item.kind === 'song') return {kind: 'song', id: x.item.sid, playable: x.item.availability === 'playable' && !(cardEl.classList && cardEl.classList.contains('off')), anchor: aiEl || cardEl};
+ if (x.item.kind === 'card' && x.item.ref && x.item.ref.kind === 'playlist') return {kind: 'playlist', from: 'card', item: x.item, entry: x.entry, anchor: aiEl || cardEl};
+ return null;
+}
+export function openApplePlaylistContextMenu(target, at, opts = {}) {
+ if (!target || target.kind !== 'playlist') return false;
+ let ref = null, title = '', subtitle = null, genre = null, origin = null, info = null, isDetail = false, isCurrent = false, savedId = null;
+ if (target.from === 'saved') {
+  savedId = target.id;
+  const st = savedPlaylistTarget(savedId);
+  if (st) {
+   const rec = st.rec, item = st.item;
+   ref = cleanRef(st.ref);
+   title = (item && item.title) || rec.title || '';
+   subtitle = (item && item.subtitle) || rec.subtitle || null;
+   genre = (item && item.genre) || rec.genre;
+   origin = st.origin;
+  }
+ } else if (target.from === 'collection') {
+  const x = target.x;
+  ref = cleanRef(x.collection);
+  title = typeof x.title === 'string' ? x.title : '';
+  subtitle = typeof x.sub === 'string' ? x.sub : null;
+  genre = x.genre;
+  info = playlistSaveInfo(x);
+  isDetail = true;
+  isCurrent = true;
+ } else {
+  const item = target.from === 'sidebar' ? target.card : target.item;
+  const entry = target.entry;
+  if (!item || !item.ref || item.ref.kind !== 'playlist') return false;
+  ref = cleanRef(item.ref);
+  if (!ref) return false;
+  title = item.title || '';
+  subtitle = item.subtitle || null;
+  genre = item.genre;
+  origin = cardOrigin(entry, item);
+  info = playlistSaveInfo({item, entry});
+  isCurrent = !!(route && route.name === 'appleList' && route.view === 'playlistTracks' && route.ref && sameRef(route.ref, ref));
+ }
+ const saved = info ? savedPlaylistFor(savedRecords(), info, savedRefs, livePlaylistCards()) : null;
+ const canBrowse = !!ref && detailViewOf(ref) === 'playlistTracks' && viewOn('playlistTracks');
+ const items = [];
+ if (canBrowse) {
+  items.push({id: 'play', label: 'Play'}, {id: 'shuffle', label: 'Shuffle'}, {id: 'queue', label: BROWSE_LINES.addToQueue});
+  if (!isDetail && !isCurrent) items.push({id: 'open', label: 'Open'});
+ }
+ const saveItem = savedId ? {id: 'unsave', label: BROWSE_LINES.removeFromSidebar}
+  : info ? {id: saved ? 'unsave' : 'save', label: saved ? BROWSE_LINES.removeFromSidebar : BROWSE_LINES.savePlaylist} : null;
+ if (saveItem) { if (items.length) items.push('-'); items.push(saveItem); }
+ if (!items.length) return false;
+ openMenu(null, items, {at, returnTo: opts.returnTo || target.anchor || null, onPick: pick => {
+  if (pick === 'play') { if (canBrowse) actCollection(ref, title, {}, origin); }
+  else if (pick === 'shuffle') { if (canBrowse) actCollection(ref, title, {shuffle: true}, origin); }
+  else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
+  else if (pick === 'open' && canBrowse) { if (savedId) openSavedPlaylist(savedId); else openList('playlistTracks', ref, title, subtitle, origin, genre); }
+  else if (pick === 'save' && info) saveApplePlaylist(info);
+  else if (pick === 'unsave') { if (savedId) removeSavedById(savedId); else if (info) removeApplePlaylist(info); }
+ }});
+ return true;
 }
 
 /* Clicks on Apple controls. True when the action was one of these. */
