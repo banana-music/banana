@@ -155,8 +155,8 @@ export function renderNP() {
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
   // artist or album page and no like: it is not part of the library. The panel has no heart at all: the play bar's heart is
   // the one like button for the current song (it is always on screen and never moves).
-  // With the big cover in the sidebar the panel drops its own cover: title, artist, album and the
-  // like button sit at the top and Up next takes the freed space.
+  // With the big cover in the sidebar the panel drops its own cover: title, artist and album sit at the
+  // top and Up next takes the freed space.
   body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div></div>';
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';

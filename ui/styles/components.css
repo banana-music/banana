@@ -374,6 +374,10 @@ button.byline:hover{background:var(--hover)}
 .bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}
 .bigrow .tm{font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 .bigrow.playing .tl{color:var(--accent-text)}
+/* Apple artist top songs: the row stays the play button and the shared heart sits at its right edge. */
+.toprow{position:relative;min-width:0}
+.toprow .bigrow{padding-right:54px}
+.toprow .heart{position:absolute;right:10px;top:50%;margin-top:-16px;width:32px;height:32px;flex:none}
 
 /* Toast */
 .toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
@@ -401,6 +405,11 @@ button.byline:hover{background:var(--hover)}
 .cardmore svg{width:18px;height:18px}
 .cardmore:hover{background:var(--s5)}
 .card:hover .cardmore,.card:focus-within .cardmore,.cardmore[aria-expanded="true"],.card.hv .cardmore{opacity:1}
+/* Apple song cards: the shared like heart sits left of More; a liked heart stays visible at rest. */
+.card .cardheart{position:absolute;top:8px;right:48px;width:32px;height:32px;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast),transform var(--t-fast) var(--ease)}
+.card:hover .cardheart,.card:focus-within .cardheart,.card.hv .cardheart,.card .cardheart[aria-pressed="true"]{opacity:1}
+.card .cardheart[aria-pressed="true"]{color:var(--accent)}
+:root.light .card .cardheart[aria-pressed="true"]{color:#C99A00}
 .card .open .hoverplay{pointer-events:none}
 .card:hover .open .hoverplay,.card .open:focus-visible .hoverplay,.card.hv .open .hoverplay{opacity:1;transform:none}
 .acard.off .open{cursor:default}
@@ -417,6 +426,7 @@ button.byline:hover{background:var(--hover)}
 .pagehead .eyebrow{font-size:14px;font-weight:500;color:var(--text2);margin-bottom:6px}
 .tt tr.off .tl{color:var(--text2)}
 .tt .ar.note{color:var(--text-soft)}
+.tt .appleacts{display:inline-flex;align-items:center;gap:2px}
 .tt .lk .iconbtn{opacity:0}
 .tt tr:hover .lk .iconbtn,.tt tr:focus-within .lk .iconbtn,.tt .lk .iconbtn[aria-expanded="true"]{opacity:1}
 .askrows{display:flex;flex-direction:column;gap:0}
@@ -426,6 +436,7 @@ button.byline:hover{background:var(--hover)}
 .askrow .t{height:12px;width:36%;border-radius:6px;background:var(--s4)}
 /* No hover on touch screens: the card controls stay in view, so they work without it. */
 @media (hover:none){.card .hoverplay,.cardmore,.tt .lk .iconbtn{opacity:1;transform:none}}
+@media (hover:none){.card .cardheart{opacity:1}}
 
 /* Former inline style attributes. The page sets no style attributes (CSP style-src 'self'), so these
    carry the same declarations; !important keeps the precedence an inline style had. */

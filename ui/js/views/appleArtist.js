@@ -7,7 +7,7 @@ import {S, Lib, store} from '../state.js';
 import {artBroken, artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {circleCols, ctxs, setTint, shelfCols} from './shared.js';
+import {circleCols, ctxs, heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
    Drawn from the entry in appleArtist.js for the artist on screen, never from another one. Every state has a heading, so the
@@ -44,9 +44,10 @@ function topRow(sid, ctx, years) {
  const year = years.get(s.identity && s.identity.catalog);
  const sub = [s.albumName, year].filter(Boolean).join(' · ') || s.artistName || '';
  const playing = S.cur && S.cur.song === sid;
- return '<div role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
+ const heart = likeableSong(s) ? heartBtn(sid, 'topheart') : '';
+ return '<div class="toprow" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
   '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
-  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button></div>';
+  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button>' + heart + '</div>';
 }
 
 function latestHtml(a) {
