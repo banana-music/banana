@@ -45,13 +45,19 @@ export function activeSection(section, sections) {
 }
 export const sectionLabel = section => W.sections[section] || W.sections.songs;
 
-/* Counts in the page header, from loaded items only. The wire cannot prove a page whole, so the wording stays bounded. */
+/* Library headers: Apple's own meta.total when the host received one, else only the loaded count. With a verified
+   cursor the loaded count is a lower bound ("100+ songs"); without one the wire cannot prove completeness, so the
+   wording stays "100 songs loaded" and never claims a total. */
 export function sectionMeta(section, entry) {
  if (!entry || entry.state !== 'done') return '';
  const n = Array.isArray(entry.items) ? entry.items.length : 0;
  if (!n) return '';
  const noun = section === 'songs' ? 'song' : section === 'playlists' ? 'playlist' : section === 'albums' ? 'album' : 'artist';
- return plural(n, noun, noun + 's') + ' shown';
+ const total = Number.isInteger(entry.total) && entry.total > 0 && entry.total <= 1000000 ? entry.total : null;
+ if (total !== null) return total.toLocaleString('en-US') + ' ' + (total === 1 ? noun : noun + 's');
+ const words = plural(n, noun, noun + 's');
+ if (entry.cursor !== null && entry.cursor !== undefined) return words.replace(/^(\d+)/, '$1+');
+ return words + ' loaded';
 }
 
 /* Where Apple Music Favorites stands. 'off' when Apple Music is not on this page at all, 'signedOut' before an

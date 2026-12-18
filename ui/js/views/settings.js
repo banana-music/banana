@@ -88,7 +88,7 @@ export function sectionHtml(id) {
  switch (id) {
   case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
    seg('syncPlaylists', 'Sync playlists', 'Edits you make in Banana will go back to the service they came from. Syncing arrives in a later update.', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']]),
-   sw('showService', 'Show which service each playlist is from', 'Only appears when two or more services are connected.')
+   sw('showService', 'Show which service each playlist is from', 'Provider logos always show beside playlist rows; this keeps the service names with them.')
   ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),

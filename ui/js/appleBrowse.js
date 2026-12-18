@@ -4,7 +4,7 @@ import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {APPLE_ROW_PREFIX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, libState, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
+import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
 import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
@@ -33,6 +33,10 @@ export const RECOVERY_MAX_PAGES = 8;
 export const BROWSE_FOLLOW_MS = 350;
 export const HOME_FEEDS = ['recommendations', 'recent'];
 const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
+/* Library sections and Liked quietly follow cursors until this many items are loaded; the user gets Load more beyond it. */
+export const LIBRARY_FIRST_TARGET = 100;
+export const LIBRARY_FOLLOW_MAX_PAGES = 8;
+const AUTO_FOLLOW_VIEWS = new Set(['librarySongs', 'libraryAlbums', 'libraryArtists', 'libraryPlaylists', 'favorites']);
 
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
@@ -222,7 +226,7 @@ function pruneOrigins() {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, follow: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, total: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, follow: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
@@ -246,8 +250,13 @@ function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry)
 export function request(entry, mode = 'first', cursor = null, {quiet = false} = {}) {
  if (!entry || !viewOn(entry.view) || entry.reqId !== null) return false;
  const next = mode === 'more' ? (cursor !== null ? cursor : entry.cursor) : null;
- // A next page that is waiting for the host's cooldown is already on its way.
- if (mode === 'more' && (entry.state !== 'done' || next === null || entry.follow)) return false;
+ // A next page that is waiting for the host's cooldown is already on its way, unless the user clicks Load more now:
+ // a click replaces the quiet follow instead of being refused for a few hundred milliseconds.
+ if (mode === 'more' && entry.follow) {
+  if (quiet || entry.more === 'loading') return false;
+  clearTimeout(entry.follow); entry.follow = 0;
+ }
+ if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
  const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
  if (!payload) return false;
  // Reading the list again from its first page leaves no failed next page behind, or a later Retry would ask for that one.
@@ -267,15 +276,17 @@ export function request(entry, mode = 'first', cursor = null, {quiet = false} = 
 }
 /* Asks for the next page without a click, once the host's cooldown after the last page is over. The entry shows as loading
    more while it waits. A refresh or the end of the entry (retire) cancels it. */
-function followLater(entry, cursor, quiet) {
+function followLater(entry, cursor, quiet, showLoading = true) {
  if (entry.reqId !== null || entry.follow) return;
- entry.more = 'loading'; entry.moreError = null;
+ // A quiet initial follow for a Library first load leaves Load more usable while it waits; sidebar and recovery
+ // follows keep showing their loading state as before.
+ if (showLoading) { entry.more = 'loading'; entry.moreError = null; }
  entry.follow = setTimeout(() => {
   entry.follow = 0;
   if (AB.cols.get(entry.key) !== entry || entry.reqId !== null) return;
   if (!request(entry, 'more', cursor, {quiet})) fail(entry, 'more', 'unavailable');
  }, BROWSE_FOLLOW_MS);
- repaintFor(entry);
+ if (showLoading) repaintFor(entry);
 }
 /* ---------- Recovery from an evicted host reference ----------
    The worker keeps a bounded number of collections and pages, and drops older references when it makes room. A detail
@@ -482,6 +493,14 @@ export function ensureLiked(filter = 'all') {
  const e = ensureCol('favorites');
  if (!had && e && e.state === 'loading') announceLoading('liked');
 }
+/* Library and Liked first loads quietly follow cursors until enough rows are loaded for the initial view. The host cooldown
+   is respected through followLater; the page bound mirrors the sidebar follow. */
+function autoFollow(entry) {
+ if (!AUTO_FOLLOW_VIEWS.has(entry.view) || entry.detail || isSidebar(entry)) return;
+ if (!appleConnected() || entry.reqId !== null || entry.follow || entry.state !== 'done' || entry.more !== 'idle') return;
+ if (entry.items.length >= LIBRARY_FIRST_TARGET || entry.cursor === null || (entry.pages || 1) >= LIBRARY_FOLLOW_MAX_PAGES) return;
+ followLater(entry, entry.cursor, true, false);
+}
 /* quiet: asked by the sidebar, so a page it brings moves no focus and says nothing. */
 export function retryCol(entry, {quiet = false} = {}) {
  if (!entry || entry.reqId !== null) return false;
@@ -537,6 +556,8 @@ export function onAppleBrowsePage(p) {
     bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat a cleared display
     cursor or an absent raw cursor as proof of exhaustion. */
  entry.rawCursor = page.cursor;
+ if (mode !== 'more') entry.total = page.total ?? null;
+ else if (page.total !== undefined) entry.total = page.total;
  if (mode === 'more') {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
   entry.focusFrom = added.length ? entry.items.length : -1;
@@ -564,6 +585,8 @@ export function onAppleBrowsePage(p) {
  if (sidebar && AB.cols.get(entry.key) === entry) {
   followSidebar(entry);
   countSideProgress(entry);
+ } else if (!sidebar && AB.cols.get(entry.key) === entry) {
+  autoFollow(entry);
  }
 }
 export function onAppleBrowseFailed(p) {
@@ -609,6 +632,27 @@ export function onAppleBrowseArt(p) {
  }
  if (changed && !AB.artTimer) AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
 }
+/* A real count from the host for one playlist card of a live page: update every matching cached entry, its sidebar rows
+   and the visible page. Never makes up a count; a page outside the current collection or revision is ignored. */
+export function onAppleBrowseMeta(p) {
+ const m = cleanBrowseMeta(p);
+ if (!m || !appleConnected() || AB.gen === null || m.generation !== AB.gen) return;
+ let changed = false;
+ for (const entry of AB.cols.values()) {
+  const c = entry.collection;
+  if (!c || c.key !== m.collection.key || c.revision !== m.collection.revision) continue;
+  for (const it of entry.items) {
+   if (it.kind === 'card' && it.ref.id === m.resourceId && it.trackCount !== m.trackCount) {
+    it.trackCount = m.trackCount; changed = true; AB.artDirty.add(entry);
+   }
+  }
+ }
+ if (!changed) return;
+ syncAppleSidebar(true);
+ if (AB.artTimer) return;
+ AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
+}
+
 /* Draws the page again when it shows a collection that got covers: Home, an Apple list, a Library section or Liked. An
    album or playlist page is drawn again for any cover, since its header shows the cover of the card that opened it. */
 function repaintArt() {

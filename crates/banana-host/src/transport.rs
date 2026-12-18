@@ -82,6 +82,7 @@ pub(super) fn write_message(
         | Outbound::AppleBrowsePage { .. }
         | Outbound::AppleBrowseFailed { .. }
         | Outbound::AppleBrowseArt { .. }
+        | Outbound::AppleBrowseMeta { .. }
         | Outbound::AppleHiResArt { .. }
         | Outbound::Error { .. } => UI,
     };

@@ -467,7 +467,7 @@ test('browseRequest calls MusicKit with only the closed typed endpoints and no c
     [{ shape: 'recentlyAdded' }, '/v1/me/library/recently-added', { limit: 25, offset: 0 }],
     [{ shape: 'librarySongs' }, '/v1/me/library/songs', { limit: 25, offset: 0 }],
     [{ shape: 'libraryAlbums' }, '/v1/me/library/albums', { limit: 25, offset: 0 }],
-    [{ shape: 'libraryArtists' }, '/v1/me/library/artists', { limit: 25, offset: 0 }],
+    [{ shape: 'libraryArtists' }, '/v1/me/library/artists', { include: 'catalog', limit: 25, offset: 0 }],
     [{ shape: 'libraryPlaylists' }, '/v1/me/library/playlists', { limit: 25, offset: 0 }],
     [{ shape: 'libraryPlaylistTracks', id: 'p.123', limit: 100, offset: 25 }, '/v1/me/library/playlists/p.123/tracks', { limit: 100, offset: 25 }],
     [{ shape: 'libraryAlbumTracks', id: 'l.abc' }, '/v1/me/library/albums/l.abc/tracks', { limit: 25, offset: 0 }],
@@ -495,6 +495,33 @@ test('browseRequest calls MusicKit with only the closed typed endpoints and no c
   for (const secret of [TOKEN, 'SECRET-USER-TOKEN-MUST-NOT-APPEAR']) {
     assert.equal(JSON.stringify(t.sent).includes(secret), false);
   }
+});
+
+test('a failed setQueue keeps the previous queue stale so a following play never starts it', async () => {
+  const calls = [];
+  let fail = true;
+  const t = setup({
+    async setQueue(o) {
+      calls.push(['setQueue', o.songs]);
+      if (fail) throw new Error('CONTENT_RESTRICTED');
+      this.queue = { items: o.songs.map((id) => ({ id })) };
+    },
+    async play() { calls.push(['play']); },
+  });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['restricted'] } });
+  assert.equal(t.sent.at(-1).payload.code, 'playback-failed');
+  // The engine's following play command arrives after the failed load: it must not play the old queue.
+  await t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+  assert.deepEqual(calls, [['setQueue', ['restricted']]], 'play was refused and the old queue never started');
+  assert.equal(t.sent.at(-1).payload.code, 'player-load-failed');
+  assert.equal(t.sent.at(-1).replyTo, 3);
+  // A new successful queue clears the stale state and plays normally.
+  fail = false;
+  await t.ctl.handleCommand({ id: 4, op: 'setQueue', payload: { ids: ['next'] } });
+  await t.ctl.handleCommand({ id: 5, op: 'play', payload: {} });
+  assert.deepEqual(calls, [['setQueue', ['restricted']], ['setQueue', ['next']], ['play']]);
 });
 
 test('browseRequest refuses an unexpected shape, raw path, extra field or out-of-limit page inside the helper', async () => {

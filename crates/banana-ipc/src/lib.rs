@@ -453,6 +453,9 @@ pub enum Outbound {
         items: Vec<AppleBrowseItem>,
         #[serde(skip_serializing_if = "Option::is_none")]
         next_cursor: Option<String>,
+        /// Apple's own `meta.total` for a library page when the response carried one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total: Option<u32>,
     },
     /// An `appleBrowse` that produced no page, with one of the closed [`AppleBrowseFailure`] codes.
     AppleBrowseFailed {
@@ -474,6 +477,15 @@ pub enum Outbound {
         art_key: AppleBrowseArtKey,
         resource_id: String,
         art_url: String,
+    },
+    /// A real song count Apple supplied (or Banana counted completely within its bound) for one library playlist card.
+    /// `resource_id` names the card reference the page carried; the host sends it only while that page scope is live.
+    AppleBrowseMeta {
+        provider: ResourceProvider,
+        generation: u64,
+        collection: CollectionScope,
+        resource_id: String,
+        track_count: u32,
     },
     /// The high-resolution form of a cover the page asked for with `appleHiResArt`: `request` is that message's id,
     /// `art_url` the path it showed and `hires_url` the large image's path. Both are local art route paths, never remote.
@@ -899,6 +911,10 @@ pub enum ArtistArtKind {
     Song,
     /// A similar artist the page names.
     Similar,
+    /// The artist page's editorial banner, when Apple supplied one through `editorialArtwork`.
+    Banner,
+    /// The artist page's wordmark/logo, when Apple supplied one through `editorialArtwork`.
+    Logo,
 }
 
 /// One album on an artist page.

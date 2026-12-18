@@ -65,7 +65,7 @@ export function forgetArtistLinks() {
 export function requestAppleArtist(id) {
  if (!live || !appleConnected() || typeof id !== 'string' || !APPLE_ID.test(id)) return;
  retire(AA.cache.get(id));
- const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, timer: 0};
+ const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, timer: 0};
  remember(entry);
  const rid = send(WIRE.in.artist, {[WIRE.field.artist]: id});
  if (!Number.isSafeInteger(rid)) return;
@@ -138,6 +138,8 @@ export function onAppleArtistArt(p) {
  if (!entry || entry.state !== 'done') return;
  let changed = false;
  if (a.kind === 'artist') { if (a.id === entry.key && entry.art !== a.art) { entry.art = a.art; changed = true; } }
+ else if (a.kind === 'banner') { if (a.id === entry.key && entry.banner !== a.art) { entry.banner = a.art; changed = true; } }
+ else if (a.kind === 'logo') { if (a.id === entry.key && entry.logo !== a.art) { entry.logo = a.art; changed = true; } }
  else if (a.kind === 'album') {
   // The latest release is often one of the albums too: one picture serves both.
   for (const al of [entry.latest, ...entry.albums]) if (al && al.id === a.id && al.art !== a.art) { al.art = a.art; changed = true; }

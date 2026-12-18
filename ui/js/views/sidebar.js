@@ -97,11 +97,12 @@ function playlistRow(p, opts) {
  const apple = playlistSource(p) === 'apple' && !!p.ref;
  const count = songCountLabel(p);
  const fullServices = playlistServices(p, lookup);
- const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
+ // Every provider row carries its tiny grey logo even with one connected service; mixed playlists keep the stack and
+ // only connected providers are named. Screen readers get the same service name on the count.
+ const services = visibleRowServices(p, {multi: true, showService: true, connected: opts.connected, lookup});
  const activeServices = fullServices.filter(s => opts.connected.includes(s));
  const unavailable = providerActive() && fullServices.length > 0 && activeServices.length === 0 && !SERVICES.includes(playlistSource(p));
- const sr = opts.multi && opts.showService && opts.showLogo && !unavailable ? rowSrLabel(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : '';
- const services = opts.showLogo && opts.multi && opts.showService ? visible : [];
+ const sr = services.length && !unavailable ? rowSrLabel(p, {multi: true, showService: true, connected: opts.connected, lookup}) : '';
  let mark = '';
  if (services.length === 1) mark = serviceIcon(services[0], 'sm');
  else if (services.length > 1) mark = serviceStack(services, 'sm');

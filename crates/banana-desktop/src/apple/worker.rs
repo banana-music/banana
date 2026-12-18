@@ -32,6 +32,7 @@ use banana_api::apple_json::{
     LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
     RecommendationsPage, SongList, TrackPage,
 };
+
 use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, MAX_HIRES_ART_BYTES, hires_url, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
@@ -60,9 +61,10 @@ const POLL: Duration = Duration::from_millis(50);
 pub(crate) const MAX_THUMBS: usize = 25;
 /// How many background cover downloads run at once: search, artist and browse covers share these slots.
 pub(crate) const MAX_BACKGROUND_ART_DOWNLOADS: usize = 4;
-/// How many background cover sources may wait for a free thread. The oldest waiting source and its waiters drop first;
-/// when search or artist covers are waiting, oldest browse covers drop before them.
-pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 60;
+/// How many background cover sources may wait for a free thread. Sized to hold a Home feed plus several followed library
+/// pages so a normal Home load is never evicted by sidebar playlist covers; still bounded. When search or artist covers
+/// are waiting, oldest browse covers drop before them.
+pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
 /// How many items of one browse page may carry an art key and cover source, flattened in display order. A Home page
 /// has up to five visible shelves of six preview cards each, so 36 covers fit every preview card without spending
 /// slots on the hidden tail of a shelf.
@@ -496,6 +498,27 @@ struct CachedPage {
     scope: u64,
     bytes: usize,
     art_refs: Vec<BrowseArtRef>,
+    total: Option<u32>,
+}
+
+/// A bounded background count read for one library playlist card that came without Apple's trackCount. Reads at most
+/// ten 100-track pages and reports a count only when the list is exhausted within that bound.
+pub(crate) const PLAYLIST_COUNT_PAGE_LIMIT: u8 = 100;
+pub(crate) const PLAYLIST_COUNT_MAX_PAGES: u8 = 10;
+pub(crate) const PLAYLIST_COUNT_MAX_SONGS: u32 = 1000;
+pub(crate) const PLAYLIST_COUNT_JOBS: usize = 256;
+
+#[derive(Debug)]
+struct PlaylistCountJob {
+    generation: u64,
+    scope: u64,
+    collection: CollectionScope,
+    resource_id: String,
+    playlist_id: LibraryId,
+    offset: u32,
+    pages: u8,
+    count: u32,
+    pending: Option<Pending<TrackPage>>,
 }
 
 /// The worker's memory-only state for one collection.
@@ -614,6 +637,9 @@ struct Browse {
     detail_refs: HashMap<String, DetailRefRecord>,
     targets: HashMap<DetailTarget, String>,
     jobs: Vec<BrowseJob>,
+    /// Bounded background playlist count reads for cards without Apple's count.
+    counts: Vec<PlaylistCountJob>,
+    count_seen: HashSet<String>,
     /// Inbound ids still waiting for an answer from an active job.
     active_ids: HashSet<u32>,
     next_handle: u64,
@@ -635,6 +661,8 @@ impl Default for Browse {
             detail_refs: HashMap::new(),
             targets: HashMap::new(),
             jobs: Vec::new(),
+            counts: Vec::new(),
+            count_seen: HashSet::new(),
             active_ids: HashSet::new(),
             next_handle: 1,
             next_scope: 1,
@@ -746,6 +774,8 @@ pub(crate) struct Worker<P: HelperPort> {
     fail_spawn: Vec<&'static str>,
     storefront: Option<StorefrontId>,
     waiting: Vec<Waiting>,
+    /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
+    deferred_lookups: VecDeque<(u32, WindowRev, Vec<(EntryId, String)>)>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
     /// replacement). Playback lookups, storefront evidence reads, searches, artist pages and browse state all carry
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
@@ -927,6 +957,7 @@ impl<P: HelperPort> Worker<P> {
             fail_spawn: Vec::new(),
             storefront: None,
             waiting: Vec::new(),
+            deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
             clock: Instant::now(),
@@ -995,7 +1026,7 @@ impl<P: HelperPort> Worker<P> {
                     }
                 } else if self.requeue_current_art_waiters(&source, current_epoch) {
                     // Obsolete foreground fetch: its bytes were rejected by the store epoch. Requeue the URL current
-                    // waiters asked for through the bounded scheduler so the 60-source cap and priority eviction hold.
+                    // waiters asked for through the bounded scheduler so the shared source cap and priority eviction hold.
                     self.finish_art_queue(out);
                 }
             }
@@ -1049,6 +1080,19 @@ impl<P: HelperPort> Worker<P> {
         }
         self.settle_browse(out);
         self.drive_browse(out);
+        self.drive_deferred_lookups(out);
+        self.drive_playlist_counts(out);
+    }
+
+    /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
+    /// bounded, so a burst never turns into a dropped lookup loop.
+    fn drive_deferred_lookups(&mut self, out: &mut Vec<WorkerOut>) {
+        while self.catalog.in_flight() < MAX_IN_FLIGHT {
+            let Some((generation, rev, items)) = self.deferred_lookups.pop_front() else {
+                return;
+            };
+            self.with_storefront(AfterStorefront::Lookup(generation, rev, items), out);
+        }
     }
 
     fn request(&mut self, request: AppleRequest, out: &mut Vec<WorkerOut>) {
@@ -1543,6 +1587,13 @@ impl<P: HelperPort> Worker<P> {
             self.emit_artist_page(request, page, out);
             return;
         }
+        if self.catalog.in_flight() >= 2 {
+            out.push(WorkerOut::Log(
+                "apple artist extras skipped: catalog busy".into(),
+            ));
+            self.emit_artist_page(request, page, out);
+            return;
+        }
         let extras = self
             .storefront
             .clone()
@@ -1623,6 +1674,28 @@ impl<P: HelperPort> Worker<P> {
                 ArtWaiter::Artist {
                     request,
                     kind: ArtistArtKind::Artist,
+                    id: page.id.clone(),
+                },
+                out,
+            );
+        }
+        if let Some(url) = thumb_source(page.banner.as_ref()) {
+            self.want_art(
+                url,
+                ArtWaiter::Artist {
+                    request,
+                    kind: ArtistArtKind::Banner,
+                    id: page.id.clone(),
+                },
+                out,
+            );
+        }
+        if let Some(url) = thumb_source(page.logo.as_ref()) {
+            self.want_art(
+                url,
+                ArtWaiter::Artist {
+                    request,
+                    kind: ArtistArtKind::Logo,
                     id: page.id.clone(),
                 },
                 out,
@@ -1940,6 +2013,14 @@ impl<P: HelperPort> Worker<P> {
                         self.waiting
                             .push(Waiting::Lookup(generation, rev, items, pending));
                     }
+                    Err(error)
+                        if error == CatalogError::TooManyInFlight
+                            && self.deferred_lookups.len() < 8 =>
+                    {
+                        // Background pages and artist links fill the catalog briefly: wait for a slot without using up
+                        // the engine's retry budget or dropping the upcoming-item confirmation.
+                        self.deferred_lookups.push_back((generation, rev, items));
+                    }
                     Err(error) => {
                         out.push(WorkerOut::Log(format!(
                             "apple lookup not sent: {}",
@@ -2193,6 +2274,8 @@ impl<P: HelperPort> Worker<P> {
         self.browse.connected = false;
         self.browse.evidence = None;
         let jobs = std::mem::take(&mut self.browse.jobs);
+        self.browse.counts.clear();
+        self.browse.count_seen.clear();
         // Also clear from browse reset so any reset path drops covers and moves the store epoch; account generation
         // changes do the same in drop_old_account_work even when no browse collection was active.
         self.art.store.clear_thumbs();
@@ -2212,6 +2295,7 @@ impl<P: HelperPort> Worker<P> {
         let active = self.browse.connected
             || !self.browse.collections.is_empty()
             || !self.browse.jobs.is_empty()
+            || !self.browse.counts.is_empty()
             || !self.browse.detail_refs.is_empty()
             || !self.browse.cursors.is_empty();
         if !active && self.browse.generation != 0 {
@@ -2648,7 +2732,8 @@ impl<P: HelperPort> Worker<P> {
                 cursor: None,
                 refresh: false,
             },
-            items: page.items,
+            total: page.total,
+            items: page.items.clone(),
             next_cursor,
         }));
         out.extend(links);
@@ -2656,11 +2741,14 @@ impl<P: HelperPort> Worker<P> {
         // reported at once when still held.
         self.queue_browse_art(
             generation,
-            collection_scope,
+            collection_scope.clone(),
             page.scope,
             &page.art_refs,
             out,
         );
+        if view == AppleBrowseView::LibraryPlaylists {
+            self.queue_playlist_counts(generation, collection_scope, page.scope, &page.items, out);
+        }
         true
     }
 
@@ -3106,6 +3194,7 @@ impl<P: HelperPort> Worker<P> {
             .map(|collection| collection.revision)
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
+        let total = outcome_total(&outcome);
         let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
@@ -3148,6 +3237,7 @@ impl<P: HelperPort> Worker<P> {
                 scope: job.scope,
                 bytes,
                 art_refs: art_refs.clone(),
+                total,
             });
             collection.bytes += bytes;
             collection.last_loaded_at = Some(now);
@@ -3230,6 +3320,7 @@ impl<P: HelperPort> Worker<P> {
                 },
                 items: items.clone(),
                 next_cursor: reply_cursor.clone(),
+                total,
             }));
         }
         // After the page, so the host already lists its songs when their artists arrive.
@@ -3239,7 +3330,185 @@ impl<P: HelperPort> Worker<P> {
         // Emit the page first, then enqueue its covers in display order. A page that was not kept in the cache has no
         // live scope to bind its art to, so it gets placeholder covers.
         if still_cached {
-            self.queue_browse_art(job.generation, collection_scope, job.scope, &art_refs, out);
+            self.queue_browse_art(
+                job.generation,
+                collection_scope.clone(),
+                job.scope,
+                &art_refs,
+                out,
+            );
+            if job.template.view == AppleBrowseView::LibraryPlaylists {
+                self.queue_playlist_counts(
+                    job.generation,
+                    collection_scope,
+                    job.scope,
+                    &items,
+                    out,
+                );
+            }
+        }
+    }
+
+    /// Queues bounded background count reads for library playlist cards that came without Apple's trackCount.
+    fn queue_playlist_counts(
+        &mut self,
+        generation: u64,
+        collection: CollectionScope,
+        scope: u64,
+        items: &[AppleBrowseItem],
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if self.browse.counts.len() >= PLAYLIST_COUNT_JOBS {
+            return;
+        }
+        for item in items {
+            let AppleBrowseItem::Card(card) = item else {
+                continue;
+            };
+            if card.reference.namespace != ResourceNamespace::Library
+                || card.reference.kind != ResourceKind::Playlist
+                || card.track_count.is_some()
+            {
+                continue;
+            }
+            let key = format!("{generation}:{}", card.reference.id);
+            if !self.browse.count_seen.insert(key) {
+                continue;
+            }
+            if self.browse.counts.len() >= PLAYLIST_COUNT_JOBS {
+                self.browse
+                    .count_seen
+                    .remove(&format!("{generation}:{}", card.reference.id));
+                break;
+            }
+            // The emitted card's reference id is an opaque detail handle; resolve the library playlist id the host
+            // asked for from the handle's target record before reading its tracks.
+            let playlist_id = self.browse.targets.iter().find_map(|(target, handle)| {
+                if handle != &card.reference.id {
+                    return None;
+                }
+                match target {
+                    DetailTarget::LibraryPlaylist(id) => LibraryId::new(id.clone()).ok(),
+                    _ => None,
+                }
+            });
+            if let Some(playlist_id) = playlist_id {
+                self.browse.counts.push(PlaylistCountJob {
+                    generation,
+                    scope,
+                    collection: collection.clone(),
+                    resource_id: card.reference.id.clone(),
+                    playlist_id,
+                    offset: 0,
+                    pages: 0,
+                    count: 0,
+                    pending: None,
+                });
+            }
+        }
+    }
+
+    /// Drives background count reads one page at a time, only while the shared catalog has room for playback lookups and
+    /// browse reads. A failed read or one that passes the ten-page bound leaves the card's count unknown.
+    fn drive_playlist_counts(&mut self, out: &mut Vec<WorkerOut>) {
+        let mut index = 0;
+        while index < self.browse.counts.len() {
+            let outcome = match &self.browse.counts[index].pending {
+                Some(pending) => pending.try_result(),
+                None => None,
+            };
+            let Some(result) = outcome else {
+                index += 1;
+                continue;
+            };
+            let mut job = self.browse.counts.remove(index);
+            job.pending = None;
+            if job.generation != self.browse.generation {
+                continue;
+            }
+            match result {
+                Ok(page) => {
+                    job.offset = job.offset.saturating_add(page.tracks.len() as u32);
+                    job.pages = job.pages.saturating_add(1);
+                    job.count = job.count.saturating_add(page.tracks.len() as u32);
+                    if job.count == 0 || job.count > PLAYLIST_COUNT_MAX_SONGS {
+                        continue;
+                    }
+                    if let Some(next) = page
+                        .next_offset
+                        .filter(|next| *next > job.offset.saturating_sub(page.tracks.len() as u32))
+                    {
+                        if job.pages >= PLAYLIST_COUNT_MAX_PAGES {
+                            continue;
+                        }
+                        job.offset = next;
+                        self.browse.counts.push(job);
+                    } else if let Some(count) = u32::try_from(job.count).ok() {
+                        self.playlist_count_ready(&job, count, out);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        if self.browse.counts.iter().any(|job| job.pending.is_some()) {
+            return;
+        }
+        if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+            return;
+        }
+        let Some(index) = self
+            .browse
+            .counts
+            .iter()
+            .position(|job| job.pending.is_none())
+        else {
+            return;
+        };
+        let job = &mut self.browse.counts[index];
+        match self.catalog.library_playlist_tracks(
+            &job.playlist_id,
+            PLAYLIST_COUNT_PAGE_LIMIT,
+            job.offset,
+            None,
+        ) {
+            Ok(pending) => job.pending = Some(pending),
+            Err(_) => {
+                self.browse.counts.remove(index);
+            }
+        }
+    }
+
+    /// Records a completed real count on the live cached card and tells the page while its scope is still live.
+    fn playlist_count_ready(
+        &mut self,
+        job: &PlaylistCountJob,
+        count: u32,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let mut scope_live = false;
+        for collection in self.browse.collections.values_mut() {
+            for page in &mut collection.pages {
+                if page.scope != job.scope {
+                    continue;
+                }
+                scope_live = true;
+                for item in &mut page.items {
+                    if let AppleBrowseItem::Card(card) = item
+                        && card.reference.id == job.resource_id
+                    {
+                        card.track_count = Some(count);
+                    }
+                }
+            }
+        }
+        if scope_live {
+            out.push(WorkerOut::Event(AppleEvent::BrowseMeta {
+                generation: job.generation,
+                scope: job.scope,
+                collection: job.collection.clone(),
+                resource_id: job.resource_id.clone(),
+                track_count: count,
+            }));
         }
     }
 
@@ -3578,7 +3847,7 @@ impl<P: HelperPort> Worker<P> {
             }
             BrowseOutcome::LibraryArtists(page) => {
                 for artist in page.artists.into_iter().take(MAX_APPLE_BROWSE_ROWS) {
-                    // The documented library artist attributes have no artwork field, so these cards stay keyless.
+                    // Library artists carry artwork only when Apple includes it directly or on the catalog relationship.
                     items.push(self.browse_card(
                         job,
                         art,
@@ -3586,7 +3855,7 @@ impl<P: HelperPort> Worker<P> {
                         artist.name.as_str(),
                         None,
                         None,
-                        None,
+                        artist.artwork.as_ref(),
                         true,
                     ));
                 }
@@ -3750,6 +4019,12 @@ impl<P: HelperPort> Worker<P> {
                     let mut page = *core;
                     if extras.latest.is_some() {
                         page.latest = extras.latest;
+                    }
+                    if extras.banner.is_some() {
+                        page.banner = extras.banner;
+                    }
+                    if extras.logo.is_some() {
+                        page.logo = extras.logo;
                     }
                     page.similar = extras.similar;
                     page.settle_latest_art();
@@ -3938,6 +4213,16 @@ fn outcome_next_offset(outcome: &BrowseOutcome) -> Option<u32> {
         BrowseOutcome::LibraryArtists(page) => page.next_offset,
         BrowseOutcome::LibraryPlaylists(page) => page.next_offset,
         BrowseOutcome::Tracks(page) => page.next_offset,
+    }
+}
+
+fn outcome_total(outcome: &BrowseOutcome) -> Option<u32> {
+    match outcome {
+        BrowseOutcome::LibrarySongs(page) => page.total,
+        BrowseOutcome::LibraryAlbums(page) => page.total,
+        BrowseOutcome::LibraryArtists(page) => page.total,
+        BrowseOutcome::LibraryPlaylists(page) => page.total,
+        _ => None,
     }
 }
 

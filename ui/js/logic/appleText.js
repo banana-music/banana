@@ -85,6 +85,7 @@ export const BROWSE_LINES = {
  shelfFailed: 'Couldn\'t load this shelf.',
  listFailed: t => 'Couldn\'t load ' + t + '.',
  offline: 'You\'re offline. Apple Music playback needs a connection.',
+ forbidden: 'Apple Music refused this library read with the current sign in.',
  reconnect: 'Reconnect Apple Music in Settings.',
  retry: 'Retry',
  seeAll: 'See all',
@@ -145,7 +146,7 @@ export const LIBRARY_LINES = {
 };
 
 /* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
-export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : 'failed';
+export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : code === 'forbidden' ? 'forbidden' : 'failed';
 
 /* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
    page leaves them on its normal error path. */

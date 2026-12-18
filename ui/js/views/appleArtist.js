@@ -79,7 +79,13 @@ export function viewAppleArtist(id) {
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
  ctxs.set(ctx.key, ctx);
  const play = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button><button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
- let html = '<div class="arthead">' + artHtml(src, 'avatar') + '<h1>' + esc(e.name) + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
+ // Apple's editorial banner replaces the glow behind the header when supplied; the wordmark replaces the typed name
+ // only inside a heading that still carries the name for assistive technology. Both fall back on load failure.
+ const banner = e.banner ? artHtml({art: e.banner}, 'artistbanner') : '';
+ const title = e.logo
+  ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo}) + '</span>'
+  : esc(e.name);
+ let html = '<div class="arthead' + (e.banner ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest) : '';

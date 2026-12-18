@@ -963,7 +963,7 @@ impl AppleEngine {
                     )));
                 }
             }
-            Event::Error(error) => self.on_error(error.code, &error.message, helper, out),
+            Event::Error(error) => self.on_error(now, error.code, &error.message, helper, out),
             // A new ready page starts at MusicKit's own level; let a SetVolume send again instead of trusting an old report.
             Event::Ready(_) => {
                 self.reported_volume = None;
@@ -1080,6 +1080,7 @@ impl AppleEngine {
 
     fn on_error(
         &mut self,
+        now: Duration,
         code: ErrorCode,
         message: &str,
         helper: &mut impl HelperPort,
@@ -1097,6 +1098,9 @@ impl AppleEngine {
                 if let Some(current) = &mut self.current {
                     current.started = false;
                 }
+                // Stop whatever MusicKit may still be playing (a failed setQueue can leave the previous queue active and
+                // a queued play would otherwise start it). The item stays paused and honestly unavailable in the core.
+                self.transport(now, &HelperCommand::Pause, helper, out);
                 self.feed_target(helper);
                 out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Failed {
                     entry,
@@ -2311,7 +2315,23 @@ mod tests {
                 reason: UnavailableReason::SubscriptionInactive
             }]
         );
-        assert_eq!(helper.take(), ["target a1 0 stopped"]);
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+        // A restricted current item stays on the same paused entry: pause first so a failed queue load cannot leave
+        // the previous track playing, and never advance to another occurrence.
+        let (mut engine, mut helper) = playing(0);
+        let out = engine.notice(
+            ms(1_000),
+            failed("CONTENT_RESTRICTED explicit content"),
+            &mut helper,
+        );
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Failed {
+                entry: entry(1),
+                reason: UnavailableReason::Restricted
+            }]
+        );
+        assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
         let (mut engine, mut helper) = playing(0);
         let out = engine.notice(
             ms(1_000),

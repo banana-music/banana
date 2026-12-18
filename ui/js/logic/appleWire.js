@@ -18,7 +18,7 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
  in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', hiResArt: 'appleHiResArt'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -34,7 +34,7 @@ export const WIRE = {
      appleArtistFailed {request, code}         code appleUnavailable, appleBusy, notFound or notListed (the host no longer holds
                                                the artist) */
 export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed'];
-export const ARTIST_ART_KINDS = ['artist', 'album', 'song', 'similar'];
+export const ARTIST_ART_KINDS = ['artist', 'album', 'song', 'similar', 'banner', 'logo'];
 export const MAX_ARTIST_SONGS = 20;
 export const MAX_ARTIST_ALBUMS = 24;
 export const MAX_ARTIST_SIMILAR = 10;
@@ -313,7 +313,9 @@ export function cleanBrowsePage(p) {
  if (!s) return null;
  const c = p.collection;
  if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
- return {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+ const out = {...s, collection: {key: c.key, revision: c.revision}, items: cleanBrowseItems(p.items), cursor: handle(p.next_cursor) ? p.next_cursor : null};
+ if (u32(p.total) && p.total <= 1000000) out.total = p.total;
+ return out;
 }
 /* A failed page: its scope and a known code. An unknown code still ends the request, as unavailable. */
 export function cleanBrowseFailed(p) {
@@ -333,6 +335,16 @@ export function cleanBrowseArt(p) {
  const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
  if (art === undefined) return null;
  return {generation: p.generation, collection: {key: c.key, revision: c.revision}, artKey: p.art_key, resourceId: p.resource_id, art};
+}
+/* A real track count for one playlist card of a live page, or null. Exactly these six fields; the host already checked
+   that the card and page scope exist. */
+const BROWSE_META_FIELDS = ['provider', 'generation', 'collection', 'resource_id', 'track_count'];
+export function cleanBrowseMeta(p) {
+ if (!record(p) || Object.keys(p).some(k => !BROWSE_META_FIELDS.includes(k))) return null;
+ if (p.provider !== 'appleMusic' || !gen(p.generation) || !handle(p.resource_id) || !u32(p.track_count) || p.track_count > 1000000) return null;
+ const c = p.collection;
+ if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
+ return {generation: p.generation, collection: {key: c.key, revision: c.revision}, resourceId: p.resource_id, trackCount: p.track_count};
 }
 
 /* Large covers (added to the contract above):

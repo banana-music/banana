@@ -413,7 +413,7 @@ impl Catalog {
         storefront: &StorefrontId,
         id: &CatalogId,
     ) -> Result<Pending<AppleArtist>, CatalogError> {
-        self.artist_read(storefront, id, ARTIST_CORE_VIEWS)
+        self.artist_read(storefront, id, ARTIST_CORE_VIEWS, None)
     }
 
     /// Only the top songs of an artist: the smaller read to fall back to when the core read is too large for the helper.
@@ -422,7 +422,7 @@ impl Catalog {
         storefront: &StorefrontId,
         id: &CatalogId,
     ) -> Result<Pending<AppleArtist>, CatalogError> {
-        self.artist_read(storefront, id, ARTIST_SONG_VIEWS)
+        self.artist_read(storefront, id, ARTIST_SONG_VIEWS, None)
     }
 
     /// The optional views of an artist page: the latest release and the similar artists. A separate read, so a large answer
@@ -432,7 +432,9 @@ impl Catalog {
         storefront: &StorefrontId,
         id: &CatalogId,
     ) -> Result<Pending<AppleArtist>, CatalogError> {
-        self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS)
+        // The editorial extension is optional: the pipeline parses its fields when Apple returns them and keeps
+        // ordinary artwork/name when Apple withholds or omits them.
+        self.artist_read(storefront, id, ARTIST_EXTRA_VIEWS, Some("editorialArtwork"))
     }
 
     fn artist_read(
@@ -440,12 +442,16 @@ impl Catalog {
         storefront: &StorefrontId,
         id: &CatalogId,
         views: &str,
+        extend: Option<&str>,
     ) -> Result<Pending<AppleArtist>, CatalogError> {
         if !is_catalog_song_id(id.as_str()) {
             return Err(CatalogError::InvalidRequest);
         }
         let path = catalog_path(storefront, &format!("artists/{}", id.as_str()))?;
-        let params = BTreeMap::from([("views".to_owned(), ParamValue::Text(views.to_owned()))]);
+        let mut params = BTreeMap::from([("views".to_owned(), ParamValue::Text(views.to_owned()))]);
+        if let Some(extend) = extend {
+            params.insert("extend".to_owned(), ParamValue::Text(extend.to_owned()));
+        }
         // The answer must be the artist that was asked for: another artist's page is refused as a whole.
         let wanted = id.clone();
         self.submit(path, params, move |data| {

@@ -137,6 +137,7 @@
         break;
       case 'libraryArtists':
         path = '/v1/me/library/artists';
+        params.include = 'catalog';
         break;
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
@@ -185,6 +186,8 @@
     var music = null;
     var lastTimeSent = 0;
     var lastTimeValue = -1;
+    // A failed setQueue leaves MusicKit's previous queue loaded. Never let a play command that follows start it.
+    var staleQueue = false;
 
     function authState(reason) {
       var authorized = !!(music && music.isAuthorized);
@@ -402,13 +405,23 @@
             return;
           case 'setQueue':
             if (!needMusic(id)) return;
-            await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
+            try {
+              await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
+            } catch (e) {
+              staleQueue = true;
+              throw e;
+            }
+            staleQueue = false;
             sendQueue();
             sendNowPlaying();
             sendState();
             return;
           case 'play':
             if (!needMusic(id)) return;
+            if (staleQueue) {
+              send('error', { code: 'player-load-failed', message: 'queue not loaded' }, id);
+              return;
+            }
             await music.play();
             return;
           case 'pause':

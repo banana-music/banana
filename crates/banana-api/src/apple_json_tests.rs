@@ -1483,8 +1483,14 @@ fn library_albums_parse_cards_and_validate_their_next_route() {
         Some("/v1/me/library/albums?offset=25&limit=25"),
     );
     let page = parse_library_albums(&fixture, 25, 0, None).expect("parses");
-    assert_eq!(page.albums.len(), 3);
-    assert_eq!((page.unsupported, page.malformed), (1, 4));
+    assert_eq!(
+        page.albums.len(),
+        4,
+        "a malformed optional count never discards a named album"
+    );
+    assert_eq!((page.unsupported, page.malformed), (1, 3));
+    assert_eq!(page.albums[3].library_id.as_str(), "l.badcount");
+    assert_eq!(page.albums[3].track_count, None);
     assert_eq!(page.next_offset, Some(25));
     let full = &page.albums[0];
     assert_eq!(full.library_id.as_str(), "l.full");
@@ -1574,8 +1580,14 @@ fn library_artists_and_artist_albums_parse_typed_cards_and_clean_text() {
         Some("/v1/me/library/artists?offset=25"),
     );
     let page = parse_library_artists(&fixture, 25, 0, None).expect("parses");
-    assert_eq!(page.artists.len(), 4);
-    assert_eq!((page.unsupported, page.malformed), (1, 5));
+    assert_eq!(
+        page.artists.len(),
+        5,
+        "a malformed optional favorite flag keeps the named artist"
+    );
+    assert_eq!((page.unsupported, page.malformed), (1, 4));
+    assert_eq!(page.artists[4].library_id.as_str(), "r.bad");
+    assert_eq!(page.artists[4].in_favorites, None);
     assert_eq!(page.next_offset, Some(25));
     assert_eq!(page.artists[0].library_id.as_str(), "r.one");
     assert_eq!(page.artists[0].name.as_str(), "First Artist");
@@ -2939,4 +2951,100 @@ fn browse_artwork_fixtures_keep_valid_templates_and_drop_hostile_urls() {
             );
         }
     }
+}
+
+#[test]
+fn real_library_album_shapes_with_optional_fields_and_meta_total_parse() {
+    // Apple's documented response includes releaseDate, genreNames, artwork, playParams and meta.total, and may omit
+    // trackCount or send it as a numeric string. None of those discard the album.
+    let fixture = json!({
+        "meta": {"total": 1245},
+        "data": [
+            {
+                "id": "l.sticiFl", "type": "library-albums", "href": "/v1/me/library/albums/l.sticiFl",
+                "attributes": {
+                    "name": "Bronco", "artistName": "Orville Peck", "releaseDate": "2022-02-11",
+                    "genreNames": ["Country"], "artwork": {"url": ART, "width": 1200, "height": 1200},
+                    "playParams": {"id": "l.sticiFl", "kind": "album", "isLibrary": true},
+                    "dateAdded": "2022-08-06T02:18:57Z"
+                }
+            },
+            {
+                "id": "l.strcount", "type": "library-albums",
+                "attributes": {"name": "String Count", "artistName": "Artist", "trackCount": "10"}
+            },
+            {
+                "id": "l.floatcount", "type": "library-albums",
+                "attributes": {"name": "Float Count", "trackCount": 10.0, "releaseDate": null}
+            }
+        ]
+    });
+    let page = parse_library_albums(&fixture, 25, 0, None).expect("parses");
+    assert_eq!(page.total, Some(1245));
+    assert_eq!(page.albums.len(), 3);
+    assert_eq!((page.unsupported, page.malformed), (0, 0));
+    assert_eq!(page.albums[0].title.as_str(), "Bronco");
+    assert_eq!(
+        page.albums[0].artist.as_ref().map(|a| a.as_str()),
+        Some("Orville Peck")
+    );
+    assert_eq!(page.albums[0].track_count, None);
+    assert!(page.albums[0].artwork.is_some());
+    assert_eq!(page.albums[1].track_count, Some(10));
+    assert_eq!(page.albums[2].track_count, Some(10));
+}
+
+#[test]
+fn library_artist_catalog_relationship_artwork_and_editorial_artwork_parse() {
+    let artist = json!({
+        "id": "r.one", "type": "library-artists",
+        "attributes": {"name": "Orville Peck", "inFavorites": false},
+        "relationships": {"catalog": {"data": [{"id": "cat", "type": "artists",
+            "attributes": {"name": "Orville Peck", "artwork": {"url": ART}}}]}}
+    });
+    let page = parse_library_artists(
+        &json!({"meta": {"total": 10}, "data": [artist]}),
+        25,
+        0,
+        None,
+    )
+    .expect("parses");
+    assert_eq!(page.total, Some(10));
+    assert_eq!(
+        page.artists[0].artwork.as_ref().map(|a| a.as_template()),
+        Some(ART)
+    );
+
+    let page = parse_artist_page(&json!({"data": [{
+        "id": "412778295", "type": "artists",
+        "attributes": {
+            "name": "Ariana Grande",
+            "artwork": {"url": ART},
+            "editorialArtwork": {
+                "centeredFullscreenBackground": {"url": ART},
+                "musicContentColorLogoTrimmed": {"dictionary": {"url": ART}}
+            }
+        }
+    }]}))
+    .expect("parses artist");
+    assert_eq!(page.banner.as_ref().map(|a| a.as_template()), Some(ART));
+    assert_eq!(page.logo.as_ref().map(|a| a.as_template()), Some(ART));
+    // A hostile URL in the optional editorial fields is ignored; ordinary artwork and the name survive.
+    let hostile = parse_artist_page(&json!({"data": [{
+        "id": "412778295", "type": "artists",
+        "attributes": {
+            "name": "Ariana Grande", "artwork": {"url": ART},
+            "editorialArtwork": {
+                "centeredFullscreenBackground": {"url": "https://evil.example/x.jpg"},
+                "bannerUber": {"url": "https://is1-ssl.mzstatic.com/a.jpg"},
+                "musicContentColorLogoTrimmed": "bad"
+            }
+        }
+    }]}))
+    .expect("parses artist");
+    assert!(
+        hostile.banner.is_some(),
+        "falls through to bannerUber when the first entry is unusable"
+    );
+    assert_eq!(hostile.logo, None);
 }

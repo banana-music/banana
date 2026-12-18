@@ -358,13 +358,28 @@ fn the_smaller_and_optional_artist_reads_ask_for_their_own_views_and_nothing_els
         .expect("sent");
     sent_at_least(&link, 2);
     let s = link.script();
-    for (n, views) in [(0, "top-songs"), (1, "latest-release,similar-artists")] {
+    for (n, views, extend) in [
+        (0, "top-songs", None),
+        (
+            1,
+            "latest-release,similar-artists",
+            Some("editorialArtwork"),
+        ),
+    ] {
         assert_eq!(s.sent[n].1, "/v1/catalog/us/artists/5765");
         assert_eq!(
             s.sent[n].2.get("views"),
             Some(&ParamValue::Text(views.into()))
         );
-        assert_eq!(s.sent[n].2.len(), 1, "no other parameter");
+        assert_eq!(
+            s.sent[n].2.get("extend"),
+            extend.map(|e| ParamValue::Text(e.into())).as_ref()
+        );
+        assert_eq!(
+            s.sent[n].2.len(),
+            if extend.is_some() { 2 } else { 1 },
+            "no other parameter"
+        );
     }
     assert!(
         catalog

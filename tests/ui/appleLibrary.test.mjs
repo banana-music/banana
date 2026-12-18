@@ -66,7 +66,14 @@ const page = (id, v, items, extra = {}) => {
  // The page asks for a next page by itself only after the host's cooldown. That wait is over at once here, unless hold
  // leaves it to the test's own clock.
  const waits = [], real = globalThis.setTimeout;
- if (!hold) globalThis.setTimeout = (f, ms, ...a) => { if (ms !== browse.BROWSE_FOLLOW_MS) return real(f, ms, ...a); const t = {}; waits.push([t, f]); return t; };
+ if (!hold) globalThis.setTimeout = (f, ms, ...a) => {
+  if (ms !== browse.BROWSE_FOLLOW_MS) return real(f, ms, ...a);
+  const t = {};
+  // The helper advances sidebar follows as before; newer quiet Library first-load follows can be stepped explicitly by
+  // a test through hold or by calling the saved timer.
+  if (v === browse.SIDEBAR_VIEW) waits.push([t, f]);
+  return t;
+ };
  try { answer(); } finally { globalThis.setTimeout = real; }
  for (const [t, f] of waits) if ([...AB.cols.values()].some(e => e.follow === t)) f();
  function answer() { onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: GEN, view: v, collection: { provider: 'appleMusic', key, revision: 0 }, items, ...rest } }); }
@@ -135,6 +142,15 @@ test('library views, sections and references are cleaned and gated; Favorites st
  assert.deepEqual(wire.browsePayload('artistAlbums', ref('artist', 'lib1', 'library'), null, true), { view: 'artistAlbums', detail: ref('artist', 'lib1', 'library'), refresh: true });
  assert.equal(wire.browsePayload('artistAlbums'), null, 'artist albums requires the library artist reference');
  assert.deepEqual(Object.keys(wire.cleanBrowseState({ provider: 'appleMusic', generation: 1, enabled: ALL }).enabled).sort(), Object.keys(ALL).sort());
+ // Meta pages may carry Apple's own total; metadata events carry one real playlist count.
+ const pageBase = { id: 5, provider: 'appleMusic', generation: 1, view: 'librarySongs', collection: { provider: 'appleMusic', key: 'c1', revision: 2 }, items: [] };
+ assert.equal(wire.cleanBrowsePage({ ...pageBase, total: 1245 }).total, 1245);
+ assert.equal(wire.cleanBrowsePage({ ...pageBase, total: 'many' }).total, undefined);
+ const metaBase = { provider: 'appleMusic', generation: 1, collection: { provider: 'appleMusic', key: 'c1', revision: 2 }, resource_id: 'r1', track_count: 12 };
+ assert.deepEqual(wire.cleanBrowseMeta(metaBase), { generation: 1, collection: { key: 'c1', revision: 2 }, resourceId: 'r1', trackCount: 12 });
+ assert.equal(wire.cleanBrowseMeta({ ...metaBase, provider: 'fixture' }), null);
+ assert.equal(wire.cleanBrowseMeta({ ...metaBase, extra: 1 }), null);
+ assert.equal(wire.cleanBrowseMeta({ ...metaBase, track_count: -1 }), null);
  assert.equal(libLogic.cleanLibSource('nope'), 'pc');
  assert.equal(libLogic.cleanLibSection('nope'), 'songs');
  assert.equal(libLogic.cleanLikedFilter('nope'), 'all');
@@ -173,7 +189,10 @@ test('library views, sections and references are cleaned and gated; Favorites st
  m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] });
  assert.deepEqual(m.chips, ['2 songs shown'], 'loaded counts stay neutral with unknown durations too');
  assert.equal(m.footer, '');
- assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, items: [{ kind: 'song' }] }), '1 song shown');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, items: [{ kind: 'song' }] }), '1 song loaded');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', total: 1245, items: [{ kind: 'song' }] }), '1,245 songs', 'Apple total wins when the host received one');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', items: Array.from({ length: 100 }, () => ({ kind: 'song' })) }), '100+ songs', 'a verified cursor is a lower bound without a total');
+ assert.equal(libLogic.sectionMeta('albums', { state: 'done', cursor: null, total: 25, items: [] }), '', 'no loaded rows draws no meta');
  // Sidebar rows: one per library playlist card, in Apple's order, never a shortcut; only Apple's own count is kept.
  assert.equal('sidebarAppleRow' in libLogic, false, 'the single shortcut row is gone');
  assert.equal('APPLE_PLAYLISTS_ROW' in libLogic, false);
@@ -303,7 +322,7 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  html = view();
  assert.deepEqual(titlesOf(html), ['Song 1', 'Song 2', 'Song 1', 'Song 3'], 'Apple order and the repeated song stay');
  assert.equal((html.match(/<table class="tt covers atable" aria-label="Apple Music Songs">/g) || []).length, 1);
- assert.match(html, /<div class="meta">4 songs shown<\/div>/);
+ assert.match(html, /<div class="meta">4 songs loaded<\/div>/);
  assert.doesNotMatch(html, /data-act="like"/, 'Apple rows never carry a local heart');
  assert.doesNotMatch(html, /data-act="playCtx"|data-act="shuffleCtx"/, 'no local Play all mixes into the Apple table');
  const body = tableOf(html);
@@ -332,6 +351,54 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  env.el('#menu')._onPick('queue');
  calls = env.take().filter(c => c[0] === 'playNext');
  assert.deepEqual(calls.map(c => c[1].track.title), ['Song 3']);
+});
+
+test('Library Apple Music first load quietly follows to 100, shows a known total, and keeps Load more beyond', () => {
+ connectApple();
+ openLibrary('songs', 'apple');
+ const id = lastId('librarySongs');
+ const real = globalThis.setTimeout;
+ let waits = [];
+ const capture = fn => {
+  waits = [];
+  globalThis.setTimeout = (f, ms, ...a) => {
+   if (ms !== browse.BROWSE_FOLLOW_MS) return real(f, ms, ...a);
+   const t = { unref() {} };
+   waits.push([t, f]);
+   return t;
+  };
+  try { return fn(); } finally { globalThis.setTimeout = real; }
+ };
+ const rows = (pageNo, n = 25) => Array.from({ length: n }, (_, i) => songRow(100 + pageNo * 25 + i, { pos: pageNo * 25 + i, key: 'af' + pageNo + '-' + i }));
+ capture(() => page(id, 'librarySongs', rows(0), { next_cursor: 'n2', hold: true }));
+ assert.equal(waits.length, 1, 'the first Library page schedules one quiet follow');
+ for (let p = 1; p < 4; p++) {
+  const [t, fire] = waits.shift();
+  const entry = browse.colOf('librarySongs');
+  assert.equal(entry.follow, t, 'the timer is the entry\'s pending follow');
+  assert.equal(entry.more, 'idle', 'Load more stays usable while a quiet follow waits');
+  capture(() => fire());
+  assert.deepEqual(browses().slice(-1), [{ view: 'librarySongs', cursor: 'n' + (p + 1), refresh: false }]);
+  capture(() => page(lastId('librarySongs'), 'librarySongs', rows(p), { more: true, next_cursor: p === 3 ? 'n5' : 'n' + (p + 2), hold: true }));
+  if (p < 3) assert.equal(waits.length, 1, 'still under 100 so another page is followed');
+  else assert.equal(waits.length, 0, '100 rows are enough: the next pages wait for Load more');
+ }
+ assert.equal(browse.colOf('librarySongs').items.length, 100);
+ assert.match(view(), /<div class="meta">100\+ songs<\/div>/);
+ assert.match(view(), /data-act="appleLoadMore"[^>]*>Load more<\/button>/);
+ // The user can bring the rest after the first 100, one click at a time.
+ browseAct('appleLoadMore', el(/data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1]));
+ assert.deepEqual(browses().slice(-1), [{ view: 'librarySongs', cursor: 'n5', refresh: false }]);
+ capture(() => page(lastId('librarySongs'), 'librarySongs', rows(4), { more: true, hold: true }));
+ assert.equal(browse.colOf('librarySongs').items.length, 125);
+ assert.equal(waits.length, 0, 'manual pages never start another automatic follow');
+ assert.match(view(), /<div class="meta">125 songs loaded<\/div>/);
+ assert.doesNotMatch(view(), /appleLoadMore/);
+ // A real total from Apple wins over loaded wording.
+ connectApple();
+ openLibrary('songs', 'apple');
+ capture(() => page(lastId('librarySongs'), 'librarySongs', rows(0, 3), { total: 1245, hold: true }));
+ assert.match(view(), /<div class="meta">1,245 songs<\/div>/);
 });
 
 test('Library Apple Music Load more appends without duplicates, asks with the verified cursor and focuses the first new row', () => {
@@ -398,7 +465,7 @@ test('Library Apple Music playlists use plcard tiles with Play and More, open th
  assert.match(html, /data-act="applePlay" data-ai="a\d+" data-fk="i0:p" aria-label="Play Road Trip"/, 'a separate Play control');
  assert.match(html, /data-act="appleMore" data-ai="a\d+" data-fk="i0:m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Road Trip"/, 'a More menu');
  assert.match(html, /aria-label="Open Quiet Mix"[^>]*>.*<span class="t ellipsis db">Quiet Mix<\/span><span class="s ellipsis db">Apple Music<\/span>/, 'no curator means Apple Music, never an invented name or count');
- assert.match(html, /<div class="meta">2 playlists shown<\/div>/);
+ assert.match(html, /<div class="meta">2 playlists loaded<\/div>/);
  // The sidebar lists the same playlists as rows; the Library grid above is unchanged by it.
  assert.doesNotMatch(env.el('#pllist').innerHTML, /plshortcut|Apple Music playlists/);
  // Opening a tile goes to its Apple playlist detail with the typed library reference.
@@ -431,16 +498,18 @@ function appleOnly() {
  return id;
 }
 
-test('Apple Music alone: each library playlist is a real sidebar row in Apple order with Apple counts only, no logos and no shortcut', () => {
+test('Apple Music alone: each library playlist is a real sidebar row in Apple order with Apple counts, the provider logo and no shortcut', () => {
  appleOnly();
  const html = sideHtml();
- assert.doesNotMatch(html, /plshortcut|appleSidebarPlaylists|Apple Music playlists|svc-logo|svc-stack|class="sr"/, 'one service: no shortcut, logos or service names');
+ assert.doesNotMatch(html, /plshortcut|appleSidebarPlaylists|Apple Music playlists/, 'one service: no shortcut row');
+ assert.equal((html.match(/<svg class="svc-logo sm"/g) || []).length, 9, 'every Apple row carries the tiny grey provider logo even when Apple is the only service');
+ assert.doesNotMatch(html, /svc-stack/);
  assert.deepEqual(sideTitles(html), ['Alternate Electronic', 'Eletrônica', 'Músicas favoritas', 'indie', 'JoJo&#39;s Bizarre Adventure: essenciais', 'kpop', 'pagode', 'rock', '2017'], 'never played: Apple\'s own order');
  assert.equal(appleRowIds(html).length, 9);
  assert.match(html, /^<button class="plrow" data-act="appleSidebarOpen" data-id="apple:library\.playlist\.n0" data-fk="pl:apple:library\.playlist\.n0"><span class="art "><svg viewBox="0 0 100 100"/, 'a placeholder cover until the real one arrives');
- assert.match(html, /Alternate Electronic<\/span><span class="s plsub"><span class="cnt">9 songs<\/span><\/span><\/span><\/button>/, 'Apple\'s own count');
- assert.match(html, /Eletrônica<\/span><span class="s plsub"><span class="cnt">1 song<\/span>/);
- assert.match(html, /kpop<\/span><span class="s plsub"><span class="cnt">Playlist<\/span>/, 'no count from Apple: an honest neutral line');
+ assert.match(html, /Alternate Electronic<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<\/svg><span class="cnt"><span class="sr">Apple Music, 9 songs<\/span><span aria-hidden="true">9 songs<\/span><\/span><\/span><\/span><\/button>/, 'Apple\'s own count and the provider mark');
+ assert.match(html, /Eletrônica<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<span aria-hidden="true">1 song<\/span>/);
+ assert.match(html, /kpop<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<span class="sr">Apple Music, playlist<\/span><span aria-hidden="true">Playlist<\/span>/, 'no count from Apple: an honest neutral line');
  assert.equal(multiService(), false);
  assert.deepEqual(playlistMenuItems().map(i => i.id || i.heading || i), ['Sort by', 'sort:recent', 'sort:name', 'sort:songs'], 'no Show or Group options');
  assert.deepEqual(connectedServices(), ['apple']);
@@ -527,12 +596,13 @@ test('Apple rows join the merged list with their mark, and follow Show, Group an
  const appleGroup = /<section class="plgroup" aria-label="Apple Music">[^]*?<\/section>/.exec(html)[0];
  assert.match(appleGroup, /<span class="plgroup-name">Apple Music<\/span><span class="plgroup-count">9<\/span>/);
  assert.equal(appleRowIds(appleGroup).length, 9, 'Apple rows sit in the Apple Music group');
- assert.doesNotMatch(appleGroup.slice(appleGroup.indexOf('plgroup-rows')), /svc-logo/, 'rows in a service group drop the logo');
+ assert.equal((appleGroup.slice(appleGroup.indexOf('plgroup-rows')).match(/<svg class="svc-logo sm"/g) || []).length, 9, 'grouped Apple rows keep the provider mark');
+ assert.match(appleGroup.slice(appleGroup.indexOf('plgroup-rows')), /<span class="sr">Apple Music, 9 songs<\/span>/);
  assert.match(html, /data-group="spotify"/);
  applyPlaylistMenuChoice('group:service');
  Lib.playlists.delete('spotify.pl.one');
  renderPlaylists();
- assert.doesNotMatch(sideHtml(), /svc-logo/, 'back to one service: no logos');
+ assert.equal((sideHtml().match(/<svg class="svc-logo sm"/g) || []).length, 9, 'back to one service still keeps the marks');
 });
 
 test('Apple rows follow further pages quietly, within the bound, and never move focus', () => {
@@ -966,7 +1036,7 @@ test('Library albums and artists stay hidden until flagged, then draw album card
  assert.match(html, /data-section="songs"[^>]*>Songs<\/button><button class="pilltab" data-act="libSection" data-section="albums"[^>]*aria-pressed="true">Albums<\/button><button class="pilltab" data-act="libSection" data-section="artists"[^>]*>Artists<\/button><button class="pilltab" data-act="libSection" data-section="playlists"[^>]*>Playlists<\/button>/);
  assert.match(html, /<div class="shelf agrid" data-cols="6"><div class="card acard"><button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i0:o" aria-label="Open Blonde">/);
  assert.match(html, /aria-label="Play Blonde"/);
- assert.match(html, /<div class="meta">2 albums shown<\/div>/);
+ assert.match(html, /<div class="meta">2 albums loaded<\/div>/);
  // Artists are circles with the placeholder avatar, never square cards: the library artist carries only its name.
  openLibrary('artists', 'apple');
  assert.deepEqual(browses().slice(-1), [{ view: 'libraryArtists', refresh: false }]);
@@ -1148,7 +1218,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  setRoute({ name: 'liked', filter: 'apple' });
  renderView({ keepFocus: true });
  html = view();
- assert.match(html, /<div class="meta">4 songs shown<\/div>/);
+ assert.match(html, /<div class="meta">4\+ songs<\/div>/);
  assert.match(html, /<div class="acts"><button class="btn primary" data-act="appleListPlay" data-ai="a\d+" data-fk="liked:top:play">.*Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle" data-ai="a\d+" data-fk="liked:top:shuffle">.*Shuffle loaded songs<\/button><\/div>/);
  assert.doesNotMatch(html, /like-pc|data-act="like"/);
  // Final cursor page still keeps bounded wording: a cleared cursor cannot prove there were no trimmed rows.
@@ -1158,7 +1228,7 @@ test('with Favorites enabled, All puts local likes first and Apple Favorites sec
  page(next, 'favorites', [songRow(44, { pos: 4, key: 'f4', ms: 150000 })], { more: true });
  html = view();
  assert.match(html, /Play loaded songs<\/button>.*Shuffle loaded songs<\/button>/, 'list actions stay loaded-only');
- assert.match(html, /<div class="meta">5 songs shown<\/div>/);
+ assert.match(html, /<div class="meta">5 songs loaded<\/div>/);
  assert.doesNotMatch(html, /appleLoadMore/);
 });
 
@@ -1195,7 +1265,7 @@ test('Favorites states: empty, a host answering favoritesUnavailable, offline fa
  page(lastId('favorites'), 'favorites', [songRow(51, { pos: 0, key: 'x0', availability: 'unavailable' })]);
  html = view();
  assert.match(html, /class="off">.*aria-label="Play Song 51" disabled.*This song can&#39;t play in Banana\./);
- assert.match(html, /<div class="meta">1 song shown<\/div>/);
+ assert.match(html, /<div class="meta">1 song loaded<\/div>/);
  // Leaving the account clears every favorite row and returns Apple's views to their local parents in history.
  assert.ok(AB.songs.size > 0);
  status('signedOut');
@@ -1619,11 +1689,53 @@ test('capped, trimmed and short null-cursor pages all keep neutral counts, durat
  renderPlaylists();
  const side = env.el('#pllist').innerHTML;
  assert.equal((side.match(/data-act="appleSidebarOpen"/g) || []).length, 25);
- assert.equal((side.match(/<span class="cnt">Playlist<\/span>/g) || []).length, 25);
+ assert.equal((side.match(/<span aria-hidden="true">Playlist<\/span>/g) || []).length, 25);
  const appleRowsHtml = [...side.matchAll(/<button class="plrow" data-act="appleSidebarOpen"[^]*?<\/button>/g)].map(m => m[0]);
  assert.equal(appleRowsHtml.length, 25);
  assert.ok(appleRowsHtml.every(r => !/\d+ songs?</.test(r)), 'no Apple row carries a made-up count');
- assert.match(view(), /<div class="meta">25 playlists shown<\/div>/);
+ assert.match(view(), /<div class="meta">25 playlists loaded<\/div>/);
+});
+
+test('a real playlist count metadata event updates the card and sidebar row, and malformed ones are ignored', () => {
+ connectApple();
+ openLibrary('playlists', 'apple');
+ const id = lastId('libraryPlaylists');
+ page(id, 'libraryPlaylists', [card('playlist', 'r1', 'Road Trip', 'Curator', { ns: 'library' })]);
+ renderPlaylists();
+ assert.match(sideHtml(), /<span class="cnt"><span class="sr">Apple Music, playlist<\/span><span aria-hidden="true">Playlist<\/span>/);
+ const base = { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + id, revision: 0 }, resource_id: 'r1', track_count: 12 };
+ onBridge({ op: 'appleBrowseMeta', payload: { ...base, generation: GEN + 1 } });
+ assert.match(sideHtml(), /<span aria-hidden="true">Playlist<\/span>/, 'another generation changes nothing');
+ onBridge({ op: 'appleBrowseMeta', payload: { ...base, collection: { provider: 'appleMusic', key: 'wrong', revision: 0 } } });
+ onBridge({ op: 'appleBrowseMeta', payload: { ...base, extra: 1 } });
+ assert.match(sideHtml(), /<span aria-hidden="true">Playlist<\/span>/, 'a foreign collection or extra field is ignored');
+ onBridge({ op: 'appleBrowseMeta', payload: base });
+ assert.match(sideHtml(), /<span class="cnt"><span class="sr">Apple Music, 12 songs<\/span><span aria-hidden="true">12 songs<\/span>/, 'the real count replaces the neutral line on the live row');
+});
+
+test('Library albums forbidden failure names the refusal with Settings and no Retry', () => {
+ connectApple({ ...ALL, libraryAlbums: true });
+ openLibrary('albums', 'apple');
+ failed(lastId('libraryAlbums'), 'libraryAlbums', 'forbidden');
+ const html = view();
+ assert.match(html, /<div class="amsg"><p role="status">Apple Music refused this library read with the current sign in\.<\/p><button class="btn ghost" data-act="appleSettings" data-fk="set">Open Settings<\/button><\/div>/);
+ assert.doesNotMatch(html, /browseRetry|Couldn&#39;t load Albums/);
+});
+
+test('library artist cards draw Apple\'s real avatar when supplied and keep the placeholder fallback', async () => {
+ connectApple({ ...ALL, libraryArtists: true });
+ openLibrary('artists', 'apple');
+ const id = lastId('libraryArtists');
+ const art = '/art/' + 'a'.repeat(32) + '.jpg';
+ page(id, 'libraryArtists', [
+  { kind: 'card', reference: ref('artist', 'r1', 'library'), title: 'Mitski', subtitle: null, trackCount: null, artKey: 'k1' },
+  { kind: 'card', reference: ref('artist', 'r2', 'library'), title: 'Fallback', subtitle: null, trackCount: null }
+ ]);
+ onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + id, revision: 0 }, art_key: 'k1', resource_id: 'r1', art_url: art } });
+ await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 60));
+ const html = view();
+ assert.match(html, /<span class="open"><span class="art "><img alt="" src="\/art\/a{32}\.jpg" data-tint-src><\/span><\/span><span class="t ellipsis">Mitski<\/span>/, 'the real avatar is an image inside the artist circle');
+ assert.match(html, /<span class="open"><span class="art "><svg viewBox="0 0 100 100".*<\/svg><\/span><\/span><span class="t ellipsis">Fallback<\/span>/, 'an artist without artwork keeps the deterministic placeholder');
 });
 
 test('refresh prunes removed rows and LRU eviction drops origins with no retained route', () => {

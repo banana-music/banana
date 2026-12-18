@@ -694,6 +694,39 @@ fn window_revisions_retry_identity_cache_and_skip_are_occurrence_safe() {
 }
 
 #[test]
+fn a_restricted_current_failure_stays_paused_on_the_same_entry_without_advancing() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 1);
+    let current = s.queue.current.as_ref().expect("current").id;
+    let upcoming = s.queue.upcoming().next().map(|entry| entry.id);
+    let effects = s.handle(Input::Player(PlayerReport::Failed {
+        entry: current,
+        reason: UnavailableReason::Restricted,
+    }));
+    assert_eq!(
+        s.queue.current.as_ref().map(|entry| entry.id),
+        Some(current)
+    );
+    assert_eq!(s.queue.upcoming().next().map(|entry| entry.id), upcoming);
+    assert_eq!(
+        s.availability(s.queue.current.as_ref().unwrap()),
+        Availability::Unavailable {
+            reason: UnavailableReason::Restricted
+        }
+    );
+    assert!(
+        matches!(s.snapshot(), QueueSnapshot::Open { current: Some(entry), playing: false, play_pending: false, .. } if entry.entry.id == current)
+    );
+    assert!(
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Player(PlayerCommand::Play | PlayerCommand::Seek { .. })
+        )),
+        "no previous or next occurrence is started by a restricted failure: {effects:?}"
+    );
+}
+
+#[test]
 fn a_buffered_song_removed_by_listener_is_reconstructed_from_previous_window() {
     let mut s = session();
     start(&mut s, "list", &["A", "B", "C"], 0);
