@@ -14,7 +14,6 @@ import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
-import {heartBtn, likeableSong} from '../views/shared.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
 import {syncSling} from '../slingshot.js';
 
@@ -137,11 +136,11 @@ export function renderNP() {
  else {
   const al = album(s.albumId);
   // A SoundCloud item credits its uploader and links the logo and the original page. It has no
-  // artist or album page and no like: it is not part of the library. The panel and the play bar share the one like rule
-  // (local songs and Apple catalog songs; never SoundCloud or uploads), drawn by the shared heart button.
-  // With the big cover in the sidebar the panel drops its own cover: title, artist, album and the
-  // like button sit at the top and Up next takes the freed space.
-  body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (likeableSong(s) ? heartBtn(s.id) : '') + '</div>';
+  // artist or album page and no like: it is not part of the library. The panel has no heart at all: the play bar's heart is
+  // the one like button for the current song (it is always on screen and never moves).
+  // With the big cover in the sidebar the panel drops its own cover: title, artist and album sit at the
+  // top and Up next takes the freed space.
+  body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div></div>';
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }

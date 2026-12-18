@@ -9,8 +9,6 @@
 .nptitle{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-top:21px}
 .nptitle h3{font-size:24px;line-height:30px}
 .nptitle .sub{font-size:14px;color:var(--text2);margin-top:3px}
-.nptitle .heart{flex:none;margin-top:3px;margin-right:5px}
-.nptitle .heart svg{width:14px;height:14px}
 .np .rule{flex:none;margin:18px 0 24px}
 .uphead{display:flex;align-items:center;justify-content:space-between;flex:none;margin-bottom:10px}
 .uphead h2{font:600 14px/1 var(--ui);color:var(--text2)}
