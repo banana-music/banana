@@ -679,6 +679,8 @@ struct Fetcher {
     size: AtomicUsize,
     /// Every fetch fails.
     broken: std::sync::atomic::AtomicBool,
+    /// Fetches whose URL contains this text fail as if unreachable.
+    fail_contains: Mutex<Option<String>>,
     /// How long a fetch takes, in milliseconds. 0 means 100.
     delay: AtomicUsize,
 }
@@ -696,7 +698,14 @@ impl ArtFetcher for Fetcher {
             delay as u64
         }));
         self.running.fetch_sub(1, Ordering::SeqCst);
-        if self.broken.load(Ordering::SeqCst) {
+        if self.broken.load(Ordering::SeqCst)
+            || self
+                .fail_contains
+                .lock()
+                .unwrap()
+                .as_deref()
+                .is_some_and(|needle| url.as_str().contains(needle))
+        {
             return Err(ArtError::Fetch);
         }
         match self.size.load(Ordering::SeqCst) {
@@ -1770,6 +1779,132 @@ fn a_search_after_sign_out_refetches_current_waiters_and_discards_old_downloads(
         "never more than {MAX_BACKGROUND_ART_DOWNLOADS} downloads at once"
     );
     assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+}
+
+#[test]
+fn a_stale_foreground_completion_requeues_the_current_waiters_requested_url() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(250, Ordering::SeqCst);
+    let old_url = helper_playback_url("101", 600);
+    *rig.fetcher.fail_contains.lock().unwrap() = Some("600x600".to_owned());
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", Some(&old_url)));
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    // Account switch makes the old foreground fetch obsolete.
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    // The current generation's search asks for the same canonical artwork at 300x300bb.
+    answer_search(&rig, &["101"], Art::Crop);
+    rig.send(search(7));
+    rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::SearchResults { .. }))
+    });
+    let out = rig.until(|seen| covers(seen).len() == 1);
+    assert_eq!(covers(&out)[0].1, "101");
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        2,
+        "the old URL failed and the fresh waiter URL was fetched once"
+    );
+    let mut urls = fetched(&rig);
+    urls.sort();
+    let mut expected = vec![old_url, thumb_url("101", Art::Crop)];
+    expected.sort();
+    assert_eq!(
+        urls, expected,
+        "the requeue used the new waiter's requested URL"
+    );
+    let key = source_key(&thumb_url("101", Art::Crop));
+    assert!(rig.worker.art.store.find_source(&key).is_some());
+    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
+    assert!(rig.worker.art_running.is_empty());
+}
+
+#[test]
+fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(400, Ordering::SeqCst);
+    let old_url = helper_playback_url("stale", 600);
+    let fresh_url = thumb_url("stale", Art::Crop);
+    assert_ne!(old_url, fresh_url);
+    assert_eq!(source_key(&old_url), source_key(&fresh_url));
+    rig.send(load(Some(slot(1, "stale")), [None, None]));
+    rig.send(now_playing("stale", Some(&old_url)));
+    assert_eq!(rig.worker.art_in_flight.len(), 1);
+    let fetcher = Arc::clone(&rig.fetcher);
+    rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 1);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    // New background work fills all four slots and the 60-source queue with 35 older browse sources and 25 search.
+    rig.fetcher.delay.store(800, Ordering::SeqCst);
+    let collection = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "c9".into(),
+        revision: 1,
+    };
+    let browse_refs: Vec<BrowseArtRef> = (0..64)
+        .map(|n| BrowseArtRef {
+            art_key: AppleBrowseArtKey::new(format!("b9-{n}")).unwrap(),
+            resource_id: format!("r-{n}"),
+            source: ArtworkUrl::parse(&format!(
+                "https://is1-ssl.mzstatic.com/image/thumb/q-{n}/300x300bb.jpg"
+            ))
+            .unwrap(),
+        })
+        .collect();
+    let mut out = Vec::new();
+    rig.worker
+        .queue_browse_art(1, collection.clone(), 9, &browse_refs, &mut out);
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(rig.worker.art_queue.len(), 56);
+    let search_ids = numbered("s-", MAX_THUMBS);
+    rig.worker
+        .queue_thumbs(2, &songs_with_art(&search_ids, Art::Own), &mut out);
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    // Current-generation waiter asks for the alias while old foreground fetch still runs.
+    rig.worker.queue_thumbs(
+        3,
+        &songs_with_art(&["stale".to_owned()], Art::Crop),
+        &mut out,
+    );
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    assert!(rig.worker.art_waiters.contains_key(&source_key(&fresh_url)));
+
+    // Let the old foreground fetch finish stale; the 800 ms background runs still occupy all four slots.
+    rig.drain(Duration::from_millis(500));
+    assert!(rig.worker.art_in_flight.is_empty());
+    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
+    assert_eq!(
+        rig.worker.art_queue.len(),
+        MAX_BACKGROUND_ART_QUEUE,
+        "stale requeue is trimmed to the 60-source cap"
+    );
+    let queued: Vec<&ArtworkUrl> = rig.worker.art_queue.iter().collect();
+    assert!(
+        queued.iter().any(|url| url.as_str() == fresh_url),
+        "fresh waiter URL is queued"
+    );
+    assert!(
+        queued.iter().all(|url| url.as_str() != old_url),
+        "the retiring fetch URL is not retried"
+    );
+    let queue_keys: HashSet<String> = queued.iter().map(|url| art_source_key(url)).collect();
+    for id in &search_ids {
+        let key = source_key(&thumb_url(id, Art::Own));
+        assert!(queue_keys.contains(&key), "search source {id} kept");
+    }
+    let browse_key = |n: usize| {
+        source_key(&format!(
+            "https://is1-ssl.mzstatic.com/image/thumb/q-{n}/300x300bb.jpg"
+        ))
+    };
+    assert!(
+        !queue_keys.contains(&browse_key(29)),
+        "oldest queued browse source dropped first"
+    );
+    assert!(queue_keys.contains(&browse_key(30)));
+    assert!(queue_keys.contains(&browse_key(63)));
+    assert!(rig.worker.art_waiters.contains_key(&source_key(&fresh_url)));
 }
 
 // ---------- artists of results, and artist pages ----------

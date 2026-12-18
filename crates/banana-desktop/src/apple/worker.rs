@@ -86,7 +86,6 @@ pub(crate) enum WorkerMsg {
     Art {
         entry: EntryId,
         source: String,
-        url: ArtworkUrl,
         epoch: u64,
         path: Option<String>,
     },
@@ -94,7 +93,6 @@ pub(crate) enum WorkerMsg {
     /// epoch moved on while it ran.
     Thumb {
         source: String,
-        url: ArtworkUrl,
         epoch: u64,
         path: Option<String>,
     },
@@ -202,11 +200,12 @@ impl ArtWaiter {
     }
 }
 
-/// A waiter together with the account/store epoch that asked for it. An obsolete completion may only consume waiters
-/// of its own epoch; current waiters survive and are scheduled on a fresh fetch.
+/// A waiter together with the account/store epoch that asked for it and the URL it asked for. An obsolete completion
+/// may only consume waiters of its own epoch; current waiters survive and are scheduled with their own requested URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingArt {
     epoch: u64,
+    url: ArtworkUrl,
     waiter: ArtWaiter,
 }
 
@@ -911,7 +910,6 @@ impl<P: HelperPort> Worker<P> {
             WorkerMsg::Art {
                 entry,
                 source,
-                url,
                 epoch,
                 path,
             } => {
@@ -929,23 +927,21 @@ impl<P: HelperPort> Worker<P> {
                     if let Some(path) = path.filter(|_| current == Some(entry)) {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
-                } else {
-                    // Obsolete foreground fetch: its bytes were rejected by the store epoch. Keep current-generation
-                    // waiters and schedule them a fresh fetch now that the foreground slot is free.
-                    if self.requeue_current_art_waiters(&source, &url, current_epoch) {
-                        self.start_background_art(out);
-                    }
+                } else if self.requeue_current_art_waiters(&source, current_epoch) {
+                    // Obsolete foreground fetch: its bytes were rejected by the store epoch. Requeue the URL current
+                    // waiters asked for through the bounded scheduler so the 60-source cap and priority eviction hold.
+                    self.finish_art_queue(out);
                 }
             }
             WorkerMsg::Thumb {
                 source,
-                url,
                 epoch,
                 path,
             } => {
                 self.art_running.remove(&source);
                 let current_epoch = self.art.store.epoch();
                 let stale = epoch != current_epoch;
+                let mut requeued = false;
                 if !stale {
                     if path.is_some() {
                         self.deliver_art_waiters(&source, out);
@@ -954,8 +950,8 @@ impl<P: HelperPort> Worker<P> {
                     }
                 } else {
                     // Obsolete background fetch: do not consume waiters that arrived for the current epoch; queue a
-                    // fresh fetch for them once this running slot is freed.
-                    let _ = self.requeue_current_art_waiters(&source, &url, current_epoch);
+                    // fresh fetch using the URL those waiters asked for once this running slot is freed.
+                    requeued = self.requeue_current_art_waiters(&source, current_epoch);
                 }
                 if let Some((entry, retry_url)) = self.play_after_thumb.remove(&source) {
                     self.play_art_after_thumb(
@@ -966,7 +962,11 @@ impl<P: HelperPort> Worker<P> {
                         out,
                     );
                 }
-                self.start_background_art(out);
+                if requeued {
+                    self.finish_art_queue(out);
+                } else {
+                    self.start_background_art(out);
+                }
             }
             WorkerMsg::Stop => {}
         }
@@ -1181,33 +1181,29 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Drops waiters of obsolete epochs for `source`; returns whether any waiter of `epoch` is still waiting.
-    fn retain_current_art_waiters(&mut self, source: &str, epoch: u64) -> bool {
-        let remains = match self.art_waiters.get_mut(source) {
+    /// After an obsolete fetch frees its running slot, keeps only current-epoch waiters for `source` and queues the URL
+    /// the first current waiter actually requested again (one queue entry per canonical source), so those waiters get
+    /// a fresh download instead of being consumed by the stale completion or retrying the retiring fetch's URL.
+    fn requeue_current_art_waiters(&mut self, source: &str, epoch: u64) -> bool {
+        let requested = match self.art_waiters.get_mut(source) {
             Some(waiters) => {
                 waiters.retain(|pending| pending.epoch == epoch);
-                !waiters.is_empty()
+                waiters.first().map(|pending| pending.url.clone())
             }
-            None => false,
+            None => None,
         };
-        if !remains {
+        let Some(requested) = requested else {
             self.art_waiters.remove(source);
-        }
-        remains
-    }
-
-    /// After an obsolete fetch frees its running slot, keeps only current-epoch waiters for `source` and queues its URL
-    /// again so those waiters get a fresh download instead of being consumed by the stale completion.
-    fn requeue_current_art_waiters(&mut self, source: &str, url: &ArtworkUrl, epoch: u64) -> bool {
-        let remains = self.retain_current_art_waiters(source, epoch);
-        if remains
-            && !self
-                .art_queue
-                .iter()
-                .any(|queued| art_source_key(queued) == source)
+            return false;
+        };
+        if !self
+            .art_queue
+            .iter()
+            .any(|queued| art_source_key(queued) == source)
         {
-            self.art_queue.push_back(url.clone());
+            self.art_queue.push_back(requested);
         }
-        remains
+        true
     }
 
     /// Drops every browse art waiter of `scope`, and removes queued sources that no waiter names any more. Sources
@@ -1514,15 +1510,19 @@ impl<P: HelperPort> Worker<P> {
         let wanted = self.art_waiters.contains_key(&source)
             || self.art_running.contains(&source)
             || self.art_in_flight.contains(&source);
+        let pending = PendingArt {
+            epoch: self.art.store.epoch(),
+            url: url.clone(),
+            waiter,
+        };
         if !wanted {
             self.art_queue.push_back(url);
         }
-        let pending = PendingArt {
-            epoch: self.art.store.epoch(),
-            waiter,
-        };
         let waiters = self.art_waiters.entry(source).or_default();
-        if !waiters.contains(&pending) {
+        if !waiters
+            .iter()
+            .any(|existing| existing.epoch == pending.epoch && existing.waiter == pending.waiter)
+        {
             waiters.push(pending);
         }
     }
@@ -1559,7 +1559,6 @@ impl<P: HelperPort> Worker<P> {
             };
             let source = art_source_key(&url);
             let epoch = self.art.store.epoch();
-            let retry_url = url.clone();
             let art = Arc::clone(&self.art);
             let tx = self.tx.clone();
             let thread_source = source.clone();
@@ -1567,7 +1566,6 @@ impl<P: HelperPort> Worker<P> {
                 let path = art.fetch_thumb(&url, epoch);
                 let _ = tx.send(WorkerMsg::Thumb {
                     source: thread_source,
-                    url: retry_url,
                     epoch,
                     path,
                 });
@@ -1610,13 +1608,11 @@ impl<P: HelperPort> Worker<P> {
         let art = Arc::clone(&self.art);
         let tx = self.tx.clone();
         let retry = url.clone();
-        let message_url = url.clone();
         let started = self.spawn("apple-art", move || {
             let path = art.fetch(&url, epoch);
             let _ = tx.send(WorkerMsg::Art {
                 entry,
                 source,
-                url: message_url,
                 epoch,
                 path,
             });
