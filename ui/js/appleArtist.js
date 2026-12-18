@@ -23,6 +23,8 @@ export const AA = {cache: new Map(), pending: new Map(), artTimer: 0};
 export const appleArtistOf = id => AA.cache.get(id) || null;
 
 const repaint = () => { if (route.name === 'appleArtist' || route.name === 'search') renderView({keepFocus: true}); };
+// Artist links also show on Apple Music list pages (Recently played, a playlist, an album): those redraw when links arrive.
+const repaintLinks = () => { if (route.name === 'appleList') renderView({keepFocus: true}); else repaint(); };
 
 function retire(entry) {
  if (!entry) return;
@@ -152,5 +154,5 @@ export function onAppleTrackArtists(p) {
   if (!s || !s.apple || s.appleArtistId === artist) continue;
   s.appleArtistId = artist; changed = true;
  }
- if (changed) { onPlayerChange(); repaint(); }
+ if (changed) { onPlayerChange(); repaintLinks(); }
 }

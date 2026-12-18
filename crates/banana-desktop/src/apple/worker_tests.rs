@@ -966,11 +966,13 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
         })
         .collect();
     assert_eq!(ids, ["101", "102"]);
-    rig.send(search(8));
-    rig.until(|seen| !events(seen).is_empty());
     rig.until(|seen| !pairs(seen).is_empty());
+    rig.send(search(8));
+    // The same results again: their artists are known, so they go out with the results and no lookup is sent.
+    let again = rig.until(|seen| !events(seen).is_empty());
+    assert!(!pairs(&again).is_empty(), "{again:?}");
     rig.drain(Duration::from_millis(100));
-    // One storefront read, two searches, and after each search one lookup for the artists of its results.
+    // One storefront read, two searches, and one lookup for the artists of the first results.
     assert_eq!(
         rig.sent(),
         [
@@ -978,7 +980,6 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
             "/v1/catalog/us/search",
             "/v1/catalog/us/songs",
             "/v1/catalog/us/search",
-            "/v1/catalog/us/songs",
         ]
     );
 }
@@ -2664,14 +2665,14 @@ fn the_artists_of_results_in_flight_at_sign_out_are_never_reported() {
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Artists(_)))
+            .any(|w| matches!(w, Waiting::Artists(..)))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(
         !rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Artists(_)))
+            .any(|w| matches!(w, Waiting::Artists(..)))
     );
     release(&rig);
     let late = rig.drain(Duration::from_millis(300));
@@ -3073,6 +3074,71 @@ fn a_sign_in_fingerprints_the_library_so_the_same_account_is_recognised() {
     let unread = evidence_after_sign_in(&["i.a1", "i.b2"], Some(500));
     assert_eq!(unread.library_fingerprint, None);
     assert_eq!(first.compare(&unread), AccountMatch::Unknown);
+}
+
+#[test]
+fn browse_rows_name_their_artists_so_a_played_home_song_links_to_its_artist_page() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let lookups = |rig: &Rig| {
+        rig.sent()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/catalog/us/songs")
+            .count()
+    };
+
+    // A page with one playable catalog row and one upload: only the playable row is looked up, after the page.
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    let page_at = out
+        .iter()
+        .position(|o| matches!(o, WorkerOut::Event(AppleEvent::BrowsePage { id: 1, .. })))
+        .expect("the page");
+    let links_at = out
+        .iter()
+        .position(|o| matches!(o, WorkerOut::Event(AppleEvent::TrackArtists(_))))
+        .expect("the links");
+    assert!(
+        page_at < links_at,
+        "the page goes first, so the host lists the song"
+    );
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    assert_eq!(lookups(&rig), 1);
+
+    // The same page shown again comes from the cache and names its artist at once, with no second lookup.
+    let out = rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    assert!(page_for(&out, 2).is_some(), "{out:?}");
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(lookups(&rig), 1);
+
+    // A new account forgets the links: the next page asks again.
+    rig.send(auth(AuthState::SignedOut));
+    sign_in_browse(&mut rig);
+    rig.send(browse_msg(3, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    assert_eq!(lookups(&rig), 2);
+}
+
+#[test]
+fn a_failed_browse_artist_lookup_is_asked_again_when_the_page_shows_again() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| {
+        logs(seen)
+            .iter()
+            .any(|l| l.contains("artist references failed"))
+    });
+    assert!(pairs(&out).is_empty());
+    rig.link.0.lock().unwrap().refs_status = None;
+    rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
 }
 
 #[test]

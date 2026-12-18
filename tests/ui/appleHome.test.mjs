@@ -681,6 +681,26 @@ test('Add music folders opens Settings at Library even when Settings has never b
   closeSettings();
 });
 
+test('a browse song links its artist once the host names it, and a row that cannot play never does', async () => {
+  const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
+  const { recent } = connect();
+  page(recent, 'recent', [row(801), row(802, { availability: 'unavailable' })], { next_cursor: 'k2' });
+  act('appleSeeAll', 'See all recently played');
+  const before = view();
+  assert.match(before, /<div class="ar ellipsis">Artist 801<\/div>/, 'plain text until an artist is named: no dead button');
+  assert.doesNotMatch(before, /data-route="appleArtist"/);
+  onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: 'c801', artist: '5001' }, { id: 'c802', artist: '5002' }] } });
+  // The list page redraws on its own: the playable row's artist opens the Apple artist page.
+  const after = view();
+  assert.match(after, /<div class="ar ellipsis"><button class="textlink" data-act="go" data-route="appleArtist" data-id="5001">Artist 801<\/button><\/div>/);
+  assert.match(after, /<div class="ar ellipsis">Artist 802<\/div>/, 'an unplayable row stays plain text');
+  assert.doesNotMatch(after, /data-id="5002"/);
+  // The same song in the player bar and Now playing uses the same link, so a played Home song opens its artist.
+  const sid = [...Lib.byIdent.entries()].find(([k]) => k.includes('c801'))[1];
+  assert.equal(artistLinkHtml(song(sid)), '<button class="textlink" data-act="go" data-route="appleArtist" data-id="5001">Artist 801</button>');
+  back();
+});
+
 test('leaving Apple Music ends every waiting timer and request', () => {
   status('notInstalled');
   assert.equal(AB.pending.size, 0);

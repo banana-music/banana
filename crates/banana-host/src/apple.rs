@@ -3873,6 +3873,54 @@ mod tests {
     }
 
     #[test]
+    fn a_playable_browse_row_takes_its_artist_link_and_an_unplayable_one_does_not() {
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::Recent);
+        router.relay_with_id(61, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 61,
+            generation: 1,
+            scope: 12,
+            collection: browse_collection(1),
+            request,
+            items: vec![
+                browse_song_row(
+                    "w1-12-0",
+                    apple("701", "Flutter"),
+                    AppleRowAvailability::Playable,
+                ),
+                browse_song_row(
+                    "w1-12-1",
+                    apple("702", "Not here"),
+                    AppleRowAvailability::Unavailable,
+                ),
+            ],
+            next_cursor: None,
+        });
+        // The worker names the artists after the page: the playable row's link reaches the page, so its artist name
+        // opens the artist page wherever the song is drawn (row, player bar, Now playing, queue).
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![
+            (cid("701"), cid("5001")),
+            (cid("702"), cid("5002")),
+        ]));
+        let [Outbound::AppleTrackArtists { tracks }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| (t.id.as_str(), t.artist.as_str()))
+                .collect::<Vec<_>>(),
+            [("701", "5001")]
+        );
+        // That artist can now be opened; the unplayable row's artist was never handed out.
+        assert!(!not_listed(&open_artist(&mut router, 62, "5001"), 62));
+        assert!(not_listed(&open_artist(&mut router, 63, "5002"), 63));
+    }
+
+    #[test]
     fn browse_pages_are_scoped_correlated_and_only_playable_rows_enter_the_allowlist() {
         let (mut router, _) = router();
         let state = browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);

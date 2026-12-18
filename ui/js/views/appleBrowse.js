@@ -5,10 +5,11 @@ import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/apple
 import {refKey} from '../logic/appleWire.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
-import {S} from '../state.js';
+import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {BARS, icon} from '../ui/icons.js';
+import {artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -176,6 +177,12 @@ export function appleConnectHtml() {
 /* ---------- The list page: a full shelf, Recently played, or an Apple album or playlist ---------- */
 export const isTracksView = view => view === 'playlistTracks' || view === 'albumTracks' || view === 'librarySongs' || view === 'favorites';
 
+/* A playable row's artist opens the Apple artist page once the host has named that artist (the same link the player bar
+   and Now playing show); until then, and for a row that can't play, it is plain text, never a dead button. */
+function rowArtist(it, playable) {
+ const s = playable && it.sid ? song(it.sid) : null;
+ return s && s.apple && s.appleArtistId ? artistLinkHtml(s) : esc(it.track.artist);
+}
 export function appleRowHtml(it, i, entry, title) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && S.cur && S.cur.song === it.sid;
@@ -184,7 +191,7 @@ export function appleRowHtml(it, i, entry, title) {
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
-  '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + esc(it.track.artist) + '</div>' + note + '</div></div></td>' +
+  '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '') + '</td></tr>';
