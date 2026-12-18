@@ -81,15 +81,21 @@ pub(crate) enum WorkerMsg {
     Requests(Vec<AppleRequest>),
     /// A notice the catalog did not take (everything but its own answers).
     Notice(Notice),
-    /// An art fetch finished: the route path, or `None` when the image could not be used.
+    /// An art fetch finished: the route path, or `None` when the image could not be used or the account epoch moved on
+    /// while it ran.
     Art {
         entry: EntryId,
         source: String,
+        url: ArtworkUrl,
+        epoch: u64,
         path: Option<String>,
     },
-    /// A search thumbnail download finished: the route path, or `None` when the image could not be used.
+    /// A search thumbnail download finished: the route path, or `None` when the image could not be used or the account
+    /// epoch moved on while it ran.
     Thumb {
         source: String,
+        url: ArtworkUrl,
+        epoch: u64,
         path: Option<String>,
     },
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
@@ -194,6 +200,14 @@ impl ArtWaiter {
             },
         }
     }
+}
+
+/// A waiter together with the account/store epoch that asked for it. An obsolete completion may only consume waiters
+/// of its own epoch; current waiters survive and are scheduled on a fresh fetch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingArt {
+    epoch: u64,
+    waiter: ArtWaiter,
 }
 
 /// Catalog slots that the optional artist lookups after a search leave free.
@@ -680,7 +694,8 @@ pub(crate) struct Worker<P: HelperPort> {
     art_queue: VecDeque<ArtworkUrl>,
     /// Who wants each background cover source that is queued, downloading, or being downloaded for the playing song: a
     /// source is downloaded once, however many search rows, artist page items, browse items or the playing song name it.
-    art_waiters: HashMap<String, Vec<ArtWaiter>>,
+    /// Each waiter remembers the store epoch that asked for it, so obsolete completions cannot consume current waiters.
+    art_waiters: HashMap<String, Vec<PendingArt>>,
     /// The background cover sources downloading now.
     art_running: HashSet<String>,
     /// The playing item that asked for a source whose background download is already running: it takes that download's
@@ -753,9 +768,10 @@ fn thumb_source(template: Option<&ArtworkTemplate>) -> Option<ArtworkUrl> {
 }
 
 /// The scheduler and store key of an artwork URL. The helper leaves `{c}` in a playback URL while Rust resolves it
-/// to `bb`, and either side may name a different edge, so the raw resolved URLs cannot be compared directly. Only the
-/// leading rendition size of the final path component is normalised (with `{c}`/`{f}` resolved there); the rest of
-/// the path, including directory-like files and any query or fragment, is kept exactly so distinct assets never collide.
+/// to `bb`, and either side may name a different edge, so the raw resolved URLs cannot be compared directly. Only a
+/// recognised CDN rendition under `/image/thumb/` with filename `<size>x<size>bb.<ext>` or `<size>x<size>{c}.<ext>`
+/// has its leading size and crop placeholder normalised; other paths, filename shapes, query strings and fragments
+/// stay exact.
 fn art_source_key(url: &ArtworkUrl) -> String {
     let text = url.as_str();
     let rest = text.strip_prefix("https://").unwrap_or(text);
@@ -771,30 +787,49 @@ fn art_source_key(url: &ArtworkUrl) -> String {
         return rest.to_owned();
     };
     let (directories, file) = path.split_at(last_slash + 1);
-    let file = file.replace("{c}", "bb").replace("{f}", "jpg");
-    let file = if file.starts_with("{w}x{h}") {
-        file
+    let file = if directories.starts_with("/image/thumb/") {
+        normalize_art_rendition(file)
     } else {
-        let bytes = file.as_bytes();
-        let mut digits = 0;
-        while digits < bytes.len() && bytes[digits].is_ascii_digit() {
-            digits += 1;
-        }
-        if digits > 0
-            && digits + 1 < bytes.len()
-            && bytes[digits].eq_ignore_ascii_case(&b'x')
-            && bytes[digits + 1].is_ascii_digit()
-        {
-            let mut end = digits + 1;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            format!("{{w}}x{{h}}{}", &file[end..])
-        } else {
-            file
-        }
+        file.to_owned()
     };
     format!("{origin}{directories}{file}{suffix}")
+}
+
+/// Aliases only the Apple/helper artwork rendition filename shape: digits-x-digits followed by `bb` or `{c}` and a
+/// jpg/jpeg/png extension. Anything else, such as `300x300-original.jpg`, stays exact so unrelated assets cannot share
+/// cached bytes.
+fn normalize_art_rendition(file: &str) -> String {
+    let bytes = file.as_bytes();
+    let mut width = 0;
+    while width < bytes.len() && bytes[width].is_ascii_digit() {
+        width += 1;
+    }
+    if width == 0
+        || width + 1 >= bytes.len()
+        || !bytes[width].eq_ignore_ascii_case(&b'x')
+        || !bytes[width + 1].is_ascii_digit()
+    {
+        return file.to_owned();
+    }
+    let mut height = width + 1;
+    while height < bytes.len() && bytes[height].is_ascii_digit() {
+        height += 1;
+    }
+    let rest = &file[height..];
+    let (crop, tail) = if let Some(tail) = rest.strip_prefix("bb") {
+        ("bb", tail)
+    } else if let Some(tail) = rest.strip_prefix("{c}") {
+        ("bb", tail)
+    } else {
+        return file.to_owned();
+    };
+    let Some(extension) = tail.strip_prefix('.') else {
+        return file.to_owned();
+    };
+    if !matches!(extension, "jpg" | "jpeg" | "png") {
+        return file.to_owned();
+    }
+    format!("{{w}}x{{h}}{crop}.{extension}")
 }
 
 /// The first artist of each song that names one, as `(song, artist)`.
@@ -876,30 +911,60 @@ impl<P: HelperPort> Worker<P> {
             WorkerMsg::Art {
                 entry,
                 source,
+                url,
+                epoch,
                 path,
             } => {
                 self.art_in_flight.remove(&source);
+                let current_epoch = self.art.store.epoch();
                 let current = self.engine.current_item().map(|(current, _)| current);
-                // Search, artist and browse waiters that asked for this image while the playing song was fetching it
-                // get it too, under the one cover byte rule.
-                if path.is_some() {
-                    self.deliver_art_waiters(&source, out);
+                if epoch == current_epoch {
+                    // Search, artist and browse waiters of this epoch that asked for this image while the playing song
+                    // was fetching it get it too, under the one cover byte rule.
+                    if path.is_some() {
+                        self.deliver_art_waiters(&source, out);
+                    } else {
+                        self.art_waiters.remove(&source);
+                    }
+                    if let Some(path) = path.filter(|_| current == Some(entry)) {
+                        out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
+                    }
                 } else {
-                    self.art_waiters.remove(&source);
-                }
-                if let Some(path) = path.filter(|_| current == Some(entry)) {
-                    out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
+                    // Obsolete foreground fetch: its bytes were rejected by the store epoch. Keep current-generation
+                    // waiters and schedule them a fresh fetch now that the foreground slot is free.
+                    if self.requeue_current_art_waiters(&source, &url, current_epoch) {
+                        self.start_background_art(out);
+                    }
                 }
             }
-            WorkerMsg::Thumb { source, path } => {
+            WorkerMsg::Thumb {
+                source,
+                url,
+                epoch,
+                path,
+            } => {
                 self.art_running.remove(&source);
-                if path.is_some() {
-                    self.deliver_art_waiters(&source, out);
+                let current_epoch = self.art.store.epoch();
+                let stale = epoch != current_epoch;
+                if !stale {
+                    if path.is_some() {
+                        self.deliver_art_waiters(&source, out);
+                    } else {
+                        self.art_waiters.remove(&source);
+                    }
                 } else {
-                    self.art_waiters.remove(&source);
+                    // Obsolete background fetch: do not consume waiters that arrived for the current epoch; queue a
+                    // fresh fetch for them once this running slot is freed.
+                    let _ = self.requeue_current_art_waiters(&source, &url, current_epoch);
                 }
-                if let Some((entry, url)) = self.play_after_thumb.remove(&source) {
-                    self.play_art_after_thumb(entry, &source, &url, path.is_some(), out);
+                if let Some((entry, retry_url)) = self.play_after_thumb.remove(&source) {
+                    self.play_art_after_thumb(
+                        entry,
+                        &source,
+                        &retry_url,
+                        !stale && path.is_some(),
+                        out,
+                    );
                 }
                 self.start_background_art(out);
             }
@@ -1093,10 +1158,11 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Reports the image held for `source` to every waiter that still names it, when it is small enough to be a cover.
-    /// The same size rule applies whichever download brought the image: a bigger one, valid for the playing song, gives
-    /// search rows, artist pages and browse pages nothing.
+    /// Reports the image held for `source` to every current-epoch waiter that still names it, when it is small enough to
+    /// be a cover. The same size rule applies whichever download brought the image: a bigger one, valid for the playing
+    /// song, gives search rows, artist pages and browse pages nothing.
     fn deliver_art_waiters(&mut self, source: &str, out: &mut Vec<WorkerOut>) {
+        let current_epoch = self.art.store.epoch();
         let waiters = self.art_waiters.remove(source).unwrap_or_default();
         if waiters.is_empty() {
             return;
@@ -1104,11 +1170,44 @@ impl<P: HelperPort> Worker<P> {
         let Held::Path(path) = self.art.store.held_within(source, COVER_MAX_BYTES as usize) else {
             return;
         };
-        for waiter in waiters {
-            if self.art_waiter_live(&waiter) {
-                out.push(WorkerOut::Event(waiter.event(path.clone())));
+        for pending in waiters {
+            if pending.epoch != current_epoch {
+                continue;
+            }
+            if self.art_waiter_live(&pending.waiter) {
+                out.push(WorkerOut::Event(pending.waiter.event(path.clone())));
             }
         }
+    }
+
+    /// Drops waiters of obsolete epochs for `source`; returns whether any waiter of `epoch` is still waiting.
+    fn retain_current_art_waiters(&mut self, source: &str, epoch: u64) -> bool {
+        let remains = match self.art_waiters.get_mut(source) {
+            Some(waiters) => {
+                waiters.retain(|pending| pending.epoch == epoch);
+                !waiters.is_empty()
+            }
+            None => false,
+        };
+        if !remains {
+            self.art_waiters.remove(source);
+        }
+        remains
+    }
+
+    /// After an obsolete fetch frees its running slot, keeps only current-epoch waiters for `source` and queues its URL
+    /// again so those waiters get a fresh download instead of being consumed by the stale completion.
+    fn requeue_current_art_waiters(&mut self, source: &str, url: &ArtworkUrl, epoch: u64) -> bool {
+        let remains = self.retain_current_art_waiters(source, epoch);
+        if remains
+            && !self
+                .art_queue
+                .iter()
+                .any(|queued| art_source_key(queued) == source)
+        {
+            self.art_queue.push_back(url.clone());
+        }
+        remains
     }
 
     /// Drops every browse art waiter of `scope`, and removes queued sources that no waiter names any more. Sources
@@ -1116,8 +1215,11 @@ impl<P: HelperPort> Worker<P> {
     fn drop_browse_art_scope(&mut self, scope: u64) {
         let mut emptied = Vec::new();
         for (source, waiters) in self.art_waiters.iter_mut() {
-            waiters.retain(|waiter| {
-                !matches!(waiter, ArtWaiter::Browse { scope: waiter_scope, .. } if *waiter_scope == scope)
+            waiters.retain(|pending| {
+                !matches!(
+                    pending.waiter,
+                    ArtWaiter::Browse { scope: waiter_scope, .. } if waiter_scope == scope
+                )
             });
             if waiters.is_empty() {
                 emptied.push(source.clone());
@@ -1136,7 +1238,7 @@ impl<P: HelperPort> Worker<P> {
     fn drop_all_browse_art_waiters(&mut self) {
         let mut emptied = Vec::new();
         for (source, waiters) in self.art_waiters.iter_mut() {
-            waiters.retain(|waiter| !matches!(waiter, ArtWaiter::Browse { .. }));
+            waiters.retain(|pending| !matches!(pending.waiter, ArtWaiter::Browse { .. }));
             if waiters.is_empty() {
                 emptied.push(source.clone());
             }
@@ -1415,9 +1517,13 @@ impl<P: HelperPort> Worker<P> {
         if !wanted {
             self.art_queue.push_back(url);
         }
+        let pending = PendingArt {
+            epoch: self.art.store.epoch(),
+            waiter,
+        };
         let waiters = self.art_waiters.entry(source).or_default();
-        if !waiters.contains(&waiter) {
-            waiters.push(waiter);
+        if !waiters.contains(&pending) {
+            waiters.push(pending);
         }
     }
 
@@ -1431,7 +1537,7 @@ impl<P: HelperPort> Worker<P> {
                 self.art_waiters.get(&key).is_none_or(|waiters| {
                     waiters
                         .iter()
-                        .all(|w| matches!(w, ArtWaiter::Browse { .. }))
+                        .all(|pending| matches!(pending.waiter, ArtWaiter::Browse { .. }))
                 })
             });
             let dropped = match victim {
@@ -1453,6 +1559,7 @@ impl<P: HelperPort> Worker<P> {
             };
             let source = art_source_key(&url);
             let epoch = self.art.store.epoch();
+            let retry_url = url.clone();
             let art = Arc::clone(&self.art);
             let tx = self.tx.clone();
             let thread_source = source.clone();
@@ -1460,6 +1567,8 @@ impl<P: HelperPort> Worker<P> {
                 let path = art.fetch_thumb(&url, epoch);
                 let _ = tx.send(WorkerMsg::Thumb {
                     source: thread_source,
+                    url: retry_url,
+                    epoch,
                     path,
                 });
             });
@@ -1501,11 +1610,14 @@ impl<P: HelperPort> Worker<P> {
         let art = Arc::clone(&self.art);
         let tx = self.tx.clone();
         let retry = url.clone();
+        let message_url = url.clone();
         let started = self.spawn("apple-art", move || {
             let path = art.fetch(&url, epoch);
             let _ = tx.send(WorkerMsg::Art {
                 entry,
                 source,
+                url: message_url,
+                epoch,
                 path,
             });
         });
