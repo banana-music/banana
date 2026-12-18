@@ -863,6 +863,55 @@ test('a late browse cover for the song already playing redraws the player at onc
   } finally { S.cur = null; S.up = []; onPlayerChange(); }
 });
 
+test('a cover that broke and is sent again draws in the player bar too, not only in Now playing', async () => {
+  const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
+  const { markArtBroken, artBroken } = await import('../../ui/js/ui/art.js');
+  const ART3 = '/art/' + '3'.repeat(32) + '.jpg';
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [row(981, { artKey: 'b11-0' })])]);
+  S.cur = { song: sidOf(981), key: 'q981' }; S.up = [];
+  const np = () => env.el('#np').innerHTML, bar = () => env.el('#barNow').outerHTML;
+  const drawn = html => html.includes('<img alt="" src="' + ART3 + '"');
+  try {
+    onPlayerChange();
+    bart(rec, 'b11-0', 'w1-1-981', ART3);
+    assert.ok(drawn(np()) && drawn(bar()), 'both covers drawn');
+    // The picture fails to load; the next playback update draws the placeholder in both places.
+    markArtBroken(ART3);
+    onPlayerChange();
+    assert.ok(!drawn(np()) && !drawn(bar()), 'both show the placeholder while the path is broken');
+    // The host sends the very same path again: both draw the picture again.
+    bart(rec, 'b11-0', 'w1-1-981', ART3);
+    assert.equal(artBroken(ART3), false);
+    assert.ok(drawn(np()), 'Now playing redrawn');
+    assert.ok(drawn(bar()), 'the player bar redrawn too');
+  } finally { S.cur = null; S.up = []; onPlayerChange(); }
+});
+
+test('a cover or credit redraw between Previous and its playback change keeps the Previous direction', async () => {
+  const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
+  const { noteSongDirection, takeSongDirection } = await import('../../ui/js/player/songTransition.js');
+  const ART4 = '/art/' + '4'.repeat(32) + '.jpg';
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [row(991, { artKey: 'b12-0' })])]);
+  S.cur = { song: sidOf(991), key: 'q991' }; S.up = [];
+  try {
+    onPlayerChange();
+    takeSongDirection(null, null);
+    // Previous is pressed; before its snapshot arrives the current song's cover and credits land.
+    noteSongDirection('prev');
+    bart(rec, 'b12-0', 'w1-1-991', ART4);
+    assert.ok(env.el('#barNow').outerHTML.includes(ART4), 'the cover was drawn');
+    onBridge({ op: 'appleTrackArtists', payload: { tracks: [{ id: 'c991', artist: '9101' }] } });
+    assert.match(env.el('#np').innerHTML, /data-id="9101"/, 'the credit was drawn');
+    assert.equal(takeSongDirection(null, null), 'prev', 'the hint is still there for the playback change');
+    // A real playback update still consumes it, as before.
+    noteSongDirection('prev');
+    onPlayerChange();
+    assert.equal(takeSongDirection(null, null), 'next', 'consumed by the playback redraw');
+  } finally { S.cur = null; S.up = []; onPlayerChange(); }
+});
+
 test('a new account generation turns kept artist links into plain text, and the same generation keeps them', async () => {
   const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
   const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');

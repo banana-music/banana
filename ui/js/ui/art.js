@@ -39,6 +39,9 @@ export function markArtBroken(url) {
 }
 export const artArrived = url => { brokenArt.delete(url); };
 export const artBroken = url => brokenArt.has(url);
+/* A cover path with whether it can be drawn, for redraw keys: a path that failed to load and is held again later keeps its
+   text, so a key built on the path alone would keep the placeholder drawn while it was broken. */
+export const artKey = url => url ? url + (brokenArt.has(url) ? '!' : '') : '';
 
 export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,

@@ -56,7 +56,7 @@ export function dropAppleArtists() {
 export function forgetArtistLinks() {
  let any = false;
  for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
- if (any) { onPlayerChange(); repaintLinks(); }
+ if (any) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
  return any;
 }
 
@@ -87,7 +87,7 @@ function forgetArtistLink(artist) {
   if (!s.appleArtists.some(c => c.id)) delete s.appleArtists;
   any = true;
  }
- if (any) onPlayerChange();
+ if (any) onPlayerChange({repaintOnly: true});
 }
 
 /* Called when an artist page is drawn. An artist with no entry (never asked, or pushed out of the cache) is asked now, and so is
@@ -167,5 +167,5 @@ export function onAppleTrackArtists(p) {
   if (Array.isArray(s.appleArtists) && s.appleArtists.map(c => c.id + '=' + (c.name || '')).join('|') === key) continue;
   s.appleArtists = artists; changed = true;
  }
- if (changed) { onPlayerChange(); repaintLinks(); }
+ if (changed) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
 }

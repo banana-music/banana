@@ -7,7 +7,7 @@ import {curFixButtons, renderBar} from './bar.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
-import {artHtml, songCover} from '../ui/art.js';
+import {artHtml, artKey, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
@@ -67,15 +67,17 @@ function transitionSongKey(s) {
  if (sound) return s.id + '|sound|' + sound;
  return s.id + '|credit|' + s.title + '|' + s.artistName;
 }
-export function onPlayerChange() {
+/* `opts.repaintOnly` marks a redraw that is not playback (a cover or artist credit arriving for a song already shown): it
+   leaves a pending Previous or Next hint for the playback change it belongs to, unless the song on screen did change. */
+export function onPlayerChange(opts = {}) {
  const s = curSong(), side = coverInSidebar(), shown = npShown();
  lastShown = shown;
  const songId = transitionSongKey(s), prevSongId = lastShownSong;
  const changed = !!(prevSongId && songId && prevSongId !== songId);
- // The pending direction is consumed on every change so a Prev that only restarted the same song never leaks
+ // The pending direction is consumed on every playback change so a Prev that only restarted the same song never leaks
  // into a later auto-advance. Without an action or host hint, only the old queue entry itself back at the
  // front of the new queue means Previous; a repeated song under another entry key stays Next.
- const direction = takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
+ const direction = opts.repaintOnly && !changed ? null : takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
  const reduced = changed && motionReduced();
  let capture = null;
  if (changed) {
@@ -84,7 +86,7 @@ export function onPlayerChange() {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);

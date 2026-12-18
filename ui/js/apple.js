@@ -5,7 +5,7 @@ import {artUrl, cleanSearchArt, cleanStatus, cleanTracks, clipQuery, u32, WIRE} 
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
 import {route} from './router.js';
-import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
+import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
 import {artArrived, artBroken} from './ui/art.js';
 import {$, esc} from './ui/dom.js';
@@ -196,16 +196,16 @@ export function setThumb(s, art) {
  // drew the placeholder draws the picture again.
  const revived = !!art && artBroken(art);
  if (art) artArrived(art);
- if (s.thumb === art) { if (revived) refreshPlayerFor(s, true); return revived; }
+ if (s.thumb === art) { if (revived) refreshPlayerFor(s); return revived; }
  s.thumb = art;
  s.art = s.queueArt || s.thumb;
- refreshPlayerFor(s, false);
+ refreshPlayerFor(s);
  return true;
 }
-function refreshPlayerFor(s, force) {
- if (!inPlayer(s.id)) return;
- if (force) resetNPKey();
- onPlayerChange();
+/* The player's redraw keys carry each cover's drawable state (artKey), so a revived path redraws the bar and Now playing
+   like a new one. Only a repaint: a pending Previous or Next hint stays for its playback change. */
+function refreshPlayerFor(s) {
+ if (inPlayer(s.id)) onPlayerChange({repaintOnly: true});
 }
 export function onAppleSearchArt(p) {
  const a = cleanSearchArt(p);
