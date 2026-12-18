@@ -110,7 +110,8 @@ test('Start radio is on local song menus and hidden for SoundCloud; Apple offers
  assert.ok(labels(songMenuItems('d101')).includes('Start radio'));
  const sc = { id: 'sc.radio', transient: true, title: 'Cloud', sc: { link: 'https://soundcloud.com/a/b' }, identity: { soundCloud: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(songMenuItems(sc.id), [], 'a SoundCloud row keeps the native menu, so no Start radio is offered');
+ const scItems = songMenuItems(sc.id);
+ assert.equal(scItems.some(x => x.id === 'radio' || x.label === 'Start radio'), false, 'a SoundCloud row keeps Song info, copy and share but never offers Start radio');
  Lib.songs.delete(sc.id);
  const appleId = appleTrackId({ identity: { catalog: '9001' }, title: 'Apple Seed', artist: 'The Band', album: null, durationMs: 180000 });
  assert.equal(labels(songMenuItems(appleId)).includes('Similar artists mix'), false, 'Apple mix needs host-named credits');

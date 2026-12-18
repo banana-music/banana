@@ -213,6 +213,9 @@ export function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => {
 export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); saveTimer = 0; write(); }
 
 export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
+/* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
+   Repeat one restarting the same entry at its end. Never persisted. */
+export const seekMarker = {count: 0};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
 /* Whether the player shows this song: the current song or one in Up next. */
 export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);

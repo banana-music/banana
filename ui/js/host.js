@@ -6,7 +6,7 @@ import {nudgeSkip, renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {hintSongDirection, noteSongDirection} from './player/songTransition.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, song, songFromMeta, songPlays, store} from './state.js';
+import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, seekMarker, song, songFromMeta, songPlays, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -172,9 +172,9 @@ export const A = {
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
- prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
- seekPreview(ms) { if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
- seek(ms) { ms = Math.round(ms); if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
+ prev() { seekMarker.count++; noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
+ seekPreview(ms) { seekMarker.count++; if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
+ seek(ms) { ms = Math.round(ms); seekMarker.count++; if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
