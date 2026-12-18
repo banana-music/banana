@@ -5,6 +5,7 @@ import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
 import {plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
+import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -125,13 +126,18 @@ export function sectionHtml(id) {
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
   }
-  case 'appearance': return group('Look', [
-   seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
-   seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']])
-  ]) + group('Layout and motion', [
+  case 'appearance': {
+   const z = cleanZoom(valueOf('zoom'));
+   const zoom = row('zoom', 'Zoom', 'Scales the whole app, including menus and dialogs.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
+   return group('Look', [
+    seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
+    seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
+    zoom
+   ]) + group('Layout and motion', [
    sw('showNowPlaying', 'Show Now playing panel', 'The right panel with the cover and Up next.'),
    sw('reduceMotion', 'Reduce animations', 'Turns off hover lifts, fades and the playing bars animation. Banana also follows your system setting.')
   ]);
+  }
   case 'shortcuts': return group('Keys', [
    row('k1', 'Play or pause', '', keys(['Space'])), row('k2', 'Next song', '', keys(['Ctrl', '→'])), row('k3', 'Previous song', '', keys(['Ctrl', '←'])),
    row('k4', 'Search', '', keys(['/'])), row('k5', 'Like the current song', '', keys(['L'])), row('k6', 'Open settings', '', keys(['Ctrl', ',']))
@@ -153,7 +159,7 @@ export function renderSettings(focusTab) {
  const d = $('#settings');
  const title = SECTIONS.find(s => s[0] === settingsTab)[1];
  const scroll = d.querySelector('.sbody') ? d.querySelector('.sbody').scrollTop : 0;
- d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Changes save as you go</div></div>' +
+ d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Settings are auto-saved.</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
  $$('#settings input[type=range]').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
@@ -175,6 +181,7 @@ export function refreshSettings() {
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (isLocked(k) || hostOwned(k)) return store.settings;
+ if (k === 'zoom') v = cleanZoom(v);
  store.settings[k] = v; save(); flushSave();
  const st = store.settings;
  applySettings();
@@ -185,8 +192,16 @@ export function rangeSetting(t) {
  const k = t.dataset.set; if (t.disabled || isLocked(k) || hostOwned(k)) return;
  const v = +t.value;
  t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%');
- const out = $('#xfOut'); if (out && k === 'crossfadeSec') out.textContent = v + ' s';
+ const out = k === 'zoom' ? $('#zoomOut') : k === 'crossfadeSec' ? $('#xfOut') : null;
+ if (out) out.textContent = k === 'zoom' ? v + '%' : v + ' s';
  setSetting(k, v);
+}
+// Appearance zoom steps, clamped to 90-120% in 5% steps; the Settings window refreshes after a button click.
+export function nudgeZoom(dir) {
+ const cur = cleanZoom(valueOf('zoom')), next = cleanZoom(cur + (dir < 0 ? -ZOOM.step : ZOOM.step));
+ if (next === cur || isLocked('zoom')) return false;
+ setSetting('zoom', next);
+ return true;
 }
 // The switch shows the host's value; it changes when the host answers with its settings.
 export function setHostSetting(k) { if (hostOwned(k) && hasOp('setSetting')) send('setSetting', {key: k, value: !H.settings[k]}); }

@@ -6,14 +6,22 @@ import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
 import {artHtml, markArtBroken} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
-import {icon, serviceIcon, serviceStack} from '../ui/icons.js';
+import {icon, navIcon, serviceIcon, serviceStack} from '../ui/icons.js';
 import {artFailed} from './index.js';
 
 export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
 /* ---------- Rendering: sidebar ---------- */
+let lastNavRoute = null;
 export function renderNav() {
  const items = [['home', 'Home', 'home'], ['library', 'Library', 'library'], ['liked', 'Liked songs', 'heart']];
- $('#nav').innerHTML = items.map(([r, label, ic]) => '<button class="navitem" data-act="go" data-route="' + r + '"' + (route.name === r ? ' aria-current="page"' : '') + '>' + (ic === 'heart' ? icon(ic).replace('<svg', '<svg class="ic-sm"') : icon(ic)) + '<span>' + label + '</span></button>').join('');
+ // Leaving Library is the one state change that plays the supplied bookshelf animation: books tip off and
+ // return once. Rendering the same page again (a late cover, a list refresh) never replays it.
+ const leavingLibrary = lastNavRoute === 'library' && route.name !== 'library';
+ lastNavRoute = route.name;
+ $('#nav').innerHTML = items.map(([r, label, ic]) => {
+  const on = route.name === r;
+  return '<button class="navitem" data-act="go" data-route="' + r + '"' + (on ? ' aria-current="page"' : '') + '>' + navIcon(ic, on, leavingLibrary && r === 'library') + '<span>' + label + '</span></button>';
+ }).join('');
  syncSling();
 }
 export const PLS = {filter: '', open: false};
