@@ -3,6 +3,7 @@ import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
+import {popHeart} from './ui/heart.js';
 import {appleCredits} from './ui/links.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -110,9 +111,9 @@ function updateLikeControls(id, on) {
  $$(selector).forEach(b => {
   b.setAttribute('aria-pressed', String(on));
   b.setAttribute('aria-label', label);
-  // Restart the small pop on every click by removing the class and forcing a reflow before adding it back;
-  // reduced motion removes the animation in CSS and keeps the instant fill.
-  if (b.classList) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); }
+  // The one shared heart animation (ui/heart.js): the pop on every click, plus the burst when the click liked the
+  // song. Reduced motion removes the animation in CSS and keeps the instant fill.
+  popHeart(b, on);
  });
 }
 export function newPlaylist() {

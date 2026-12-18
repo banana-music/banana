@@ -2,7 +2,7 @@ import {LIMITS, cleanLibrary} from './logic/clean.js';
 import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries} from './logic/libraryOrder.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {clamp, field, plural, shuffleArr} from './logic/util.js';
-import {renderVolume} from './player/bar.js';
+import {nudgeSkip, renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {hintSongDirection, noteSongDirection} from './player/songTransition.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
@@ -141,8 +141,9 @@ export const A = {
   }
  },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
- next() { noteSongDirection('next'); if (live) send('next'); else Sim.skip(false); },
- prev() { noteSongDirection('prev'); if (live) send('previous'); else Sim.prev(); },
+ next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
+ // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
+ prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
  seekPreview(ms) { if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
  seek(ms) { ms = Math.round(ms); if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },

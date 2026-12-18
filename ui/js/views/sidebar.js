@@ -1,5 +1,5 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
-import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
+import {PLAYLIST_SORTS, SERVICES, SERVICE_NAMES, applyShownOrder, filterByService, groupPlaylists, joinWords, playlistMatch, playlistServices, playlistSource, rowSrLabel, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
 import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
@@ -8,6 +8,7 @@ import {artHtml, markArtBroken} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon, navIcon, serviceIcon, serviceStack} from '../ui/icons.js';
 import {artFailed} from './index.js';
+import {bindListDrag, flipRows, isDragging, morphList, rowTops} from './sidebarMotion.js';
 import {recoverBrokenArt} from '../appleBrowse.js';
 
 export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
@@ -27,17 +28,17 @@ export function renderNav() {
 }
 export const PLS = {filter: '', open: false};
 export function sortedPlaylists() {
- return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
+ return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed, store.plOrder);
 }
 /* The sidebar list: the library's playlists plus, while a real Apple Music account is connected, one row per playlist of
    that account's library. Apple rows are views of the live account only: they are never written to Lib.playlists, save()
    or localStorage, and their Recently played order lives in memory with the account (appleBrowse.js). */
 function sidebarPlaylists() {
  const apple = liveAppleRows().concat(savedAppleRows());
- if (!apple.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
+ if (!apple.length) return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed, store.plOrder);
  const played = {...store.plPlayed};
  for (const r of apple) if (r.played) played[r.id] = r.played;
- return sortPlaylists([...Lib.playlists.values(), ...apple], store.plSort, played);
+ return sortPlaylists([...Lib.playlists.values(), ...apple], store.plSort, played, store.plOrder);
 }
 /* Apple's library playlists are still on their way and none from an earlier read can be shown yet. */
 const appleLoading = () => {
@@ -56,11 +57,12 @@ export function effectiveServiceFilter() {
  return SERVICES.includes(chosen) && connectedServices().includes(chosen) ? chosen : 'all';
 }
 export function playlistSortIsActive() {
- return store.plSort !== 'recent' || (multiService() && (store.plGroup === true || effectiveServiceFilter() !== 'all'));
+ return store.plSort !== 'custom' || (multiService() && (store.plGroup === true || effectiveServiceFilter() !== 'all'));
 }
 export function playlistMenuItems() {
  const items = [
   {heading: 'Sort by', group: 'sort'},
+  {id: 'sort:custom', label: 'Custom order', checked: store.plSort === 'custom', group: 'sort'},
   {id: 'sort:recent', label: 'Recently played', checked: store.plSort === 'recent', group: 'sort'},
   {id: 'sort:name', label: 'Name', checked: store.plSort === 'name', group: 'sort'},
   {id: 'sort:songs', label: 'Most songs', checked: store.plSort === 'songs', group: 'sort'}
@@ -72,7 +74,8 @@ export function playlistMenuItems() {
  items.push('-', {id: 'group:service', label: 'Group by service', checked: store.plGroup === true, checkbox: true});
  return items;
 }
-const PLAYLIST_SORTS = ['recent', 'name', 'songs'];
+/* A sort pick is the one change that moves rows around: the rows glide to their new places (FLIP), the sort icon gives a small
+   squash and, in an open menu, the check mark moves to the pick while the menu closes. */
 export function applyPlaylistMenuChoice(pick) {
  if (typeof pick !== 'string') return false;
  if (pick.startsWith('sort:')) {
@@ -87,8 +90,19 @@ export function applyPlaylistMenuChoice(pick) {
  } else if (pick === 'group:service') store.plGroup = !store.plGroup;
  else return false;
  save();
- renderPlaylists();
+ if (pick.startsWith('sort:')) { markMenuCheck(pick); tickSortIcon(); }
+ renderPlaylists({flip: pick.startsWith('sort:')});
  return true;
+}
+/* The check mark of the open menu moves to the pick in place, so it can transition while the menu closes. */
+function markMenuCheck(pick) {
+ for (const b of $$('#menu [data-mi^="sort:"]')) b.setAttribute('aria-checked', String(b.dataset.mi === pick));
+}
+/* The sort icon's small squash (2px down, scaleY .85, 240 ms), restarted on every sort change. */
+function tickSortIcon() {
+ const b = $('#plSortBtn');
+ if (!b || !b.classList) return;
+ b.classList.remove('ticked'); void b.offsetWidth; b.classList.add('ticked');
 }
 
 function providerVisible(p) {
@@ -127,7 +141,24 @@ function playlistRow(p, opts) {
  }
  const current = apple ? appleRowOpen(route, p) : route.name === 'playlist' && route.id === p.id;
  const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="playlist"';
- return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
+ // The row sits in two wrappers that let it fold away while a search filters it out (sidebar-motion.css): .plr animates its
+ // grid row from 1fr to 0fr, .plr-in clips it. A folded row is inert and out of the tab order. Every wrapper carries a data-mk
+ // key, so the list is patched in place (sidebarMotion.js morphList) and each row keeps its element across redraws.
+ const gone = !!(opts.query && !(opts.marks && opts.marks.has(p.id)));
+ const hit = opts.marks ? opts.marks.get(p.id) : null;
+ const button = '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + (gone ? ' tabindex="-1"' : '') + ' aria-roledescription="' + (opts.query ? 'playlist' : 'playlist, draggable') + '" data-mk="b">' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + titleHtml(p.title, hit) + '</span>' + body + '</span></button>';
+ return '<div class="plr' + (gone ? ' gone' : '') + '" data-mk="r:' + esc(p.id) + '" data-id="' + esc(p.id) + '"' + (gone ? ' inert' : '') + '><div class="plr-in" data-mk="i">' + button + '</div></div>';
+}
+/* A playlist title with the letters that match the search wrapped in <mark> (yellow text, no background). */
+function titleHtml(title, mark) {
+ if (!mark) return esc(title);
+ const chars = [...String(title)];
+ return esc(chars.slice(0, mark.at).join('')) + '<mark>' + esc(chars.slice(mark.at, mark.at + mark.len).join('')) + '</mark>' + esc(chars.slice(mark.at + mark.len).join(''));
+}
+/* "No playlist matches “…”." fades in (and out) in place, so it is always drawn while a search has text and only shown when
+   no playlist matches. */
+function noMatchHtml(query, show) {
+ return '<p class="plempty plnomatch' + (show ? ' show' : '') + '" data-mk="nomatch"' + (show ? ' role="status"' : ' aria-hidden="true"') + '>No playlist matches \u201c' + esc(query) + '\u201d.</p>';
 }
 
 function syncFailedCard(service) {
@@ -166,7 +197,7 @@ function filterPill(multi, chosen) {
   : '';
 }
 
-export function renderPlaylists() {
+export function renderPlaylists(opts) {
  const multi = multiService(), connected = connectedServices();
  const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true;
  // The live Apple Music read has its own card; a provider account state for Apple would only say the same thing twice.
@@ -174,8 +205,12 @@ export function renderPlaylists() {
  const failed = failedServices().filter(s => !(s === 'apple' && appleFail));
  let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
- list = searchPlaylists(list, PLS.filter);
+ // A search no longer removes the rows it does not match: they stay in the list and fold away (see playlistRow).
  const hasQuery = !!PLS.filter.trim();
+ const marks = new Map();
+ if (hasQuery) for (const p of list) { const m = playlistMatch(p.title, PLS.filter); if (m) marks.set(p.id, m); }
+ const rowOpts = {multi, showLogo: true, connected, query: hasQuery, marks};
+ const shown = hasQuery ? marks.size : list.length;
  const nothingConnected = providerActive() && connected.length === 0;
  // While Apple's playlists load the list keeps the local rows and holds the Apple rows' place with static rows.
  const appleWait = !hasQuery && appleLoading() && (chosen === 'all' || chosen === 'apple');
@@ -196,17 +231,22 @@ export function renderPlaylists() {
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
    const card = g.id === 'apple' && appleFail ? appleFailedCard() : fail ? syncFailedCard(g.id) : '';
    const wait = g.id === 'apple' && appleWait;
-   const rows = g.playlists.map(p => playlistRow(p, {multi, showLogo: g.id === 'mixed', connected})).join('') + (wait ? appleSkeleton(3) : '');
-   return '<section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + '><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : g.playlists.length) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
-  }).join('') : '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
+   const rows = g.playlists.map(p => playlistRow(p, {...rowOpts, showLogo: g.id === 'mixed'})).join('') + (wait ? appleSkeleton(3) : '');
+   const hits = hasQuery ? g.playlists.filter(p => marks.has(p.id)).length : g.playlists.length;
+   // A group whose playlists all stop matching folds away with them.
+   const folded = hasQuery && g.playlists.length > 0 && hits === 0 && !card && !wait;
+   return '<div class="plr plg' + (folded ? ' gone' : '') + '" data-mk="g:' + g.id + '"' + (folded ? ' inert' : '') + '><div class="plr-in" data-mk="i"><section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + ' data-mk="s"><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + ' data-mk="h">' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : hits) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '" data-mk="r">' + rows + '</div>') + '</section></div></div>';
+  }).join('') : (hasQuery ? '' : '<div class="plempty">No playlists yet.</div>');
+  if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  } else {
   if (appleFail) html += appleFailedCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
-  if (list.length) html += list.map(p => playlistRow(p, {multi, showLogo: true, connected})).join('');
+  if (list.length) html += list.map(p => playlistRow(p, rowOpts)).join('');
   if (appleWait) html += appleSkeleton(list.length ? 2 : 4);
-  else if (!list.length && (hasQuery || (!failed.length && !appleFail))) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
+  else if (!list.length && !hasQuery && !failed.length && !appleFail) html += '<div class="plempty">No playlists yet.</div>';
+  if (hasQuery) html += noMatchHtml(PLS.filter.trim(), shown === 0);
  }
- drawList(html, appleWait);
+ drawList(html, appleWait, !!(opts && opts.flip));
  markListEdges();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
@@ -228,28 +268,85 @@ export function watchListEdges() {
 /* Draws the list only when its markup changed, and keeps the list's scroll position and a focused row or button across
    the redraw (a late cover or an Apple page must never move the keyboard or the list). A cover that fails to load is
    drawn again as its placeholder, never as a broken image. */
-function drawList(html, busy) {
+function drawList(html, busy, flip) {
  const el = $('#pllist');
- if (el._plHtml === html && el.innerHTML === el._plSet) return;
+ // A redraw that arrives while a row is being dragged waits: the drop redraws the list with the newest state.
+ if (isDragging()) return;
+ if (!flip && el._plHtml === html && el.innerHTML === el._plSet) return;
  const a = document.activeElement;
- const had = a && typeof el.contains === 'function' && el.contains(a) && a.dataset ? a.dataset.fk || null : null;
+ const inside = a && typeof el.contains === 'function' && el.contains(a) && a.dataset;
+ const had = inside ? a.dataset.fk || null : null;
  const top = el.scrollTop;
- el.innerHTML = html;
+ const before = flip ? rowTops(el) : null;
+ // The list is patched in place where the page has a real DOM (rows keep their elements, so they can fold and glide);
+ // the string-only test stand-in sets innerHTML as before.
+ const patched = morphList(el, html);
+ if (!patched) el.innerHTML = html;
  el._plHtml = html; el._plSet = el.innerHTML;
  if (busy) el.setAttribute('aria-busy', 'true'); else el.removeAttribute('aria-busy');
  if (typeof top === 'number' && el.scrollTop !== top) el.scrollTop = top;
- if (had) {
-  const again = el.querySelector('[data-fk="' + CSS.escape(had) + '"]');
+ // Moving a focused row in the DOM drops its focus: the focused playlist keeps it, wherever it went.
+ if (inside && (!patched || document.activeElement !== a)) {
+  const again = patched && a.isConnected ? a : had ? el.querySelector('[data-fk="' + CSS.escape(had) + '"]') : null;
   if (again && typeof again.focus === 'function') again.focus({preventScroll: true});
- }
+ } else if (had && !inside) { /* nothing was focused in the list */ }
+ if (flip) flipRows(el, before);
  $$('img[data-tint-src]', el).forEach(img => {
+  if (img._plBound) return;
+  img._plBound = true;
   const failed = () => { const src = img.getAttribute('src'); if (markArtBroken(src)) { artFailed(); recoverBrokenArt(src); } };
   if (img.complete) { if (img.naturalWidth === 0) failed(); return; }
   img.addEventListener('error', failed, {once: true});
  });
 }
+/* The playlist search field is always in the page (index.html): a grid row that grows from 0 to 1fr pushes the list down, and
+   .pl-search-open on the sidebar reveals the box from the search icon's side (sidebar-motion.css). Closed, it is
+   visibility:hidden, so it cannot be tabbed into. */
 export function renderPlSearch() {
- const btn = $('#plSearchBtn'); btn.setAttribute('aria-pressed', PLS.open);
- $('#plSearchRow').innerHTML = PLS.open ? '<div class="plsearch">' + icon('search') + '<input id="plq" type="text" placeholder="Find a playlist" aria-label="Find a playlist" autocomplete="off" spellcheck="false" value="' + esc(PLS.filter) + '"><button class="iconbtn" data-act="plSearchClose" aria-label="Close playlist search">' + icon('x', 2) + '</button></div>' : '';
+ const btn = $('#plSearchBtn'), side = $('.side'), row = $('#plSearchRow'), input = $('#plq'), clear = $('#plSearchRow .sf-x');
+ btn.setAttribute('aria-pressed', PLS.open);
+ btn.setAttribute('aria-expanded', PLS.open);
+ if (side && side.classList) side.classList.toggle('pl-search-open', PLS.open);
+ if (row) row.setAttribute('aria-hidden', String(!PLS.open));
+ if (input) { input.tabIndex = PLS.open ? 0 : -1; if (input.value !== PLS.filter) input.value = PLS.filter; }
+ if (clear) clear.tabIndex = PLS.open ? 0 : -1;
  syncSling();
+}
+
+/* ---------- Custom order: drag and Alt+Arrow ---------- */
+/* Saves the new order of the playlists that were on screen (the rows of one list or one group) as the Custom order and
+   switches the sort to it, whatever sort was on: the order on screen at that moment becomes the user's own. Playlists that
+   are not in that list (another group, another service filter) keep their places. The other sorts never read or change it. */
+export function reorderShown(shownIds, opts) {
+ const base = sidebarPlaylists().filter(providerVisible).map(p => p.id);
+ store.plOrder = applyShownOrder(base, shownIds, store.plOrder).slice(0, 2000);
+ store.plSort = 'custom';
+ save();
+ renderPlaylists(opts);
+ return true;
+}
+const rowsIn = box => [...box.children].filter(c => c.classList.contains('plr') && !c.classList.contains('gone') && c.dataset.id);
+/* Alt+Arrow Up or Down on a focused playlist moves it one place, with the same glide as sorting. Focus stays on that playlist. */
+export function moveRowBy(row, delta) {
+ const box = row.parentElement, ids = rowsIn(box).map(c => c.dataset.id);
+ const id = row.dataset.id, i = ids.indexOf(id), j = i + delta;
+ if (i < 0 || j < 0 || j >= ids.length) return false;
+ ids.splice(i, 1); ids.splice(j, 0, id);
+ reorderShown(ids, {flip: true});
+ const again = $('#pllist .plr[data-id="' + CSS.escape(id) + '"] .plrow');
+ if (again) again.focus();
+ const note = $('#announce'), pl = Lib.playlists.get(id) || SIDEBAR.apple.rows.concat(SIDEBAR.apple.saved).find(x => x.id === id);
+ if (note) note.textContent = (pl ? pl.title : 'Playlist') + ' moved to position ' + (j + 1) + ' of ' + ids.length;
+ return true;
+}
+export function initPlaylistMotion(onReorder = () => {}) {
+ const list = $('#pllist');
+ bindListDrag(list, {canDrag: () => !PLS.filter.trim(), onDrop: ids => { reorderShown(ids); onReorder(); }});
+ list.addEventListener('keydown', e => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  const row = e.target && e.target.closest ? e.target.closest('.plr[data-id]') : null;
+  if (!row || PLS.filter.trim()) return;
+  e.preventDefault(); e.stopPropagation();
+  if (moveRowBy(row, e.key === 'ArrowUp' ? -1 : 1)) onReorder();
+ });
 }

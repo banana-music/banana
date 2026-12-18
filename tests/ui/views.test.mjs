@@ -84,7 +84,7 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
   assert.match(bar, /<span class="warn">File not found<\/span>/);
   assert.match(bar, /<button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="7">Retry<\/button>/);
   // One inner row the bar can restack in narrow windows; the buttons stay together after the text.
-  assert.match(bar, /^<div class="now un" id="barNow"><div class="nowin">.*<div class="ar ellipsis"><span class="warn">File not found<\/span><\/div><\/div><span class="nowfix"><button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="7">Retry<\/button><\/span><\/div><\/div>$/);
+  assert.match(bar, /^<div class="now un" id="barNow"><div class="nowin">.*<div class="ar ellipsis"><span class="warn">File not found<\/span><\/div><\/div><span class="nowfix"><button class="mini" data-act="skipCur">Skip<\/button><button class="mini" data-act="retryU" data-key="7">Retry<\/button><\/span><\/div><button class="heart "[^]*<\/button><\/div>$/);
   renderNP();
   assert.match(env.el('#np').innerHTML, /<div class="npwarn"><span class="warn" role="status">File not found<\/span><button class="mini" data-act="skipCur">Skip/);
   onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 7, track: track(1) }, availability: { state: 'unavailable', reason: 'decodeFailed' } }, lane: [], picks: [], can_next: false } });
@@ -259,7 +259,8 @@ test('Now playing shows the song, its heart and the real queue', () => {
   const np = env.el('#np').innerHTML;
   assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
   assert.match(np, /<h3 class="ellipsis">Song 1<\/h3>/);
-  assert.match(np, /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/);
+  assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart');
+  assert.match(nowHtml(Lib.songs.get(S.cur.song)), /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/, 'the play bar heart is the one like button for the current song');
   assert.match(np, /<h2 id="uph">Up next<\/h2><button class="linkbtn" data-act="clearQ">Clear<\/button>/);
   assert.equal((np.match(/class="uprow"/g) || []).length, 2, 'only the real queue, nothing invented');
   assert.match(np, /data-act="jump" data-key="2" aria-label="Play Song 2 by Artist One now">[^]*<span class="tm">3:00<\/span>/);
