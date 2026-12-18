@@ -1,10 +1,12 @@
 import {SET, Sim, live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {clamp, fmt} from '../logic/util.js';
+import {motionReduced} from '../motion.js';
 import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
+import {heartBtn} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
 import {barCoverHtml, coverInSidebar} from './cover.js';
@@ -13,11 +15,24 @@ import {barCoverHtml, coverInSidebar} from './cover.js';
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
 export const barCache = {};
 export function setOnce(key, value, apply) { if (barCache[key] !== value) { barCache[key] = value; apply(value); } }
+/* Play button morph (playbar handoff): two halves, each a clip-path polygon with four points in both shapes, so CSS can
+   transition one into the other (playbar.css, .24s). These are the handoff's exact percent strings for its 24-unit box. */
+export const SHAPES = {
+ pauseL: 'polygon(25.00% 18.75%, 41.67% 18.75%, 41.67% 81.25%, 25.00% 81.25%)',
+ pauseR: 'polygon(58.33% 18.75%, 75.00% 18.75%, 75.00% 81.25%, 58.33% 81.25%)',
+ playL: 'polygon(29.17% 18.75%, 56.25% 35.00%, 56.25% 65.00%, 29.17% 81.25%)',
+ playR: 'polygon(56.25% 35.00%, 81.25% 50.00%, 81.25% 50.00%, 56.25% 65.00%)'
+};
+/* The speaker: a body, a small wave (volume above 0), a big wave (above 50%) and an X (muted or at 0). bar.js sets
+   data-spk on the button and playbar.css fades each part with opacity .2s. */
+export const SPEAKER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="w1" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="w2" d="M19 5a10 10 0 0 1 0 14"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>';
+export const speakerState = (volume, muted) => muted || !(volume > 0) ? 'x' : volume > 50 ? 'w1 w2' : 'w1';
+const slider = (id, label, extra = '') => '<div class="' + id + '" id="' + id + '" role="slider" tabindex="0" aria-label="' + label + '" aria-valuemin="0"' + extra + '><div class="track"><div class="fill"></div></div><div class="knob"></div>' + (id === 'seek' ? '<span class="bubble" hidden></span>' : '') + '</div>';
 export function buildBar() {
  $('#bar').innerHTML = '<div class="now" id="barNow"></div>' +
-  '<div class="center"><div class="ctrls"><button class="ctl" id="shufBtn" data-act="shuffle" aria-label="Shuffle">' + icon('shuffle') + '</button><button class="ctl" id="prevBtn" data-act="prev" aria-label="Previous">' + icon('prev') + '</button><button class="ctl big" id="playBtn" data-act="toggle"></button><button class="ctl" id="nextBtn" data-act="next" aria-label="Next">' + icon('next') + '</button><button class="ctl" id="repBtn" data-act="repeat"></button></div>' +
-  '<div class="prog"><span class="tm" id="tPos">0:00</span><input type="range" id="seek" min="0" max="1" step="1" value="0" aria-label="Seek"><span class="tm" id="tDur">0:00</span></div></div>' +
-  '<div class="right"><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute"></button><div class="vol"><input type="range" id="vol" min="0" max="100" step="1" aria-label="Volume"></div></div>';
+  '<div class="center"><div class="ctrls"><button class="ctl tg" id="shufBtn" data-act="shuffle" aria-label="Shuffle">' + icon('shuffle') + '<span class="dot"></span></button><button class="ctl" id="prevBtn" data-act="prev" aria-label="Previous">' + icon('prev') + '</button><button class="ctl big" id="playBtn" data-act="toggle"><span class="pmbox" aria-hidden="true"><span class="pm" id="pmL"></span><span class="pm" id="pmR"></span></span></button><button class="ctl" id="nextBtn" data-act="next" aria-label="Next">' + icon('next') + '</button><button class="ctl tg" id="repBtn" data-act="repeat" data-mode="off">' + icon('repeat') + '<span class="one">1</span><span class="dot"></span></button></div>' +
+  '<div class="prog"><span class="tm" id="tPos">0:00</span>' + slider('seek', 'Seek', ' aria-valuenow="0" aria-valuemax="1" aria-disabled="true"') + '<span class="tm" id="tDur">0:00</span></div></div>' +
+  '<div class="right"><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '</div>';
 }
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
@@ -26,11 +41,21 @@ export function renderBar() {
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
- setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); b.innerHTML = icon(v ? 'pause' : 'play'); b.setAttribute('aria-label', v ? 'Pause' : 'Play'); });
- setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.innerHTML = icon(v === 'one' ? 'repeat1' : 'repeat'); b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', v === 'one' ? 'Repeat one song' : v === 'all' ? 'Repeat all' : 'Repeat'); });
- setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.max = Math.max(1, Math.round(dur / 1000)); r.disabled = !s; $('#tDur').textContent = fmt(dur); });
+ setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); $('#pmL').style.clipPath = v ? SHAPES.pauseL : SHAPES.playL; $('#pmR').style.clipPath = v ? SHAPES.pauseR : SHAPES.playR; b.setAttribute('aria-label', v ? 'Pause' : 'Play'); });
+ setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.dataset.mode = v; b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', v === 'one' ? 'Repeat one song' : v === 'all' ? 'Repeat all' : 'Repeat'); });
+ setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.setAttribute('aria-valuemax', Math.max(1, Math.round(dur / 1000))); r.setAttribute('aria-disabled', String(!s)); r.tabIndex = s ? 0 : -1; $('#tDur').textContent = fmt(dur); });
  setOnce('np', store.settings.showNowPlaying, v => { const b = $('#npBtn'); b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); });
  renderVolume(); tickProgress();
+}
+/* While the seek bar is dragged the time it shows is the dragged time, not the playing clock (sliders.js sets it). */
+export let seekPreviewMs = null;
+export function setSeekPreview(ms) { seekPreviewMs = ms; }
+/* Skip nudge: the arrow of the pressed button moves 4px toward its side and back (playbar.css). The animation restarts on
+   every press: drop the class, force a reflow, add it again. Reduced motion (setting or OS) skips it. */
+export function nudgeSkip(dir) {
+ const b = $(dir === 'prev' ? '#prevBtn' : '#nextBtn');
+ if (!b || !b.classList || motionReduced()) return;
+ b.classList.remove('nudge'); void b.offsetWidth; b.classList.add('nudge');
 }
 /* The current entry can be unavailable too. Skip moves on with Next: the host skips only upcoming
    entries. Retry asks the host to try the same entry again. */
@@ -45,6 +70,9 @@ function warnBar(r) {
  if (short === full) return '<span class="warn">' + esc(full) + '</span>';
  return '<span class="warn" title="' + esc(full) + '"><span aria-hidden="true">' + esc(short) + '</span><span class="sr">' + esc(full) + '</span></span>';
 }
+/* The play bar heart: shown for every song that can be liked in Banana (local songs and Apple catalog songs); a SoundCloud
+   item or an Apple upload without a catalog id has no like. */
+const likeable = s => !!s && !s.sc && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
 export function nowHtml(s) {
  if (!s) return '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
  const un = S.cur && S.cur.unavailable;
@@ -55,29 +83,30 @@ export function nowHtml(s) {
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
  const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
+ const heart = likeable(s) ? heartBtn(s.id) : '';
  const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;
  const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';
- if (!un) return '<div class="now' + (side ? ' no-cover' : '') + '" id="barNow">' + art + text + '</div>';
+ if (!un) return '<div class="now' + (side ? ' no-cover' : '') + '" id="barNow">' + art + text + heart + '</div>';
  // Unavailable: one inner row the bar restacks (title, reason, then Skip and Retry) when the
  // buttons would squeeze the title out. player.css sizes it by the width .now really gets.
- return '<div class="now un' + (side ? ' no-cover' : '') + '" id="barNow"><div class="nowin' + (side ? ' no-cover' : '') + '">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div></div>';
+ return '<div class="now un' + (side ? ' no-cover' : '') + '" id="barNow"><div class="nowin' + (side ? ' no-cover' : '') + '">' + art + text + '<span class="nowfix">' + curFixButtons() + '</span></div>' + heart + '</div>';
 }
 export function renderVolume() {
  const v = $('#vol'); if (!v) return;
  const waiting = live && !SET.got, b = $('#muteBtn');
- v.disabled = b.disabled = waiting;
+ b.disabled = waiting; v.setAttribute('aria-disabled', String(waiting));
  const val = waiting || S.muted ? 0 : S.volume;
- setOnce('vol', val, () => { if (document.activeElement !== v || +v.value !== val) v.value = val; v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuetext', val + '%'); });
- setOnce('mute', waiting || S.muted || !S.volume, m => { b.innerHTML = icon(m ? 'mute' : 'volume'); });
+ setOnce('vol', val, () => { v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuenow', val); v.setAttribute('aria-valuetext', val + '%'); });
+ setOnce('mute', speakerState(val, waiting || S.muted), spk => { b.dataset.spk = spk; });
  setOnce('muteLabel', S.muted, muted => b.setAttribute('aria-label', muted ? 'Unmute' : 'Mute'));
 }
 export function tickProgress() {
  const r = $('#seek'); if (!r) return;
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- const pos = seekDrag ? +r.value * 1000 : position();
- if (!seekDrag) r.value = Math.round(pos / 1000);
+ const pos = seekPreviewMs !== null ? seekPreviewMs : position();
  r.style.setProperty('--p', (dur ? clamp(pos / dur * 100, 0, 100) : 0) + '%');
+ r.setAttribute('aria-valuenow', Math.round(pos / 1000));
  r.setAttribute('aria-valuetext', fmt(pos) + ' of ' + fmt(dur));
  $('#tPos').textContent = fmt(pos);
  if (!live && S.playing && dur && pos >= dur && !seekDrag) Sim.skip(true);
