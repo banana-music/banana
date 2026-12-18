@@ -17,6 +17,9 @@
 .fs-top{position:relative;z-index:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;height:64px;padding:0 24px;flex:none}
 .fs-from{text-align:center;font:500 13px var(--ui);color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fs-tools{display:flex;gap:4px}
+.fs-tools .fs-tool-on{width:auto;min-width:28px;padding:0 8px;color:var(--accent-text);background:var(--s5)}
+.fs-badge{font-size:12px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fs-moreinfo{display:block;margin-top:10px;font-size:13px}
 .fs .iconbtn,.mini .iconbtn{color:var(--text2)}
 .fs .iconbtn:hover,.mini .iconbtn:hover{color:var(--text)}
 .fs .iconbtn[aria-pressed="true"],.mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}

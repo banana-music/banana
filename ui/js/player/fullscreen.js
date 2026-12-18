@@ -41,14 +41,39 @@ export function registerNowPlayingSlot(id, def) {
  return true;
 }
 export function unregisterNowPlayingSlot(id) { const had = slots.delete(id); redrawHooks(); return had; }
+/* label and badge may be strings or functions (read each time the button is drawn or updated); badge is short text shown
+   instead of the icon (a countdown); needsSong greys the button while nothing plays; menu marks a button that opens a menu
+   (aria-haspopup, aria-expanded). run(song, button) gets the clicked button so a menu can open under it. */
 export function registerNowPlayingAction(def) {
  if (!def || typeof def.id !== 'string' || !def.id || typeof def.run !== 'function') return false;
- actions.set(def.id, {id: def.id, label: String(def.label || def.id), icon: String(def.icon || 'info'), run: def.run});
+ actions.set(def.id, {id: def.id, label: def.label || def.id, icon: String(def.icon || 'info'), badge: def.badge, needsSong: !!def.needsSong, menu: !!def.menu, run: def.run});
  redrawHooks();
  return true;
 }
 export function unregisterNowPlayingAction(id) { const had = actions.delete(id); redrawHooks(); return had; }
-export function runNowPlayingAction(id) { const a = actions.get(id); if (!a) return false; try { a.run(curSong()); } catch { /* a hook must not break the player */ } return true; }
+export function runNowPlayingAction(id, button) { const a = actions.get(id); if (!a) return false; try { a.run(curSong(), button); } catch { /* a hook must not break the player */ } return true; }
+const read = v => { try { return typeof v === 'function' ? v() : v; } catch { return ''; } };
+function actionHtml(a) {
+ const label = String(read(a.label) || a.id), badge = String(read(a.badge) || '');
+ return '<button class="iconbtn' + (badge ? ' fs-tool-on' : '') + '" data-act="fsAction" data-id="' + esc(a.id) + '" aria-label="' + esc(label) + '" title="' + esc(label) + '"' +
+  (a.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + (a.needsSong && !curSong() ? ' disabled' : '') + '>' + (badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2)) + '</button>';
+}
+/* Updates the top bar's hook buttons in place (a countdown, a label, enabled or not) without rebuilding them, so a focused
+   button or an open menu is kept. nowplaying.js calls it with the sleep button's own updates. */
+export function updateNowPlayingActions() {
+ if (!open) return;
+ const tools = part('tools');
+ if (!tools || typeof tools.querySelector !== 'function') return;
+ for (const a of actions.values()) {
+  const b = tools.querySelector('[data-act="fsAction"][data-id="' + a.id + '"]');
+  if (!b) continue;
+  const label = String(read(a.label) || a.id), badge = String(read(a.badge) || '');
+  b.setAttribute('aria-label', label); b.setAttribute('title', label);
+  if (b.classList) b.classList.toggle('fs-tool-on', !!badge);
+  b.innerHTML = badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2);
+  if (a.needsSong) { if (curSong()) b.removeAttribute('disabled'); else b.setAttribute('disabled', ''); }
+ }
+}
 function redrawHooks() { if (open) { cache.slots = cache.tools = undefined; renderFullscreen(); } }
 
 const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This PC';
@@ -87,7 +112,7 @@ export function headHtml(s) {
  return '<div class="fs-ti"><h2 class="fs-title ellipsis">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeable(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
- const own = [...actions.values()].map(a => '<button class="iconbtn" data-act="fsAction" data-id="' + esc(a.id) + '" aria-label="' + esc(a.label) + '" title="' + esc(a.label) + '">' + icon(a.icon, 2) + '</button>').join('');
+ const own = [...actions.values()].map(actionHtml).join('');
  return own + '<button class="iconbtn" data-act="fsQueue" id="fsQueueBtn" aria-controls="fsQueue" aria-pressed="' + queueOpen + '" aria-label="Up next" title="Up next">' + icon('queue', 2) + '</button>' +
   '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>';
 }
@@ -106,7 +131,7 @@ export const fsQueueOpen = () => queueOpen;
 const root = () => $('#fs');
 const part = name => { const r = root(); return r && typeof r.querySelector === 'function' ? r.querySelector('[data-fs="' + name + '"]') : null; };
 /* Everything behind the view stops taking focus and clicks while it is open. */
-const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle';
+const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
 function setInert(on) { for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); } }
 
 function tint(s) {
@@ -130,6 +155,7 @@ export function renderFullscreen() {
   if (head) head.innerHTML = headHtml(s);
   cache.slots = undefined;
   tint(s);
+  if (cache.tools) updateNowPlayingActions();
  }
  if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
  if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }

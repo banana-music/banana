@@ -17,16 +17,19 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {closeFullscreen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
-import {enterMini, exitMini, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
+import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
+import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
+import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
+import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, looksLikeSoundCloud} from './soundcloud.js';
+import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -146,10 +149,15 @@ document.addEventListener('click', e => {
   case 'openFS': openFullscreen({from: b}); break;
   case 'closeFS': closeFullscreen(); break;
   case 'fsQueue': toggleFsQueue(); break;
-  case 'fsAction': runNowPlayingAction(id); break;
+  case 'fsAction': runNowPlayingAction(id, b); break;
   case 'openMini': enterMini(); break;
   case 'closeMini': exitMini(); break;
   case 'miniPin': setMiniPinned(!miniPinned()); break;
+  case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
+  case 'closeInfo': closeSongInfo(); break;
+  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
+  case 'share': shareSong(id || (S.cur && S.cur.song)); break;
+  case 'sleepMenu': toggleSleepMenu(b); break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
   case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
@@ -251,6 +259,7 @@ function runShortcut(action, target) {
  }
  return false;
 }
+const BEHIND_ACTIONS = new Set(['search', 'find', 'back', 'fwd', 'togglePanel', 'focusQueue']);
 function moveRowFocus(rows, current, key) {
  const n = listTargetIndex(rows.indexOf(current), rows.length, key, LIST_PAGE);
  if (n < 0) return false;
@@ -265,7 +274,8 @@ document.addEventListener('keydown', e => {
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
-  if (!settingsOpen && !$('#keep').open && !$('#clearQ').open && (fullscreenKeys(e) || miniKeys(e))) return;
+  // A modal dialog (Song info, Settings, a prompt) owns Esc: it closes itself, the view behind it stays.
+  if (!document.querySelector('dialog[open]') && (fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
   if (t.id === 'plTitle') { e.preventDefault(); t.blur(); return; }
@@ -290,7 +300,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#clearQ').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open) return;
  if (batchKeys(e)) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -313,6 +323,8 @@ document.addEventListener('keydown', e => {
  // ordinary printable keys still fall through to type-ahead when no shortcut claims them.
  const action = resolveShortcut(e, shortcutContext(t, {dialogOpen: !!document.querySelector('dialog[open]'), menuOpen: !$('#menu').hidden}));
  if (action) {
+  // While full screen or the mini player is up, the page behind is inert or hidden: keys that would search, navigate or move focus there do nothing.
+  if (BEHIND_ACTIONS.has(action) && (fsOpen() || miniActive())) { e.preventDefault(); return; }
   if (runShortcut(action, t)) e.preventDefault();
   return;
  }
@@ -367,6 +379,8 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
 applySettings();
 renderView({keepFocus: true});
 mountSonicBrand();
+installNowPlayingExtras();
+initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
  connectHost();
@@ -376,6 +390,7 @@ if (live) {
  [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
+setInterval(() => tickSleep(), 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 } finally {
  // The shell stays hidden until now (layout.css), so the first painted frame is the built page.

@@ -3,9 +3,12 @@ import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {pickSleepOption, sleepButtonLabel, sleepMenuItems, sleepStatus} from '../sleepTimer.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
-import {renderFullscreen} from './fullscreen.js';
+import {renderFullscreen, updateNowPlayingActions} from './fullscreen.js';
+import {closeMenu, openMenu} from '../ui/menu.js';
+import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
@@ -92,6 +95,31 @@ function upWarn(r) {
  return '<span class="ar warn ellipsis db" title="' + esc(full) + '"><span aria-hidden="true">' + esc(short) + '</span><span class="sr">' + esc(full) + '</span></span>';
 }
 
+/* Sleep timer button: clock icon at rest; active timer shows its remaining time or End of track. main.js calls
+   updateSleepButton on state and second changes so the button updates in place without rebuilding the panel or losing focus. */
+export function sleepButtonHtml() {
+ const st = sleepStatus(), label = sleepButtonLabel(st);
+ return '<button class="iconbtn sleepbtn' + (st.active ? ' sleepon' : '') + '" data-act="sleepMenu" aria-label="' + esc(label) + '" aria-haspopup="menu" aria-expanded="false" title="' + esc(label) + '">' + (st.active ? '<span class="sleepleft">' + esc(st.buttonText) + '</span>' : icon('clock')) + '</button>';
+}
+/* The sleep timer's menu under a button: the panel's clock and the full-screen top bar's clock share it. A second click closes it. */
+export function toggleSleepMenu(b) {
+ if (b && b.getAttribute && b.getAttribute('aria-expanded') === 'true') { closeMenu(); return; }
+ openMenu(b, sleepMenuItems(), {align: 'right', onPick: pick => {
+  if (pick === 'sleep:track' && !S.cur) { toast('Start a song before choosing End of track.'); return; }
+  pickSleepOption(pick);
+ }});
+}
+export function updateSleepButton() {
+ updateNowPlayingActions();
+ const np = $('#np');
+ const b = np && typeof np.querySelector === 'function' ? np.querySelector('.sleepbtn') : null;
+ const target = b || $('#np .sleepbtn');
+ if (!target) return;
+ const st = sleepStatus(), label = sleepButtonLabel(st);
+ if (target.classList) target.classList.toggle('sleepon', st.active);
+ target.setAttribute('aria-label', label); target.setAttribute('title', label);
+ target.innerHTML = st.active ? '<span class="sleepleft">' + esc(st.buttonText) + '</span>' : icon('clock');
+}
 /* Up next arrows follow the core's group rules: a row may swap with its neighbour only inside the same zone (Play next
    picks, one collection source, or the Add to queue tail). Demo entries carry no zone and reorder freely. */
 function upMoveOk(list, index, step) {
@@ -144,8 +172,10 @@ export function upFocusSpec(root) {
 
 export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar();
- // Full screen and the mini player open from here too; the panel's own hide button stays last.
- const head = '<div class="nphead"><h2>Now playing</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
+// Full screen and the mini player open from here too; Song info and the sleep timer follow; the panel's own hide button stays last.
+ const head = '<div class="nphead"><h2>Now playing</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button>'
+  + '<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits"' + (s ? '' : ' disabled') + '>' + icon('info') + '</button>' + sleepButtonHtml()
+  + '<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
  else {

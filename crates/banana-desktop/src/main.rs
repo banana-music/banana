@@ -193,13 +193,13 @@ mod desktop {
     const MINI_SIZE: (f64, f64) = (380.0, 176.0);
     const MINI_MIN: (f64, f64) = (300.0, 140.0);
     const NORMAL_MIN: (f64, f64) = (720.0, 560.0);
-    /// The gap the mini player keeps from the screen's right and bottom edges the first time it opens (the bottom one clears
-    /// the taskbar).
-    const MINI_MARGIN: (f64, f64) = (24.0, 72.0);
+    /// The gap the mini player keeps from the usable screen's right and bottom edges the first time it opens.
+    const MINI_MARGIN: (f64, f64) = (24.0, 24.0);
 
     /// What leaving the mini player puts back.
     struct NormalWindow {
-        size: PhysicalSize<u32>,
+        /// Logical, so a restore on a screen with another scale factor comes back the same size on screen.
+        size: LogicalSize<f64>,
         position: Option<PhysicalPosition<i32>>,
         maximized: bool,
     }
@@ -332,7 +332,10 @@ mod desktop {
                         self.window.set_maximized(false);
                     }
                     self.normal = Some(NormalWindow {
-                        size: self.window.inner_size(),
+                        size: self
+                            .window
+                            .inner_size()
+                            .to_logical(self.window.scale_factor()),
                         position: self.window.outer_position().ok(),
                         maximized,
                     });
@@ -362,18 +365,27 @@ mod desktop {
             }
         }
 
-        /// The bottom right corner of the screen the window is on, for the mini player's first place.
+        /// The bottom right corner of the usable screen the window is on (the work area, clear of a taskbar on any side), for
+        /// the mini player's first place. Without a work area it falls back to the whole monitor.
         fn corner(&self) -> Option<PhysicalPosition<i32>> {
-            let monitor = self.window.current_monitor()?;
-            let (at, area) = (monitor.position(), monitor.size());
+            let (left, top, right, bottom) = match banana_win32::work_area::of_window(&self.window)
+            {
+                Some(area) => area,
+                None => {
+                    let monitor = self.window.current_monitor()?;
+                    let (at, size) = (monitor.position(), monitor.size());
+                    (
+                        at.x,
+                        at.y,
+                        at.x + i32::try_from(size.width).ok()?,
+                        at.y + i32::try_from(size.height).ok()?,
+                    )
+                }
+            };
             let (size, scale) = (self.window.outer_size(), self.window.scale_factor());
-            let x = at.x + i32::try_from(area.width).ok()?
-                - i32::try_from(size.width).ok()?
-                - (MINI_MARGIN.0 * scale) as i32;
-            let y = at.y + i32::try_from(area.height).ok()?
-                - i32::try_from(size.height).ok()?
-                - (MINI_MARGIN.1 * scale) as i32;
-            Some(PhysicalPosition::new(x.max(at.x), y.max(at.y)))
+            let x = right - i32::try_from(size.width).ok()? - (MINI_MARGIN.0 * scale) as i32;
+            let y = bottom - i32::try_from(size.height).ok()? - (MINI_MARGIN.1 * scale) as i32;
+            Some(PhysicalPosition::new(x.max(left), y.max(top)))
         }
 
         fn deliver(&self, messages: Vec<Outbound>) {

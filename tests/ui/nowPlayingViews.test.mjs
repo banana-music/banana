@@ -406,7 +406,9 @@ test('the views are wired into the page: elements, styles, preloads, actions, ke
  assert.match(html, /<link rel="stylesheet" href="\/styles\/nowplaying-views\.css">/);
  for (const m of ['/js/player/fullscreen.js', '/js/player/mini.js', '/js/player/transport.js']) assert.ok(html.includes('<link rel="modulepreload" href="' + m + '">'), m);
  const main = read('ui/js/main.js');
- for (const c of ["case 'openFS': openFullscreen({from: b})", "case 'closeFS': closeFullscreen()", "case 'fsQueue': toggleFsQueue()", "case 'fsAction': runNowPlayingAction(id)", "case 'openMini': enterMini()", "case 'closeMini': exitMini()", "case 'miniPin': setMiniPinned(!miniPinned())", "case 'fullscreen': toggleFullscreen({from: target})"]) assert.ok(main.includes(c), c);
+ for (const c of ["case 'openFS': openFullscreen({from: b})", "case 'closeFS': closeFullscreen()", "case 'fsQueue': toggleFsQueue()", "case 'fsAction': runNowPlayingAction(id, b)", "case 'openMini': enterMini()", "case 'closeMini': exitMini()", "case 'miniPin': setMiniPinned(!miniPinned())", "case 'fullscreen': toggleFullscreen({from: target})"]) assert.ok(main.includes(c), c);
+ assert.match(read('ui/js/player/fullscreen.js'), /const BEHIND = '[^']*#selbar'/, 'the selection bar goes inert behind the full-screen view too');
+ assert.ok(main.includes("document.querySelector('dialog[open]')") && main.includes('BEHIND_ACTIONS'), 'a modal dialog owns Esc; page shortcuts are gated while a view is open');
  assert.match(main, /fullscreenKeys\(e\) \|\| miniKeys\(e\)/, 'Esc reaches the views before the page\'s own Esc');
  // F is in the one shortcut catalog and its resolver; the sheet and Settings list it
  const interfaceGroup = shortcutGroups(false).find(g => g.title === 'Interface');
