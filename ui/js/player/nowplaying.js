@@ -2,7 +2,8 @@ import {applyAccent} from '../appearance.js';
 import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
-import {motionReduced} from '../motion.js';
+import {motionReduced, whenMotionReduced} from '../motion.js';
+import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
@@ -15,6 +16,56 @@ import {heartBtn} from '../views/shared.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
 import {syncSling} from '../slingshot.js';
+
+let sonicBrand = null;
+let sonicMode = null;
+
+function syncSonicBrand(track) {
+ sonicMode?.set(S.playing && isSonicTrack(track && {title: track.title, album: albumTitle(track)}));
+}
+
+export function mountSonicBrand() {
+ if (sonicMode) return;
+ const brand = $('.bn-brand');
+ if (!brand?.querySelector('.bn-brand__layer')) return;
+ sonicBrand = brand;
+ sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced});
+ // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
+ const blueMark = $('.bn-brand__layer--blue .bn-brand__mark', sonicBrand);
+ blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
+ syncSonicBrand(curSong());
+}
+
+function cancelSonicSpins() {
+ for (const rect of $$('.bn-brand__layer--blue rect', sonicBrand)) {
+  for (const animation of rect.getAnimations()) animation.cancel();
+ }
+}
+
+whenMotionReduced(() => {
+ if (!sonicMode) return;
+ // Settle any dash in flight. A queued color change will now use the reduced-motion fade.
+ for (const part of $$('.bn-brand__layer, .bn-streak', sonicBrand)) {
+  for (const animation of part.getAnimations()) {
+   if (animation.effect.getTiming().duration === SONIC_TIMING.dashMs) animation.finish();
+  }
+ }
+ cancelSonicSpins();
+});
+
+export function unmountSonicBrand() {
+ if (!sonicMode) return;
+ sonicMode.destroy();
+ cancelSonicSpins();
+ const base = $('.bn-brand__layer', sonicBrand);
+ const blue = $('.bn-brand__layer--blue', sonicBrand);
+ for (const layer of [base, blue]) {
+  layer.style.removeProperty('opacity');
+  layer.style.removeProperty('clip-path');
+ }
+ sonicMode = null;
+ sonicBrand = null;
+}
 
 /* ---------- Now playing panel and player bar ---------- */
 // Up next shows up to 25 songs whether the big cover sits beside it or lives in the sidebar; the list scrolls inside the rail.
@@ -87,6 +138,7 @@ function transitionSongKey(s) {
 export function onPlayerChange(opts = {}) {
  const s = curSong(), side = coverInSidebar(), shown = npShown();
  lastShown = shown;
+ syncSonicBrand(s);
  const songId = transitionSongKey(s), prevSongId = lastShownSong;
  const changed = !!(prevSongId && songId && prevSongId !== songId);
  // The pending direction is consumed on every playback change so a Prev that only restarted the same song never leaks
