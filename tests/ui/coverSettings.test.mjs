@@ -552,6 +552,104 @@ test('Reduce animations swaps the cover with no flying layer and no text slide',
  env.classes.delete('reduce-motion');
 });
 
+test('the Now playing cover folds away and back instead of vanishing when the cover moves', async () => {
+ // The move measures the panel cover before the redraw drops it, then folds it.
+ const NP = read('ui/js/player/nowplaying.js');
+ assert.match(NP, /const panelCover = next \? rectOf\(\$\('#np \.bigart'\)\) : null;\n rememberCover\(next\);\n resetNPKey\(\);\n onPlayerChange\(\);\n foldPanelCover\(next, s, panelCover\);/);
+ assert.match(css['player.css'], /\.np \.bigart\.coverfold\{overflow:hidden;transform-origin:top center;pointer-events:none\}/);
+ assert.match(css['motion.css'], /\.reduce-motion \.coverfold\{display:none!important\}/);
+
+ const np = env.el('#np');
+ const anims = [];
+ const animate = el => (frames, opts) => { const a = { frames, opts, onfinish: null, oncancel: null, cancelled: false, cancel() { this.cancelled = true; } }; anims.push(a); return a; };
+ const copy = { attrs: {}, removed: false, setAttribute(k, v) { this.attrs[k] = v; }, remove() { this.removed = true; } };
+ copy.animate = animate(copy);
+ let inserted = null;
+ const head = { insertAdjacentHTML(pos, markup) { inserted = { pos, markup }; this.nextElementSibling = copy; } };
+ const big = { getBoundingClientRect: () => ({ left: 1100, top: 82, width: 318, height: 318 }) };
+ big.animate = animate(big);
+ const realQuery = np.querySelector;
+ np.querySelector = sel => sel === '.nphead' ? head : sel === '.bigart' ? big : null;
+ try {
+  env.classes.delete('reduce-motion');
+  // Leaving for the sidebar: a copy of the panel cover takes its place and folds from its height to zero.
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 1100, top: 82, width: 318, height: 318 }), true);
+  assert.equal(inserted.pos, 'afterend');
+  assert.match(inserted.markup, /^<span class="art bigart coverfold"/);
+  assert.equal(copy.attrs['aria-hidden'], 'true');
+  let a = anims.at(-1);
+  assert.equal(a.opts.duration, cover.COVER_DURATION);
+  assert.equal(a.opts.easing, cover.COVER_EASE);
+  assert.deepEqual(a.frames[0], { height: '318px', opacity: 1, transform: 'none' });
+  assert.deepEqual(a.frames[1], { height: '0px', opacity: 0, transform: 'scale(.92)', marginTop: '0px' });
+  assert.equal(copy.removed, false, 'the copy stays while it folds');
+  a.onfinish();
+  assert.equal(copy.removed, true, 'and is gone once folded');
+  // Coming back: the real panel cover unfolds from zero to its own height and stays.
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  a = anims.at(-1);
+  assert.deepEqual(a.frames[0], { height: '0px', opacity: 0, transform: 'scale(.92)', marginTop: '0px' });
+  assert.deepEqual(a.frames[1], { height: '318px', opacity: 1, transform: 'none' });
+  // A quick second move cuts the first short instead of stacking two.
+  copy.removed = false;
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), true);
+  assert.equal(a.cancelled, true, 'the unfold in progress is stopped');
+  const leaving = anims.at(-1);
+  cover.foldPanelCover(false, { id: 'c001' }, null);
+  assert.equal(leaving.cancelled, true);
+  assert.equal(copy.removed, true, 'the cut-short copy is removed');
+  // Reduce animations: nothing is drawn or animated.
+  env.classes.add('reduce-motion');
+  inserted = null; const count = anims.length;
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), false);
+  assert.equal(inserted, null); assert.equal(anims.length, count);
+  env.classes.delete('reduce-motion');
+  // No measured panel cover (it was not shown): nothing to fold.
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, null), false);
+  // Reduce animations turned on in the middle of an unfold, from the app setting: the real cover's animation stops at once.
+  const { applyMotion } = await import('../../ui/js/motion.js');
+  const app = env.el('#app');
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  const unfold = anims.at(-1);
+  cover.slideBar(1);
+  assert.equal(app.classList.contains('cover-left'), true);
+  store.settings.reduceMotion = true; applyMotion();
+  assert.equal(unfold.cancelled, true, 'the unfold is settled when the setting turns on');
+  assert.equal(app.classList.contains('cover-left'), false, 'and the text slide ends');
+  store.settings.reduceMotion = false; applyMotion();
+  // From the OS: the same.
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  const unfold2 = anims.at(-1);
+  env.os.set('(prefers-reduced-motion: reduce)', true);
+  assert.equal(unfold2.cancelled, true, 'the unfold is settled when the OS asks for less motion');
+  // Already reduced: turning it on again settles nothing new, and a flight in progress is ended too.
+  env.os.set('(prefers-reduced-motion: reduce)', false);
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), true);
+  const fold = anims.at(-1);
+  store.settings.reduceMotion = true; applyMotion();
+  assert.equal(fold.cancelled, true);
+  assert.equal(copy.removed, true, 'the folding copy goes at once');
+ } finally { np.querySelector = realQuery; store.settings.reduceMotion = false; env.os.set('(prefers-reduced-motion: reduce)', false); env.classes.delete('reduce-motion'); }
+});
+
+test('reduced motion turning on ends a cover flight in progress at once, revealing its destination', () => {
+ const app = env.el('#app');
+ const realAppend = app.append;
+ const layers = [];
+ const realCreate = document.createElement;
+ document.createElement = () => { const el = realCreate(); el.removed = false; el.remove = () => { el.removed = true; }; el.animate = () => ({ cancel() {} }); layers.push(el); return el; };
+ app.append = () => {};
+ env.classes.delete('reduce-motion');
+ let revealed = 0;
+ try {
+  assert.equal(cover.flyCover({ left: 0, top: 0, width: 56, height: 56 }, { id: 'c001' }, { left: 0, top: 400, width: 208, height: 208 }, () => { revealed++; }, true), true);
+  assert.equal(revealed, 0);
+  env.os.set('(prefers-reduced-motion: reduce)', true);
+  assert.equal(layers.at(-1).removed, true, 'the flying layer is gone');
+  assert.equal(revealed, 1, 'and the cover where it lands is shown');
+ } finally { document.createElement = realCreate; app.append = realAppend; env.os.set('(prefers-reduced-motion: reduce)', false); env.classes.delete('reduce-motion'); }
+});
+
 // A last check that main.js does not depend on a Settings node in the sidebar.
 test('main.js wires every Settings entry without a sidebar Settings element', () => {
  assert.match(MAIN, /case 'settings': openSettings\(\); break;/);

@@ -5,7 +5,7 @@ use banana_api::{ApiError, AppleCatalog, MockAppleCatalog};
 use banana_core::account::{AccountMatch, WipeReason};
 use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::queue::Origin;
+use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
@@ -441,6 +441,18 @@ impl Router {
                     };
                     (Input::Command(Command::SetShuffle { on: !shuffle }), true)
                 }
+                // The same cycle as the player bar's Repeat button, from the core's current mode.
+                TrayActionWire::CycleRepeat => {
+                    let QueueSnapshot::Open { repeat, .. } = self.session.snapshot() else {
+                        return Vec::new();
+                    };
+                    let mode = match repeat {
+                        RepeatMode::Off => RepeatMode::All,
+                        RepeatMode::All => RepeatMode::One,
+                        RepeatMode::One => RepeatMode::Off,
+                    };
+                    (Input::Command(Command::SetRepeat { mode }), true)
+                }
                 TrayActionWire::ShowWindow => {
                     return vec![self.snapshot_message(self.session.snapshot())];
                 }
@@ -465,7 +477,8 @@ impl Router {
             | Inbound::AppleRetry
             | Inbound::AppleSearch { .. }
             | Inbound::AppleArtist { .. }
-            | Inbound::AppleBrowse(_) => {
+            | Inbound::AppleBrowse(_)
+            | Inbound::AppleHiResArt { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

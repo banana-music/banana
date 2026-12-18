@@ -728,3 +728,109 @@ fn a_held_image_is_found_by_its_source_and_a_thumbnail_can_be_adopted_into_the_m
         main
     );
 }
+
+/// The address a shown cover came from is kept beside it, so a large cover can be derived for exactly that path; a path
+/// that is not held, or not a route path, has none.
+#[test]
+fn a_shown_cover_remembers_the_address_it_came_from() {
+    let memory = MemoryArt::default();
+    let origin = "https://is1-ssl.mzstatic.com/image/thumb/a/b/300x300bb.jpg";
+    let thumb = memory.insert_thumb("cover-key", ArtKind::Jpeg, b"t".to_vec());
+    assert_eq!(memory.origin_of(&thumb), None);
+    memory.set_origin(&thumb, origin);
+    assert_eq!(memory.origin_of(&thumb).as_deref(), Some(origin));
+    // The first address stays: a second source for the same image does not replace it.
+    memory.set_origin(
+        &thumb,
+        "https://is1-ssl.mzstatic.com/image/thumb/c/d/300x300bb.jpg",
+    );
+    assert_eq!(memory.origin_of(&thumb).as_deref(), Some(origin));
+    // Adopting the cover into the main list keeps its address.
+    let adopted = memory.adopt("cover-key").expect("adopted");
+    assert_eq!(memory.origin_of(&adopted).as_deref(), Some(origin));
+    let main = memory.insert("playing", ArtKind::Png, b"p".to_vec());
+    memory.set_origin(&main, origin);
+    assert_eq!(memory.origin_of(&main).as_deref(), Some(origin));
+    for bad in [
+        "/art/0123456789abcdef0123456789abcdef.jpg",
+        "/art/../x.jpg",
+        origin,
+        "",
+    ] {
+        memory.set_origin(bad, origin);
+        assert_eq!(memory.origin_of(bad), None, "{bad:?}");
+    }
+    // Once the cover list is cleared, its address goes with it.
+    memory.clear_thumbs();
+    assert_eq!(memory.origin_of(&thumb), None);
+}
+
+/// High-resolution covers live in a list of their own: bounded by count and bytes, served on the same route, never pushing
+/// out a thumbnail or the playing art, cleared with the account, and refused for an epoch that has passed.
+#[test]
+fn high_resolution_covers_are_bounded_apart_and_go_with_the_account() {
+    assert_eq!(HIRES_ART_CAP, 4);
+    assert_eq!(HIRES_ART_MAX_BYTES, 64 * 1024 * 1024);
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let playing = memory.insert("playing", ArtKind::Jpeg, b"playing".to_vec());
+    let thumb = memory.insert_thumb("thumb", ArtKind::Jpeg, b"thumb".to_vec());
+    let epoch = memory.epoch();
+    let first = memory
+        .insert_hires(epoch, "hi-0", ArtKind::Jpeg, b"large".to_vec())
+        .expect("stored");
+    assert_eq!(
+        memory.insert_hires(epoch, "hi-0", ArtKind::Jpeg, b"again".to_vec()),
+        Some(first.clone()),
+        "the same source keeps its key"
+    );
+    assert_eq!(memory.find_hires("hi-0"), Some(first.clone()));
+    assert_eq!(
+        memory.find_hires("thumb"),
+        None,
+        "the thumbnail list is not searched"
+    );
+    assert_eq!(
+        memory.find_source("hi-0"),
+        None,
+        "nor is the large list searched for thumbnails"
+    );
+    let served = serve_art(&sources, "GET", &url(hex_of(&first), "jpg")).expect("served");
+    assert_eq!(served.bytes, b"large");
+    // The count bound: the oldest large cover leaves first, the others stay.
+    for n in 1..=HIRES_ART_CAP {
+        memory.insert_hires(epoch, &format!("hi-{n}"), ArtKind::Png, vec![1]);
+    }
+    assert_eq!(memory.find_hires("hi-0"), None);
+    assert!(serve_art(&sources, "GET", &url(hex_of(&first), "jpg")).is_none());
+    assert_eq!(memory.len(), 2 + HIRES_ART_CAP);
+    // The byte bound: three large covers of a third of the budget and more cannot all stay.
+    let big = HIRES_ART_MAX_BYTES / 3 + 1;
+    for n in 0..3 {
+        memory.insert_hires(epoch, &format!("big-{n}"), ArtKind::Jpeg, vec![0; big]);
+    }
+    assert_eq!(memory.find_hires("big-0"), None);
+    assert!(memory.find_hires("big-1").is_some() && memory.find_hires("big-2").is_some());
+    // Neither bound touched the thumbnail or the playing art.
+    assert!(serve_art(&sources, "GET", &url(hex_of(&thumb), "jpg")).is_some());
+    assert!(serve_art(&sources, "GET", &url(hex_of(&playing), "jpg")).is_some());
+    // A run of thumbnails does not push out a large cover either.
+    for n in 0..THUMB_ART_CAP + 5 {
+        memory.insert_thumb(&format!("t{n}"), ArtKind::Jpeg, vec![1]);
+    }
+    assert!(memory.find_hires("big-2").is_some());
+    // The account goes: large covers go with the thumbnails, and a download from before cannot come back.
+    memory.clear_thumbs();
+    assert_eq!(memory.find_hires("big-2"), None);
+    assert_eq!(
+        memory.insert_hires(epoch, "late", ArtKind::Jpeg, b"late".to_vec()),
+        None
+    );
+    assert_eq!(memory.find_hires("late"), None);
+    assert!(
+        memory
+            .insert_hires(memory.epoch(), "fresh", ArtKind::Jpeg, b"f".to_vec())
+            .is_some()
+    );
+    assert!(serve_art(&sources, "GET", &url(hex_of(&playing), "jpg")).is_some());
+}

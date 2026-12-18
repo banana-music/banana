@@ -4,13 +4,13 @@ import {keyOk, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
 import {curFixButtons, renderBar} from './bar.js';
-import {coverInSidebar, flyCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
+import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
-import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
-import {artHtml, songCover} from '../ui/art.js';
+import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
+import {artHtml, artKey, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
-import {artistLinkHtml} from '../ui/links.js';
+import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {heartBtn} from '../views/shared.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
@@ -19,6 +19,16 @@ import {syncSling} from '../slingshot.js';
 /* ---------- Now playing panel and player bar ---------- */
 // Up next shows 4 songs beside the big cover, and 8 while the big cover lives in the sidebar.
 export const UP_NEXT = 4, UP_NEXT_EXPANDED = 8;
+
+/* Whether the Now playing panel is on screen: the setting is on and the window is wide enough (responsive.css hides the panel
+   at this width). A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
+export const NP_NARROW = '(max-width:1180px)';
+const mqNarrow = typeof matchMedia === 'function' ? matchMedia(NP_NARROW) : null;
+export const npShown = () => store.settings.showNowPlaying !== false && !(mqNarrow && mqNarrow.matches);
+let lastShown = null;
+/* The panel was shown or hidden (the setting or the window width): it is drawn again, so its cover can ask now. */
+export function syncNPShown() { if (lastNPKey && npShown() !== lastShown) onPlayerChange(); }
+if (mqNarrow && typeof mqNarrow.addEventListener === 'function') mqNarrow.addEventListener('change', () => syncNPShown());
 
 export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar();
@@ -31,7 +41,7 @@ export function renderNP() {
   // artist or album page and no like: it is not part of the library.
   // With the big cover in the sidebar the panel drops its own cover: title, artist, album and the
   // like button sit at the top and Up next takes the freed space.
-  body = (side ? '' : artHtml(songCover(s.id), 'bigart')) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
+  body = (side ? '' : bigCoverArt(s, 'bigart', npShown())) + '<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">' + esc(s.title) + '</h3><div class="sub ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumTitle(s))) : '') + '</div></div>' + (s.sc || s.apple ? '' : heartBtn(s.id)) + '</div>';
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
@@ -57,14 +67,17 @@ function transitionSongKey(s) {
  if (sound) return s.id + '|sound|' + sound;
  return s.id + '|credit|' + s.title + '|' + s.artistName;
 }
-export function onPlayerChange() {
- const s = curSong(), side = coverInSidebar();
+/* `opts.repaintOnly` marks a redraw that is not playback (a cover or artist credit arriving for a song already shown): it
+   leaves a pending Previous or Next hint for the playback change it belongs to, unless the song on screen did change. */
+export function onPlayerChange(opts = {}) {
+ const s = curSong(), side = coverInSidebar(), shown = npShown();
+ lastShown = shown;
  const songId = transitionSongKey(s), prevSongId = lastShownSong;
  const changed = !!(prevSongId && songId && prevSongId !== songId);
- // The pending direction is consumed on every change so a Prev that only restarted the same song never leaks
+ // The pending direction is consumed on every playback change so a Prev that only restarted the same song never leaks
  // into a later auto-advance. Without an action or host hint, only the old queue entry itself back at the
  // front of the new queue means Previous; a repeated song under another entry key stays Next.
- const direction = takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
+ const direction = opts.repaintOnly && !changed ? null : takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
  const reduced = changed && motionReduced();
  let capture = null;
  if (changed) {
@@ -73,7 +86,7 @@ export function onPlayerChange() {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, s.appleArtistId] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);
@@ -98,9 +111,12 @@ export function toggleCoverInSidebar(open, opts = {}) {
  // Moving the cover is instant: stop running song animations and drop every old-cover copy before measuring.
  settleSongTransitions();
  const from = rectOf($(next ? '#barNow .barcover' : '#sideCover'));
+ // The panel's own cover is measured before the redraw drops it, so it can fold away instead of vanishing.
+ const panelCover = next ? rectOf($('#np .bigart')) : null;
  rememberCover(next);
  resetNPKey();
  onPlayerChange();
+ foldPanelCover(next, s, panelCover);
  const dest = $(next ? '#sideCover' : '#barNow .barcover');
  const to = rectOf(dest);
  const reveal = () => { if (dest && dest.classList) dest.classList.remove('cover-arriving'); };

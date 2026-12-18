@@ -1257,6 +1257,50 @@ fn shell_shuffle_does_nothing_when_the_session_is_locked() {
 }
 
 #[test]
+fn shell_repeat_cycles_off_all_one_off_from_the_core_state() {
+    use banana_core::queue::RepeatMode;
+    let mut router = Router::new(HostMode::Demo);
+    for (id, expected) in [
+        (40, RepeatMode::All),
+        (41, RepeatMode::One),
+        (42, RepeatMode::Off),
+        (43, RepeatMode::All),
+    ] {
+        let result = tray(&mut router, id, "cycleRepeat");
+        assert!(
+            result.iter().any(|message| matches!(
+                message, Outbound::Snapshot(QueueSnapshot::Open { repeat, .. }) if *repeat == expected
+            )),
+            "{id}: {result:?}"
+        );
+    }
+    // The page's own setRepeat moves the same state, and the next click cycles on from there.
+    router.handle(
+        Sender::Ui,
+        &wire("ui", 44, "setRepeat", r#"{"mode":"one"}"#),
+    );
+    let result = tray(&mut router, 45, "cycleRepeat");
+    assert!(result.iter().any(|message| matches!(
+        message,
+        Outbound::Snapshot(QueueSnapshot::Open {
+            repeat: RepeatMode::Off,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn shell_repeat_does_nothing_when_the_session_is_locked() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "signOut", "{}"));
+    let QueueSnapshot::Locked { rev } = router.snapshot() else {
+        panic!("sign out must lock the session");
+    };
+    assert!(tray(&mut router, 2, "cycleRepeat").is_empty());
+    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { rev: after } if rev == after));
+}
+
+#[test]
 fn demo_catalog_errors_map_to_not_allowed_and_are_logged_by_name() {
     let mut catalog = banana_api::MockAppleCatalog::demo();
     catalog.fail_next(banana_api::ApiError::Offline);

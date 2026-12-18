@@ -74,6 +74,8 @@ struct Answers {
     search_artists: bool,
     /// The status a lookup that asks for artists answers with, when it is not a success.
     refs_status: Option<u16>,
+    /// A lookup that asks for artists credits each song to two named artists (see [`duo_of`]).
+    duo_artists: bool,
     /// The artist page: its status when not a success, and the songs and albums it lists.
     artist_status: Option<u16>,
     artist_songs: Vec<String>,
@@ -429,6 +431,17 @@ fn artist_of(id: &str) -> Value {
     json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists"}]}})
 }
 
+/// The relationship of a song credited to two artists, as `include=artists` returns it: each artist with its name, in
+/// credit order, plus entries the parser must skip (the first artist again, and a resource of another type).
+fn duo_of(id: &str) -> Value {
+    json!({"artists": {"data": [
+        {"id": format!("a{id}"), "type": "artists", "attributes": {"name": "Loathe"}},
+        {"id": format!("b{id}"), "type": "artists", "attributes": {"name": "NOWHERE2RUN"}},
+        {"id": format!("a{id}"), "type": "artists", "attributes": {"name": "Loathe"}},
+        {"id": "x1", "type": "albums", "attributes": {"name": "Not an artist"}}
+    ]}})
+}
+
 fn answer(id: u32, status: Option<u16>, data: Value) -> Notice {
     let ok = status.is_none();
     Notice::Event(Received {
@@ -617,7 +630,11 @@ impl HelperLink for Link {
                 .split(',')
                 .map(|id| {
                     let mut item = song(id);
-                    item["relationships"] = artist_of(id);
+                    item["relationships"] = if a.duo_artists {
+                        duo_of(id)
+                    } else {
+                        artist_of(id)
+                    };
                     item
                 })
                 .collect();
@@ -966,11 +983,13 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
         })
         .collect();
     assert_eq!(ids, ["101", "102"]);
-    rig.send(search(8));
-    rig.until(|seen| !events(seen).is_empty());
     rig.until(|seen| !pairs(seen).is_empty());
+    rig.send(search(8));
+    // The same results again: their artists are known, so they go out with the results and no lookup is sent.
+    let again = rig.until(|seen| !events(seen).is_empty());
+    assert!(!pairs(&again).is_empty(), "{again:?}");
     rig.drain(Duration::from_millis(100));
-    // One storefront read, two searches, and after each search one lookup for the artists of its results.
+    // One storefront read, two searches, and one lookup for the artists of the first results.
     assert_eq!(
         rig.sent(),
         [
@@ -978,7 +997,6 @@ fn a_search_reads_the_storefront_once_then_returns_catalog_tracks() {
             "/v1/catalog/us/search",
             "/v1/catalog/us/songs",
             "/v1/catalog/us/search",
-            "/v1/catalog/us/songs",
         ]
     );
 }
@@ -1199,6 +1217,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
+            artists: Vec::new(),
             year: None,
         })
         .collect()
@@ -1918,7 +1937,34 @@ fn pairs(out: &[WorkerOut]) -> Vec<(String, String)> {
             _ => None,
         })
         .flatten()
-        .map(|(song, artist)| (song.as_str().to_owned(), artist.as_str().to_owned()))
+        .map(|(song, artists)| (song.as_str().to_owned(), artists[0].id.as_str().to_owned()))
+        .collect()
+}
+
+/// The `(song, [(artist, name)])` credits in some output, in order.
+type Credits = Vec<(String, Vec<(String, Option<String>)>)>;
+fn credits(out: &[WorkerOut]) -> Credits {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::TrackArtists(pairs) => Some(pairs.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|(song, artists)| {
+            (
+                song.as_str().to_owned(),
+                artists
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.id.as_str().to_owned(),
+                            a.name.as_ref().map(|n| n.as_str().to_owned()),
+                        )
+                    })
+                    .collect(),
+            )
+        })
         .collect()
 }
 
@@ -1973,6 +2019,43 @@ fn after_a_search_each_result_gets_its_artist_in_a_message_of_its_own() {
             "/v1/catalog/us/songs"
         ]
     );
+}
+
+#[test]
+fn a_song_credited_to_two_artists_names_both_in_order_with_their_own_ids_and_names() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().duo_artists = true;
+    rig.send(search(7));
+    let out = rig.until(|seen| !credits(seen).is_empty());
+    let duo = |id: &str| {
+        (
+            id.to_owned(),
+            vec![
+                (format!("a{id}"), Some("Loathe".to_owned())),
+                (format!("b{id}"), Some("NOWHERE2RUN".to_owned())),
+            ],
+        )
+    };
+    // The first stays first, the second keeps its own id, a repeat and a resource of another type are skipped.
+    assert_eq!(credits(&out), [duo("101"), duo("102")]);
+}
+
+#[test]
+fn browse_rows_shown_again_name_every_credited_artist_from_memory() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().duo_artists = true;
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !credits(seen).is_empty());
+    let both = vec![
+        ("a101".to_owned(), Some("Loathe".to_owned())),
+        ("b101".to_owned(), Some("NOWHERE2RUN".to_owned())),
+    ];
+    assert_eq!(credits(&out), [("101".to_owned(), both.clone())]);
+    // From the cache, the remembered credits go out whole, not cut to the first artist.
+    let out = rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    assert_eq!(credits(&out), [("101".to_owned(), both)]);
 }
 
 #[test]
@@ -2664,14 +2747,14 @@ fn the_artists_of_results_in_flight_at_sign_out_are_never_reported() {
         rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Artists(_)))
+            .any(|w| matches!(w, Waiting::Artists(..)))
     );
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(
         !rig.worker
             .waiting
             .iter()
-            .any(|w| matches!(w, Waiting::Artists(_)))
+            .any(|w| matches!(w, Waiting::Artists(..)))
     );
     release(&rig);
     let late = rig.drain(Duration::from_millis(300));
@@ -3073,6 +3156,71 @@ fn a_sign_in_fingerprints_the_library_so_the_same_account_is_recognised() {
     let unread = evidence_after_sign_in(&["i.a1", "i.b2"], Some(500));
     assert_eq!(unread.library_fingerprint, None);
     assert_eq!(first.compare(&unread), AccountMatch::Unknown);
+}
+
+#[test]
+fn browse_rows_name_their_artists_so_a_played_home_song_links_to_its_artist_page() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let lookups = |rig: &Rig| {
+        rig.sent()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/catalog/us/songs")
+            .count()
+    };
+
+    // A page with one playable catalog row and one upload: only the playable row is looked up, after the page.
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    let page_at = out
+        .iter()
+        .position(|o| matches!(o, WorkerOut::Event(AppleEvent::BrowsePage { id: 1, .. })))
+        .expect("the page");
+    let links_at = out
+        .iter()
+        .position(|o| matches!(o, WorkerOut::Event(AppleEvent::TrackArtists(_))))
+        .expect("the links");
+    assert!(
+        page_at < links_at,
+        "the page goes first, so the host lists the song"
+    );
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    assert_eq!(lookups(&rig), 1);
+
+    // The same page shown again comes from the cache and names its artist at once, with no second lookup.
+    let out = rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    assert!(page_for(&out, 2).is_some(), "{out:?}");
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(lookups(&rig), 1);
+
+    // A new account forgets the links: the next page asks again.
+    rig.send(auth(AuthState::SignedOut));
+    sign_in_browse(&mut rig);
+    rig.send(browse_msg(3, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    assert_eq!(lookups(&rig), 2);
+}
+
+#[test]
+fn a_failed_browse_artist_lookup_is_asked_again_when_the_page_shows_again() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| {
+        logs(seen)
+            .iter()
+            .any(|l| l.contains("artist references failed"))
+    });
+    assert!(pairs(&out).is_empty());
+    rig.link.0.lock().unwrap().refs_status = None;
+    rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
 }
 
 #[test]
@@ -7040,4 +7188,202 @@ fn an_account_change_after_the_deadline_passed_still_reports_nothing_of_the_old_
             "new_sign_in {new_sign_in}: {late:?}"
         );
     }
+}
+
+// ---------- high-resolution covers ----------
+
+fn cover_url(dir: &str) -> String {
+    format!("https://is1-ssl.mzstatic.com/image/thumb/Music/v4/{dir}/cover.jpg/300x300bb.jpg")
+}
+
+fn large_url(dir: &str) -> String {
+    format!("https://is1-ssl.mzstatic.com/image/thumb/Music/v4/{dir}/cover.jpg/10000x10000-999.jpg")
+}
+
+/// Downloads a cover through the worker's own cover path, as a search or browse page would, and returns the path shown.
+fn show_cover(rig: &Rig, dir: &str) -> String {
+    let url = ArtworkUrl::parse(&cover_url(dir)).expect("a valid cover address");
+    rig.worker
+        .art
+        .fetch_thumb(&url, rig.worker.art.store.epoch())
+        .expect("the cover is held")
+}
+
+fn ask_hires(request: u32, path: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::HiResArt {
+        request,
+        path: path.to_owned(),
+    }])
+}
+
+fn large_fetches(rig: &Rig, dir: &str) -> usize {
+    let large = large_url(dir);
+    rig.fetcher
+        .urls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|url| **url == large)
+        .count()
+}
+
+fn hires_answer(out: &[WorkerOut], request: u32) -> Option<(String, String)> {
+    events(out).into_iter().find_map(|event| match event {
+        AppleEvent::HiResArt {
+            request: r,
+            path,
+            hires_path,
+        } if *r == request => Some((path.clone(), hires_path.clone())),
+        _ => None,
+    })
+}
+
+fn hires_failed(out: &[WorkerOut], request: u32) -> bool {
+    events(out)
+        .into_iter()
+        .any(|event| matches!(event, AppleEvent::HiResArtFailed { request: r } if *r == request))
+}
+
+#[test]
+fn a_large_cover_is_derived_from_the_shown_cover_and_downloaded_once() {
+    let mut rig = signed_in_rig(&[]);
+    let shown = show_cover(&rig, "aa");
+    assert_eq!(
+        rig.worker.art.store.origin_of(&shown).as_deref(),
+        Some(cover_url("aa").as_str()),
+        "the cover path keeps the address it came from"
+    );
+    // Two surfaces ask for the same cover: one download answers both.
+    let mut out = rig.send(ask_hires(1, &shown));
+    out.extend(rig.send(ask_hires(2, &shown)));
+    out.extend(rig.until(|seen| hires_answer(seen, 2).is_some()));
+    let (path, large) = hires_answer(&out, 1).expect("the first request is answered");
+    assert_eq!(path, shown);
+    assert_eq!(hires_answer(&out, 2), Some((shown.clone(), large.clone())));
+    assert!(
+        banana_ipc::is_art_route(&large) && large != shown,
+        "{large}"
+    );
+    assert_eq!(large_fetches(&rig, "aa"), 1);
+    // Held now: the next request is answered at once, with no download.
+    let out = rig.send(ask_hires(3, &shown));
+    assert_eq!(hires_answer(&out, 3), Some((shown.clone(), large)));
+    assert_eq!(large_fetches(&rig, "aa"), 1);
+    // The small cover is untouched.
+    assert_eq!(
+        rig.worker.art.store.find_source(&art_source_key(
+            &ArtworkUrl::parse(&cover_url("aa")).unwrap()
+        )),
+        Some(shown)
+    );
+}
+
+#[test]
+fn a_large_cover_that_cannot_be_used_keeps_the_thumbnail_and_is_not_asked_for_again() {
+    let mut rig = signed_in_rig(&[]);
+    let shown = show_cover(&rig, "bb");
+    *rig.fetcher.fail_contains.lock().unwrap() = Some("10000x10000".into());
+    rig.send(ask_hires(1, &shown));
+    let out = rig.until(|seen| hires_failed(seen, 1));
+    assert!(hires_answer(&out, 1).is_none());
+    // Remembered: no second download for the same cover, the answer comes at once.
+    let out = rig.send(ask_hires(2, &shown));
+    assert!(hires_failed(&out, 2));
+    assert_eq!(large_fetches(&rig, "bb"), 1);
+    assert_eq!(
+        rig.worker.art.store.origin_of(&shown).as_deref(),
+        Some(cover_url("bb").as_str()),
+        "the thumbnail stays"
+    );
+    // An image too large for the cap, or not a picture at all, is a failure too.
+    *rig.fetcher.fail_contains.lock().unwrap() = None;
+    let big = show_cover(&rig, "cc");
+    rig.fetcher
+        .size
+        .store(MAX_HIRES_ART_BYTES as usize + 1, Ordering::SeqCst);
+    rig.send(ask_hires(3, &big));
+    let out = rig.until(|seen| hires_failed(seen, 3));
+    assert!(hires_answer(&out, 3).is_none());
+    assert_eq!(rig.worker.art.store.find_hires(&large_url("cc")), None);
+}
+
+#[test]
+fn large_covers_are_never_fetched_without_an_account_or_a_known_apple_address() {
+    // Not signed in: the request ends at once and nothing is downloaded.
+    let mut rig = new_rig(&[]);
+    let shown = show_cover(&rig, "dd");
+    let before = rig.fetcher.count.load(Ordering::SeqCst);
+    assert!(hires_failed(&rig.send(ask_hires(1, &shown)), 1));
+    let mut rig = signed_in_rig(&[]);
+    // A path the worker never issued, and an image held without an Apple address, have no large form.
+    let local = rig
+        .worker
+        .art
+        .store
+        .insert("local", ArtKind::Png, PNG.to_vec());
+    for (request, path) in [
+        (2, "/art/0123456789abcdef0123456789abcdef.jpg"),
+        (3, local.as_str()),
+    ] {
+        assert!(
+            hires_failed(&rig.send(ask_hires(request, path)), request),
+            "{path}"
+        );
+    }
+    rig.drain(Duration::from_millis(150));
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
+    assert_eq!(before, 1);
+}
+
+#[test]
+fn a_large_cover_finishing_after_the_account_changed_is_dropped_without_a_word() {
+    let mut rig = signed_in_rig(&[]);
+    let shown = show_cover(&rig, "ee");
+    rig.fetcher.delay.store(300, Ordering::SeqCst);
+    assert!(rig.send(ask_hires(1, &shown)).is_empty());
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let out = rig.drain(Duration::from_millis(600));
+    assert!(
+        hires_answer(&out, 1).is_none() && !hires_failed(&out, 1),
+        "{out:?}"
+    );
+    assert_eq!(large_fetches(&rig, "ee"), 1);
+    assert!(rig.worker.hires_running.is_none());
+    assert_eq!(rig.worker.art.store.find_hires(&large_url("ee")), None);
+    assert!(rig.worker.hires_failed.is_empty() && rig.worker.hires_waiters.is_empty());
+
+    // Same account, but its covers were reset while the download ran: the large one is not kept, the request ends, and
+    // the cover is not marked as failed.
+    let mut rig = signed_in_rig(&[]);
+    let shown = show_cover(&rig, "ff");
+    rig.fetcher.delay.store(300, Ordering::SeqCst);
+    rig.send(ask_hires(2, &shown));
+    rig.worker.art.store.clear_thumbs();
+    let out = rig.until(|seen| hires_failed(seen, 2));
+    assert!(hires_answer(&out, 2).is_none());
+    assert_eq!(rig.worker.art.store.find_hires(&large_url("ff")), None);
+    assert!(rig.worker.hires_failed.is_empty());
+}
+
+#[test]
+fn only_the_newest_waiting_large_cover_is_kept_behind_the_running_one() {
+    let mut rig = signed_in_rig(&[]);
+    let [a, b, c] = ["a1", "b1", "c1"].map(|dir| show_cover(&rig, dir));
+    rig.fetcher.delay.store(200, Ordering::SeqCst);
+    let mut out = rig.send(ask_hires(1, &a));
+    out.extend(rig.send(ask_hires(2, &b)));
+    // A third cover pushes out the one waiting: its request ends at once and keeps the thumbnail.
+    let pushed = rig.send(ask_hires(3, &c));
+    assert!(hires_failed(&pushed, 2), "{pushed:?}");
+    out.extend(pushed);
+    out.extend(rig.until(|seen| hires_answer(seen, 3).is_some()));
+    assert!(hires_answer(&out, 1).is_some());
+    assert_eq!(large_fetches(&rig, "a1"), 1);
+    assert_eq!(large_fetches(&rig, "b1"), 0);
+    assert_eq!(large_fetches(&rig, "c1"), 1);
+    assert_eq!(
+        rig.fetcher.most.load(Ordering::SeqCst),
+        1,
+        "one large download at a time"
+    );
 }

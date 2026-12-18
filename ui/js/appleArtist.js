@@ -23,6 +23,8 @@ export const AA = {cache: new Map(), pending: new Map(), artTimer: 0};
 export const appleArtistOf = id => AA.cache.get(id) || null;
 
 const repaint = () => { if (route.name === 'appleArtist' || route.name === 'search') renderView({keepFocus: true}); };
+// Artist links also show on Apple Music list pages (Recently played, a playlist, an album): those redraw when links arrive.
+const repaintLinks = () => { if (route.name === 'appleList') renderView({keepFocus: true}); else repaint(); };
 
 function retire(entry) {
  if (!entry) return;
@@ -49,11 +51,13 @@ export function dropAppleArtists() {
  AA.cache.clear(); AA.pending.clear();
  clearTimeout(AA.artTimer); AA.artTimer = 0;
 }
-/* After a sign out the host forgets the artists it named, so the page stops linking them. */
+/* After a sign out or a new account generation the host forgets the artists it named, so the page stops linking them: the
+   player and any page drawing those songs show their artists as plain text until the host names them again. */
 export function forgetArtistLinks() {
  let any = false;
- for (const s of Lib.songs.values()) if (s.apple && s.appleArtistId !== undefined) { delete s.appleArtistId; any = true; }
- if (any) onPlayerChange();
+ for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
+ if (any) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
+ return any;
 }
 
 /* Sends one artist request and starts its entry. Asking again for the same artist starts it over. The caller draws the page.
@@ -72,11 +76,18 @@ export function requestAppleArtist(id) {
 export const retryAppleArtist = requestAppleArtist;
 
 /* The host no longer holds this artist (it forgot it after its cap): no song links to it any more, so no link sends a request
-   that cannot work. Searching for a song of the artist names it again. */
+   that cannot work. Its name in a credit line becomes plain text; the song's other artists keep their links. Searching for a
+   song of the artist names it again. */
 function forgetArtistLink(artist) {
  let any = false;
- for (const s of Lib.songs.values()) if (s.apple && s.appleArtistId === artist) { delete s.appleArtistId; any = true; }
- if (any) onPlayerChange();
+ for (const s of Lib.songs.values()) {
+  if (!s.apple || !Array.isArray(s.appleArtists) || !s.appleArtists.some(c => c.id === artist)) continue;
+  // The credit stays, without its id, so an unnamed sole artist does not take over a line of several.
+  s.appleArtists = s.appleArtists.map(c => c.id === artist ? {id: null, name: c.name} : c);
+  if (!s.appleArtists.some(c => c.id)) delete s.appleArtists;
+  any = true;
+ }
+ if (any) onPlayerChange({repaintOnly: true});
 }
 
 /* Called when an artist page is drawn. An artist with no entry (never asked, or pushed out of the cache) is asked now, and so is
@@ -139,18 +150,22 @@ export function onAppleArtistArt(p) {
  if (changed && !AA.artTimer) AA.artTimer = setTimeout(() => { AA.artTimer = 0; repaint(); }, ARTIST_ART_REPAINT_MS);
 }
 
-/* The first artist of songs the page has. Only a song the page holds as an Apple song takes one; its name then links to the
-   artist page wherever it is drawn. */
+/* The credited artists of songs the page has. Only a song the page holds as an Apple song takes them; each credited name
+   then links to its own artist page wherever the song is drawn (see creditSegments in logic/artistCredits.js). */
 export function onAppleTrackArtists(p) {
  if (!appleConnected()) return;
  let changed = false;
- for (const {id, artist} of cleanTrackArtists(p)) {
+ for (const {id, artists} of cleanTrackArtists(p)) {
   // An artist the host named again is open to ask for again: a page that ended as out of date starts over.
-  const held = AA.cache.get(artist);
-  if (held && held.state === 'failed' && held.error === 'notListed') { AA.cache.delete(artist); changed = true; }
+  for (const c of artists) {
+   const held = AA.cache.get(c.id);
+   if (held && held.state === 'failed' && held.error === 'notListed') { AA.cache.delete(c.id); changed = true; }
+  }
   const sid = Lib.byIdent.get(identKey({catalog: id})), s = sid === undefined ? null : Lib.songs.get(sid);
-  if (!s || !s.apple || s.appleArtistId === artist) continue;
-  s.appleArtistId = artist; changed = true;
+  if (!s || !s.apple) continue;
+  const key = artists.map(c => c.id + '=' + (c.name || '')).join('|');
+  if (Array.isArray(s.appleArtists) && s.appleArtists.map(c => c.id + '=' + (c.name || '')).join('|') === key) continue;
+  s.appleArtists = artists; changed = true;
  }
- if (changed) { onPlayerChange(); repaint(); }
+ if (changed) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
 }

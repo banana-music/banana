@@ -70,6 +70,7 @@ pub enum OpName {
     AppleSearch,
     AppleArtist,
     AppleBrowse,
+    AppleHiResArt,
     // Player
     PlayerReport,
     Authorized,
@@ -148,6 +149,11 @@ pub enum Inbound {
     /// A read-only Home or Library browse request. `detail` and `cursor` are opaque host-issued handles; no upstream
     /// path, URL, ID or account credential crosses this boundary.
     AppleBrowse(AppleBrowseRequest),
+    /// The page shows the Apple cover at `art_url` (a local art route path it was given) on a large surface and asks for
+    /// its high-resolution form. The host derives the source itself; no remote address crosses this boundary.
+    AppleHiResArt {
+        art_url: String,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -212,8 +218,26 @@ impl fmt::Debug for Inbound {
                 .field("cursor", &request.cursor.as_ref().map(String::len))
                 .field("refresh", &request.refresh)
                 .finish(),
+            Self::AppleHiResArt { .. } => f.write_str("AppleHiResArt"),
         }
     }
+}
+
+/// A local art route path as the host issues it: `/art/<32 lowercase hex>.jpg|png`.
+pub fn is_art_route(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/art/") else {
+        return false;
+    };
+    let Some(hex) = rest
+        .strip_suffix(".jpg")
+        .or_else(|| rest.strip_suffix(".png"))
+    else {
+        return false;
+    };
+    hex.len() == 32
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Where Apple Music stands, for the Settings card. A closed set: the page owns every word it shows.
@@ -278,6 +302,7 @@ pub enum TrayActionWire {
     Next,
     Previous,
     ToggleShuffle,
+    CycleRepeat,
     Quit,
 }
 
@@ -449,6 +474,13 @@ pub enum Outbound {
         art_key: AppleBrowseArtKey,
         resource_id: String,
         art_url: String,
+    },
+    /// The high-resolution form of a cover the page asked for with `appleHiResArt`: `request` is that message's id,
+    /// `art_url` the path it showed and `hires_url` the large image's path. Both are local art route paths, never remote.
+    AppleHiResArt {
+        request: u32,
+        art_url: String,
+        hires_url: String,
     },
 }
 
@@ -899,13 +931,30 @@ pub struct AppleSongYear {
     pub year: u16,
 }
 
-/// The artist of one song.
+/// Most credited artists one song carries to the page.
+pub const MAX_APPLE_SONG_ARTISTS: usize = 6;
+/// Longest credited artist name, in bytes. A longer name is sent without its name.
+pub const MAX_APPLE_CREDIT_NAME_BYTES: usize = 128;
+
+/// One credited artist of a song: its catalog id and, when Apple named it, its name. The page links a name in the song's
+/// artist line to this id only where the name matches; an artist without a name is linked only when it is the song's one
+/// artist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppleArtistCredit {
+    pub id: banana_core::ids::CatalogId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<banana_core::track::PlainText>,
+}
+
+/// The artists of one song.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AppleTrackArtist {
     /// The catalog id of the song.
     pub id: banana_core::ids::CatalogId,
-    /// The catalog id of its first artist.
+    /// The catalog id of its first artist, the same as the first of `artists`.
     pub artist: banana_core::ids::CatalogId,
+    /// Every credited artist in Apple's order, at most [`MAX_APPLE_SONG_ARTISTS`], each id once.
+    pub artists: Vec<AppleArtistCredit>,
 }
 
 impl fmt::Debug for RawEnvelope {
@@ -961,6 +1010,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleSearch
                 | AppleArtist
                 | AppleBrowse
+                | AppleHiResArt
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1089,6 +1139,12 @@ struct AppleArtistPayload {
     artist: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppleHiResArtPayload {
+    art_url: String,
+}
+
 /// An Apple catalog id that is safe in a request path: letters, digits, `.`, `_` and `-`, with at least one letter or digit,
 /// no `..`, at most [`MAX_APPLE_ID_BYTES`].
 fn is_apple_path_id(s: &str) -> bool {
@@ -1133,6 +1189,13 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let request: AppleBrowseRequest = parse(payload)?;
             request.validate()?;
             Inbound::AppleBrowse(request)
+        }
+        AppleHiResArt => {
+            let AppleHiResArtPayload { art_url } = parse(payload)?;
+            if !is_art_route(&art_url) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::AppleHiResArt { art_url }
         }
         AppleSignOut | AppleRetry => {
             match payload {

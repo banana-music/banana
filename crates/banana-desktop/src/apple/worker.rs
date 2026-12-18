@@ -32,7 +32,7 @@ use banana_api::apple_json::{
     LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
     RecommendationsPage, SongList, TrackPage,
 };
-use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, sniff};
+use banana_apple::art::{ArtFetcher, MAX_ART_BYTES, MAX_HIRES_ART_BYTES, hires_url, sniff};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{ArtworkUrl, AuthState, Command as HelperCommand, Event, NowPlaying};
 use banana_apple::supervisor::Notice;
@@ -42,11 +42,11 @@ use banana_core::player::WindowRev;
 use banana_core::track::{PlainText, TrackMeta};
 use banana_host::{AppleAccount, AppleEvent, AppleRequest};
 use banana_ipc::{
-    AppleAlbum, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard, AppleBrowseEnabled,
-    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf, AppleBrowseSongRow,
-    AppleBrowseView, AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtistArtKind,
-    CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
+    AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
+    AppleBrowseSongRow, AppleBrowseView, AppleRowAvailability, AppleSimilarArtist, AppleSongYear,
+    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
+    MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -96,9 +96,22 @@ pub(crate) enum WorkerMsg {
         epoch: u64,
         path: Option<String>,
     },
+    /// A high-resolution cover download finished.
+    HiRes(HiResDone),
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
     Stop,
+}
+
+/// A finished high-resolution cover download, with the account generation and store epoch that started it.
+#[derive(Debug)]
+pub(crate) struct HiResDone {
+    pub(crate) generation: u32,
+    pub(crate) epoch: u64,
+    /// The derived high-resolution address, which is also its key in the store.
+    pub(crate) source: String,
+    /// The image type and bytes, or `None` when the download could not be used.
+    pub(crate) image: Option<(ArtKind, Vec<u8>)>,
 }
 
 /// What the worker hands to the core thread.
@@ -146,10 +159,31 @@ impl ArtPipe {
             banana_apple::art::ArtKind::Png => ArtKind::Png,
         };
         // Stored under the canonical source key, so a cover resolved by Rust and a playback URL resolved by the helper
-        // find the same image even when their raw URL strings differ.
-        put(&self.store, &art_source_key(url), kind, bytes)
+        // find the same image even when their raw URL strings differ. The address it came from is kept beside it, so a
+        // large cover can be derived for the path the page shows.
+        let path = put(&self.store, &art_source_key(url), kind, bytes)?;
+        self.store.set_origin(&path, url.as_str());
+        Some(path)
+    }
+
+    /// A high-resolution cover: its type and bytes, or `None` when it could not be fetched or is not a JPEG or PNG within
+    /// [`MAX_HIRES_ART_BYTES`]. The worker stores it only while the account that asked is still the current one.
+    fn fetch_hires(&self, url: &ArtworkUrl) -> Option<(ArtKind, Vec<u8>)> {
+        let bytes = self.fetcher.fetch_hires(url).ok()?;
+        if bytes.len() as u64 > MAX_HIRES_ART_BYTES {
+            return None;
+        }
+        let kind = match sniff(&bytes)? {
+            banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
+            banana_apple::art::ArtKind::Png => ArtKind::Png,
+        };
+        Some((kind, bytes))
     }
 }
+
+/// How many high-resolution sources that could not be used are remembered, so the page asking again does not download
+/// them again. Cleared with the account.
+pub(crate) const MAX_HIRES_FAILED: usize = 64;
 
 /// Who is waiting for a downloaded cover: a search result row, an item of an artist page or a browse row or card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +245,9 @@ struct PendingArt {
 
 /// Catalog slots that the optional artist lookups after a search leave free.
 const ARTIST_REF_RESERVE: usize = 2;
+/// The most song-to-artist links the worker remembers (and song ids it has asked about). Past this the memory starts over;
+/// a song asked about again only costs one more lookup.
+const MAX_ARTIST_LINKS: usize = 4096;
 
 /// A catalog request waiting for its answer.
 enum Waiting {
@@ -223,8 +260,9 @@ enum Waiting {
     /// The optional views of a page whose core arrived: the latest release and the similar artists. The page goes out when
     /// this read settles, with them or, when it fails, without them.
     ArtistExtras(u32, Instant, Box<AppleArtist>, Pending<AppleArtist>),
-    /// Songs asked for with their artists, to name the artist of search results.
-    Artists(Pending<SongList>),
+    /// Songs asked for with their artists, to name the artist of search results and browse rows. Holds the ids asked,
+    /// so a failed lookup can be asked again later.
+    Artists(Vec<CatalogId>, Pending<SongList>),
     /// A playback lookup, with the account generation it was asked in.
     Lookup(u32, WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
     /// The library read for the evidence of a sign-in in this storefront.
@@ -715,7 +753,19 @@ pub(crate) struct Worker<P: HelperPort> {
     signed_in: bool,
     clock: Instant,
     browse: Browse,
+    /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
+    /// the page dropped its songs) names its artists without another lookup. Cleared with the account.
+    artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
+    /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
+    artist_asked: HashSet<CatalogId>,
     pub(crate) artist_policy: ArtistPolicy,
+    /// High-resolution covers: one downloads at a time, and at most one more waits (the newest asked); a waiting one that
+    /// is pushed out ends its requests at once. Each source maps to the page requests that wait for it, with the path the
+    /// page showed. Sources that could not be used are remembered, so the page asking again gets an answer at once.
+    pub(crate) hires_running: Option<String>,
+    pub(crate) hires_queued: Option<ArtworkUrl>,
+    pub(crate) hires_waiters: HashMap<String, Vec<(u32, String)>>,
+    pub(crate) hires_failed: HashSet<String>,
 }
 
 /// The lines of `new` that come after what `old` already showed: the ring only grows at its end and drops its oldest lines.
@@ -831,12 +881,22 @@ fn normalize_art_rendition(file: &str) -> String {
     format!("{{w}}x{{h}}{crop}.{extension}")
 }
 
-/// The first artist of each song that names one, as `(song, artist)`.
-fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, CatalogId)> {
+/// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
+/// answer carried one.
+fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArtistCredit>)> {
     songs
         .iter()
-        .filter_map(|song| match (&song.track.identity, &song.artist) {
-            (TrackIdentity::Catalog(id), Some(artist)) => Some((id.clone(), artist.clone())),
+        .filter_map(|song| match &song.track.identity {
+            TrackIdentity::Catalog(id) if !song.artists.is_empty() => Some((
+                id.clone(),
+                song.artists
+                    .iter()
+                    .map(|a| AppleArtistCredit {
+                        id: a.id.clone(),
+                        name: a.name.clone(),
+                    })
+                    .collect(),
+            )),
             _ => None,
         })
         .collect()
@@ -871,7 +931,13 @@ impl<P: HelperPort> Worker<P> {
             signed_in: false,
             clock: Instant::now(),
             browse: Browse::default(),
+            artist_of: HashMap::new(),
+            artist_asked: HashSet::new(),
             artist_policy: ArtistPolicy::default(),
+            hires_running: None,
+            hires_queued: None,
+            hires_waiters: HashMap::new(),
+            hires_failed: HashSet::new(),
         }
     }
 
@@ -968,6 +1034,7 @@ impl<P: HelperPort> Worker<P> {
                     self.start_background_art(out);
                 }
             }
+            WorkerMsg::HiRes(done) => self.hires_done(done, out),
             WorkerMsg::Stop => {}
         }
     }
@@ -1020,6 +1087,140 @@ impl<P: HelperPort> Worker<P> {
                     out,
                 );
             }
+            AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
+        }
+    }
+
+    // ---------- high-resolution covers ----------
+
+    /// The page shows the cover at `path` large and asks for its high-resolution form. Only a cover the worker downloaded
+    /// from a checked Apple address has one: the address is derived from it ([`hires_url`]), never taken from the page.
+    /// One held already answers at once; one that failed before ends at once; otherwise the request waits for its
+    /// download, which starts now or after the one running.
+    fn hires_art(&mut self, request: u32, path: String, out: &mut Vec<WorkerOut>) {
+        let failed = |out: &mut Vec<WorkerOut>| {
+            out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+        };
+        if !self.signed_in {
+            return failed(out);
+        }
+        let Some(hi) = self
+            .art
+            .store
+            .origin_of(&path)
+            .and_then(|origin| ArtworkUrl::parse(&origin))
+            .and_then(|origin| hires_url(&origin))
+        else {
+            return failed(out);
+        };
+        let key = hi.as_str().to_owned();
+        if let Some(hires_path) = self.art.store.find_hires(&key) {
+            out.push(WorkerOut::Event(AppleEvent::HiResArt {
+                request,
+                path,
+                hires_path,
+            }));
+            return;
+        }
+        if self.hires_failed.contains(&key) {
+            return failed(out);
+        }
+        let known = self.hires_waiters.contains_key(&key);
+        self.hires_waiters
+            .entry(key.clone())
+            .or_default()
+            .push((request, path));
+        if known {
+            return;
+        }
+        if self.hires_running.is_none() {
+            self.start_hires(hi, out);
+        } else if let Some(old) = self.hires_queued.replace(hi) {
+            // Only the newest large cover waits: the one it pushes out ends its requests, and the page keeps its thumbnail.
+            for (request, _) in self.hires_waiters.remove(old.as_str()).unwrap_or_default() {
+                out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+            }
+        }
+    }
+
+    fn start_hires(&mut self, hi: ArtworkUrl, out: &mut Vec<WorkerOut>) {
+        let key = hi.as_str().to_owned();
+        let generation = self.account_gen;
+        let epoch = self.art.store.epoch();
+        let art = Arc::clone(&self.art);
+        let tx = self.tx.clone();
+        let source = key.clone();
+        let started = self.spawn("apple-hires", move || {
+            let image = art.fetch_hires(&hi);
+            let _ = tx.send(WorkerMsg::HiRes(HiResDone {
+                generation,
+                epoch,
+                source,
+                image,
+            }));
+        });
+        if started {
+            self.hires_running = Some(key);
+        } else {
+            out.push(WorkerOut::Log("apple hires fetch not started".into()));
+            for (request, _) in self.hires_waiters.remove(&key).unwrap_or_default() {
+                out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+            }
+            if let Some(next) = self.hires_queued.take() {
+                self.start_hires(next, out);
+            }
+        }
+    }
+
+    /// A high-resolution download ended. It is kept and reported only for the account that asked, under the store epoch it
+    /// started in: one that finishes after a sign-out or a new sign-in is dropped without a word. One that could not be
+    /// used is remembered, so it is not asked again in a loop.
+    fn hires_done(&mut self, done: HiResDone, out: &mut Vec<WorkerOut>) {
+        let HiResDone {
+            generation,
+            epoch,
+            source,
+            image,
+        } = done;
+        if self.hires_running.as_deref() == Some(source.as_str()) {
+            self.hires_running = None;
+        }
+        if generation == self.account_gen {
+            let waiters = self.hires_waiters.remove(&source).unwrap_or_default();
+            let stored =
+                image.map(|(kind, bytes)| self.art.store.insert_hires(epoch, &source, kind, bytes));
+            match stored {
+                // The store epoch moved under the same account (a browse reset): nothing is kept or reported, and the
+                // source is not marked failed, so the page may ask again.
+                Some(None) => {
+                    for (request, _) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+                    }
+                }
+                Some(Some(hires_path)) => {
+                    for (request, path) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArt {
+                            request,
+                            path,
+                            hires_path: hires_path.clone(),
+                        }));
+                    }
+                }
+                None => {
+                    if self.hires_failed.len() >= MAX_HIRES_FAILED {
+                        self.hires_failed.clear();
+                    }
+                    self.hires_failed.insert(source);
+                    for (request, _) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
+                    }
+                }
+            }
+        }
+        if self.hires_running.is_none()
+            && let Some(next) = self.hires_queued.take()
+        {
+            self.start_hires(next, out);
         }
     }
 
@@ -1055,12 +1256,19 @@ impl<P: HelperPort> Worker<P> {
                 Waiting::Search(..)
                     | Waiting::Artist(..)
                     | Waiting::ArtistExtras(..)
-                    | Waiting::Artists(_)
+                    | Waiting::Artists(..)
                     | Waiting::Storefront(_, _, AfterStorefront::Search(..))
                     | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
                     | Waiting::Library(..)
             )
         });
+        self.artist_of.clear();
+        self.artist_asked.clear();
+        // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
+        // running finishes and is dropped by its generation.
+        self.hires_queued = None;
+        self.hires_waiters.clear();
+        self.hires_failed.clear();
     }
 
     fn send(&mut self, command: &HelperCommand, out: &mut Vec<WorkerOut>) {
@@ -1398,6 +1606,7 @@ impl<P: HelperPort> Worker<P> {
             years,
         }));
         let pairs = artist_pairs(&page.songs);
+        self.remember_artists(&pairs);
         if !pairs.is_empty() {
             out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
         }
@@ -1857,9 +2066,7 @@ impl<P: HelperPort> Worker<P> {
     /// Asks Apple for the artists of the results that did not come with one. Only a lookup that fits the catalog's limits
     /// is sent; one that cannot be sent (too many requests waiting) is simply not made, the links just stay off.
     fn request_artist_refs(&mut self, songs: &[AppleSong]) {
-        let Some(storefront) = self.storefront.clone() else {
-            return;
-        };
+        self.remember_artists(&artist_pairs(songs));
         let ids: Vec<CatalogId> = songs
             .iter()
             .filter(|song| song.artist.is_none())
@@ -1868,17 +2075,81 @@ impl<P: HelperPort> Worker<P> {
                 _ => None,
             })
             .collect();
+        self.ask_artists(ids);
+    }
+
+    /// Looks up the first artist of catalog songs not known or asked yet, a chunk at a time.
+    fn ask_artists(&mut self, ids: Vec<CatalogId>) {
+        let Some(storefront) = self.storefront.clone() else {
+            return;
+        };
+        let mut ids: Vec<CatalogId> = ids
+            .into_iter()
+            .filter(|id| !self.artist_of.contains_key(id) && !self.artist_asked.contains(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
         for chunk in ids.chunks(MAX_LOOKUP_IDS) {
             // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
-            // artist page, which the user is waiting for.
+            // artist page, which the user is waiting for. Songs not asked now are asked when their page shows again.
             if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
                 break;
             }
             match self.catalog.songs_with_artists(&storefront, chunk) {
-                Ok(pending) => self.waiting.push(Waiting::Artists(pending)),
+                Ok(pending) => {
+                    if self.artist_asked.len() + chunk.len() > MAX_ARTIST_LINKS {
+                        self.artist_asked.clear();
+                    }
+                    self.artist_asked.extend(chunk.iter().cloned());
+                    self.waiting.push(Waiting::Artists(chunk.to_vec(), pending));
+                }
                 Err(_) => break,
             }
         }
+    }
+
+    /// Keeps the artist links a lookup, a search or an artist page named.
+    fn remember_artists(&mut self, pairs: &[(CatalogId, Vec<AppleArtistCredit>)]) {
+        if self.artist_of.len() + pairs.len() > MAX_ARTIST_LINKS {
+            self.artist_of.clear();
+        }
+        for (song, artist) in pairs {
+            self.artist_of.insert(song.clone(), artist.clone());
+        }
+    }
+
+    /// The artist links for the playable catalog rows of a browse page: the known ones go out right after the page, so
+    /// its songs link to their artist pages, and the rest are looked up. The host forwards a link only for a song it gave
+    /// the page, so unplayable and upload-only rows are left out here as well.
+    fn browse_artist_links(&mut self, items: &[AppleBrowseItem], out: &mut Vec<WorkerOut>) {
+        fn rows(items: &[AppleBrowseItem], ids: &mut Vec<CatalogId>) {
+            for item in items {
+                match item {
+                    AppleBrowseItem::Song(row)
+                        if row.availability == AppleRowAvailability::Playable =>
+                    {
+                        if let TrackIdentity::Catalog(id) = &row.track.identity {
+                            ids.push(id.clone());
+                        }
+                    }
+                    AppleBrowseItem::Shelf(shelf) => rows(&shelf.items, ids),
+                    _ => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        rows(items, &mut ids);
+        if ids.is_empty() {
+            return;
+        }
+        let known: Vec<(CatalogId, Vec<AppleArtistCredit>)> = ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.artist_of.get(id)?.clone())))
+            .collect();
+        if !known.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::TrackArtists(known)));
+        }
+        self.ask_artists(ids);
     }
 
     fn search_failed(query_id: u32, error: &CatalogError) -> WorkerOut {
@@ -2363,6 +2634,9 @@ impl<P: HelperPort> Worker<P> {
         self.browse.touch(key);
         let next_cursor = self.ensure_page_continuation(key, &collection_scope, offset, storefront);
         let generation = self.browse.generation;
+        // A cached page names its artists again: the page may have dropped its songs since it last saw it.
+        let mut links = Vec::new();
+        self.browse_artist_links(&page.items, &mut links);
         out.push(WorkerOut::Event(AppleEvent::BrowsePage {
             id,
             generation,
@@ -2377,6 +2651,7 @@ impl<P: HelperPort> Worker<P> {
             items: page.items,
             next_cursor,
         }));
+        out.extend(links);
         // The page goes out first; its keys are unchanged and covers the store no longer holds are queued again, or
         // reported at once when still held.
         self.queue_browse_art(
@@ -2936,10 +3211,12 @@ impl<P: HelperPort> Worker<P> {
                 self.browse.cursors.remove(handle);
             }
         }
+        let mut delivered = false;
         for waiter in job.waiters {
             if !self.browse.active_ids.remove(&waiter.id) {
                 continue;
             }
+            delivered = true;
             out.push(WorkerOut::Event(AppleEvent::BrowsePage {
                 id: waiter.id,
                 generation: job.generation,
@@ -2954,6 +3231,10 @@ impl<P: HelperPort> Worker<P> {
                 items: items.clone(),
                 next_cursor: reply_cursor.clone(),
             }));
+        }
+        // After the page, so the host already lists its songs when their artists arrive.
+        if delivered {
+            self.browse_artist_links(&items, out);
         }
         // Emit the page first, then enqueue its covers in display order. A page that was not kept in the cache has no
         // live scope to bind its art to, so it gets placeholder covers.
@@ -3387,7 +3668,18 @@ impl<P: HelperPort> Worker<P> {
                         tracks: list.songs.iter().map(|song| song.track.clone()).collect(),
                     }));
                     self.queue_thumbs(query_id, &list.songs, out);
-                    let pairs = artist_pairs(&list.songs);
+                    // The artists the results came with, and the ones learned before, go out now; the rest are asked.
+                    self.remember_artists(&artist_pairs(&list.songs));
+                    let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = list
+                        .songs
+                        .iter()
+                        .filter_map(|song| match &song.track.identity {
+                            TrackIdentity::Catalog(id) => {
+                                Some((id.clone(), self.artist_of.get(id)?.clone()))
+                            }
+                            _ => None,
+                        })
+                        .collect();
                     if !pairs.is_empty() {
                         out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
                     }
@@ -3472,18 +3764,25 @@ impl<P: HelperPort> Worker<P> {
                     self.emit_artist_page(request, *core, out);
                 }
             },
-            Waiting::Artists(pending) => match pending.try_result() {
-                None => self.waiting.push(Waiting::Artists(pending)),
+            Waiting::Artists(asked, pending) => match pending.try_result() {
+                None => self.waiting.push(Waiting::Artists(asked, pending)),
                 Some(Ok(list)) => {
                     let pairs = artist_pairs(&list.songs);
+                    self.remember_artists(&pairs);
                     if !pairs.is_empty() {
                         out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
                     }
                 }
-                Some(Err(error)) => out.push(WorkerOut::Log(format!(
-                    "apple artist references failed: {}",
-                    error_name(&error)
-                ))),
+                Some(Err(error)) => {
+                    // Not answered: the next time these rows show they are asked again.
+                    for id in &asked {
+                        self.artist_asked.remove(id);
+                    }
+                    out.push(WorkerOut::Log(format!(
+                        "apple artist references failed: {}",
+                        error_name(&error)
+                    )));
+                }
             },
             Waiting::Lookup(generation, rev, items, pending) => match pending.try_result() {
                 None => self
@@ -3504,6 +3803,7 @@ impl<P: HelperPort> Worker<P> {
                         .collect();
                     // The playable ones may be queued from the page as well: the router learns them first.
                     let pairs = artist_pairs(&list.songs);
+                    self.remember_artists(&pairs);
                     out.push(WorkerOut::Event(AppleEvent::Tracks(
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));

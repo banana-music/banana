@@ -1,24 +1,33 @@
 import {AP} from '../apple.js';
-import {HOME_FEEDS, announceLoading, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {bigArtHtml} from '../appleHiRes.js';
+import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/appleText.js';
 import {refKey} from '../logic/appleWire.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
-import {S} from '../state.js';
+import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {BARS, icon} from '../ui/icons.js';
+import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
-   Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(); artwork is Banana's own
-   deterministic cover, so no remote image ever loads. Controls carry data-ai (the registry token the click resolves) and
+   Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(). Artwork is Banana's own
+   deterministic cover until the host sends the item's cover as a local art path (appleBrowseArt); no remote image ever
+   loads. Controls carry data-ai (the registry token the click resolves) and
    data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). On a list
    page item i is keyed "i<i>": a track row and a song card that can't play carry it as is, other cards add ":o", ":p" or ":m"
    for their open, Play and More controls. */
 
-export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || ''))};
+/* A card's placeholder is seeded by its title and subtitle, the same seed as its detail header (detailCover), so both draw
+   the same one until the card's own cover arrives. */
+export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art};
+/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. Its tint comes from
+   the real picture once sampled, and from the placeholder before that. */
+const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined});
+const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
 const subOf = it => it.kind === 'song' ? it.track.artist : it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
 let noteN = 0;
 
@@ -176,6 +185,12 @@ export function appleConnectHtml() {
 /* ---------- The list page: a full shelf, Recently played, or an Apple album or playlist ---------- */
 export const isTracksView = view => view === 'playlistTracks' || view === 'albumTracks' || view === 'librarySongs' || view === 'favorites';
 
+/* A playable row's artist opens the Apple artist page once the host has named that artist (the same link the player bar
+   and Now playing show); until then, and for a row that can't play, it is plain text, never a dead button. */
+function rowArtist(it, playable) {
+ const s = playable && it.sid ? song(it.sid) : null;
+ return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
+}
 export function appleRowHtml(it, i, entry, title) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && S.cur && S.cur.song === it.sid;
@@ -184,7 +199,7 @@ export function appleRowHtml(it, i, entry, title) {
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
-  '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + esc(it.track.artist) + '</div>' + note + '</div></div></td>' +
+  '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '') + '</td></tr>';
@@ -202,7 +217,7 @@ export function appleGridHtml(entry, keyPrefix = 'i') {
    songs and the provider. No genre, year or total is made up when the host did not send one. */
 function detailHead(r, entry, tracks) {
  const meta = detailMeta(r, entry);
- const cover = detailCover(r);
+ const cover = headCover(r);
  const loaded = entry.state === 'done';
  const playable = loaded && tracks && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
  let acts = '';
@@ -212,16 +227,23 @@ function detailHead(r, entry, tracks) {
    '<span class="spacer"></span><button class="roundbtn" data-act="appleMore" data-ai="' + reg({collection: r.ref, title: meta.title}) + '" data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(L.moreOptions(meta.title)) + '">' + icon('more') + '</button>';
  }
  const chips = meta.chips.concat([L.provider]).map(c => '<span class="chip">' + esc(c) + '</span>').join('');
- return '<div class="colhead">' + artHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
+ return '<div class="colhead">' + bigArtHtml(cover, 'cover') + '<div class="info"><div class="kind">' + esc(meta.kind) + '</div><h1>' + esc(meta.title) + '</h1>' +
   (meta.byline ? '<div class="madeby">' + esc(meta.byline) + '</div>' : '') +
   '<div class="chips">' + chips + '</div>' + (acts ? '<div class="colacts">' + acts + '</div>' : '') + '</div></div>';
+}
+
+const isCollectionRoute = r => !!(r && r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));
+/* Called when a picture on an Apple list page has loaded and been sampled: an album or playlist page takes its tint from its
+   header's real cover then, instead of keeping the placeholder's tint it was drawn with. Other list pages have no tint. */
+export function tintAppleList(r) {
+ if (isCollectionRoute(r)) setTint(headTint(r));
 }
 
 export function viewAppleList(r) {
  noteN = 0;
  const isAlbums = r.view === 'artistAlbums' && r.ref && r.ref.kind === 'artist';
- const isCollection = !!(r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));
- setTint(isCollection ? coverTint(detailCover(r)) : null);
+ const isCollection = isCollectionRoute(r);
+ setTint(isCollection ? headTint(r) : null);
  const entry = ensureCol(r.view, r.ref);
  const title = r.title || W.section;
  const eyebrow = r.ref && r.ref.kind === 'album' ? 'Apple Music album' : r.ref && r.ref.kind === 'playlist' ? 'Apple Music playlist' : r.ref && r.ref.kind === 'artist' ? 'Apple Music artist' : 'Apple Music';

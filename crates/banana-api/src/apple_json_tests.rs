@@ -2394,6 +2394,84 @@ fn a_song_names_its_first_artist_when_the_response_has_the_relationship() {
     assert_eq!(found.songs[0].artist, None);
 }
 
+#[test]
+fn a_song_keeps_every_credited_artist_in_order_with_its_own_id_and_name() {
+    let credit =
+        |id: &str, name: Value| json!({"id": id, "type": "artists", "attributes": {"name": name}});
+    let mut duo = song("1", "Revenant");
+    duo["relationships"] = json!({"artists": {"data": [
+        credit("5765", json!("Loathe")),
+        credit("6001", json!("NOWHERE2RUN")),
+        credit("5765", json!("Loathe")),
+        {"id": "7", "type": "albums", "attributes": {"name": "Album"}},
+        {"id": "../x", "type": "artists", "attributes": {"name": "Bad id"}},
+        {"id": "6002", "type": "artists"},
+        credit("6003", json!(7)),
+        credit("6004", json!("y".repeat(MAX_SONG_ARTIST_NAME_BYTES + 1))),
+        credit("6005", json!("Tyler, The Creator\u{202E}")),
+        credit("6006", json!("Sixth")),
+        credit("6007", json!("Past the cap"))
+    ]}});
+    let list = only(vec![duo]);
+    let s = &list.songs[0];
+    let got: Vec<_> = s
+        .artists
+        .iter()
+        .map(|a| (a.id.as_str(), a.name.as_ref().map(|n| n.as_str())))
+        .collect();
+    // The first stays first and the second keeps its own id; a repeat, another type and a bad id are skipped; an artist
+    // without a usable name keeps its id with no name; spoofing marks are removed; at most six are kept.
+    assert_eq!(
+        got,
+        [
+            ("5765", Some("Loathe")),
+            ("6001", Some("NOWHERE2RUN")),
+            ("6002", None),
+            ("6003", None),
+            ("6004", None),
+            ("6005", Some("Tyler, The Creator")),
+        ]
+    );
+    assert_eq!(s.artists.len(), MAX_SONG_ARTISTS);
+    assert_eq!(s.artist.as_ref().map(CatalogId::as_str), Some("5765"));
+}
+
+#[test]
+fn an_artist_page_song_names_the_page_artist_and_keeps_its_other_credits() {
+    let mut duo = song("1001", "Together");
+    duo["relationships"] = json!({"artists": {"data": [
+        {"id": "6001", "type": "artists", "attributes": {"name": "Guest"}},
+        {"id": "5765", "type": "artists"}
+    ]}});
+    let page = parse_artist_page(&artist_page(json!([duo, song("1002", "Solo")]), json!([])))
+        .expect("parses");
+    let names = |n: usize| -> Vec<(String, Option<String>)> {
+        page.songs[n]
+            .artists
+            .iter()
+            .map(|a| {
+                (
+                    a.id.as_str().to_owned(),
+                    a.name.as_ref().map(|t| t.as_str().to_owned()),
+                )
+            })
+            .collect()
+    };
+    // The page's own artist gets the page's name; the guest keeps theirs and stays first, as Apple credits it.
+    assert_eq!(
+        names(0),
+        [
+            ("6001".to_owned(), Some("Guest".to_owned())),
+            ("5765".to_owned(), Some("Test Artist".to_owned()))
+        ]
+    );
+    // A top song without credits is the page artist's, by name.
+    assert_eq!(
+        names(1),
+        [("5765".to_owned(), Some("Test Artist".to_owned()))]
+    );
+}
+
 fn album_item(id: &str, name: &str, date: &str) -> Value {
     json!({
         "id": id, "type": "albums",

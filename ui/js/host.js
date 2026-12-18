@@ -16,7 +16,8 @@ import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
-import {onAppleBrowseFailed, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
+import {onAppleBrowseArt, onAppleBrowseFailed, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
+import {onAppleHiResArt} from './appleHiRes.js';
 import {WIRE} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
@@ -390,6 +391,8 @@ export function onBridge(m) {
    case WIRE.out.browseState: onAppleBrowseState(m.payload); break;
    case WIRE.out.browsePage: onAppleBrowsePage(m.payload); break;
    case WIRE.out.browseFailed: onAppleBrowseFailed(m.payload); break;
+   case WIRE.out.browseArt: onAppleBrowseArt(m.payload); break;
+   case WIRE.out.hiResArt: onAppleHiResArt(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }

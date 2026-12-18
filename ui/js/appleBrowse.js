@@ -1,9 +1,11 @@
-import {AP, appleConnected, appleTrackId} from './apple.js';
-import {AA} from './appleArtist.js';
+import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
+import {AA, forgetArtistLinks} from './appleArtist.js';
+import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {WIRE, browsePayload, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
+import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
+import {artArrived, artBroken} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
@@ -32,7 +34,9 @@ const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set()};
+/* Covers that arrive close together are drawn in one redraw. */
+export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
    changed underneath a page. A detail read recovers from these once. Host command errors carry no correlation id, so
    playback commands are never replayed here. */
@@ -425,20 +429,84 @@ export function onAppleBrowseFailed(p) {
  fail(entry, mode, !appleConnected() || f.generation !== AB.gen || pend.gen !== AB.gen ? 'stale' : f.code);
 }
 
-/* A new generation voids every page, cursor, handle and pending request of the old one. */
+/* ---------- Covers ----------
+   A row or card that carried artKey may get its cover later, as a local art path. The cover is taken only for the account
+   generation on screen, for a loaded collection with the same key and revision (a refresh or another page of the account
+   voids older covers), and for the one item that carried that key with that occurrence key (song) or reference id (card).
+   A card keeps its path on the item; a song row gives it to its page song as a thumbnail, so the row, its card, the player
+   bar and Now playing draw it, while the art of the live queue entry still wins for that entry. Everything is in memory and
+   goes with its list, account or sign-out. */
+const ownsArt = (it, a) => it.artKey === a.artKey && (it.kind === 'song' ? it.key === a.resourceId : it.kind === 'card' && it.ref.id === a.resourceId);
+function artItem(entry, a) {
+ for (const it of entry.items) {
+  if (it.kind === 'shelf') { for (const x of it.items) if (ownsArt(x, a)) return x; } else if (ownsArt(it, a)) return it;
+ }
+ return null;
+}
+export function onAppleBrowseArt(p) {
+ const a = cleanBrowseArt(p);
+ if (!a || !appleConnected() || AB.gen === null || a.generation !== AB.gen) return;
+ let changed = false;
+ for (const entry of AB.cols.values()) {
+  const c = entry.collection;
+  if (!c || c.key !== a.collection.key || c.revision !== a.collection.revision) continue;
+  const it = artItem(entry, a);
+  if (!it) continue;
+  if (it.kind === 'card') {
+   // The same path sent again after it failed to load is held again: the card draws the picture instead of the placeholder.
+   const revived = artBroken(a.art);
+   artArrived(a.art);
+   if (it.art !== a.art || revived) { it.art = a.art; changed = true; AB.artDirty.add(entry); }
+   continue;
+  }
+  const s = Lib.songs.get(it.sid);
+  if (s && s.apple && setThumb(s, a.art)) { changed = true; AB.artDirty.add(entry); }
+ }
+ if (changed && !AB.artTimer) AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
+}
+/* Draws the page again when it shows a collection that got covers: Home, an Apple list, a Library section or Liked. An
+   album or playlist page is drawn again for any cover, since its header shows the cover of the card that opened it. */
+function repaintArt() {
+ AB.artTimer = 0;
+ const dirty = [...AB.artDirty];
+ AB.artDirty.clear();
+ if (route.name === 'appleList' || dirty.some(e => pageRegion(e) !== null)) renderView({keepFocus: true});
+}
+/* The cover of an album or playlist card the page has loaded, for the header of its list page; undefined when none has one. */
+export function cardArt(ref) {
+ const k = refKey(ref);
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   for (const x of it.kind === 'shelf' ? it.items : [it]) if (x.kind === 'card' && x.art && refKey(x.ref) === k) return x.art;
+  }
+ }
+ return undefined;
+}
+
+/* A new generation voids every page, cursor, handle and pending request of the old one. It also voids the artist links of
+   songs the page keeps (the queue, a search, an artist page): the host forgets the artists it named when the account changes
+   or signs in again, so a kept link would open nothing or another account's artist. AB.seen is the last generation the page
+   saw at all, kept across a disconnect, so a reconnect under a new generation is caught too; the first one of a run replaces
+   nothing. The host names the artists again with the next page or search that shows those songs. */
 export function onAppleBrowseState(p) {
  const st = cleanBrowseState(p);
  if (!st) return;
- if (st.generation !== AB.gen) { dropBrowse(); AB.gen = st.generation; }
+ if (AB.seen !== null && st.generation !== AB.seen) forgetArtistLinks();
+ AB.seen = st.generation;
+ // The first generation after connecting replaces no account, so what the page already asked for under it stays.
+ if (st.generation !== AB.gen) { dropBrowse(AB.gen !== null); AB.gen = st.generation; }
  AB.enabled = st.enabled;
  leaveDeadRoutes();
  syncAppleSidebar();
  if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked') renderView({keepFocus: true});
 }
 
-/* Clears every Apple Music page, pending request, list and row the account gave. */
-export function dropBrowse() {
+/* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */
+export function dropBrowse(accountEnded = true) {
  for (const entry of AB.cols.values()) retire(entry);
+ clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
+ // Large covers go with the account generation too: the host forgot them and their requests.
+ if (accountEnded) dropHiRes();
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();

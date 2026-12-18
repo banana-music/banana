@@ -162,10 +162,26 @@ pub struct AppleSong {
     pub track: TrackMeta,
     pub artwork: Option<ArtworkTemplate>,
     /// The catalog id of the song's first artist, when the response named one (`relationships.artists`). Search results
-    /// do not; a songs lookup does.
+    /// do not; a songs lookup does. Always the id of the first of `artists`.
     pub artist: Option<CatalogId>,
+    /// Every credited artist in Apple's order (`relationships.artists`), at most [`MAX_SONG_ARTISTS`], each id once, with
+    /// its name when the response included the artist (`include=artists`).
+    pub artists: Vec<SongArtist>,
     /// The release year, from the song's `releaseDate`, when Apple sent a usable one.
     pub year: Option<u16>,
+}
+
+/// Most credited artists kept for one song.
+pub const MAX_SONG_ARTISTS: usize = 6;
+/// Longest credited artist name kept, in bytes; a longer one is kept without its name.
+pub const MAX_SONG_ARTIST_NAME_BYTES: usize = 128;
+
+/// One credited artist of a song.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SongArtist {
+    pub id: CatalogId,
+    /// The artist's name, when the response included the artist resource with a usable one.
+    pub name: Option<PlainText>,
 }
 
 /// Most songs an artist page keeps from the artist's top songs.
@@ -308,9 +324,23 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
         .unwrap_or_default();
     songs.truncate(MAX_ARTIST_SONGS);
     for song in &mut songs {
-        if song.artist.is_none() {
-            song.artist = Some(id.clone());
+        // A top song that came without its artists is credited to this artist; one that names this artist without its
+        // name gets the page's name, so the page can link it.
+        if song.artists.is_empty() {
+            song.artists.push(SongArtist {
+                id: id.clone(),
+                name: None,
+            });
         }
+        for credit in &mut song.artists {
+            if credit.id == id
+                && credit.name.is_none()
+                && name.as_str().len() <= MAX_SONG_ARTIST_NAME_BYTES
+            {
+                credit.name = Some(name.clone());
+            }
+        }
+        song.artist = song.artists.first().map(|a| a.id.clone());
     }
     let albums: Vec<AppleAlbum> = view_data(view("full-albums"))
         .map(|data| {
@@ -611,6 +641,10 @@ fn song_list(container: &Map<String, Value>) -> Result<SongList, AppleJsonError>
     Ok(list)
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a parse result lives only until its song is pushed to the bounded list; boxing every song buys nothing"
+)]
 enum Item {
     Playable(AppleSong),
     Unplayable,
@@ -712,20 +746,8 @@ fn song(item: &Value) -> Item {
     };
     // Art is cosmetic: a missing or unusable one never costs the song.
     let artwork = artwork_of(attrs);
-    let artist_id = obj
-        .get("relationships")
-        .and_then(Value::as_object)
-        .and_then(|r| r.get("artists"))
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("data"))
-        .and_then(Value::as_array)
-        .and_then(|data| data.first())
-        .and_then(Value::as_object)
-        .filter(|a| a.get("type").and_then(Value::as_str) == Some("artists"))
-        .and_then(|a| a.get("id"))
-        .and_then(Value::as_str)
-        .filter(|s| is_catalog_song_id(s))
-        .and_then(|s| CatalogId::new(s).ok());
+    let artists = song_artists(obj);
+    let artist_id = artists.first().map(|a| a.id.clone());
     Item::Playable(AppleSong {
         track: TrackMeta {
             identity,
@@ -737,8 +759,53 @@ fn song(item: &Value) -> Item {
         },
         artwork,
         artist: artist_id,
+        artists,
         year: release_of(attrs).0,
     })
+}
+
+/// The credited artists of a song resource (`relationships.artists.data`), in Apple's order. An entry of another type or
+/// with a bad id is skipped, a repeated id counts once, and at most [`MAX_SONG_ARTISTS`] are kept. A name is kept only when
+/// the entry carries its attributes (the request included the artists), is a plain string, and is not empty or too long.
+fn song_artists(obj: &serde_json::Map<String, Value>) -> Vec<SongArtist> {
+    let data = obj
+        .get("relationships")
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("artists"))
+        .and_then(Value::as_object)
+        .and_then(|a| a.get("data"))
+        .and_then(Value::as_array);
+    let mut out: Vec<SongArtist> = Vec::new();
+    for entry in data.into_iter().flatten() {
+        if out.len() == MAX_SONG_ARTISTS {
+            break;
+        }
+        let Some(a) = entry.as_object() else { continue };
+        if a.get("type").and_then(Value::as_str) != Some("artists") {
+            continue;
+        }
+        let Some(id) = a
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| is_catalog_song_id(s))
+            .and_then(|s| CatalogId::new(s).ok())
+        else {
+            continue;
+        };
+        if out.iter().any(|known| known.id == id) {
+            continue;
+        }
+        let name = a
+            .get("attributes")
+            .and_then(Value::as_object)
+            .and_then(|attrs| match text_field(attrs, "name") {
+                Field::Value(s) => Some(clean_text(s)),
+                _ => None,
+            })
+            .filter(|n| !n.as_str().is_empty() && n.as_str().len() <= MAX_SONG_ARTIST_NAME_BYTES);
+        out.push(SongArtist { id, name });
+    }
+    out
 }
 
 /// One album of an artist's `full-albums` view. A wrong type, a bad id or a missing name drops the item.
@@ -1003,6 +1070,10 @@ pub struct GenresPage {
     pub next_offset: Option<u32>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a parse result lives only until its item is pushed to the bounded page; boxing every item buys nothing"
+)]
 enum ParsedItem {
     Item(BrowseItem),
     Unplayable,

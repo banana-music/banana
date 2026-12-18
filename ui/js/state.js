@@ -100,6 +100,8 @@ export function flushSave() { if (!saveTimer) return; clearTimeout(saveTimer); s
 
 export const S = {cur: null, playing: false, playPending: false, posMs: 0, at: performance.now(), up: [], shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
+/* Whether the player shows this song: the current song or one in Up next. */
+export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);
 export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
 export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
 /* Settings the host owns. keepInTray and mediaKeys show the host's value, never a guess. */

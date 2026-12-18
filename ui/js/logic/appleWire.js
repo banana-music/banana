@@ -17,8 +17,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', hiResArt: 'appleHiResArt'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -95,11 +95,32 @@ export function cleanSearchArt(p) {
 const isAppleId = v => typeof v === 'string' && APPLE_ID.test(v);
 const record = p => !!p && typeof p === 'object' && !Array.isArray(p);
 
-/* The artists of songs the page has: [{id, artist}], both catalog ids. Anything else is dropped. */
+/* The artists of songs the page has: [{id, artist, artists}]. id and artist are catalog ids; artists is every credited
+   artist in Apple's order, [{id, name|null}], each id once, at most MAX_CREDITS, and always starts with artist. A name is
+   kept only as plain bounded text; a bad credit is skipped. A song whose list does not start with its first artist is
+   dropped whole, so a link never goes to an artist the host did not put first. An older message without the list names
+   the first artist only. */
+export const MAX_CREDITS = 6, MAX_CREDIT_NAME = 128;
+function cleanCredits(t) {
+ if (t.artists === undefined) return [{id: t.artist, name: null}];
+ if (!Array.isArray(t.artists)) return null;
+ const out = [];
+ for (const c of t.artists) {
+  if (out.length === MAX_CREDITS) break;
+  if (!record(c) || !isAppleId(c.id) || out.some(x => x.id === c.id)) continue;
+  const name = typeof c.name === 'string' ? c.name.trim() : '';
+  out.push({id: c.id, name: name && name.length <= MAX_CREDIT_NAME ? name : null});
+ }
+ return out.length && out[0].id === t.artist ? out : null;
+}
 export function cleanTrackArtists(p) {
  if (!record(p) || !Array.isArray(p.tracks)) return [];
  const out = [];
- for (const t of p.tracks.slice(0, MAX_RESULTS)) if (record(t) && isAppleId(t.id) && isAppleId(t.artist)) out.push({id: t.id, artist: t.artist});
+ for (const t of p.tracks.slice(0, MAX_RESULTS)) {
+  if (!record(t) || !isAppleId(t.id) || !isAppleId(t.artist)) continue;
+  const artists = cleanCredits(t);
+  if (artists) out.push({id: t.id, artist: t.artist, artists});
+ }
  return out;
 }
 
@@ -180,7 +201,13 @@ export function cleanArtistFailed(p) {
                                                                 id is the appleBrowse message id; at most 25 items, each a song
                                                                 row, a card or a shelf of at most 10 song rows and cards
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
-   No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only echoes back. */
+     appleBrowseArt {provider, generation, collection, art_key, resource_id, art_url}
+                                                                the cover of one row or card, sent after its page: art_key is the
+                                                                artKey that item carried, resource_id its occurrenceKey (a song row)
+                                                                or its reference id (a card), art_url a local art route path
+   Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names a cover the host may send
+   later; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
+   echoes back. */
 export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
 export const ROW_AVAILABILITY = ['playable', 'unavailable', 'uploadOnly'];
@@ -238,7 +265,9 @@ function cleanRow(t) {
  // Only a catalog song can be playable: the page never offers Play for an upload, whatever the row says.
  const availability = identity.catalog === undefined && t.availability === 'playable' ? 'uploadOnly' : t.availability;
  const ms = Number.isFinite(tr.durationMs) ? Math.round(tr.durationMs) : 0;
- return {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
+ const row = {kind: 'song', key: t.occurrenceKey, position: t.position, availability, track: {identity, title, artist: clip(tr.artist, MAX_ROW_TEXT), album: clip(tr.album, MAX_ROW_TEXT) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null}};
+ if (handle(t.artKey)) row.artKey = t.artKey;
+ return row;
 }
 function cleanCard(c) {
  const ref = record(c) ? cleanRef(c.reference) : null;
@@ -246,7 +275,9 @@ function cleanCard(c) {
  const title = clip(c.title, MAX_CARD_TEXT).trim();
  if (!title) return null;
  const sub = clip(c.subtitle, MAX_CARD_TEXT).trim();
- return {kind: 'card', ref, title, subtitle: sub || null, trackCount: u32(c.trackCount) && c.trackCount > 0 && c.trackCount < 100000 ? c.trackCount : null};
+ const card = {kind: 'card', ref, title, subtitle: sub || null, trackCount: u32(c.trackCount) && c.trackCount > 0 && c.trackCount < 100000 ? c.trackCount : null};
+ if (handle(c.artKey)) card.artKey = c.artKey;
+ return card;
 }
 /* A shelf keeps its title as Apple gave it (possibly empty: the page then does not name it) and at most MAX_SHELF_ITEMS song
    rows and cards. A shelf never nests another shelf. */
@@ -289,6 +320,33 @@ export function cleanBrowseFailed(p) {
  if (!record(p)) return null;
  const s = scopeOf(p);
  return s ? {...s, code: BROWSE_FAILURES.includes(p.code) ? p.code : 'unavailable'} : null;
+}
+
+/* One browse cover, or null. The fields are exactly these six: an extra field, another provider, a bad handle or anything
+   but a local art route path drops the whole message, so a remote address never reaches an image. */
+const BROWSE_ART_FIELDS = ['provider', 'generation', 'collection', 'art_key', 'resource_id', 'art_url'];
+export function cleanBrowseArt(p) {
+ if (!record(p) || Object.keys(p).some(k => !BROWSE_ART_FIELDS.includes(k))) return null;
+ if (p.provider !== 'appleMusic' || !gen(p.generation) || !handle(p.art_key) || !handle(p.resource_id)) return null;
+ const c = p.collection;
+ if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
+ const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
+ if (art === undefined) return null;
+ return {generation: p.generation, collection: {key: c.key, revision: c.revision}, artKey: p.art_key, resourceId: p.resource_id, art};
+}
+
+/* Large covers (added to the contract above):
+     appleHiResArt {art_url}                   page to host: the local art path of a cover the page shows large; never an address
+     appleHiResArt {request, art_url, hires_url}   host to page: request is the id of that message, art_url the path asked
+                                               for and hires_url the local path of its high-resolution form. A request that
+                                               fails gets no answer: the page keeps the cover it shows.
+   One answer, or null. Exactly these three fields; anything but local art route paths drops the whole message. */
+const HIRES_FIELDS = ['request', 'art_url', 'hires_url'];
+export function cleanHiResArt(p) {
+ if (!record(p) || Object.keys(p).some(k => !HIRES_FIELDS.includes(k)) || !u32(p.request)) return null;
+ const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
+ const hiRes = own(p, 'hires_url') ? artUrl(p.hires_url) : undefined;
+ return art && hiRes ? {request: p.request, art, hiRes} : null;
 }
 
 /* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */

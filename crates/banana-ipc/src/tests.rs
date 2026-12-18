@@ -342,6 +342,24 @@ fn typed_player_report_and_tray_action_decode() {
         decode(&input(&msg), Sender::Ui).unwrap_err(),
         IpcError::NotAllowed
     );
+    let msg = envelope("shell", "trayAction", json!({"action":"cycleRepeat"}));
+    assert!(matches!(
+        decode(&input(&msg), Sender::Shell),
+        Ok((7, Inbound::TrayAction(TrayActionWire::CycleRepeat)))
+    ));
+    // Shell-only: the page cannot send it, and no other sender can either.
+    for sender in ["ui", "player"] {
+        let msg = envelope(sender, "trayAction", json!({"action":"cycleRepeat"}));
+        let from = if sender == "ui" {
+            Sender::Ui
+        } else {
+            Sender::Player
+        };
+        assert_eq!(
+            decode(&input(&msg), from).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
 }
 
 #[test]
@@ -511,6 +529,7 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
         (TrayActionWire::Next, "next"),
         (TrayActionWire::Previous, "previous"),
         (TrayActionWire::ToggleShuffle, "toggleShuffle"),
+        (TrayActionWire::CycleRepeat, "cycleRepeat"),
         (TrayActionWire::Quit, "quit"),
     ];
     let frames = [
@@ -676,6 +695,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleSearch,
         OpName::AppleArtist,
         OpName::AppleBrowse,
+        OpName::AppleHiResArt,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -689,7 +709,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 37);
+    assert_eq!(actual.len(), 38);
     assert_eq!(
         actual
             .into_iter()
@@ -1021,6 +1041,72 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             );
         }
     }
+    // A large cover is asked for by the local path the page already shows, and only by the page.
+    let shown = "/art/0123456789abcdef0123456789abcdef.jpg";
+    assert!(matches!(
+        decode(&request("ui", "appleHiResArt", json!({"art_url": shown})), Sender::Ui),
+        Ok((7, Inbound::AppleHiResArt { art_url })) if art_url == shown
+    ));
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "appleHiResArt",
+                json!({"art_url": "/art/0123456789abcdef0123456789abcdef.png"})
+            ),
+            Sender::Ui
+        ),
+        Ok((7, Inbound::AppleHiResArt { .. }))
+    ));
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(
+                &request(name, "appleHiResArt", json!({"art_url": shown})),
+                sender
+            )
+            .unwrap_err(),
+            IpcError::NotAllowed,
+            "appleHiResArt from {name}"
+        );
+    }
+    // Never an address: a remote image, another route, a traversal or a path not shaped as the host issues it.
+    for bad in [
+        "https://is1-ssl.mzstatic.com/image/thumb/a/b/300x300bb.jpg",
+        "//is1-ssl.mzstatic.com/x.jpg",
+        "/art/0123456789ABCDEF0123456789ABCDEF.jpg",
+        "/art/0123456789abcdef0123456789abcde.jpg",
+        "/art/0123456789abcdef0123456789abcdef0.jpg",
+        "/art/0123456789abcdef0123456789abcdef.gif",
+        "/art/0123456789abcdef0123456789abcdef.jpg?x=1",
+        "/art/../0123456789abcdef0123456789abcdef.jpg",
+        "/js/0123456789abcdef0123456789abcdef.jpg",
+        "art/0123456789abcdef0123456789abcdef.jpg",
+        "",
+    ] {
+        assert_eq!(
+            decode(
+                &request("ui", "appleHiResArt", json!({"art_url": bad})),
+                Sender::Ui
+            )
+            .unwrap_err(),
+            IpcError::Bounds,
+            "{bad:?}"
+        );
+    }
+    for payload in [
+        json!({}),
+        json!({"art_url": 5}),
+        json!({"art_url": shown, "hires_url": shown}),
+        json!({"art_url": shown, "url": "https://is1-ssl.mzstatic.com/x.jpg"}),
+        json!({"artUrl": shown}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&request("ui", "appleHiResArt", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
     let too_long = "x".repeat(MAX_QUERY_BYTES + 1);
     assert_eq!(
         decode(
@@ -1266,15 +1352,27 @@ fn apple_outbound_messages_have_exact_json() {
             json!({"op": "appleArtistFailed", "payload": {"request": 6, "code": wire}})
         );
     }
+    let cid = |s: &str| banana_core::ids::CatalogId::new(s).unwrap();
     let artists = Outbound::AppleTrackArtists {
         tracks: vec![AppleTrackArtist {
-            id: banana_core::ids::CatalogId::new("100").unwrap(),
-            artist: banana_core::ids::CatalogId::new("5765").unwrap(),
+            id: cid("100"),
+            artist: cid("5765"),
+            artists: vec![
+                crate::AppleArtistCredit {
+                    id: cid("5765"),
+                    name: Some(banana_core::track::PlainText::sanitize("Loathe")),
+                },
+                crate::AppleArtistCredit {
+                    id: cid("6001"),
+                    name: None,
+                },
+            ],
         }],
     };
+    // Every credited artist travels with its own id; a credit Apple did not name has no name field.
     assert_eq!(
         serde_json::to_value(&artists).unwrap(),
-        json!({"op": "appleTrackArtists", "payload": {"tracks": [{"id": "100", "artist": "5765"}]}})
+        json!({"op": "appleTrackArtists", "payload": {"tracks": [{"id": "100", "artist": "5765", "artists": [{"id": "5765", "name": "Loathe"}, {"id": "6001"}]}]}})
     );
     // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
     for (code, wire) in [
@@ -1732,6 +1830,23 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 "art_key": "b1e-4",
                 "resource_id": "w3-1e-4",
                 "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"
+            }
+        })
+    );
+    // The high-resolution answer: the request it answers, the path the page showed and the local path of the large one.
+    let hires = Outbound::AppleHiResArt {
+        request: 5,
+        art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+        hires_url: "/art/fedcba9876543210fedcba9876543210.png".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&hires).unwrap(),
+        json!({
+            "op": "appleHiResArt",
+            "payload": {
+                "request": 5,
+                "art_url": "/art/0123456789abcdef0123456789abcdef.jpg",
+                "hires_url": "/art/fedcba9876543210fedcba9876543210.png"
             }
         })
     );
