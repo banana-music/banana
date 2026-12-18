@@ -103,8 +103,8 @@ export function listToolsAction(act, b) {
 }
 
 /* Typing a printable character while a track row has focus jumps to the next row whose title or artist starts with the
-   typed letters; typing again quickly extends the search. Shortcuts like L never fire while a row has focus and a
-   printable key starts this navigation. */
+   typed letters; typing again quickly extends the search. main.js resolves app-wide shortcuts (M, L, ?, / and chords)
+   before calling this, so those shortcuts still work on a focused row while ordinary printable keys start navigation. */
 export function rowTypeAheadKey(t, e) {
   if (!t || typeof t.matches !== 'function' || !t.matches('.tt tbody tr')) return false;
   if (e.ctrlKey || e.metaKey || e.altKey) return false;

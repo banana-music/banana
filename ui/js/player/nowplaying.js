@@ -156,7 +156,7 @@ export function renderNP() {
    focusSpec = {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
   }
  }
- np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
+ np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
   const hide = typeof np.querySelector === 'function' ? np.querySelector('[data-act="hideNP"]') : null;

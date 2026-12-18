@@ -223,6 +223,13 @@ test('type-ahead cycles and extends matches, resets after a pause, and jumps foc
  let slashPrevented = false;
  assert.equal(rowTypeAheadKey(rows[0], { key: '/', preventDefault() { slashPrevented = true; } }), false, 'slash stays the search shortcut');
  assert.equal(slashPrevented, false);
+ // main.js resolves app-wide shortcuts ahead of type-ahead, so M, L, ? and / keep their Shortcut catalog meaning on a
+ // focused row while ordinary letters (like b above) still navigate rows. Guard that order against future regressions.
+ const main = readFileSync(new URL('../../ui/js/main.js', import.meta.url), 'utf8');
+ const actionAt = main.indexOf('const action = resolveShortcut(');
+ const typeAheadAt = main.indexOf('if (rowTypeAheadKey(t, e)) return;');
+ assert.ok(actionAt >= 0, 'main.js resolves app shortcuts');
+ assert.ok(typeAheadAt > actionAt, 'app shortcuts are resolved before track-row type-ahead');
 });
 
 test('Apple tables sort and filter the same way and their page playback follows the visible order', () => {
