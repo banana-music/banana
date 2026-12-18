@@ -53,7 +53,12 @@ export function renderNP() {
 export function markPlaying() {
  const id = S.cur && S.cur.song;
  $$('[data-song]').forEach(el => { const on = el.dataset.song === id; el.classList.toggle('playing', on); });
- $$('.bars').forEach(b => b.classList.toggle('paused', !S.playing));
+ // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
+ // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
+ $$('.bn-np').forEach(m => {
+  const row = typeof m.closest === 'function' ? m.closest('tr[data-song]') : null;
+  m.classList.toggle('is-playing', !!(S.playing && (!row || row.classList.contains('playing'))));
+ });
 }
 export let lastNPKey = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
 /* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds. The sound link is

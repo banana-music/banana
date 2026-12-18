@@ -153,12 +153,12 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), 'sidebar order is ' + JSON.stringify(order));
  // Gear look: 36px round, same dark circle as back/forward, 19px gear, stroke 2, warm grey, hover lift.
  const gear = selectorBody('.topbar .gear');
- for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'rgba(0,0,0,.3)'], ['color', '#C9C2B1']]) assert.equal(decl(gear, prop), val, 'gear ' + prop);
+ for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'var(--circle)'], ['color', 'var(--text)']]) assert.equal(decl(gear, prop), val, 'gear ' + prop + ' uses the same theme token as Back/Forward');
  assert.equal(find('.topbar .gear svg', 'width'), '19px');
  assert.equal(find('.topbar .gear svg', 'height'), '19px');
  const gearHover = selectorBody('.topbar .gear:hover:not(:disabled)');
- assert.equal(decl(gearHover, 'background'), 'rgba(255,255,255,.1)');
- assert.equal(decl(gearHover, 'color'), '#F5F1E6');
+ assert.equal(decl(gearHover, 'background'), 'var(--s5)');
+ assert.equal(decl(gearHover, 'color'), 'var(--text)');
  assert.doesNotMatch(css['components.css'], /\.side \.navitem\.settings/, 'the old pinned Settings row style is gone');
  assert.match(MAIN, /\$\('#settingsBtn'\)\.innerHTML = icon\('settings', 2\);/, 'main.js draws the gear with stroke 2 and no label');
  const svg = icon('settings', 2);
@@ -410,9 +410,9 @@ test('the big cover follows the song wherever it lives', () => {
  assert.match(env.el('#barNow').outerHTML, /<div class="barcover"><button class="open" data-act="go" data-route="album" data-id="al\.live-at-dusk"/);
 });
 
-test('the sidebar cover is 208px with 12px corners and shadow, and its down arrow sits 8px in', () => {
+test('the sidebar cover follows the sidebar width with 12px corners and shadow, and its down arrow sits 8px in', () => {
  const side = selectorBody('.sidecover');
- assert.match(decl(side, '--cover-side'), /^clamp\(88px,calc\(100vh - var\(--bar\) - 568px\),208px\)$/, '208px when there is room, shrinking on short windows');
+ assert.match(decl(side, '--cover-side'), /^clamp\(88px,calc\(100vh - var\(--bar\) - 568px\),calc\(var\(--sidebar\) - 32px\)\)$/, 'sidebar width minus its 32px padding when there is room (208px at 240px), shrinking on short windows');
  assert.equal(decl(side, 'width'), 'var(--cover-side)');
  assert.equal(decl(side, 'height'), 'var(--cover-side)');
  assert.equal(decl(side, 'margin-top'), '12px');
@@ -449,14 +449,17 @@ test('short windows shrink the big cover so the playlist list keeps scrolling ro
  assert.equal(find('.pllist', 'margin-top', short), '4px');
  assert.equal(find('.demo', 'padding-top', short), '10px');
  const coverShort = all.find(([m, sels, body]) => m === short && sels.includes('.sidecover') && decl(body, '--cover-side'))[2];
- const m = /^clamp\((\d+)px,calc\(100vh - var\(--bar\) - (\d+)px\),208px\)$/.exec(decl(coverShort, '--cover-side'));
- assert.ok(m, 'short-window cover size formula');
+ const m = /^clamp\((\d+)px,calc\(100vh - var\(--bar\) - (\d+)px\),calc\(var\(--sidebar\) - 32px\)\)$/.exec(decl(coverShort, '--cover-side'));
+ assert.ok(m, 'short-window cover size formula follows sidebar width too');
  assert.equal(decl(coverShort, 'margin-top'), '8px');
- // Work out the list room the two formulas leave: sidebar height is 100vh - bar.
+ // Work out the list room the two formulas leave: sidebar height is 100vh - bar; at the 240px default the
+ // sidebar cover cap is 208px, and a dragged 360px sidebar raises the cap to 328px while 200px lowers it to 168px.
  const clamp = (lo, v, hi) => Math.max(lo, Math.min(hi, v));
+ const coverMax = sidebar => sidebar - 32;
+ assert.equal(coverMax(240), 208); assert.equal(coverMax(360), 328); assert.equal(coverMax(200), 168);
  const room = (h, compact) => {
   const sideH = h - 88;
-  const cover = compact ? clamp(+m[1], h - 88 - +m[2], 208) : clamp(88, h - 88 - 568, 208);
+  const cover = compact ? clamp(+m[1], h - 88 - +m[2], coverMax(240)) : clamp(88, h - 88 - 568, coverMax(240));
   const overhead = compact ? 276 : 356;   // paddings, brand, nav, rule, header, list margin and demo note
   const gap = compact ? 8 : 12;
   return { cover, list: sideH - overhead - gap - cover };

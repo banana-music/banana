@@ -2,6 +2,8 @@ import {DEMO} from './demo.js';
 import {identKey} from './logic/clean.js';
 import {SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
+import {RESIZE} from './shellResize.js';
+import {cleanZoom} from './shellZoom.js';
 
 /* ---------- Library model ---------- */
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
@@ -59,7 +61,7 @@ export const DEFAULT_SETTINGS = {
  gapless: true, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  watchFolders: true, preferEmbedded: true, folders: [],
- theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false,
+ theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
  showService: true, syncPlaylists: 'launch'
 };
@@ -68,8 +70,11 @@ export const store = (() => {
  try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
  const seed = DEMO.seed;
  s = s && typeof s === 'object' ? s : {};
+ const settings = {...DEFAULT_SETTINGS, ...(s.settings || {})};
+ settings.zoom = cleanZoom(settings.zoom);
+ const savedWidth = (v, lim) => typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(lim.max, Math.max(lim.min, v))) : null;
  return {
-  settings: {...DEFAULT_SETTINGS, ...(s.settings || {})},
+  settings,
   library: new Set(Array.isArray(s.library) ? s.library : seed.library),
   likes: new Set(Array.isArray(s.likes) ? s.likes : seed.likes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
@@ -84,13 +89,15 @@ export const store = (() => {
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
+  sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
+  panelWidth: savedWidth(s.panelWidth, RESIZE.limits.right),
   resume: s.resume || null
  };
 })();
 export let saveTimer = 0;
 function write() {
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and

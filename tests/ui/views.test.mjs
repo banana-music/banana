@@ -15,6 +15,7 @@ const { viewPlaylist } = await import('../../ui/js/views/playlist.js');
 const { viewArtist } = await import('../../ui/js/views/artist.js');
 const { viewSearch } = await import('../../ui/js/views/search.js');
 const { renderNav, renderPlaylists } = await import('../../ui/js/views/sidebar.js');
+const { route, setRoute } = await import('../../ui/js/router.js');
 const shared = await import('../../ui/js/views/shared.js');
 const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
@@ -24,7 +25,7 @@ const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf } = await import('..
 const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
-const { BARS, MARK, icon } = await import('../../ui/js/ui/icons.js');
+const { MARK_SMALL, MARK_MEDIUM, MARK, icon } = await import('../../ui/js/ui/icons.js');
 const { toast } = await import('../../ui/js/ui/toast.js');
 
 const BAD = '"><button data-act="rescan">x</button><img src=x onerror=alert(1)>';
@@ -114,6 +115,30 @@ test('the Liked songs nav icon is drawn at the smaller HANDOFF size', () => {
   const nav = env.el('#nav').innerHTML;
   assert.equal((nav.match(/class="ic-sm"/g) || []).length, 1);
   assert.match(nav, /<svg class="ic-sm"[^>]*>[^]*?<\/svg><span>Liked songs<\/span>/);
+});
+
+test('selected nav icons are filled and Library plays its bookshelf transition once on leaving', () => {
+  const previous = route;
+  setRoute({name: 'home'}); renderNav();
+  let nav = env.el('#nav').innerHTML;
+  assert.match(nav, /data-route="home" aria-current="page"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">/);
+  assert.match(nav, /data-route="liked"[^>]*><svg class="ic-sm" viewBox="0 0 24 24" fill="none"/, 'unselected heart stays outlined at its smaller size');
+  assert.match(nav, /data-route="library"[^>]*><svg class="ic-lib" viewBox="0 0 24 24" fill="none"/);
+  assert.doesNotMatch(nav, /is-falling/);
+
+  setRoute({name: 'library'}); renderNav();
+  nav = env.el('#nav').innerHTML;
+  assert.match(nav, /data-route="library" aria-current="page"><svg class="ic-lib is-on" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect /);
+  assert.match(nav, /data-route="home"><svg viewBox="0 0 24 24" fill="none"/, 'unselected house returns to the outline');
+  assert.doesNotMatch(nav, /is-falling/);
+
+  setRoute({name: 'liked'}); renderNav();
+  nav = env.el('#nav').innerHTML;
+  assert.match(nav, /data-route="liked" aria-current="page"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">/);
+  assert.match(nav, /data-route="library"><svg class="ic-lib is-falling" viewBox="0 0 24 24" fill="none"/, 'leaving Library starts the falling-books animation');
+  renderNav(); // a late redraw on the same page must not replay it
+  assert.doesNotMatch(env.el('#nav').innerHTML, /is-falling/);
+  setRoute(previous); renderNav();
 });
 
 test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is off', () => {
@@ -211,11 +236,15 @@ test('reduced motion follows the app setting or the OS preference, live', () => 
   assert.equal(env.classes.has('reduce'), false, 'the old class name is gone');
 });
 
-test('the playing indicator and Shuffle glyph are inline SVG with nothing to inject', () => {
-  assert.match(BARS, /^<svg class="bars" viewBox="12 24 96 60" aria-hidden="true">/);
-  assert.equal((BARS.match(/<rect /g) || []).length, 7, 'seven waveform bars');
-  assert.equal((MARK.match(/<rect /g) || []).length, 7);
-  assert.doesNotMatch(BARS + icon('shuffle'), /style|<i>|<span/);
+test('the supplied small and medium playing marks and Shuffle glyph are inline SVG with nothing to inject', () => {
+  assert.match(MARK_SMALL, /^<svg class="bn-np bn-np--s" width="24" height="17\.5" viewBox="8 14 104 76" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.equal((MARK_SMALL.match(/<rect /g) || []).length, 5, 'five small-cut bars');
+  for (let i = 0; i < 5; i++) assert.match(MARK_SMALL, new RegExp('<rect class="b' + i + '" '));
+  assert.match(MARK_MEDIUM, /^<svg class="bn-np bn-np--m brand-mark" width="170" height="136\.0" viewBox="10 12 100 80" aria-hidden="true"><g fill="#FFD23F">/);
+  assert.equal((MARK_MEDIUM.match(/<rect /g) || []).length, 7, 'seven medium-cut bars');
+  for (let i = 0; i < 7; i++) assert.match(MARK_MEDIUM, new RegExp('<rect class="b' + i + '" '));
+  assert.equal((MARK.match(/<rect /g) || []).length, 7, 'blank placeholder keeps the static wave');
+  assert.doesNotMatch(MARK_SMALL + MARK_MEDIUM + icon('shuffle'), /style|<i>|<span/);
   const shuffle = icon('shuffle');
   assert.equal((shuffle.match(/<path /g) || []).length, 2);
   assert.match(shuffle, /M4 4\.5 19\.5 20M4 19\.5 9\.6 14M14\.4 10 19\.5 4\.5/, 'two crossing arrows with a gap where they meet');

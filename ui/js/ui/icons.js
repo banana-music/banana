@@ -26,11 +26,38 @@ export const F = {
  more: '<circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>'
 };
 export const icon = (n, sw = 1.8) => F[n] ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + F[n] + '</svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + sw + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[n] + '</svg>';
-/* The waveform mark: seven rounded bars on an arc. MARK is the logo; BARS is the same shape as the
-   playing indicator, whose bars motion.css lets move (and holds still when motion is reduced). */
+/* The static waveform mark used in the blank cover placeholders. */
 export const WAVE = '<rect x="16" y="62" width="8" height="18" rx="4"/><rect x="29.3" y="49.75" width="8" height="22.1" rx="4"/><rect x="42.7" y="33.4" width="8" height="31.05" rx="4"/><rect x="56" y="28" width="8" height="34" rx="4"/><rect x="69.3" y="33.4" width="8" height="31.05" rx="4"/><rect x="82.7" y="49.75" width="8" height="22.1" rx="4"/><rect x="96" y="62" width="8" height="18" rx="4"/>';
-export const BARS = '<svg class="bars" viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
 export const MARK = '<svg viewBox="12 24 96 60" aria-hidden="true"><g fill="currentColor">' + WAVE + '</g></svg>';
+/* Banana now playing mark, from the supplied now-playing-mark/SPEC.md: the small 5-bar cut replaces the
+   track number on the current playing row; the medium 7-bar cut is the brand mark. The generated CSS in
+   now-playing-mark.css bounces the bars only while the svg carries is-playing (and the app is not reducing motion). */
+const NP_CUTS = {
+ s: {width: '24', height: '17.5', viewBox: '8 14 104 76', rx: 6, bars: [[14, 54, 12, 22], [34, 40.2, 12, 27.3], [54, 28, 12, 34], [74, 40.2, 12, 27.3], [94, 54, 12, 22]]},
+ m: {width: '170', height: '136.0', viewBox: '10 12 100 80', rx: 4, bars: [[16, 62, 8, 18], [29.3, 49.75, 8, 22.1], [42.7, 33.4, 8, 31.05], [56, 28, 8, 34], [69.3, 33.4, 8, 31.05], [82.7, 49.75, 8, 22.1], [96, 62, 8, 18]]}
+};
+function npMark(cut, extra = '') {
+ const spec = NP_CUTS[cut];
+ return '<svg class="bn-np bn-np--' + cut + (extra ? ' ' + extra : '') + '" width="' + spec.width + '" height="' + spec.height + '" viewBox="' + spec.viewBox + '" aria-hidden="true"><g fill="#FFD23F">' +
+  spec.bars.map(([x, y, w, h], i) => '<rect class="b' + i + '" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + spec.rx + '"/>').join('') + '</g></svg>';
+}
+export const MARK_SMALL = npMark('s');
+export const MARK_MEDIUM = npMark('m', 'brand-mark');
+/* Sidebar navigation icons: outline at rest and filled when the page is selected. The existing icon() calls
+   stay unchanged for other views; navIcon adds the selected variants and the Library bookshelf transition. */
+const HOUSE_FULL = '<path d="M12 3.1 21 10.4V20a1 1 0 0 1-1 1h-5.2v-6.4H9.2V21H4a1 1 0 0 1-1-1v-9.6l9-7.3z"/>';
+const LIB_BOOKS = '<g class="bk bk0"><rect x="4.5" y="6" width="4" height="13" rx="1"/></g><g class="bk bk1"><rect x="9.8" y="4" width="4.2" height="15" rx="1"/></g><g class="bk bk2"><rect x="15.2" y="7" width="4" height="12" rx="1"/></g>';
+const LIB_SHELF = '<svg class="ic-lib" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + LIB_BOOKS + '<path class="shelf" d="M3 20h18"/></svg>';
+const LIB_SHELF_ON = '<svg class="ic-lib is-on" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4.2" y="5.8" width="4.4" height="13.2" rx="1.2"/><rect x="9.6" y="3.8" width="4.6" height="15.2" rx="1.2"/><rect x="15.2" y="6.8" width="4.4" height="12.2" rx="1.2"/><rect x="3" y="19.2" width="18" height="1.8" rx=".9"/></svg>';
+const NAV_DRAW = {
+ home: on => on ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + HOUSE_FULL + '</svg>' : icon('home'),
+ library: on => on ? LIB_SHELF_ON : LIB_SHELF,
+ heart: on => on ? '<svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + P.heart + '</svg>' : icon('heart').replace('<svg', '<svg class="ic-sm"')
+};
+export function navIcon(kind, on, falling = false) {
+ const html = (NAV_DRAW[kind] || NAV_DRAW.home)(!!on);
+ return kind === 'library' && falling && !on ? html.replace('<svg class="ic-lib"', '<svg class="ic-lib is-falling"') : html;
+}
 /* Official monochrome service marks from Simple Icons (CC0 paths, trademarks of their owners).
    Personal-preview treatment per the owner's brief: neutral greys at 12px rows and 14px menu/pill contexts.
    Before a public release, review Spotify's 21px mark minimum, SoundCloud's 30px Cloudmark and

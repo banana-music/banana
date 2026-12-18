@@ -4,7 +4,7 @@ import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, albumTitle, artistName, isLocal, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
-import {BARS, icon, serviceIcon} from '../ui/icons.js';
+import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 
 /* ---------- Rendering: shared pieces ---------- */
@@ -23,7 +23,7 @@ export function trackTable(ids, ctx, opts = {}) {
   const sub = mark + artist + hint;
   const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
   return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
-   '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + BARS + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
+   '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + (opts.likes === false ? '' : heartBtn(id)) + '</td></tr>';

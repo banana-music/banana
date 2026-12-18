@@ -3,7 +3,7 @@ import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
-import {applySettings, mqDark} from './appearance.js';
+import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
 import {initHover} from './hover.js';
@@ -11,6 +11,7 @@ import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
+import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
 import {onPlayerChange, toggleCoverInSidebar} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
@@ -24,7 +25,7 @@ import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput} from './views/search.js';
-import {bindSettingsDialog, closeSettings, isSettingsShortcut, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
@@ -66,6 +67,8 @@ document.addEventListener('click', e => {
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
   case 'setTab': setSettingsTab(b.dataset.tab); renderSettings(true); break;
+  case 'zoomOut': if (nudgeZoom(-1)) refreshSettings(); break;
+  case 'zoomIn': if (nudgeZoom(1)) refreshSettings(); break;
   case 'like': toggleLike(id); break;
   case 'playSong': A.playSong(id); break;
   case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
@@ -210,6 +213,8 @@ mqDark.addEventListener('change', applySettings);
 initMotion();
 initSlingshot();
 initHover();
+initShellResize();
+initShellZoom();
 installHiRes(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
