@@ -105,14 +105,19 @@ document.addEventListener('click', e => {
    toast(all ? 'Removed from your library' : 'Added to your library', () => { store.library = before; save(); renderView({keepFocus: true}); });
    renderView({keepFocus: true}); const nb = $('[data-act="libToggle"]'); if (nb) nb.focus(); break;
   }
+  case 'rowMore': {
+   if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; }
+   openContextMenuFor(b, null, {btn: b, returnTo: b});
+   break;
+  }
   case 'more': {
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
    const kind = b.dataset.kind;
-   if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next'}, {id: 'artist', label: 'Go to artist'}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
+   if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next', icon: icon('next')}, {id: 'artist', label: 'Go to artist', icon: icon('artist')}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
    else {
     const p = Lib.playlists.get(id);
-    const items = [{id: 'next', label: 'Play next'}];
-    if (p && p.local) items.push({id: 'edit', label: 'Edit details'}, {id: 'rename', label: 'Rename'}, {id: 'duplicate', label: 'Duplicate'}, {id: 'delete', label: 'Delete playlist'});
+    const items = [{id: 'next', label: 'Play next', icon: icon('next')}];
+    if (p && p.local) items.push({id: 'edit', label: 'Edit details', icon: icon('edit')}, {id: 'rename', label: 'Rename', icon: icon('edit')}, {id: 'duplicate', label: 'Duplicate', icon: icon('plus')}, {id: 'delete', label: 'Delete playlist', icon: icon('trash')});
     openMenu(b, items, {align: 'right', onPick: mi => {
      if (!p) return;
      if (mi === 'next') A.queueNext(p.songIds, p);

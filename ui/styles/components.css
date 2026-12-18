@@ -229,6 +229,7 @@ button.byline:hover{background:var(--hover)}
 .tt .al{font-size:14px;color:var(--text2);padding-right:16px}
 .tt .tm{text-align:right;font-size:14px;color:var(--text2);padding-right:12px;font-variant-numeric:tabular-nums}
 .tt .lk{padding-left:5px}
+.tt .lkacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 /* Local playlist editing: description, folder chip, and per-row remove control */
 .colacts.placts{gap:8px;flex-wrap:wrap}
 .colacts.placts .btn{padding:0 14px;gap:7px}
@@ -236,7 +237,7 @@ button.byline:hover{background:var(--hover)}
 .plhint{margin:12px 0 0;padding:0 2px;font-size:13px;color:var(--faint)}
 .plfolderchip{display:inline-flex;align-items:center;gap:6px}
 .plfolderchip svg{width:13px;height:13px}
-.tt .rowacts{display:flex;align-items:center;gap:2px}
+.tt .rowacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 .tt .rowremove{display:grid;place-items:center;width:28px;height:28px;flex:none;border-radius:50%;color:var(--text2);opacity:0;transition:opacity var(--t-fast),color var(--t-fast),background var(--t-fast)}
 .tt .rowremove svg{width:13px;height:13px}
 .tt tr:hover .rowremove,.tt tr.hv .rowremove,.tt tr:focus-within .rowremove,.tt .rowremove:focus-visible{opacity:1}
@@ -478,6 +479,7 @@ button.byline:hover{background:var(--hover)}
 .menu .mh-sub{margin-top:4px;padding-top:8px}
 .menu .mh-sub:first-child{margin-top:0;padding-top:4px}
 .menu .mi-ic{display:grid;place-items:center;width:14px;height:14px;flex:none}
+.menu .mi-ic svg{width:14px;height:14px}
 .menu .mi-t{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu .mi-ic .svc-logo{width:14px;height:14px}
 .tt .ti .ar{display:flex;align-items:center;gap:5px;min-width:0}
