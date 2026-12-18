@@ -28,13 +28,16 @@ export const BROWSE_TIMEOUT_MS = 15000;
 export const COL_LIMIT = 8;
 export const MAX_LIST_ITEMS = 200;
 export const RECOVERY_MAX_PAGES = 8;
+/* The host refuses a next page asked for within 250 ms of the last one (its Load more cooldown), so a page that nobody
+   clicked for waits a little longer than that. */
+export const BROWSE_FOLLOW_MS = 350;
 export const HOME_FEEDS = ['recommendations', 'recent'];
 const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0};
 /* Covers that arrive close together are drawn in one redraw. */
 export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -58,8 +61,8 @@ export const homeOn = () => HOME_FEEDS.some(viewOn);
    collection entry Library's Playlists section shows, so nothing is asked twice. Further pages are followed quietly (no
    focus move, no announcement) up to SIDEBAR_MAX_PAGES pages and MAX_LIST_ITEMS rows; a page that adds nothing ends it.
    The entry is kept out of the least recently used eviction so browsing other lists never drops the sidebar. A failed
-   first or followed page is tried again quietly once a minute, at most SIDEBAR_RETRIES times until the list is whole; an
-   expired sign in is never retried. A followed page that failed leaves a partial list, and the sidebar says so. */
+   first or followed page is tried again quietly once a minute, at most SIDEBAR_RETRIES times in a row without the list
+   growing; an expired sign in is never retried. A followed page that failed leaves a partial list, and the sidebar says so. */
 export const SIDEBAR_VIEW = 'libraryPlaylists';
 export const SIDEBAR_MAX_PAGES = 8;
 export const SIDEBAR_RETRY_MS = 60000;
@@ -88,8 +91,7 @@ function followSidebar(entry) {
  if (!isSidebar(entry) || entry.reqId !== null || entry.state !== 'done' || entry.more !== 'idle') return;
  // pages counts every page the entry holds (first, Load more, recovery or followed), so the bound is the list's, not ours.
  if (entry.cursor === null || (entry.pages || 1) >= SIDEBAR_MAX_PAGES || !appleConnected()) return;
- request(entry, 'more', null, {quiet: true});
- repaintFor(entry);
+ followLater(entry, entry.cursor, true);
 }
 function scheduleSideRetry(entry) {
  clearSideRetry();
@@ -163,11 +165,17 @@ export function syncAppleSidebar(force = false) {
  setSidebarApple(snap);
  if (typeof AB.onSidebar === 'function') AB.onSidebar();
 }
+/* The quiet retries are counted again once the list is whole or longer than it has been since it last was. Loading the same
+   first pages again is no progress, so a next page that always fails cannot keep them going for good. */
+function countSideProgress(entry) {
+ if (entry.reqId === null && !entry.follow && sideFailure(entry) === null) { AB.sideRetries = 0; AB.sideBest = 0; return; }
+ if (entry.items.length > AB.sideBest) { AB.sideRetries = 0; AB.sideBest = entry.items.length; }
+}
 /* The host turned the playlists read off within the same account generation: its list, play order and quiet retry go, and
    turning it on again reads from the start. A page waiting for this list settles instead of loading for good. */
 function dropSidebar() {
  const e = colOf(SIDEBAR_VIEW);
- clearSideRetry(); AB.sideRetries = 0; AB.sideLast = []; AB.played.clear();
+ clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = []; AB.played.clear();
  if (!e) return;
  retire(e); AB.cols.delete(e.key); AB.artDirty.delete(e);
  const after = e.after; e.after = [];
@@ -197,6 +205,7 @@ const regOf = el => { const t = el && el.dataset ? el.dataset.ai : undefined; re
 function retire(entry) {
  if (!entry) return;
  clearTimeout(entry.timer); entry.timer = 0;
+ clearTimeout(entry.follow); entry.follow = 0;
  if (entry.reqId !== null && AB.pending.has(entry.reqId) && AB.pending.get(entry.reqId).entry === entry) AB.pending.delete(entry.reqId);
  entry.reqId = null;
 }
@@ -213,7 +222,7 @@ function pruneOrigins() {
 }
 function newEntry(view, detail) {
  const key = colKey(view, detail);
- const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, after: [], songs: new Set()};
+ const entry = {key, view, detail, title: null, sub: null, origin: detail ? (AB.origins.get(key) || null) : null, staleTries: 0, state: 'idle', error: null, items: [], cursor: null, rawCursor: null, collection: null, more: 'idle', moreError: null, focusFrom: -1, reqId: null, timer: 0, follow: 0, after: [], songs: new Set()};
  AB.cols.delete(key);
  AB.cols.set(key, entry);
  // Least recently used first: Home feeds are touched on every Home draw, so they stay. The rows of a list that goes are
@@ -237,11 +246,12 @@ function touch(entry) { AB.cols.delete(entry.key); AB.cols.set(entry.key, entry)
 export function request(entry, mode = 'first', cursor = null, {quiet = false} = {}) {
  if (!entry || !viewOn(entry.view) || entry.reqId !== null) return false;
  const next = mode === 'more' ? (cursor !== null ? cursor : entry.cursor) : null;
- if (mode === 'more' && (entry.state !== 'done' || next === null)) return false;
+ // A next page that is waiting for the host's cooldown is already on its way.
+ if (mode === 'more' && (entry.state !== 'done' || next === null || entry.follow)) return false;
  const payload = browsePayload(entry.view, entry.detail, next, mode === 'refresh');
  if (!payload) return false;
  // Reading the list again from its first page leaves no failed next page behind, or a later Retry would ask for that one.
- if (mode !== 'more') { entry.more = 'idle'; entry.moreError = null; }
+ if (mode !== 'more') { entry.more = 'idle'; entry.moreError = null; clearTimeout(entry.follow); entry.follow = 0; }
  const id = send(WIRE.in.browse, payload);
  if (!Number.isSafeInteger(id)) {
   if (mode === 'more') { entry.more = 'failed'; entry.moreError = 'unavailable'; } else { entry.state = 'failed'; entry.error = 'unavailable'; }
@@ -254,6 +264,18 @@ export function request(entry, mode = 'first', cursor = null, {quiet = false} = 
  AB.pending.set(id, {entry, gen, mode, quiet});
  entry.timer = setTimeout(() => { if (AB.pending.has(id) && AB.pending.get(id).entry === entry) fail(entry, mode, 'timeout'); }, BROWSE_TIMEOUT_MS);
  return true;
+}
+/* Asks for the next page without a click, once the host's cooldown after the last page is over. The entry shows as loading
+   more while it waits. A refresh or the end of the entry (retire) cancels it. */
+function followLater(entry, cursor, quiet) {
+ if (entry.reqId !== null || entry.follow) return;
+ entry.more = 'loading'; entry.moreError = null;
+ entry.follow = setTimeout(() => {
+  entry.follow = 0;
+  if (AB.cols.get(entry.key) !== entry || entry.reqId !== null) return;
+  if (!request(entry, 'more', cursor, {quiet})) fail(entry, 'more', 'unavailable');
+ }, BROWSE_FOLLOW_MS);
+ repaintFor(entry);
 }
 /* ---------- Recovery from an evicted host reference ----------
    The worker keeps a bounded number of collections and pages, and drops older references when it makes room. A detail
@@ -344,12 +366,7 @@ function makeRecoveryHandler(entry, origin, retryMode) {
    const canFollow = parentLive && rawNext !== null && !atBound;
    if (canFollow) {
     freshParent.after.push(handler);
-    if (freshParent.reqId === null && !request(freshParent, 'more', rawNext)) {
-     freshParent.after.pop();
-     fail(entry, retryMode, 'notFound');
-     return;
-    }
-    repaintFor(freshParent);
+    followLater(freshParent, rawNext, false);
     return;
    }
    // A metadata-only candidate is never proof of the same item: refuse it at exhaustion, at the bound or after trimming.
@@ -546,9 +563,7 @@ export function onAppleBrowsePage(p) {
  for (const run of after) run(entry);
  if (sidebar && AB.cols.get(entry.key) === entry) {
   followSidebar(entry);
-  // The quiet retries are counted again only once the list is whole: a first page that loads before every failed next page
-  // must not keep them going for good.
-  if (entry.reqId === null && sideFailure(entry) === null) AB.sideRetries = 0;
+  countSideProgress(entry);
  }
 }
 export function onAppleBrowseFailed(p) {
@@ -639,7 +654,7 @@ export function dropBrowse(accountEnded = true) {
  for (const entry of AB.cols.values()) retire(entry);
  clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
  // The sidebar's Apple rows, their last good read and quiet retry go with the generation; their play order with the account.
- clearSideRetry(); AB.sideRetries = 0; AB.sideLast = [];
+ clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
  if (accountEnded) { dropHiRes(); AB.played.clear(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();

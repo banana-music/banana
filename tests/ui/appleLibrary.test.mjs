@@ -60,10 +60,16 @@ const colByView = new Map();
 /* A page for the first read of a view gets a fresh collection key; a next page (extra.more) keeps the key of the
    collection already loading, as the host does. */
 const page = (id, v, items, extra = {}) => {
- const { more, ...rest } = extra;
+ const { more, hold, ...rest } = extra;
  const key = more ? colByView.get(v) : 'k' + id;
  colByView.set(v, key);
- onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: GEN, view: v, collection: { provider: 'appleMusic', key, revision: 0 }, items, ...rest } });
+ // The page asks for a next page by itself only after the host's cooldown. That wait is over at once here, unless hold
+ // leaves it to the test's own clock.
+ const waits = [], real = globalThis.setTimeout;
+ if (!hold) globalThis.setTimeout = (f, ms, ...a) => { if (ms !== browse.BROWSE_FOLLOW_MS) return real(f, ms, ...a); const t = {}; waits.push([t, f]); return t; };
+ try { answer(); } finally { globalThis.setTimeout = real; }
+ for (const [t, f] of waits) if ([...AB.cols.values()].some(e => e.follow === t)) f();
+ function answer() { onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: GEN, view: v, collection: { provider: 'appleMusic', key, revision: 0 }, items, ...rest } }); }
 };
 const failed = (id, v, code, extra = {}) => onBridge({ op: 'appleBrowseFailed', payload: { id, provider: 'appleMusic', generation: GEN, view: v, code, ...extra } });
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -606,10 +612,11 @@ test('Apple rows: a failed read keeps local playlists, says so honestly, retries
 
 /* Runs f with every timer caught; fire() runs the one quiet sidebar retry it left, if any. */
 function catchTimers(f) {
- const timers = [], real = globalThis.setTimeout;
- globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return { unref() {} }; };
- try { f(); } finally { globalThis.setTimeout = real; }
- return timers.filter(t => t[1] === browse.SIDEBAR_RETRY_MS).map(t => t[0]);
+ const timers = new Map(), real = [globalThis.setTimeout, globalThis.clearTimeout];
+ globalThis.setTimeout = (fn, ms) => { const t = { unref() {} }; timers.set(t, [fn, ms]); return t; };
+ globalThis.clearTimeout = t => { if (!timers.delete(t)) real[1](t); };
+ try { f(); } finally { [globalThis.setTimeout, globalThis.clearTimeout] = real; }
+ return [...timers.values()].filter(t => t[1] === browse.SIDEBAR_RETRY_MS).map(t => t[0]);
 }
 const LISTS = (from, n = 3) => Array.from({ length: n }, (_, i) => card('playlist', 'g' + (from + i), 'List ' + (from + i), null, { ns: 'library' }));
 /* An account whose first page (g0 to g2) is loaded and whose second page is on its way. */
@@ -676,6 +683,120 @@ test('Apple rows: quiet retries stay bounded when the first page loads and the n
  assert.equal(rounds, browse.SIDEBAR_RETRIES);
  assert.match(sideHtml(), /Some of your Apple Music playlists couldn&#39;t load\.<\/p>/, 'no retry is promised any more, Retry stays');
  assert.match(sideHtml(), /appleSidebarRetry/);
+});
+
+/* A clock the test moves by hand, and a host that answers like the desktop worker: a next page asked for within 250 ms of the
+   last stored page is refused as busy and keeps its cursor. fails(offset) makes that page fail for real. */
+function withWorker(total, fails, f) {
+ const real = [globalThis.setTimeout, globalThis.clearTimeout, window.banana.appleBrowse];
+ let now = 0, n = 0, stored = -Infinity, busy = 0, sends = 0;
+ const timers = new Map();
+ globalThis.setTimeout = (fn, ms = 0) => { const t = { unref() {}, n: ++n }; timers.set(t, [now + ms, fn]); return t; };
+ globalThis.clearTimeout = t => { timers.delete(t); };
+ const advance = ms => {
+  const end = now + ms;
+  for (;;) {
+   const due = [...timers].filter(([, [at]]) => at <= end).sort((a, b) => a[1][0] - b[1][0] || a[0].n - b[0].n)[0];
+   if (!due) break;
+   timers.delete(due[0]); now = due[1][0]; due[1][1]();
+  }
+  now = end;
+ };
+ const serve = (id, p) => {
+  sends++;
+  const at = p.cursor ? Number(p.cursor.slice(1)) : 0;
+  if (p.cursor && now - stored < 250) { busy++; setTimeout(() => failed(id, p.view, 'busy'), 0); return; }
+  setTimeout(() => {
+   if (fails(at)) { failed(id, p.view, 'timeout'); return; }
+   stored = now;
+   page(id, p.view, LISTS(at, Math.min(25, total - at)), { hold: true, more: at > 0, ...(at + 25 < total ? { next_cursor: 'w' + (at + 25) } : {}) });
+  }, 40);
+ };
+ try {
+  window.banana.appleBrowse = p => { const id = real[2](p); if (p.view === 'libraryPlaylists') serve(id, p); return id; };
+  connectApple();
+  loadLibrary({ ...DEMO, playlists: [] });
+  for (const p of [...Lib.playlists.keys()]) Lib.playlists.delete(p);
+  f({ advance, get busy() { return busy; }, get sends() { return sends; } });
+ } finally {
+  status('signedOut');
+  [globalThis.setTimeout, globalThis.clearTimeout, window.banana.appleBrowse] = real;
+ }
+}
+
+test('Apple rows: eight pages load on their own past the host\'s Load more cooldown, without one refusal', () => {
+ const cooldown = /load_more_cooldown: Duration::from_millis\((\d+)\)/.exec(read('crates/banana-desktop/src/apple/worker.rs'));
+ assert.ok(browse.BROWSE_FOLLOW_MS >= Number(cooldown[1]) + 50, 'the wait stays clear of the worker\'s real cooldown');
+ withWorker(260, () => false, w => {
+  w.advance(40);
+  assert.equal(appleRowIds(sideHtml()).length, 25);
+  // While the next page waits, the list counts as loading more: a click on Load more sends nothing early.
+  assert.equal(browse.colOf('libraryPlaylists').more, 'loading');
+  assert.equal(browse.request(browse.colOf('libraryPlaylists'), 'more'), false);
+  w.advance(5000);
+  assert.equal(appleRowIds(sideHtml()).length, browse.MAX_LIST_ITEMS);
+  assert.equal(w.busy, 0, 'no routine refusal');
+  assert.equal(w.sends, browse.SIDEBAR_MAX_PAGES, 'one request a page, up to the bound');
+  assert.doesNotMatch(sideHtml(), /plsync/);
+  w.advance(10 * browse.SIDEBAR_RETRY_MS);
+  assert.equal(w.sends, browse.SIDEBAR_MAX_PAGES, 'and nothing after it');
+ });
+});
+
+test('Apple rows: new rows give the quiet retries back, a page that always fails uses them up', () => {
+ // Every next page fails once before it loads: more failures than the budget, but each is followed by progress.
+ const once = new Set();
+ withWorker(200, at => at > 0 && !once.has(at) && !!once.add(at), w => {
+  w.advance(9 * browse.SIDEBAR_RETRY_MS);
+  assert.equal(once.size, 7);
+  assert.equal(appleRowIds(sideHtml()).length, 200);
+  assert.doesNotMatch(sideHtml(), /plsync/);
+ });
+ // Page three never loads: the first request and three retries, then only Retry asks again.
+ let tries = 0;
+ withWorker(200, at => at === 50 && !!++tries, w => {
+  w.advance(20 * browse.SIDEBAR_RETRY_MS);
+  assert.equal(tries, 1 + browse.SIDEBAR_RETRIES);
+  assert.equal(appleRowIds(sideHtml()).length, 50);
+  assert.match(sideHtml(), /Some of your Apple Music playlists couldn&#39;t load\.<\/p>.*appleSidebarRetry/);
+ });
+});
+
+test('a next page waiting for the cooldown is dropped with its account, its read or a refresh', () => {
+ withWorker(200, () => false, w => {
+  w.advance(40);
+  const sends = w.sends;
+  bstate(GEN, { ...ALL, libraryPlaylists: false });
+  w.advance(5000);
+  assert.equal(w.sends, sends, 'the read was turned off');
+  bstate(GEN, ALL);
+  w.advance(40);
+  browse.request(browse.colOf('libraryPlaylists'), 'refresh');
+  w.advance(5000);
+  assert.equal(w.sends, sends + 1 + browse.SIDEBAR_MAX_PAGES, 'a refresh starts over with one chain of pages');
+  assert.equal(w.busy, 0);
+  GEN++; bstate();
+  w.advance(40);
+  const before = w.sends;
+  status('signedOut');
+  w.advance(5000);
+  assert.equal(w.sends, before, 'signed out');
+ });
+});
+
+test('recovery of a dead playlist reference waits for the cooldown too', () => {
+ withWorker(50, () => false, w => {
+  w.advance(5000);
+  assert.equal(appleRowIds(sideHtml()).length, 50);
+  browseAct('appleSidebarOpen', { dataset: { id: IDS(30)[0] } });
+  const target = ref('playlist', 'g30', 'library');
+  failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: target });
+  env.take();
+  w.advance(5000);
+  assert.equal(w.busy, 0);
+  assert.deepEqual(browses(), [{ view: 'libraryPlaylists', cursor: 'w25', refresh: false }, { view: 'playlistTracks', detail: target, refresh: false }], 'found on the second page and read again');
+  assert.doesNotMatch(sideHtml(), /plsync/);
+ });
 });
 
 test('Apple rows: a row kept after a failed refresh still opens its playlist; another account\'s never does', () => {
