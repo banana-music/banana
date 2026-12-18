@@ -6,6 +6,7 @@ import {icon} from './icons.js';
 
 /* ---------- Menus ---------- */
 export let menuOpener = null;
+export let menuReturn = null;
 export function openMenu(btn, items, opts = {}) {
  closeMenu();
  const m = $('#menu');
@@ -45,6 +46,17 @@ export function openMenu(btn, items, opts = {}) {
  if (y + mh > vh - 8) y = Math.max(8, (opts.at ? r.top : r.top - 6) - mh);
  m.style.left = x + 'px'; m.style.top = y + 'px';
  menuOpener = btn; if (btn) btn.setAttribute('aria-expanded', 'true');
+ menuReturn = opts.returnTo || btn || null;
  const first = m.querySelector('[aria-checked="true"]') || m.querySelector('[data-mi]'); if (first) first.focus();
 }
-export function closeMenu(refocus) { const m = $('#menu'); if (m.hidden) return; m.hidden = true; if (menuOpener) { menuOpener.setAttribute('aria-expanded', 'false'); if (refocus) menuOpener.focus(); } menuOpener = null; }
+/* Closes the menu. `refocus` puts focus back on the opener, or on the row/card a context menu was opened on. */
+export function closeMenu(refocus) {
+ const m = $('#menu'); if (m.hidden) return;
+ m.hidden = true;
+ const opener = menuOpener, back = menuReturn || opener;
+ if (opener) opener.setAttribute('aria-expanded', 'false');
+ menuOpener = null; menuReturn = null;
+ if (!refocus || !back || typeof back.focus !== 'function') return;
+ if (document.body && typeof document.body.contains === 'function' && !document.body.contains(back)) return;
+ back.focus();
+}

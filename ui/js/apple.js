@@ -162,8 +162,9 @@ export function ensureAppleSearch(q, navigated) {
  if (!entry || (navigated && entry.state === 'failed')) appleSearch(text);
 }
 
-/* A catalog track from the host becomes a transient page song marked as Apple. The mark keeps it out of every library
-   action: no like, no song menu, no playlist. Queueing it sends the same track metadata back, which the host checks. */
+/* A catalog track from the host becomes a transient page song marked as Apple. The mark keeps it out of every local
+   playlist and library write; a catalog track can still have a Banana-owned like on this PC in Liked songs. Queueing it
+   sends the same track metadata back, which the host checks. */
 export function appleTrackId(meta) {
  const id = songFromMeta(meta), s = Lib.songs.get(id);
  if (s && s.transient) s.apple = true;
@@ -233,7 +234,7 @@ export function appleSearchHtml(q) {
  let body = '';
  if (s && s.state === 'searching') body = '<p class="scmsg" role="status">' + esc(SEARCH_LINES.searching) + '</p>';
  else if (s && s.state === 'failed') body = '<p class="scmsg warn" role="status">' + esc(SEARCH_LINES[s.error] || SEARCH_LINES.unavailable) + '</p>';
- else if (s && s.state === 'done') body = s.ids.length ? trackTable(s.ids, {key: 'apple', ids: s.ids, src: null}, {label: 'Apple Music songs', likes: false}) : '<p class="scmsg">' + esc(SEARCH_LINES.empty) + '</p>';
+ else if (s && s.state === 'done') body = s.ids.length ? trackTable(s.ids, {key: 'apple', ids: s.ids, src: null}, {label: 'Apple Music songs'}) : '<p class="scmsg">' + esc(SEARCH_LINES.empty) + '</p>';
  if (!body) return '';
  return '<section class="sec" aria-label="Apple Music"><div class="sechead"><h2>Apple Music</h2></div>' + body + '</section>';
 }

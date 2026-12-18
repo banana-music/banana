@@ -1,38 +1,116 @@
 import {A} from './host.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, isLocal, loadLibrary, save, song, store} from './state.js';
+import {Lib, isLikedSong, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
+import {appleCredits} from './ui/links.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
-export function songMenu(id, at) {
- const s = song(id); if (!s) return;
- const mine = [...Lib.playlists.values()].filter(p => p.local);
- const items = [{id: 'next', label: 'Play next'}, {id: 'like', label: store.likes.has(id) ? 'Remove from liked songs' : 'Add to liked songs'}];
- if (!isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
- if (mine.length) { items.push('-'); for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title}); }
- items.push('-'); if (s.albumId) items.push({id: 'album', label: 'Go to album'}); if (s.artistId) items.push({id: 'artist', label: 'Go to artist'});
- openMenu(null, items, {at, onPick: mi => {
-  if (mi === 'next') A.queueNext([id]);
-  else if (mi === 'like') toggleLike(id);
-  else if (mi === 'lib' && !isLocal()) { if (store.library.has(id)) store.library.delete(id); else store.library.add(id); save(); toast(store.library.has(id) ? 'Added to your library' : 'Removed from your library'); if (route.name === 'library') renderView({keepFocus: true}); }
-  else if (mi === 'album') go({name: 'album', id: s.albumId});
-  else if (mi === 'artist') go({name: 'artist', id: s.artistId});
-  else if (mi.startsWith('pl:')) { const p = store.playlists.find(x => x.id === mi.slice(3)); if (p) { p.songIds.push(id); save(); loadLibrary(Lib.data); renderPlaylists(); toast('Added to ' + p.title); if (route.name === 'playlist' && route.id === p.id) renderView({keepFocus: true}); } }
- }});
+/* ---------- Row context menus for songs ----------
+   Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
+   action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
+   do work, and a SoundCloud transient item has no menu. */
+const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
+export function songMenuItems(id, opts = {}) {
+ const s = song(id);
+ if (!s || s.sc) return [];
+ const playable = opts.playable !== false;
+ const apple = !!s.apple;
+ const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ const items = [];
+ if (playable) items.push({id: 'play', label: 'Play now'}, {id: 'next', label: 'Play next'}, {id: 'queue', label: 'Add to queue'});
+ // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
+ // unresolved Apple row is left without a like item rather than storing a transient id.
+ if (!apple || catalog) items.push({id: 'like', label: isLikedSong(id) ? 'Unlike song' : 'Like song'});
+ if (!apple && !isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
+ const mine = apple ? [] : localPlaylists();
+ if (mine.length) {
+  items.push('-');
+  for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title});
+ }
+ const nav = [];
+ if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
+ if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
+ if (nav.length) items.push('-', ...nav);
+ return items;
 }
+export function runSongPick(id, pick, opts = {}) {
+ const s = song(id);
+ if (!s) return false;
+ if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
+ if (pick === 'next' || pick === 'queue') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (pick === 'like') { toggleLike(id); return true; }
+ if (pick === 'lib' && !s.apple && !isLocal()) {
+  if (store.library.has(id)) store.library.delete(id); else store.library.add(id);
+  save();
+  toast(store.library.has(id) ? 'Added to your library' : 'Removed from your library');
+  if (route.name === 'library') renderView({keepFocus: true});
+  return true;
+ }
+ if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
+ if (pick === 'artist') {
+  if (s.artistId) go({name: 'artist', id: s.artistId});
+  else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
+  return true;
+ }
+ if (pick.startsWith('pl:')) {
+  const p = store.playlists.find(x => x.id === pick.slice(3));
+  if (!p) return false;
+  p.songIds.push(id); save(); loadLibrary(Lib.data); renderPlaylists();
+  toast('Added to ' + p.title);
+  if (route.name === 'playlist' && route.id === p.id) renderView({keepFocus: true});
+  return true;
+ }
+ return false;
+}
+export function openSongContextMenu(id, at, opts = {}) {
+ const items = songMenuItems(id, opts);
+ if (!items.length) return false;
+ openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: pick => runSongPick(id, pick, opts)});
+ return true;
+}
+/* Older callers keep the same song menu at a pointer position. */
+export function songMenu(id, at) { return openSongContextMenu(id, at); }
 
 /* ---------- Likes, library, playlists ---------- */
+/* One Banana-owned local like path for every song. Local songs keep store.likes by page id. Apple Music search and
+   browse songs are keyed by their stable catalog id in store.appleLikes, since the host exposes no rating write and the
+   Apple Favorites feed stays read-only; this is a like on this PC only, never shown as synced to Apple Music. */
 export function toggleLike(id) {
- if (!song(id)) return;
+ const s = song(id);
+ if (!s) return;
+ const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ if (catalog) {
+  const on = !store.appleLikes[catalog];
+  if (on) store.appleLikes[catalog] = {catalog, title: String(s.title || '').slice(0, 256), artist: String(s.artistName || '').slice(0, 256), album: String(s.albumName || '').slice(0, 256), durationMs: Math.max(0, Math.round(s.durationMs || 0))};
+  else delete store.appleLikes[catalog];
+  save();
+  updateLikeControls(id, on);
+  if (route.name === 'liked') renderView({keepFocus: true});
+  toast(on ? 'Added to Liked songs on this PC' : 'Removed from Liked songs');
+  return;
+ }
  const on = !store.likes.has(id);
  if (on) store.likes.add(id); else store.likes.delete(id);
  save();
- $$('.heart[data-id="' + CSS.escape(id) + '"]').forEach(b => { b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', (on ? 'Remove ' : 'Like ') + song(id).title + (on ? ' from liked songs' : '')); });
+ updateLikeControls(id, on);
  if (route.name === 'liked') renderView({keepFocus: true});
+}
+function updateLikeControls(id, on) {
+ const s = song(id);
+ if (!s) return;
+ const apple = !!(s.apple && s.identity && typeof s.identity.catalog === 'string');
+ const selector = apple ? '.heart[data-like-key="' + CSS.escape('apple:' + s.identity.catalog) + '"]' : '.heart[data-id="' + CSS.escape(id) + '"]';
+ const label = apple ? (on ? 'Unlike ' : 'Like ') + s.title + ' in Banana' : (on ? 'Remove ' : 'Like ') + s.title + (on ? ' from liked songs' : '');
+ $$(selector).forEach(b => {
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', label);
+  // Restart the small pop on every click; reduced motion removes the animation in CSS and keeps the instant fill.
+  if (b.classList) { b.classList.remove('pop'); b.classList.add('pop'); }
+ });
 }
 export function newPlaylist() {
  let n = 1; const names = new Set([...Lib.playlists.values()].map(p => p.title));

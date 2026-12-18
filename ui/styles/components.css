@@ -66,7 +66,7 @@
 .demo svg{width:14px;height:14px}
 
 /* Menus */
-.menu{position:fixed;z-index:50;min-width:208px;padding:8px;background:var(--s4);border:1px solid var(--b2);border-radius:12px;box-shadow:var(--shadow);transform-origin:top left;animation:pop var(--t) var(--ease)}
+.menu{position:fixed;z-index:50;min-width:208px;max-height:calc(100vh - 16px);overflow-y:auto;padding:8px;background:var(--s4);border:1px solid var(--b2);border-radius:12px;box-shadow:var(--shadow);transform-origin:top left;animation:pop var(--t) var(--ease)}
 .menu[hidden]{display:none}
 .menu .mh{padding:4px 8px 6px;font-size:13px;color:var(--text2)}
 .menu [role="menuitemradio"]{color:var(--text-soft)}
@@ -243,9 +243,11 @@ button.byline:hover{background:var(--hover)}
 .tt .n{padding-right:16px}
 .textlink{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px}
 .textlink:hover{text-decoration:underline;color:var(--text)}
-.heart{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text2);transition:color var(--t-fast),transform var(--t-fast)}
-.heart svg{width:17px;height:17px}
-.heart:hover,.heart.hv{color:var(--text)}
+.heart{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text2);transition:color var(--t-fast),transform var(--t-fast) var(--ease)}
+.heart svg{width:17px;height:17px;fill:none;transition:fill var(--t-fast) var(--ease),transform var(--t-fast) var(--ease)}
+.heart:hover,.heart.hv{color:var(--text);transform:scale(1.06)}
+.heart.pop svg{animation:heart-pop 280ms var(--ease)}
+@keyframes heart-pop{0%{transform:scale(1)}45%{transform:scale(1.28)}100%{transform:scale(1)}}
 .heart[aria-pressed="true"]{color:var(--accent)}
 .heart[aria-pressed="true"] svg{fill:currentColor}
 :root.light .heart[aria-pressed="true"]{color:#C99A00}

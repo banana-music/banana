@@ -324,7 +324,8 @@ test('a connected account searches Apple Music with the query, and the section f
   assert.match(html, /<table class="tt covers" data-ctx="apple" aria-label="Apple Music songs">/);
   assert.equal((html.match(/<tr tabindex="0"/g) || []).length, 2);
   assert.ok(html.includes('First') && html.includes('Second'));
-  assert.doesNotMatch(html, /data-act="like"|class="heart|Liked/, 'no like for songs outside the library');
+  assert.equal((html.match(/<button class="heart "/g) || []).length, 2, 'each Apple search row has a heart');
+  assert.match(html, /<button class="heart " data-act="like" data-id="x\d+" data-like-key="apple:11" aria-pressed="false" aria-label="Like First in Banana">/, 'Apple search hearts are clearly Banana local likes');
   assert.doesNotMatch(html, /Searching/, 'the spinner line is gone');
   // The rows queue what the host sent, through the existing path.
   const id = [...Lib.songs.values()].find(s => s.title === 'First').id;
@@ -1205,12 +1206,13 @@ test('an open Settings window follows the song: it locks when an Apple item star
   dialog.open = false;
 });
 
-test('Apple items have no song menu, no like key and no library action in the page wiring', () => {
+test('Apple song rows use shared context menus and the Banana local like path in the page wiring', () => {
   const main = read('ui/js/main.js');
-  assert.match(main, /if \(!el \|\| isSc\(el\.dataset\.song\) \|\| isApple\(el\.dataset\.song\)\) return;/);
-  assert.match(main, /!isSc\(t\.dataset\.song\) && !isApple\(t\.dataset\.song\)/);
-  assert.match(main, /if \(s && !s\.sc && !s\.apple\) \{ toggleLike/);
-  assert.match(read('ui/js/host.js'), /if \(!s \|\| s\.sc \|\| s\.apple\) return;/);
+  assert.match(main, /import \{isNativeContextTarget, openContextMenuFor\} from '\.\/rowMenus\.js';/);
+  assert.match(read('ui/js/rowMenus.js'), /appleContextTarget/);
+  assert.match(read('ui/js/actions.js'), /store\.appleLikes/);
+  assert.match(main, /if \(s && !s\.sc && !s\.apple\) \{ toggleLike/, 'the keyboard shortcut still skips Apple items');
+  assert.match(read('ui/js/host.js'), /if \(!s \|\| s\.sc \|\| s\.apple\) return;/, 'Apple items still stay out of local recents and plays');
 });
 
 // ---------- the contract module and the strings ----------
