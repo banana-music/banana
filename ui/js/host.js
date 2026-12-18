@@ -1,12 +1,12 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
-import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries} from './logic/libraryOrder.js';
+import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from './logic/libraryOrder.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {clamp, field, plural, shuffleArr} from './logic/util.js';
 import {nudgeSkip, renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {hintSongDirection, noteSongDirection} from './player/songTransition.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, song, songFromMeta, songPlays, store} from './state.js';
+import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, seekMarker, song, songFromMeta, songPlays, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -98,20 +98,26 @@ export const A = {
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   if (wholePlaylist && !contextPlaylist.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
-  // Albums the host library marks as collections start on the host, which fills the tracks itself.
+  // Albums the host library marks as collections start on the host, which fills the tracks itself. A filtered or
+  // reordered table keeps the explicit track path so the queue matches what is on screen.
   const al = src && src.kind === 'album' ? album(src.id) : null;
-  if (al && al.collection === true) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
+  const wholeAlbum = al && al.collection === true && ids.length === al.songIds.length && ids.every((id, index) => id === al.songIds[index]);
+  if (wholeAlbum) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
   // A local library host fills an artist from its albums in library order, each album in track order.
   // Play starts at the top of that order; a picked song starts at its own place in it.
   const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
   if (ar) { const order = hostArtistOrder(Lib, ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
   // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
   // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
-  // inside the cap. A picked song outside that order or past the cap keeps the pick and queue path below.
+  // inside the cap. A filtered or reordered view sends its visible tracks instead.
   if (src && src.kind === 'library' && isLocal()) {
-   const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP);
-   const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
-   if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
+   const full = localLibraryIds(Lib);
+   const wholeLibrary = ids.length === full.length && ids.every((id, index) => id === full[index]);
+   if (wholeLibrary) {
+    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP);
+    const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
+    if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
+   }
   }
   // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the rest in order.
   const rest = (shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1)).slice(0, QUEUE_CAP);
@@ -165,9 +171,9 @@ export const A = {
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
- prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
- seekPreview(ms) { if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
- seek(ms) { ms = Math.round(ms); if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
+ prev() { seekMarker.count++; noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
+ seekPreview(ms) { seekMarker.count++; if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
+ seek(ms) { ms = Math.round(ms); seekMarker.count++; if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },

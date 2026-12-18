@@ -4,6 +4,7 @@ import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey,
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
 import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
+import {appleItemFields, appleItemText} from '../logic/listTools.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
 import {S, song} from '../state.js';
@@ -11,6 +12,7 @@ import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
+import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -255,12 +257,20 @@ export function appleRowHtml(it, i, entry, title, hearts = true) {
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
   '<td class="lk">' + (heart || more ? '<span class="appleacts">' + heart + more + '</span>' : '') + '</td></tr>';
 }
-/* The Apple track table: number, artwork/title/artist, album when known, time and the heart/More actions. Source order is
-   kept, including repeated rows; an upload or unavailable row stays visible with its Play disabled and the reason beside it.
-   The read-only Apple Favorites feed passes hearts: false so its provider rows never look like local like controls. */
+/* The Apple track table: number, artwork/title/artist, album when known, time and the heart/More actions, with the
+   per-list filter, sort and saved order from listControls. Source order is kept, including repeated rows; an upload or
+   unavailable row stays visible with its Play disabled and the reason beside it. The read-only Apple Favorites feed
+   passes hearts: false so its provider rows never look like local like controls. */
 export function appleTableHtml(entry, title, label, opts = {}) {
  const hearts = opts.hearts !== false;
- return '<table class="tt covers atable" aria-label="' + esc(label || title) + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th><th class="al" scope="col">Album</th><th class="tm" scope="col">Time</th><th class="lk"><span class="sr">' + (hearts ? 'Liked and more' : 'More') + '</span></th></tr></thead><tbody>' + entry.items.map((it, i) => it.kind === 'song' ? appleRowHtml(it, i, entry, title, hearts) : '').join('') + '</tbody></table>';
+ const key = entry.key;
+ const songs = entry.items.filter(it => it.kind === 'song');
+ const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
+ const toolbar = listToolbarHtml(key, label || title, info);
+ const body = info.items.length
+  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts)).join('') + '</tbody></table>'
+  : listEmptyHtml(key, info.query, label || title);
+ return toolbar + body;
 }
 export function appleGridHtml(entry, keyPrefix = 'i') {
  return '<div class="shelf agrid" data-cols="' + shelfCols + '">' + entry.items.map((it, i) => appleCard(it, entry, keyPrefix + i)).join('') + '</div>';

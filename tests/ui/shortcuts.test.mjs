@@ -168,6 +168,7 @@ test('shortcutContext recognizes typing fields, controls, menu/tab targets and q
  assert.match(MAIN, /bindShortcutSheet\(\);/);
  assert.match(MAIN, /const action = resolveShortcut\(e, shortcutContext\(t, \{dialogOpen: !!document\.querySelector\('dialog\[open\]'\), menuOpen: !\$\('#menu'\)\.hidden\}\)\);/);
  assert.match(MAIN, /if \(isTypingTarget\(t\)\) return;\n[^]*?const action = resolveShortcut\(e, shortcutContext\(t, \{dialogOpen: !!document\.querySelector\('dialog\[open\]'\), menuOpen: !\$\('#menu'\)\.hidden\}\)\);/);
+ assert.ok(MAIN.indexOf('const action = resolveShortcut(') < MAIN.indexOf('if (rowTypeAheadKey(t, e)) return;'), 'shortcuts resolve before focused-row type-ahead');
  assert.equal(resolveShortcut(ev('m'), shortcutContext(target(() => false), { dialogOpen: true })), null, 'a dialog stops shortcuts behind it');
  assert.equal(resolveShortcut(ev('m'), shortcutContext(target(() => false), { menuOpen: true })), null, 'an open menu stops shortcuts behind it');
  assert.match(MAIN, /\[role=slider\]/, 'the handoff slider keys stay documented next to the shortcut layer');
