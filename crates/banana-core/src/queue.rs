@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum Group {
     Picks,
     Lane,
+    Tail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +15,8 @@ pub enum Group {
 pub enum Origin {
     /// Play next, or a one-off from Home, search or library.
     Pick,
+    /// Added with Add to queue: plays after every pick and the collection lane.
+    Queued,
     /// A public link picked from SoundCloud.
     SoundCloud {
         #[serde(
@@ -85,12 +88,15 @@ pub struct KeepQueuePrompt {
     pub only_new_enabled: bool,
 }
 
-/// Personal picks always precede the collection lane.
+/// Personal picks always precede the collection lane; Add to queue entries follow both.
 #[derive(Debug, Default)]
 pub struct QueueState {
     pub(crate) current: Option<Entry>,
     pub(crate) picks: Vec<Entry>,
     pub(crate) lane: Vec<Entry>,
+    /// Add to queue entries: they always play after the picks and the collection lane. Collection rows appended while
+    /// this list is non-empty also land here so "added to the end" stays literally true; their origin still names a Source.
+    pub(crate) tail: Vec<Entry>,
     pub(crate) lane_source: Option<SourceRef>,
     pub(crate) played: std::collections::BTreeSet<EntryId>,
 }
@@ -99,20 +105,21 @@ impl Entry {
     pub(crate) fn group(&self) -> Group {
         match self.origin {
             Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
+            Origin::Queued => Group::Tail,
             Origin::Source { .. } => Group::Lane,
         }
     }
 
     pub(crate) fn source(&self) -> Option<&SourceRef> {
         match &self.origin {
-            Origin::Pick | Origin::SoundCloud { .. } => None,
+            Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => None,
             Origin::Source { source, .. } => Some(source),
         }
     }
 
     pub(crate) fn lane_seq(&self) -> u64 {
         match self.origin {
-            Origin::Pick | Origin::SoundCloud { .. } => 0,
+            Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => 0,
             Origin::Source { lane_seq, .. } => lane_seq,
         }
     }
@@ -120,22 +127,25 @@ impl Entry {
 
 impl QueueState {
     pub(crate) fn upcoming(&self) -> impl Iterator<Item = &Entry> {
-        self.picks.iter().chain(&self.lane)
+        self.picks.iter().chain(&self.lane).chain(&self.tail)
     }
 
     pub(crate) fn find(&self, id: EntryId) -> Option<(Group, usize)> {
-        [Group::Picks, Group::Lane].into_iter().find_map(|group| {
-            self.group(group)
-                .iter()
-                .position(|entry| entry.id == id)
-                .map(|index| (group, index))
-        })
+        [Group::Picks, Group::Lane, Group::Tail]
+            .into_iter()
+            .find_map(|group| {
+                self.group(group)
+                    .iter()
+                    .position(|entry| entry.id == id)
+                    .map(|index| (group, index))
+            })
     }
 
     pub(crate) fn group(&self, group: Group) -> &[Entry] {
         match group {
             Group::Picks => &self.picks,
             Group::Lane => &self.lane,
+            Group::Tail => &self.tail,
         }
     }
 
@@ -143,12 +153,17 @@ impl QueueState {
         match group {
             Group::Picks => &mut self.picks,
             Group::Lane => &mut self.lane,
+            Group::Tail => &mut self.tail,
         }
     }
 
     pub(crate) fn contains_source(&self, source: &SourceRef) -> bool {
         self.lane_source.as_ref() == Some(source)
-            || self.lane.iter().any(|entry| entry.source() == Some(source))
+            || self
+                .lane
+                .iter()
+                .chain(&self.tail)
+                .any(|entry| entry.source() == Some(source))
     }
 
     pub(crate) fn remove(&mut self, id: EntryId) -> Option<Entry> {

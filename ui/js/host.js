@@ -39,6 +39,8 @@ export const Sim = {
  start(ids, at, src) { if (!ids.length) return; noteSongDirection('next'); this.list = ids.slice(); const order = S.shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
  now(id) { noteSongDirection('next'); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(id); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(id); },
  next(ids) { S.up = ids.map(id => this.entry(id)).concat(S.up); this.sync(); },
+ addEnd(ids) { S.up = S.up.concat(ids.map(id => this.entry(id))); this.sync(); },
+ move(key, dir) { const i = S.up.findIndex(e => e.key === key), j = dir === 'up' ? i - 1 : dir === 'down' ? i + 1 : -1; if (i < 0 || j < 0 || j >= S.up.length) return; const row = S.up[i]; S.up[i] = S.up[j]; S.up[j] = row; this.sync(); },
  toggle() { if (!S.cur) { const r = store.recent[0]; if (r && song(r)) this.now(r); return; } S.posMs = position(); S.at = performance.now(); S.playing = !S.playing; this.sync(); },
  skip(auto) {
   noteSongDirection('next');
@@ -140,6 +142,23 @@ export const A = {
    if (track) send('playNext', {track});
   }
  },
+ /* Add to queue appends after every Play next pick and the collection lane. Host commands are sent in list order because each
+    one joins the end, unlike queueNext which sends last-first to build a front-inserted run. */
+ addToQueue(ids, playlist = null) {
+  ids = ids.filter(id => isSongPlayable(playlist, song(id)));
+  if (!ids.length) return;
+  if (!live) {
+   Sim.addEnd(ids);
+   toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the end of the queue' : ids.length + ' songs added to the end of the queue');
+   return;
+  }
+  const count = Math.min(ids.length, QUEUE_CAP);
+  if (count > 1) quiet(count, 'addedAtEnd', count + ' songs added to the end of the queue');
+  for (let i = 0; i < count; i++) {
+   const track = metaOf(ids[i]);
+   if (track) send('addToEnd', {track});
+  }
+ },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
@@ -148,8 +167,9 @@ export const A = {
  seek(ms) { ms = Math.round(ms); seekMarker.count++; if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
+ move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
- clear() { if (!S.up.length) return; if (!live) { Sim.clear(); return; } quiet(Math.min(S.up.length, 100), 'removed', 'Up next cleared'); for (const e of S.up.slice(0, 100)) send('remove', {entry: e.key}); },
+ clear() { if (!S.up.length) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -177,6 +197,16 @@ export function entryOf(v) {
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */
 let appleSample = {key: null, ms: null};
+/* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
+   Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
+function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
+function collectionSourceZone(v) {
+ const src = v && v.entry && v.entry.origin && v.entry.origin.source && v.entry.origin.source.source;
+ return src && typeof src === 'object' ? String(src.kind) + ':' + String(src.id) : '';
+}
+function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
+/* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
+function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
@@ -187,7 +217,11 @@ export function applySnapshot(p) {
  S.locked = !open;
  beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
- S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
+ S.up = open ? [].concat(
+  (p.picks || []).map(v => upEntry(v, 'p')),
+  (p.lane || []).map(v => upEntry(v, laneZone(v))),
+  (p.tail || []).map(v => upEntry(v, tailZone(v)))
+ ).filter(Boolean) : [];
  // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
  // that changes the song (those default to Next).
@@ -228,12 +262,15 @@ export function applySnapshot(p) {
  const src = open ? field(p, 'laneSource', 'lane_source') : null; S.source = src || null;
  if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
+ if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
  onPlayerChange();
  if (artChanged) refreshSearchArt();
 }
 export const NOTICE = {
  added: k => 'Added ' + k.title + (k.then ? ' · Then ' + k.then : ' · Next in queue'),
- addedToEnd: k => k.added + ' added to the end', nothingNew: () => 'All songs already queued',
+ addedToEnd: k => k.added + ' added to the end', addedAtEnd: k => 'Added ' + k.title + ' · At the end of the queue',
+ cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
+ nothingNew: () => 'All songs already queued',
  removed: k => k.title + ' removed', moved: k => k.title + ' moved to ' + k.position, jumped: k => 'Jumped to ' + k.title,
  started: k => 'Started ' + field(k, 'sourceTitle', 'source_title'),
  undoApplied: () => 'Undone', undoUnavailable: () => 'That change can no longer be undone', nothingToUndo: () => 'Nothing to undo',

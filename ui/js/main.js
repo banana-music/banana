@@ -14,7 +14,7 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
@@ -48,6 +48,13 @@ function providerAccountAction(service, action, trusted) {
  if (!beginProviderAction(service, action)) return;
  send('providerAction', {service, action});
 }
+/* Clearing Up next is one host command with its own Undo notice; the dialog keeps a stray click from wiping the list. */
+function askClearQ() {
+ const d = $('#clearQ'), n = S.up.length;
+ if (!d || !n) return;
+ d.innerHTML = '<div class="prompt"><h2 id="clearQTitle">Clear Up next?</h2><p>' + (n === 1 ? 'This removes the 1 song waiting in Up next.' : 'This removes all ' + n + ' songs waiting in Up next.') + ' Your current song keeps playing. You can undo this right after.</p><div class="acts"><button class="btn primary" data-clear="cancel">Cancel</button><button class="btn ghost" data-clear="confirm">Clear Up next</button></div></div>';
+ if (!d.open) d.showModal();
+}
 /* ---------- Events ---------- */
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
@@ -55,6 +62,8 @@ document.addEventListener('click', e => {
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
+ const clrBtn = e.target.closest('[data-clear]');
+ if (clrBtn) { const d = $('#clearQ'); if (d && d.open) d.close(); if (clrBtn.dataset.clear === 'confirm') { focusHideOnQueueClear(); A.clear(); } return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
@@ -133,7 +142,10 @@ document.addEventListener('click', e => {
    break;
   }
   case 'jump': A.jump(+b.dataset.key); break;
-  case 'clearQ': A.clear(); break;
+  case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
+  case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
+  case 'removeQ': A.remove(+b.dataset.key); break;
+  case 'clearQ': askClearQ(); break;
   case 'skipU': A.skipUnavailable(+b.dataset.key); break;
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
@@ -209,7 +221,7 @@ document.addEventListener('keydown', e => {
   const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + dir + items.length) % items.length; items[n].focus(); items[n].click(); return;
  }
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
