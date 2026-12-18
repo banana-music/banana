@@ -7,6 +7,7 @@ import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
+import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
 export function heartBtn(id, extra = '') {
@@ -22,7 +23,12 @@ export function overflowBtn(label, extra = '') {
 }
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;
- const rows = ids.map((id, i) => {
+ const key = opts.listKey || ctx.key;
+ const fieldsOf = id => { const s = song(id); return {title: s ? s.title : '', artist: artistName(s), album: albumTitle(s), time: s && s.durationMs ? s.durationMs : 0}; };
+ const textOf = id => { const s = song(id); return [s ? s.title : '', artistName(s), albumTitle(s)].join(' '); };
+ const info = arrangeListFor(key, ids, {textOf, fieldsOf});
+ const visibleIds = info.items;
+ const rows = visibleIds.map((id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = S.cur && S.cur.song === id;
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
@@ -37,13 +43,18 @@ export function trackTable(ids, ctx, opts = {}) {
   const more = s.sc ? '' : overflowBtn(s.title);
   const acts = like || more ? '<span class="lkacts">' + like + more + '</span>' : '';
   return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
-   '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
+   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
    '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
  }).join('');
- ctxs.set(ctx.key, ctx);
- return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk">' + (opts.likes === false ? '' : '<span class="sr">Liked</span>') + '</th></tr></thead><tbody>' + rows + '</tbody></table>';
+ // Play all, Shuffle, double click and a row's Play button all follow the visible filtered order.
+ ctxs.set(ctx.key, {...ctx, ids: visibleIds});
+ const toolbar = listToolbarHtml(key, opts.label || 'Songs', info);
+ const body = visibleIds.length
+  ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '">' + listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked') + '<tbody>' + rows + '</tbody></table>'
+  : listEmptyHtml(key, info.query, opts.label || 'songs');
+ return toolbar + body;
 }
 export const ctxs = new Map();
 export function songCard(id) {
