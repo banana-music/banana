@@ -4,7 +4,7 @@ import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
 import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
-import {artArrived} from './ui/art.js';
+import {artArrived, artBroken} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
@@ -33,7 +33,7 @@ const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0};
+export const AB = {gen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set()};
 /* Covers that arrive close together are drawn in one redraw. */
 export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -451,12 +451,25 @@ export function onAppleBrowseArt(p) {
   if (!c || c.key !== a.collection.key || c.revision !== a.collection.revision) continue;
   const it = artItem(entry, a);
   if (!it) continue;
-  artArrived(a.art);
-  if (it.kind === 'card') { if (it.art !== a.art) { it.art = a.art; changed = true; } continue; }
+  if (it.kind === 'card') {
+   // The same path sent again after it failed to load is held again: the card draws the picture instead of the placeholder.
+   const revived = artBroken(a.art);
+   artArrived(a.art);
+   if (it.art !== a.art || revived) { it.art = a.art; changed = true; AB.artDirty.add(entry); }
+   continue;
+  }
   const s = Lib.songs.get(it.sid);
-  if (s && s.apple && setThumb(s, a.art)) changed = true;
+  if (s && s.apple && setThumb(s, a.art)) { changed = true; AB.artDirty.add(entry); }
  }
- if (changed && !AB.artTimer) AB.artTimer = setTimeout(() => { AB.artTimer = 0; if (route.name === 'home' || route.name === 'appleList') renderView({keepFocus: true}); }, BROWSE_ART_REPAINT_MS);
+ if (changed && !AB.artTimer) AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
+}
+/* Draws the page again when it shows a collection that got covers: Home, an Apple list, a Library section or Liked. An
+   album or playlist page is drawn again for any cover, since its header shows the cover of the card that opened it. */
+function repaintArt() {
+ AB.artTimer = 0;
+ const dirty = [...AB.artDirty];
+ AB.artDirty.clear();
+ if (route.name === 'appleList' || dirty.some(e => pageRegion(e) !== null)) renderView({keepFocus: true});
 }
 /* The cover of an album or playlist card the page has loaded, for the header of its list page; undefined when none has one. */
 export function cardArt(ref) {
@@ -483,7 +496,7 @@ export function onAppleBrowseState(p) {
 /* Clears every Apple Music page, pending request, list and row the account gave. */
 export function dropBrowse() {
  for (const entry of AB.cols.values()) retire(entry);
- clearTimeout(AB.artTimer); AB.artTimer = 0;
+ clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();

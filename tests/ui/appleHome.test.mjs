@@ -780,20 +780,40 @@ test('Library playlist tiles and album cards draw the cover their item got, and 
   assert.deepEqual(imgs(applePlaylistCard(pl, null, 'i0') + appleCard(al, null, 'i1')), [ART1, ART2]);
 });
 
+test('a Library section redraws on its own when its covers arrive', async () => {
+  const { libRoute } = await import('../../ui/js/logic/appleLibrary.js');
+  connect();
+  go(libRoute('apple', 'playlists'));
+  const id = lastId('libraryPlaylists');
+  assert.ok(id, 'the playlists section was asked');
+  page(id, 'libraryPlaylists', [{ ...plCard('lr1', 'Road trip'), artKey: 'b8-0' }, plCard('lr2', 'No art')]);
+  assert.deepEqual(imgs(view()), []);
+  bart(id, 'b8-0', 'lr1');
+  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+  assert.deepEqual(imgs(view()), [ART1], 'the Library page drew the cover without any other redraw');
+  back();
+});
+
 test('a cover that fails to load draws the placeholder until the host sends that path again', async () => {
   const { markArtBroken, artBroken, artHtml } = await import('../../ui/js/ui/art.js');
   const { rec } = connect();
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('bk1', 'Broken', { artKey: 'b5-0' })])]);
   bart(rec, 'b5-0', 'bk1', ART2);
   assert.deepEqual(imgs(viewHome()), [ART2]);
+  // Let the first cover's redraw run, so the one below can only come from the second message.
+  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
   assert.equal(markArtBroken(ART2), true);
   assert.equal(markArtBroken(ART2), false, 'marked once');
   assert.equal(markArtBroken('https://x/a.jpg'), false, 'only local art paths');
   assert.deepEqual(imgs(viewHome()), [], 'a broken path is drawn as the placeholder, never a broken image');
   assert.match(artHtml({ cover: null, art: ART2 }), /<svg/);
+  renderView({ keepFocus: true });
+  assert.deepEqual(imgs(view()), [], 'the page on screen draws the placeholder');
+  // The host sends the very same path again: the card already names it, yet the page still redraws on its own.
   bart(rec, 'b5-0', 'bk1', ART2);
   assert.equal(artBroken(ART2), false);
-  assert.deepEqual(imgs(viewHome()), [ART2]);
+  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+  assert.deepEqual(imgs(view()), [ART2]);
 });
 
 test('covers go with the account: after sign-out an old cover message changes nothing', () => {
