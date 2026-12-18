@@ -11,7 +11,7 @@ const { onBridge } = await import('../../ui/js/host.js');
 const { Lib } = await import('../../ui/js/state.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
 const hiRes = await import('../../ui/js/appleHiRes.js');
-const { HR, bigArtHtml, onAppleHiResArt, onHiResLoad, onHiResError } = hiRes;
+const { HR, bigArtHtml, playlistArtHtml, onAppleHiResArt, onHiResLoad, onHiResError } = hiRes;
 const { bigCoverArt, barCoverHtml, sideCoverHtml, coverArt } = await import('../../ui/js/player/cover.js');
 const { artHtml, artArrived, songCover } = await import('../../ui/js/ui/art.js');
 
@@ -74,7 +74,7 @@ test('the wire: the page sends only the local path it shows and reads only an ex
   ]) assert.equal(wire.cleanHiResArt(bad), null, JSON.stringify(bad));
 });
 
-test('nothing is asked while Apple Music is not connected, and list rows, cards and the player bar never ask', () => {
+test('nothing is asked while Apple Music is not connected; album or song cards, the player bar and table rows never ask', () => {
   hiRes.dropHiRes();
   assert.equal(bigArtHtml({ art: A1 }, 'cover'), '<span class="art cover" data-big="' + A1 + '"><img alt="" src="' + A1 + '" data-tint-src></span>');
   assert.equal(askedFor(A1).length, 0, 'not connected');
@@ -84,7 +84,7 @@ test('nothing is asked while Apple Music is not connected, and list rows, cards 
   assert.ok(!barCoverHtml(s).includes('data-big'));
   assert.equal(coverArt(s), artHtml(songCover('hr1')));
   assert.equal(askedFor(A1).length, 0);
-  // Only the three large surfaces use the large path: the album or playlist header, Now playing and the sidebar cover.
+  // Only the three large surfaces use the immediate large path: the album or playlist header, Now playing and the sidebar cover.
   const uses = {};
   for (const f of ['ui/js/views/appleBrowse.js', 'ui/js/player/nowplaying.js', 'ui/js/player/cover.js', 'ui/js/views/shared.js', 'ui/js/views/home.js', 'ui/js/views/appleLibrary.js', 'ui/js/views/appleArtist.js', 'ui/js/views/sidebar.js', 'ui/js/player/bar.js', 'ui/js/views/search.js']) {
     uses[f] = (read(f).match(/\bbig(?:ArtHtml|CoverArt)\(|coverOpen\(s, true\)/g) || []).length;
@@ -95,6 +95,53 @@ test('nothing is asked while Apple Music is not connected, and list rows, cards 
     'ui/js/player/bar.js': 0, 'ui/js/views/search.js': 0
   });
   assert.match(read('ui/js/views/appleBrowse.js'), /'<div class="colhead">' \+ bigArtHtml\(cover, 'cover'\)/);
+});
+
+test('playlist cards use the queued high-resolution path while album cards and local covers stay thumbnails', async () => {
+  hiRes.dropHiRes();
+  connect();
+  const { appleCard, applePlaylistCard } = await import('../../ui/js/views/appleBrowse.js');
+  const ref = (kind, id) => ({ provider: 'appleMusic', namespace: 'catalog', kind, id });
+  const A3 = '/art/' + '9'.repeat(32) + '.jpg', A4 = '/art/' + '8'.repeat(32) + '.jpg';
+  const A5 = '/art/' + '7'.repeat(32) + '.jpg', A6 = '/art/' + '6'.repeat(32) + '.jpg';
+  const A7 = '/art/' + '0'.repeat(32) + '.jpg';
+  // A library playlist tile asks for its large form through the queue and carries the overlay marker.
+  const timers = [], realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === hiRes.HIRES_QUEUE_STEP_MS) { timers.push(fn); return timers.length; }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  try {
+    const tile = applePlaylistCard({ kind: 'card', ref: ref('playlist', 'p3'), title: 'Rock', subtitle: 'Apple Music: rock', art: A3 }, null, 'i0');
+    assert.ok(tile.includes('data-big="' + A3 + '"'));
+    assert.equal(askedFor(A3).length, 1, 'the tile asks once');
+    // A Home playlist card asks too, but an album card of the same shape does not.
+    const homeList = appleCard({ kind: 'card', ref: ref('playlist', 'p4'), title: 'List', subtitle: null, art: A4 }, null, 'tp:/p4');
+    assert.ok(homeList.includes('data-big="' + A4 + '"'));
+    assert.equal(askedFor(A4).length, 1);
+    const album = appleCard({ kind: 'card', ref: ref('album', 'a7'), title: 'Album', subtitle: 'Artist', art: A7 }, null, 'tp:/a7');
+    assert.equal(album.includes('data-big'), false, 'album cards keep the thumbnail path');
+    assert.equal(askedFor(A7).length, 0);
+    // The queue holds at most MAX_HIRES_QUEUE_ACTIVE requests in flight; further playlist tiles wait without being dropped.
+    const t1 = applePlaylistCard({ kind: 'card', ref: ref('playlist', 'p5'), title: 'One', subtitle: null, art: A5 }, null, 'i1');
+    const t2 = applePlaylistCard({ kind: 'card', ref: ref('playlist', 'p6'), title: 'Two', subtitle: null, art: A6 }, null, 'i2');
+    assert.ok(t1.includes('data-big="' + A5 + '"') && t2.includes('data-big="' + A6 + '"'));
+    assert.equal(askedFor(A5).length, 0, 'both active slots are occupied, so the next tile is queued');
+    assert.equal(askedFor(A6).length, 0, 'and the following one waits behind it');
+    // Answering one active request frees its slot and starts exactly the next queued tile.
+    answer(lastAsk(A3), A3, '/art/' + '1'.repeat(32) + '.jpg');
+    assert.equal(askedFor(A5).length, 1, 'the queued tile asks as soon as a slot opens');
+    assert.equal(askedFor(A6).length, 0, 'the other queued tile still waits for a slot');
+    // A timed-out slot advances the queue too, without waiting forever on a silent host failure.
+    timers[1]();
+    assert.equal(askedFor(A6).length, 1, 'the slot timeout lets the next queued tile ask');
+    // Once answers come back, the remaining queue drains and the layer is held for redraws.
+    answer(lastAsk(A5), A5, '/art/' + '2'.repeat(32) + '.jpg');
+    answer(lastAsk(A6), A6, '/art/' + '5'.repeat(32) + '.jpg');
+    assert.equal(HR.queued.length, 0);
+    assert.equal(HR.active.size, 0);
+    assert.equal(HR.big.get(A5), '/art/' + '2'.repeat(32) + '.jpg');
+  } finally { globalThis.setTimeout = realSetTimeout; hiRes.dropHiRes(); }
 });
 
 test('a large cover asks once for its high-resolution form, and a local song never asks', () => {
@@ -265,8 +312,15 @@ test('requests and remembered layers stay bounded', () => {
   assert.ok(HR.asked.size <= hiRes.MAX_HIRES_ASKED);
   for (const [id, art] of [...HR.pending]) answer(id, art, path(1000 + id));
   assert.ok(HR.big.size <= hiRes.MAX_HIRES_KNOWN);
+  // The playlist card/row queue is bounded too, and clearing drops every queued or active request.
+  hiRes.dropHiRes(); connect();
+  for (let n = 1; n <= 100; n++) playlistArtHtml({ art: path(n) }, '');
+  assert.ok(HR.queued.length + HR.active.size <= hiRes.MAX_HIRES_QUEUED);
+  assert.equal(HR.queuedSet.size, HR.queued.length);
+  assert.ok(HR.active.size <= hiRes.MAX_HIRES_QUEUE_ACTIVE);
   hiRes.dropHiRes();
   assert.equal(HR.big.size + HR.asked.size + HR.pending.size + HR.loaded.size + HR.renewed.size, 0);
+  assert.equal(HR.queued.length + HR.queuedSet.size + HR.active.size + HR.timers.size, 0);
 });
 
 test('a hidden Now playing cover asks for nothing, the visible sidebar cover still asks, and showing the panel asks then', async () => {

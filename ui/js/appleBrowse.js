@@ -2,14 +2,14 @@ import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
-import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, savedAppleRows, savedCardMatch, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
+import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, refKey, sameRef} from './logic/appleWire.js';
 import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
-import {Lib, S, save, store} from './state.js';
+import {Lib, S, flushSave, save, store} from './state.js';
 import {$} from './ui/dom.js';
 import {closeMenu, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -144,16 +144,30 @@ export function sidebarCard(id) {
 }
 
 /* ---------- Saved catalog playlists ----------
-   The page keeps a bounded Banana-owned list of saved playlist cards in the local saved state, joined to the sidebar by
-   stable supplied fields when a live card appears. The sidebar rows are the live cards when a library row already shows
-   the same playlist, else the saved records with any matched live cover. */
+   The page keeps a bounded Banana-owned list of catalog playlist metadata for this Apple account session, joined to the
+   sidebar by live cards in this run. No host reference is stored on disk: references can be reused for another playlist
+   after a restart, so savedRefs remembers one only in memory while this run issued it and a live card confirms the supplied
+   title/subtitle. The sidebar rows are the live library rows when the same reference is already there, else the saved
+   records with a matched live cover and any reference issued in this run. */
+const savedRefs = new Map();
+const isCatalogPlaylist = ref => !!ref && ref.namespace === 'catalog' && ref.kind === 'playlist';
 function savedRecords() {
  const raw = Array.isArray(store.appleSaved) ? store.appleSaved : [];
  const clean = cleanSavedApplePlaylists(raw);
  if (JSON.stringify(clean) !== JSON.stringify(raw)) { store.appleSaved = clean; save(); }
+ const keep = new Set(clean.map(r => r.id));
+ for (const id of [...savedRefs.keys()]) if (!keep.has(id)) savedRefs.delete(id);
  return clean;
 }
 export function appleSavedRecords() { return savedRecords().slice(); }
+function clearSavedSession() {
+ savedRefs.clear();
+ if (store.appleSaved.length) {
+  store.appleSaved = [];
+  save();
+  flushSave();
+ }
+}
 function livePlaylistCards() {
  const cards = [];
  for (const entry of AB.cols.values()) {
@@ -170,51 +184,61 @@ function relinkSaved() {
  const cards = livePlaylistCards();
  let changed = false;
  for (const rec of records) {
-  const match = cards.find(c => savedCardMatch(rec, c));
+  const bound = savedRefs.get(rec.id) || null;
+  const match = resolveSavedCard(rec, bound, cards);
   if (!match) continue;
-  const ref = cleanRef(match.ref);
-  if (ref && !sameRef(rec.ref, ref)) { rec.ref = ref; changed = true; }
-  if (rec.subtitle == null && match.subtitle) { rec.subtitle = match.subtitle; changed = true; }
-  if (!rec.genre) { const genre = cleanGenre(match.genre) || genreFromSubtitle(match.subtitle); if (genre) { rec.genre = genre; changed = true; } }
-  if (rec.trackCount == null && Number.isInteger(match.trackCount) && match.trackCount > 0) { rec.trackCount = match.trackCount; changed = true; }
+  const ref = cleanRef(match.card.ref);
+  if (ref && (!bound || !sameRef(bound, ref))) savedRefs.set(rec.id, ref);
+  if (!rec.genre) { const genre = cleanGenre(match.card.genre) || genreFromSubtitle(match.card.subtitle); if (genre) { rec.genre = genre; changed = true; } }
+  if (rec.trackCount == null && Number.isInteger(match.card.trackCount) && match.card.trackCount > 0) { rec.trackCount = match.card.trackCount; changed = true; }
  }
  if (changed) { store.appleSaved = cleanSavedApplePlaylists(records); save(); }
  return changed;
 }
 function playlistSaveInfo(x) {
  if (!x) return null;
- if (x.collection && x.collection.kind === 'playlist') {
+ if (x.collection) {
   const ref = cleanRef(x.collection);
-  return ref ? {ref, title: typeof x.title === 'string' ? x.title : '', subtitle: typeof x.sub === 'string' ? x.sub : null, genre: x.genre, trackCount: x.trackCount ?? null} : null;
+  if (!isCatalogPlaylist(ref)) return null;
+  return {ref, title: typeof x.title === 'string' ? x.title : '', subtitle: typeof x.sub === 'string' ? x.sub : null, genre: x.genre, trackCount: x.trackCount ?? null};
  }
  const it = x.item;
  if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist') return null;
  const ref = cleanRef(it.ref);
- return ref ? {ref, title: it.title, subtitle: it.subtitle || null, genre: it.genre, trackCount: Number.isInteger(it.trackCount) ? it.trackCount : null} : null;
+ if (!isCatalogPlaylist(ref)) return null;
+ return {ref, title: it.title, subtitle: it.subtitle || null, genre: it.genre, trackCount: Number.isInteger(it.trackCount) ? it.trackCount : null};
 }
 export function saveApplePlaylist(item) {
  const ref = cleanRef(item && item.ref);
- if (!ref || ref.kind !== 'playlist') return null;
+ if (!isCatalogPlaylist(ref)) return null;
  const info = {ref, title: item.title, subtitle: item.subtitle || null, genre: item.genre, trackCount: item.trackCount ?? null};
  const title = String(info.title || '').trim().slice(0, 200);
  if (!title) return null;
+ const subtitle = typeof info.subtitle === 'string' && info.subtitle.trim() ? info.subtitle.trim().slice(0, 512) : null;
  const saved = savedRecords();
- let rec = savedPlaylistFor(saved, info);
+ const card = {kind: 'card', ref, title, subtitle};
+ let rec = savedPlaylistFor(saved, info, savedRefs, livePlaylistCards());
+ if (!rec) {
+  const sameMeta = saved.filter(r => savedMetaMatches(r, card));
+  if (sameMeta.length === 1) rec = sameMeta[0];
+ }
  if (!rec) {
   if (saved.length >= SAVED_APPLE_MAX) {
    const oldest = saved.reduce((min, r, i) => r.savedAt < saved[min].savedAt ? i : min, 0);
-   saved.splice(oldest, 1);
+   const [gone] = saved.splice(oldest, 1);
+   if (gone) savedRefs.delete(gone.id);
   }
   const n = saved.reduce((max, r) => Math.max(max, Number(r.id.slice('appleSaved:'.length)) || 0), 0) + 1;
-  rec = {id: 'appleSaved:' + n, ref: info.ref, title, subtitle: typeof info.subtitle === 'string' && info.subtitle.trim() ? info.subtitle.trim().slice(0, 512) : null, trackCount: Number.isInteger(info.trackCount) && info.trackCount > 0 && info.trackCount < 100000 ? info.trackCount : null, savedAt: Date.now()};
+  rec = {id: 'appleSaved:' + n, title, subtitle, trackCount: Number.isInteger(info.trackCount) && info.trackCount > 0 && info.trackCount < 100000 ? info.trackCount : null, savedAt: Date.now(), catalog: true};
   saved.push(rec);
  } else {
-  rec.ref = info.ref;
-  if (!rec.subtitle && typeof info.subtitle === 'string' && info.subtitle.trim()) rec.subtitle = info.subtitle.trim().slice(0, 512);
+  rec.catalog = true;
   if (rec.trackCount == null && Number.isInteger(info.trackCount) && info.trackCount > 0) rec.trackCount = info.trackCount;
  }
  const genre = cleanGenre(info.genre) || genreFromSubtitle(rec.subtitle);
  if (genre) rec.genre = genre;
+ // This reference came from the live item in this run and its title/subtitle matched the saved record.
+ savedRefs.set(rec.id, ref);
  store.appleSaved = cleanSavedApplePlaylists(saved);
  save();
  syncAppleSidebar();
@@ -222,14 +246,15 @@ export function saveApplePlaylist(item) {
 }
 export function removeApplePlaylist(item) {
  const saved = savedRecords();
- const rec = savedPlaylistFor(saved, item);
+ const rec = savedPlaylistFor(saved, item, savedRefs, livePlaylistCards());
  if (!rec) return false;
+ savedRefs.delete(rec.id);
  store.appleSaved = cleanSavedApplePlaylists(saved.filter(r => r.id !== rec.id));
  save();
  syncAppleSidebar();
  return true;
 }
-export function isApplePlaylistSaved(item) { return !!savedPlaylistFor(savedRecords(), item); }
+export function isApplePlaylistSaved(item) { return !!savedPlaylistFor(savedRecords(), item, savedRefs, livePlaylistCards()); }
 /* Keeps the sidebar's Apple Music rows fed by the live account and the playlists read, and starts that read when it can.
    Rows from the last good read of this account generation stay while a Retry loads or fails, so the list never blanks. */
 let sidebarKey = '';
@@ -259,10 +284,11 @@ function savedRowsFor(entry) {
  if (!records.length) return [];
  const cards = livePlaylistCards();
  const liveLibCards = entry && entry.state === 'done' ? sideItems(entry) : [];
- const rows = savedAppleRows(records, cards, AB.played);
+ const rows = savedAppleRows(records, savedRefs, cards, AB.played);
  return rows.filter(row => {
   const rec = records.find(r => r.id === row.id);
-  return !liveLibCards.some(card => savedCardMatch(rec, card));
+  // Only the same live library card hides a saved row; a same-named unrelated card never does.
+  return !liveLibCards.some(card => row.ref && sameRef(row.ref, card.ref) && savedMetaMatches(rec, card));
  });
 }
 function openSavedPlaylist(id) {
@@ -271,16 +297,24 @@ function openSavedPlaylist(id) {
  const rec = savedRecords().find(r => r.id === id);
  if (!rec) return;
  const cards = livePlaylistCards();
- const card = cards.find(c => savedCardMatch(rec, c)) || null;
- let origin = null;
+ const match = resolveSavedCard(rec, savedRefs.get(id) || null, cards);
+ const card = match ? match.card : null;
+ let origin = null, item = null, ref = null;
  if (card) {
+  ref = cleanRef(card.ref);
+  item = card;
   for (const entry of AB.cols.values()) {
    const found = entry.items.includes(card) || entry.items.some(it => it.kind === 'shelf' && it.items.includes(card));
    if (found) { origin = cardOrigin(entry, card); break; }
   }
+ } else {
+  const runRef = cleanRef(savedRefs.get(id) || null);
+  if (isCatalogPlaylist(runRef)) { ref = runRef; item = {...rec, ref}; }
  }
- const item = card || rec;
- openList('playlistTracks', item.ref, item.title, item.subtitle, origin, item.genre);
+ // A saved record after a restart has no live match and no reference this run issued: fail locally, never send an old ref.
+ if (!isCatalogPlaylist(ref)) { toast(BROWSE_LINES.itemGone); return; }
+ if (ref && !savedRefs.has(id)) savedRefs.set(id, ref);
+ openList('playlistTracks', ref, item.title, item.subtitle, origin, item.genre);
 }
 /* The quiet retries are counted again once the list is whole or longer than it has been since it last was. Loading the same
    first pages again is no progress, so a next page that always fails cannot keep them going for good. */
@@ -778,7 +812,7 @@ export function dropBrowse(accountEnded = true) {
  // The sidebar's Apple rows, their last good read and quiet retry go with the generation; their play order with the account.
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
- if (accountEnded) { dropHiRes(); AB.played.clear(); }
+ if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();
@@ -951,7 +985,7 @@ function itemMenu(btn, x) {
   }
  };
  const info = playlistSaveInfo(x);
- const saved = info ? savedPlaylistFor(savedRecords(), info) : null;
+ const saved = info ? savedPlaylistFor(savedRecords(), info, savedRefs, livePlaylistCards()) : null;
  const items = [{id: 'queue', label: BROWSE_LINES.addToQueue}];
  if (info) items.push({id: saved ? 'unsave' : 'save', label: saved ? BROWSE_LINES.removeFromSidebar : BROWSE_LINES.savePlaylist});
  const pickItem = id => {

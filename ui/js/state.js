@@ -57,6 +57,17 @@ export function songPlays(id) { return store.songPlays[id] ?? (hashHue(id) % 50)
 
 /* ---------- Persistent state ---------- */
 export const KEY = 'banana.ui.v1';
+/* Saved Apple playlists hold no host references and live only for this app session: sessionStorage keeps them across a
+   page reload in the same WebView session, and sign-out, a new account or closing the app clears them. The host exposes
+   no stable account identifier, so a global localStorage list could show one account's saved names to another. */
+export const APPLE_SAVED_KEY = 'banana.appleSaved.v1';
+function readAppleSaved() {
+ try {
+  if (typeof sessionStorage === 'undefined') return [];
+  const list = JSON.parse(sessionStorage.getItem(APPLE_SAVED_KEY) || 'null');
+  return Array.isArray(list) ? list : [];
+ } catch { return []; }
+}
 export const DEFAULT_SETTINGS = {
  gapless: true, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
@@ -89,7 +100,7 @@ export const store = (() => {
   plCollapsed: s.plCollapsed && typeof s.plCollapsed === 'object' && !Array.isArray(s.plCollapsed)
    ? Object.fromEntries(Object.entries(s.plCollapsed).filter(([k, v]) => ['apple', 'spotify', 'soundcloud', 'banana', 'mixed'].includes(k) && typeof v === 'boolean')) : {},
   coverInSidebar: s.coverInSidebar === true,
-  appleSaved: Array.isArray(s.appleSaved) ? s.appleSaved : [],
+  appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
   panelWidth: savedWidth(s.panelWidth, RESIZE.limits.right),
   resume: s.resume || null
@@ -98,7 +109,8 @@ export const store = (() => {
 export let saveTimer = 0;
 function write() {
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, appleSaved: store.appleSaved, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plService: store.plService, plGroup: store.plGroup, plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
 // Saves are batched for 150 ms. flushSave writes a pending one at once: settings changes call it, and

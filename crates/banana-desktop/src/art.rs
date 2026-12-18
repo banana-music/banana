@@ -143,8 +143,8 @@ pub const THUMB_ART_CAP: usize = 150;
 /// Total bytes the shared cover list may hold. The oldest covers go first.
 pub const THUMB_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// How many high-resolution covers stay in memory. Only the large covers on screen ask for one (an album or playlist header,
-/// Now playing and the sidebar cover), so a few cover the current song and the page being read.
+/// How many high-resolution covers stay in memory. The large surfaces on screen and the page's bounded queue for playlist
+/// cards and sidebar rows ask for one, so a few cover the current song, the page being read and its visible playlists.
 pub const HIRES_ART_CAP: usize = 4;
 /// Total bytes the high-resolution list may hold. A 3000 px cover at Apple's highest JPEG quality is about 9.5 MB.
 pub const HIRES_ART_MAX_BYTES: usize = 64 * 1024 * 1024;

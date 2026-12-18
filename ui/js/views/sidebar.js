@@ -1,4 +1,5 @@
-import {appleRowOpen} from '../logic/appleLibrary.js';
+import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
+import {playlistArtHtml} from '../appleHiRes.js';
 import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
 import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
@@ -102,7 +103,7 @@ function providerVisible(p) {
    its Apple playlist page, the same page its Library card opens. Its count is Apple's own when Apple sent one, otherwise
    the line says Playlist: a count is never made up. */
 function playlistRow(p, opts) {
- const apple = playlistSource(p) === 'apple' && !!p.ref;
+ const apple = playlistSource(p) === 'apple' && (!!p.ref || isSavedAppleId(p.id));
  const count = songCountLabel(p);
  const fullServices = playlistServices(p, lookup);
  const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
@@ -125,7 +126,7 @@ function playlistRow(p, opts) {
  }
  const current = apple ? appleRowOpen(route, p) : route.name === 'playlist' && route.id === p.id;
  const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="playlist"';
- return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
+ return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + (apple ? playlistArtHtml({cover: p.cover, art: p.art}) : artHtml({cover: p.cover, art: p.art})) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
 }
 
 function syncFailedCard(service) {

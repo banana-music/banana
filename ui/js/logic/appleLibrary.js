@@ -140,23 +140,29 @@ export function sidebarAppleRows(items, played) {
 export const appleRowOpen = (route, row) => !!(route && row && row.ref && route.name === 'appleList' && route.view === 'playlistTracks' && route.ref && refKey(route.ref) === refKey(row.ref));
 
 /* ---------- Saved catalog playlists ----------
-   A Banana-owned list of Apple playlist cards saved from a More menu, kept in the page's local saved state (never an
-   Apple library write). A record keeps the typed opaque reference, supplied title/subtitle/genre and count, plus the time
-   it was saved. Host handles can change on refresh, so a record re-links to a live loaded card by exact reference first,
-   then by the stable supplied fields; handles stay opaque and are never constructed. */
+   A Banana-owned list of catalog Apple playlist cards saved from a More menu, never an Apple library write and never a
+   library playlist (those are already in the sidebar). Stored records keep only supplied metadata (title, subtitle, genre,
+   count and time), never a host reference: host handles can repeat for a different resource after an app restart. A live
+   catalog card loaded in this run supplies the reference: an exact reference issued in this run wins when the supplied
+   title/subtitle also match, and otherwise a title/subtitle match binds only when exactly one live card has that metadata. */
 export const SAVED_APPLE_MAX = 100;
 export const APPLE_SAVED_PREFIX = 'appleSaved:';
 const SAVED_ID = /^appleSaved:\d{1,6}$/;
 export const isSavedAppleId = id => typeof id === 'string' && SAVED_ID.test(id);
 const savedText = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+const isCatalogPlaylist = ref => !!ref && ref.namespace === 'catalog' && ref.kind === 'playlist';
 export function cleanSavedApplePlaylists(list) {
  const out = [], ids = new Set();
  for (const raw of Array.isArray(list) ? list : []) {
   if (out.length >= SAVED_APPLE_MAX) break;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
   if (typeof raw.id !== 'string' || !SAVED_ID.test(raw.id) || ids.has(raw.id)) continue;
-  const ref = cleanRef(raw.ref);
-  if (!ref || ref.kind !== 'playlist') continue;
+  // New records carry catalog: true and no ref. Legacy records with a ref are accepted only when it names a catalog
+  // playlist, and the ref is dropped rather than kept or reused.
+  if (raw.ref !== undefined) {
+   const legacy = cleanRef(raw.ref);
+   if (!isCatalogPlaylist(legacy)) continue;
+  } else if (raw.catalog !== true) continue;
   const title = savedText(raw.title, 200);
   if (!title) continue;
   const subtitle = savedText(raw.subtitle, 512) || null;
@@ -164,52 +170,83 @@ export function cleanSavedApplePlaylists(list) {
   const trackCount = Number.isInteger(raw.trackCount) && raw.trackCount > 0 && raw.trackCount < 100000 ? raw.trackCount : null;
   const savedAt = Number.isFinite(raw.savedAt) ? raw.savedAt : 0;
   ids.add(raw.id);
-  const rec = {id: raw.id, ref, title, subtitle, trackCount, savedAt};
+  const rec = {id: raw.id, title, subtitle, trackCount, savedAt, catalog: true};
   if (genre) rec.genre = genre;
   out.push(rec);
  }
  return out;
 }
-function savedMetaMatches(rec, card) {
- if (!rec || !card || card.kind !== 'card' || !card.ref || card.ref.kind !== 'playlist') return false;
+/* True when the supplied title and subtitle match a live catalog playlist card. */
+export function savedMetaMatches(rec, card) {
+ if (!rec || !card || card.kind !== 'card' || !isCatalogPlaylist(card.ref)) return false;
  return rec.title === card.title && (rec.subtitle || '') === (card.subtitle || '');
 }
-export function savedCardMatch(rec, card) {
- if (!rec || !card || card.kind !== 'card' || !card.ref || card.ref.kind !== 'playlist') return false;
- if (sameRef(rec.ref, card.ref)) return true;
- return savedMetaMatches(rec, card);
+function catalogCards(cards) {
+ const out = [], seen = new Set();
+ for (const card of Array.isArray(cards) ? cards : []) {
+  if (!card || card.kind !== 'card' || !isCatalogPlaylist(card.ref)) continue;
+  const clean = cleanRef(card.ref);
+  if (!clean) continue;
+  const key = refKey(clean);
+  if (seen.has(key)) continue;
+  seen.add(key);
+  out.push({...card, ref: clean});
+ }
+ return out;
 }
-/* The saved record for a playlist card or the collection route shown in a More menu, or null. */
-export function savedPlaylistFor(saved, item) {
+/* The live catalog card a saved record names: an exact reference issued in this run first, but only when its title and
+   subtitle also match; otherwise a title/subtitle match only when it is the one live card with that metadata. */
+export function resolveSavedCard(rec, runRef, cards) {
+ const live = catalogCards(cards);
+ const exactRef = cleanRef(runRef);
+ if (isCatalogPlaylist(exactRef)) {
+  const exact = live.find(card => sameRef(card.ref, exactRef) && savedMetaMatches(rec, card));
+  if (exact) return {card: exact, exact: true};
+ }
+ const matches = live.filter(card => savedMetaMatches(rec, card));
+ return matches.length === 1 ? {card: matches[0], exact: false} : null;
+}
+/* The saved record for a card or collection route shown in a More menu, or null. Only catalog playlists can be saved,
+   and a metadata fallback is accepted only when this exact live card is the one card with that metadata and one record
+   matches it, so an unrelated same-named playlist never shows Remove or loses another entry's saved state. */
+export function savedPlaylistFor(saved, item, runRefs = null, cards = []) {
  if (!Array.isArray(saved) || !item) return null;
  const ref = cleanRef(item.ref);
- if (ref && ref.kind === 'playlist') {
-  for (const rec of saved) if (sameRef(rec.ref, ref)) return rec;
+ if (!isCatalogPlaylist(ref)) return null;
+ const card = {kind: 'card', ref, title: savedText(item.title, 200), subtitle: savedText(item.subtitle, 512) || null, trackCount: Number.isInteger(item.trackCount) ? item.trackCount : null};
+ for (const rec of saved) {
+  const bound = runRefs && typeof runRefs.get === 'function' ? cleanRef(runRefs.get(rec.id)) : null;
+  if (isCatalogPlaylist(bound) && sameRef(bound, ref) && savedMetaMatches(rec, card)) return rec;
  }
- const card = {kind: 'card', ref: ref || null, title: savedText(item.title, 200), subtitle: savedText(item.subtitle, 512) || null, trackCount: Number.isInteger(item.trackCount) ? item.trackCount : null};
- for (const rec of saved) if (savedMetaMatches(rec, card)) return rec;
- return null;
+ const live = catalogCards(cards);
+ const sameMeta = live.filter(c => c.title === card.title && (c.subtitle || '') === (card.subtitle || ''));
+ if (sameMeta.length !== 1 || !sameRef(sameMeta[0].ref, ref)) return null;
+ const matches = saved.filter(rec => savedMetaMatches(rec, card));
+ return matches.length === 1 ? matches[0] : null;
 }
-/* Sidebar rows for the saved records, using a live loaded card's current reference, art and supplied values when one
-   matches by reference or stable fields. */
-export function savedAppleRows(saved, cards, played) {
- const live = (Array.isArray(cards) ? cards : []).filter(c => c && c.kind === 'card' && c.ref && c.ref.kind === 'playlist');
+/* Sidebar rows for the saved records, using a live catalog card's current reference, art and supplied values when one
+   uniquely matches. A record can also show the reference issued for it earlier in this run; it never fabricates one. */
+export function savedAppleRows(saved, runRefs, cards, played) {
+ const live = catalogCards(cards);
  const out = [];
  for (const rec of Array.isArray(saved) ? saved : []) {
-  if (!rec || !rec.ref) continue;
-  const card = live.find(c => savedCardMatch(rec, c)) || null;
-  const ref = card ? cleanRef(card.ref) || rec.ref : rec.ref;
+  if (!rec || !rec.id) continue;
+  const runRef = runRefs && typeof runRefs.get === 'function' ? cleanRef(runRefs.get(rec.id)) : null;
+  const match = resolveSavedCard(rec, runRef, live);
+  const card = match ? match.card : null;
+  const ref = card ? card.ref : (isCatalogPlaylist(runRef) && savedMetaMatches(rec, {kind: 'card', ref: runRef, title: rec.title, subtitle: rec.subtitle}) ? runRef : null);
   const title = (card && card.title) || rec.title;
   const sub = (card && card.subtitle) || rec.subtitle || '';
   const genre = (card && card.genre) || rec.genre;
   const trackCount = card && card.trackCount != null ? card.trackCount : rec.trackCount;
   const at = played && played.get(rec.id);
   const row = {
-   id: rec.id, title, sub, source: 'apple', ref, order: 1000 + out.length,
+   id: rec.id, title, sub, source: 'apple', order: 1000 + out.length,
    trackCount: Number.isInteger(trackCount) && trackCount > 0 ? trackCount : null,
    cover: fallbackCover(title + '\u0000' + sub), art: card && typeof card.art === 'string' ? card.art : undefined,
    played: Number.isFinite(at) ? at : 0
   };
+  if (ref) row.ref = ref;
   if (genre) row.genre = genre;
   out.push(row);
  }
