@@ -94,7 +94,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
 test('SoundCloud credit markup reuses no layout class', () => {
   snapshot(entry(12, TRACK, { title: 'T', artist: 'U' }), [entry(13, SONG, { title: 'S', artist: 'C' })]);
   renderNP();
-  const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'nptitle', 'sub', 'bigart', 'npwarn', 'open', 'barcover', 'coverarrow', 'up']);
+  const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'upacts', 'upact', 'nptitle', 'sub', 'bigart', 'npwarn', 'open', 'barcover', 'coverarrow', 'up']);
   const markup = [env.el('#np').innerHTML, nowHtml(song(S.cur.song)), sc.linkPanel(TRACK)].join('');
   const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/)).filter(Boolean));
   const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
