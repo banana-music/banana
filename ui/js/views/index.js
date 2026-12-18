@@ -3,7 +3,7 @@ import {clearReg, ensureHome} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {sampleImage} from '../ui/art.js';
+import {markArtBroken, sampleImage} from '../ui/art.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
@@ -57,10 +57,23 @@ export function renderView(opts = {}) {
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then.
  const sampled = img => { sampleImage(img); if (route.name === 'appleArtist') tintAppleArtist(route.id); };
- $$('img[data-tint-src]', v).forEach(img => { if (img.complete) sampled(img); else img.addEventListener('load', () => { sampled(img); }, {once: true}); });
+ // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image.
+ const failed = img => { if (markArtBroken(img.getAttribute('src'))) artFailed(); };
+ $$('img[data-tint-src]', v).forEach(img => {
+  if (img.complete) { if (img.naturalWidth === 0) failed(img); else sampled(img); return; }
+  img.addEventListener('load', () => { sampled(img); }, {once: true});
+  img.addEventListener('error', () => { failed(img); }, {once: true});
+ });
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
  if (focused && !kept) restoreFocus(v, focused);
  renderNav(); renderPlaylists(); markPlaying();
+}
+
+/* Pictures that fail together are redrawn once. */
+let artFailTimer = 0;
+export function artFailed() {
+ if (artFailTimer) return;
+ artFailTimer = setTimeout(() => { artFailTimer = 0; renderView({keepFocus: true}); }, 150);
 }
 
 export let resizeRaf = 0, lastCols = '';

@@ -6,6 +6,7 @@ import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeSt
 import {cleanIdentity, str} from './logic/clean.js';
 import {route} from './router.js';
 import {Lib, curSong, isLocal, song, songFromMeta} from './state.js';
+import {artArrived} from './ui/art.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -187,6 +188,8 @@ export function onAppleResults(p) {
    keeps the page's own placeholder. */
 /* The song keeps a new thumbnail apart from its queue art; true when the thumbnail changed. */
 export function setThumb(s, art) {
+ // A path the host sends again is held again, even when it once failed to load.
+ if (art) artArrived(art);
  if (s.thumb === art) return false;
  s.thumb = art;
  s.art = s.queueArt || s.thumb;

@@ -607,7 +607,7 @@ test('hostile text is escaped everywhere and Apple artwork is always Banana\'s o
   const html = viewHome();
   assert.doesNotMatch(html, /<img src=x/);
   assert.ok(html.includes(ESCAPED));
-  assert.doesNotMatch(html, /<img\b/, 'no image element for Apple items: no remote art, no broken image');
+  assert.doesNotMatch(html, /<img\b/, 'no image element for Apple items without a cover from the host: no remote art, no broken image');
   assert.match(html, /<span class="art "><svg viewBox="0 0 100 100"[^>]*aria-hidden="true">/);
 });
 
@@ -699,6 +699,114 @@ test('a browse song links its artist once the host names it, and a row that cann
   const sid = [...Lib.byIdent.entries()].find(([k]) => k.includes('c801'))[1];
   assert.equal(artistLinkHtml(song(sid)), '<button class="textlink" data-act="go" data-route="appleArtist" data-id="5001">Artist 801</button>');
   back();
+});
+
+// ---------- covers ----------
+
+const ART1 = '/art/0123456789abcdef0123456789abcdef.jpg', ART2 = '/art/fedcba9876543210fedcba9876543210.png';
+const bart = (pageId, artKey, resourceId, art = ART1, extra = {}) => onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 }, art_key: artKey, resource_id: resourceId, art_url: art, ...extra } });
+const imgs = html => [...html.matchAll(/<img alt="" src="([^"]*)" data-tint-src>/g)].map(m => m[1]);
+
+test('the browse cover message is read exactly: six fields, a typed key and a local art path only', () => {
+  const ok = { provider: 'appleMusic', generation: 3, collection: { provider: 'appleMusic', key: 'c7', revision: 2 }, art_key: 'b1e-4', resource_id: 'w3-1e-4', art_url: ART1 };
+  assert.equal(wire.WIRE.out.browseArt, 'appleBrowseArt');
+  assert.deepEqual(wire.cleanBrowseArt(ok), { generation: 3, collection: { key: 'c7', revision: 2 }, artKey: 'b1e-4', resourceId: 'w3-1e-4', art: ART1 });
+  for (const bad of [
+    { art_url: 'https://is1-ssl.mzstatic.com/image/thumb/x/300x300bb.jpg' }, { art_url: '/art/0123.jpg' }, { art_url: ART1 + '?x' },
+    { art_key: 'a/b' }, { art_key: '' }, { art_key: 'k'.repeat(65) }, { resource_id: '../x' }, { provider: 'onThisPc' },
+    { generation: -1 }, { collection: { provider: 'appleMusic', key: 'c7' } }, { collection: { provider: 'other', key: 'c7', revision: 2 } },
+    { scope: 4 }, { artUrl: ART1 }
+  ]) assert.equal(wire.cleanBrowseArt({ ...ok, ...bad }), null, JSON.stringify(bad));
+  const { art_url, ...noUrl } = ok;
+  assert.equal(wire.cleanBrowseArt(noUrl), null);
+  // Items keep artKey only in the handle form; anything else is dropped and the item stays.
+  const items = wire.cleanBrowseItems([row(1, { artKey: 'b1-0' }), row(2, { artKey: '/art/x.jpg' }), card('z1', 'Z', { artKey: 'b1-2' }), card('z2', 'Y', { artKey: 'https://x' })]);
+  assert.deepEqual(items.map(it => it.artKey), ['b1-0', undefined, 'b1-2', undefined]);
+});
+
+test('Home cards and rows draw the local cover the host sends for their key, and only that', () => {
+  const { rec, recent } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Made for you', [card('ca1', 'Covered', { artKey: 'b1-0' }), card('ca2', 'Plain'), row(901, { artKey: 'b1-2' })])]);
+  page(recent, 'recent', [card('ca3', 'Recent one', { artKey: 'b2-0' })]);
+  assert.deepEqual(imgs(viewHome()), [], 'placeholders until a cover arrives');
+  bart(rec, 'b1-0', 'ca1');
+  let html = viewHome();
+  assert.deepEqual(imgs(html), [ART1]);
+  assert.match(html, new RegExp('aria-label="Open Covered"><span class="art "><img alt="" src="' + escRe(ART1) + '"'));
+  // Stale or mismatched covers change nothing: another generation, collection, revision, resource or key, or a remote path.
+  bart(recent, 'b2-0', 'ca3', ART2, { generation: GEN + 1 });
+  bart(rec, 'b2-0', 'ca3', ART2);
+  bart(recent, 'b2-0', 'ca3', ART2, { collection: { provider: 'appleMusic', key: 'k' + recent, revision: 1 } });
+  bart(recent, 'b2-0', 'ca9', ART2);
+  bart(recent, 'b2-1', 'ca3', ART2);
+  bart(recent, 'b2-0', 'ca3', 'https://is1-ssl.mzstatic.com/a.jpg');
+  assert.deepEqual(imgs(viewHome()), [ART1]);
+  // A song card's cover becomes its page song's thumbnail, so the player bar and Now playing can draw it too.
+  bart(rec, 'b1-2', 'w1-1-901', ART2);
+  const sid = [...Lib.byIdent.entries()].find(([k]) => k.includes('c901'))[1];
+  assert.equal(song(sid).thumb, ART2);
+  assert.equal(song(sid).art, ART2);
+  html = viewHome();
+  assert.deepEqual(imgs(html).sort(), [ART1, ART2].sort());
+  assert.doesNotMatch(html, /<img[^>]*src="(?!\/art\/[0-9a-f]{32}\.(?:jpg|png)")/, 'no image other than a local art path');
+});
+
+test('an album page shows its card cover in the header and its rows get their own covers', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('hd1', 'Header album', { artKey: 'b3-0' }), card('hd2', 'No cover album')])]);
+  bart(rec, 'b3-0', 'hd1');
+  const cardSvg = /aria-label="Open No cover album"><span class="art ">(<svg[^]*?<\/svg>)/.exec(viewHome())[1];
+  act('appleOpen', 'Open Header album');
+  const id = lastId('albumTracks');
+  page(id, 'albumTracks', [row(911, { position: 0, artKey: 'b4-0' }), row(912, { position: 1 })], { detail: ref('album', 'hd1') });
+  let html = view();
+  assert.match(html, new RegExp('^<div class="colhead"><span class="art cover"><img alt="" src="' + escRe(ART1) + '" data-tint-src></span><div class="info"><div class="kind">Album</div><h1>Header album</h1>'));
+  assert.equal(imgs(html).length, 1, 'rows wait for their own covers');
+  bart(id, 'b4-0', 'w1-1-911', ART2);
+  renderView({ keepFocus: true });
+  assert.deepEqual(imgs(view()), [ART1, ART2]);
+  // A card without a cover keeps the same placeholder in the header as on its card.
+  back();
+  act('appleOpen', 'Open No cover album');
+  assert.ok(view().includes('<span class="art cover">' + cardSvg + '</span>'));
+  back();
+});
+
+test('Library playlist tiles and album cards draw the cover their item got, and the placeholder without one', async () => {
+  const { applePlaylistCard, appleCard } = await import('../../ui/js/views/appleBrowse.js');
+  const [pl, al] = wire.cleanBrowseItems([{ ...plCard('lp1', 'Road trip'), artKey: 'b7-0' }, card('la1', 'Live album', { artKey: 'b7-1' })]);
+  assert.deepEqual(imgs(applePlaylistCard(pl, null, 'i0') + appleCard(al, null, 'i1')), []);
+  pl.art = ART1; al.art = ART2;
+  assert.deepEqual(imgs(applePlaylistCard(pl, null, 'i0') + appleCard(al, null, 'i1')), [ART1, ART2]);
+});
+
+test('a cover that fails to load draws the placeholder until the host sends that path again', async () => {
+  const { markArtBroken, artBroken, artHtml } = await import('../../ui/js/ui/art.js');
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('bk1', 'Broken', { artKey: 'b5-0' })])]);
+  bart(rec, 'b5-0', 'bk1', ART2);
+  assert.deepEqual(imgs(viewHome()), [ART2]);
+  assert.equal(markArtBroken(ART2), true);
+  assert.equal(markArtBroken(ART2), false, 'marked once');
+  assert.equal(markArtBroken('https://x/a.jpg'), false, 'only local art paths');
+  assert.deepEqual(imgs(viewHome()), [], 'a broken path is drawn as the placeholder, never a broken image');
+  assert.match(artHtml({ cover: null, art: ART2 }), /<svg/);
+  bart(rec, 'b5-0', 'bk1', ART2);
+  assert.equal(artBroken(ART2), false);
+  assert.deepEqual(imgs(viewHome()), [ART2]);
+});
+
+test('covers go with the account: after sign-out an old cover message changes nothing', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('so1', 'Gone', { artKey: 'b6-0' })])]);
+  status('signedOut');
+  bart(rec, 'b6-0', 'so1');
+  assert.equal(AB.cols.size, 0);
+  assert.equal(AB.artTimer, 0);
+  const { rec: rec2 } = connect();
+  page(rec2, 'recommendations', [shelf('g1', 'Mix', [card('so1', 'Gone', { artKey: 'b6-0' })])]);
+  bart(rec, 'b6-0', 'so1', ART1, { generation: GEN - 1 });
+  assert.deepEqual(imgs(viewHome()), []);
 });
 
 test('leaving Apple Music ends every waiting timer and request', () => {

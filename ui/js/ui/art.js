@@ -24,10 +24,27 @@ export function coverSvg(c, opts = {}) {
  return '<svg viewBox="0 0 100 100" preserveAspectRatio="' + par + '" aria-hidden="true">' + body + '</svg>';
 }
 export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); return a ? {cover: a.cover, art: a.art} : {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; }
+
+/* Art paths that failed to load (the host dropped the picture from memory, so the route answers 404). They draw the same
+   placeholder as a missing cover until the host sends that path again, which means it holds the picture once more. Memory
+   only and bounded: the oldest mark goes first. */
+export const MAX_BROKEN_ART = 256;
+const brokenArt = new Set();
+export function markArtBroken(url) {
+ const art = artPath(url);
+ if (!art || brokenArt.has(art)) return false;
+ brokenArt.add(art);
+ while (brokenArt.size > MAX_BROKEN_ART) brokenArt.delete(brokenArt.values().next().value);
+ return true;
+}
+export const artArrived = url => { brokenArt.delete(url); };
+export const artBroken = url => brokenArt.has(url);
+
 export function artHtml(src, cls = '', opts = {}) {
- // Only same-origin artwork paths of the host's own form become an image; anything else draws the cover.
+ // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
+ // draws the cover.
  const art = artPath(src && src.art);
- const img = art ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
+ const img = art && !brokenArt.has(art) ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
  return '<span class="art ' + cls + '">' + img + '</span>';
 }
 export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};

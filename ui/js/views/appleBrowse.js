@@ -1,5 +1,5 @@
 import {AP} from '../apple.js';
-import {HOME_FEEDS, announceLoading, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/appleText.js';
 import {refKey} from '../logic/appleWire.js';
@@ -13,13 +13,20 @@ import {artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
-   Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(); artwork is Banana's own
-   deterministic cover, so no remote image ever loads. Controls carry data-ai (the registry token the click resolves) and
+   Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(). Artwork is Banana's own
+   deterministic cover until the host sends the item's cover as a local art path (appleBrowseArt); no remote image ever
+   loads. Controls carry data-ai (the registry token the click resolves) and
    data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). On a list
    page item i is keyed "i<i>": a track row and a song card that can't play carry it as is, other cards add ":o", ":p" or ":m"
    for their open, Play and More controls. */
 
-export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || ''))};
+/* A card's placeholder is seeded by its title and subtitle, the same seed as its detail header (detailCover), so both draw
+   the same one until the card's own cover arrives. */
+export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art};
+/* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. Its tint comes from
+   the real picture once sampled, and from the placeholder before that. */
+const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined});
+const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
 const subOf = it => it.kind === 'song' ? it.track.artist : it.subtitle || (it.trackCount ? plural(it.trackCount, 'song', 'songs') : '');
 let noteN = 0;
 
@@ -209,7 +216,7 @@ export function appleGridHtml(entry, keyPrefix = 'i') {
    songs and the provider. No genre, year or total is made up when the host did not send one. */
 function detailHead(r, entry, tracks) {
  const meta = detailMeta(r, entry);
- const cover = detailCover(r);
+ const cover = headCover(r);
  const loaded = entry.state === 'done';
  const playable = loaded && tracks && entry.items.some(it => it.kind === 'song' && it.availability === 'playable');
  let acts = '';
@@ -228,7 +235,7 @@ export function viewAppleList(r) {
  noteN = 0;
  const isAlbums = r.view === 'artistAlbums' && r.ref && r.ref.kind === 'artist';
  const isCollection = !!(r.ref && ((r.ref.kind === 'album' && r.view === 'albumTracks') || (r.ref.kind === 'playlist' && r.view === 'playlistTracks')));
- setTint(isCollection ? coverTint(detailCover(r)) : null);
+ setTint(isCollection ? headTint(r) : null);
  const entry = ensureCol(r.view, r.ref);
  const title = r.title || W.section;
  const eyebrow = r.ref && r.ref.kind === 'album' ? 'Apple Music album' : r.ref && r.ref.kind === 'playlist' ? 'Apple Music playlist' : r.ref && r.ref.kind === 'artist' ? 'Apple Music artist' : 'Apple Music';
