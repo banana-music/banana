@@ -2189,6 +2189,43 @@ test('the 200-row cap follows the worker retained pages, stops Load more and say
  assert.ok(html.includes('Song ' + (100 + retainedPages * 25 - 1)), 'the last loaded row is present');
 });
 
+test('short pages still stop at the worker page cap before page nine can retire page one', () => {
+ // The worker retires a cached page for every page loaded, not every 25 rows. Eight short pages can hold 160 rows,
+ // well under MAX_LIST_ITEMS; the cap must still clear the display cursor at page eight so Load more never asks for
+ // page nine and silently retires page one's play/open bindings.
+ const retainedPages = browse.LIST_MAX_PAGES;
+ assert.ok(retainedPages * 20 < browse.MAX_LIST_ITEMS, 'the short-page case stays below the row cap');
+ connectApple();
+ openLibrary('songs', 'apple');
+ const id = lastId('librarySongs');
+ const total = 1245;
+ const rows = pageNo => Array.from({ length: 20 }, (_, i) => songRow(300 + pageNo * 20 + i, { pos: pageNo * 20 + i, key: 'short' + pageNo + '-' + i }));
+ page(id, 'librarySongs', rows(0), { total, next_cursor: 's2' });
+ assert.equal(browse.colOf('librarySongs').cursor, 's2');
+ assert.match(view(), /data-act="appleLoadMore"/);
+ for (let pageNo = 1; pageNo < retainedPages; pageNo++) {
+  const entry = browse.colOf('librarySongs');
+  const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
+  env.take(); sentLog.length = 0;
+  browseAct('appleLoadMore', el(moreAi));
+  assert.deepEqual(browses(), [{ view: 'librarySongs', cursor: 's' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
+  page(lastId('librarySongs'), 'librarySongs', rows(pageNo), { more: true, next_cursor: 's' + (pageNo + 2), total });
+  assert.equal(entry.items.length, (pageNo + 1) * 20);
+  assert.equal(entry.pages, pageNo + 1);
+  if (pageNo < retainedPages - 1) {
+   assert.equal(entry.cursor, 's' + (pageNo + 2));
+   assert.match(view(), /data-act="appleLoadMore"/, 'Load more stays until the page cap');
+  }
+ }
+ const capped = browse.colOf('librarySongs');
+ assert.equal(capped.items.length, retainedPages * 20);
+ assert.equal(capped.cursor, null, 'the page cap clears the display cursor even under the row cap');
+ assert.equal(capped.rawCursor, 's' + (retainedPages + 1), 'the raw host cursor stays separate, never offered as Load more');
+ const html = view();
+ assert.match(html, /<div class="meta">160 of 1,245 songs loaded<\/div>/, 'the header says how many of Apple total are loaded');
+ assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered, so page nine cannot load');
+});
+
 test('trimmed and short null-cursor pages all keep neutral counts, duration and Play actions', () => {
  const rowsFrom = (from, count = 25) => Array.from({ length: count }, (_, i) => songRow(1000 + from + i, { pos: from + i, key: 'trim-' + (from + i), ms: 200000 }));
  let html;

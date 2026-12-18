@@ -771,10 +771,10 @@ export function onAppleBrowsePage(p) {
  const fresh = [];
  for (const it of page.items) { const k = itemKey(it, ordered); if (seen.has(k)) continue; seen.add(k); fresh.push(adopt(it, entry)); }
  entry.collection = page.collection;
- /* The wire cannot distinguish upstream exhaustion from frame trimming or the UI list cap, since both can remove the
-    cursor. The display cursor only decides whether Load more is offered; counts, actions and detail totals always stay
-    bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat a cleared display
-    cursor or an absent raw cursor as proof of exhaustion. */
+ /* The wire cannot distinguish upstream exhaustion from frame trimming, a short page or the UI list cap, since all
+    can remove the cursor. The display cursor only decides whether Load more is offered; counts, actions and detail
+    totals always stay bounded. rawCursor keeps the host page's cursor separate for recovery scans, which never treat
+    a cleared display cursor or an absent raw cursor as proof of exhaustion. */
  entry.rawCursor = page.cursor;
  if (mode !== 'more') entry.total = page.total ?? null;
  else if (page.total !== undefined) entry.total = page.total;
@@ -782,18 +782,19 @@ export function onAppleBrowsePage(p) {
   const room = Math.max(0, MAX_LIST_ITEMS - entry.items.length), added = fresh.slice(0, room);
   entry.focusFrom = added.length ? entry.items.length : -1;
   entry.items = entry.items.concat(added);
-  // A page that added nothing is no verified progress: Load more goes away instead of asking for the same page again.
-  entry.cursor = added.length && entry.items.length < MAX_LIST_ITEMS ? page.cursor : null;
+  entry.pages = (entry.pages || 1) + 1;
+  // A page that added nothing is no verified progress, and the page-count cap stops Load more even when short pages
+  // left the list under MAX_LIST_ITEMS: the worker retires a cached page per page loaded, not per 25 rows.
+  entry.cursor = added.length && entry.items.length < MAX_LIST_ITEMS && entry.pages < LIST_MAX_PAGES ? page.cursor : null;
   entry.more = 'idle'; entry.moreError = null;
   // A page the sidebar followed on its own moves no focus and says nothing: nobody asked for it.
   if (quiet) entry.focusFrom = -1;
   else announce(added.length ? added.length + (added.length === 1 ? ' item' : ' items') + ' added' : 'No more items');
-  entry.pages = (entry.pages || 1) + 1;
  } else {
   entry.items = fresh.slice(0, MAX_LIST_ITEMS);
-  entry.cursor = entry.items.length < MAX_LIST_ITEMS ? page.cursor : null;
   entry.state = 'done'; entry.error = null; entry.more = 'idle'; entry.moreError = null; entry.focusFrom = -1; entry.staleTries = 0;
   entry.pages = 1;
+  entry.cursor = entry.items.length < MAX_LIST_ITEMS && entry.pages < LIST_MAX_PAGES ? page.cursor : null;
   purgeSongs(oldSongs);
  }
  const sidebar = isSidebar(entry);
