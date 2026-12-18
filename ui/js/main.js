@@ -1,10 +1,11 @@
 import {newPlaylist, songMenu, toggleLike} from './actions.js';
 import {appleRetry, appleSignIn, appleSignOut, isApple} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
-import {browseAct, browseRowPlay} from './appleBrowse.js';
+import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
 import {applySettings, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
+import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
@@ -26,7 +27,8 @@ import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
-P.onChange = () => { renderPlaylists(); if (route.name === 'playlist' || route.name === 'liked') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
+AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's one Apple row current
+P.onChange = () => { renderPlaylists(); if (route.name === 'playlist' || route.name === 'liked' || route.name === 'library') renderView({keepFocus: true}); if ($('#settings').open) refreshSettings(); };
 P.retryHook = service => { if (hasOp('providerAction')) send('providerAction', {service, action: 'retry', quiet: true}); };
 function providerAccountAction(service, action, trusted) {
  if (P.active && P.fixture) { beginProviderAction(service, action); return; }
@@ -50,6 +52,11 @@ document.addEventListener('click', e => {
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
+  // Library source and section controls, Liked songs filters, and the sidebar's Apple Music playlists row.
+  case 'libSource': go(libRoute(b.dataset.source === 'apple' ? 'apple' : 'pc', 'songs')); break;
+  case 'libSection': if (route.name === 'library' && route.source === 'apple') go(libRoute('apple', b.dataset.section)); break;
+  case 'likedFilter': go(likedRoute(b.dataset.filter)); break;
+  case 'appleSidebarPlaylists': go(libRoute('apple', 'playlists')); break;
   case 'back': back(); break;
   case 'fwd': fwd(); break;
   case 'settings': openSettings(); break;

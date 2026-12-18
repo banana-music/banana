@@ -67,6 +67,9 @@
  .colacts{flex-wrap:wrap}
  .pagehead{flex-direction:column;align-items:flex-start;gap:16px}
  .pagehead .acts{flex-wrap:wrap}
+ .titleline{gap:8px 12px}
+ .aplcard .hoverplay{top:30px;right:44px;width:36px;height:36px}
+ .aplcard .hoverplay svg{width:16px;height:16px}
  .search{width:auto;flex:1;min-width:0}
  .topbar .circle{flex:none}
 }

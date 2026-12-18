@@ -13,6 +13,13 @@ const OWN_STATUS = s => typeof s === 'string' && STATUSES.includes(s);
 
 /* No host sends providerAccounts or providerAction today; these fields stay false until one does. */
 export const P = {active: false, fixture: null, accounts: {}, retryTimers: new Map(), retryDue: new Map(), retryInFlight: new Map(), retryPaused: false, remoteActions: false, retryHook: null, onChange: null};
+/* Live Apple Music account state for the sidebar (real appleStatus + appleBrowseState + the playlists read).
+   appleBrowse.js keeps this small snapshot current; fixtures never touch it. */
+export const SIDEBAR = {apple: {on: false, connected: false, enabled: null, state: 'idle', count: null}};
+export function setSidebarApple(snap) {
+ SIDEBAR.apple = {on: !!(snap && snap.on), connected: !!(snap && snap.connected), enabled: snap && snap.enabled ? snap.enabled : null, state: snap && snap.state || 'idle', count: snap && typeof snap.count === 'number' ? snap.count : null};
+}
+export const liveAppleConnected = () => SIDEBAR.apple.on && SIDEBAR.apple.connected && (!SIDEBAR.apple.enabled || SIDEBAR.apple.enabled.libraryPlaylists === true);
 
 function defaultAccount(id) {
  return id === 'soundcloud' ? 'sam' : 'alex';
@@ -129,6 +136,7 @@ export const failedServices = () => P.active ? SERVICES.filter(id => P.accounts[
 export function connectedServices() {
  if (P.active) return SERVICES.filter(isServiceConnected);
  const found = new Set();
+ if (liveAppleConnected()) found.add('apple');
  for (const p of Lib.playlists.values()) {
   const source = playlistSource(p);
   if (SERVICES.includes(source)) found.add(source);
@@ -152,6 +160,7 @@ export function providerLikedIds() {
 export function servicePlaylistCount(id) {
  let n = 0;
  for (const p of Lib.playlists.values()) if (playlistSource(p) === id) n++;
+ if (id === 'apple' && liveAppleConnected() && typeof SIDEBAR.apple.count === 'number') n += SIDEBAR.apple.count;
  return n;
 }
 

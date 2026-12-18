@@ -1,6 +1,7 @@
 import {plural} from '../logic/util.js';
+import {sidebarAppleRow} from '../logic/appleLibrary.js';
 import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, playlistSongCount, rowSrLabel, searchPlaylists, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {connectedServices, failedServices, isServiceConnected, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, multiService, providerActionsAvailable, providerActive, providerShowService, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -18,6 +19,13 @@ export function renderNav() {
 export const PLS = {filter: '', open: false};
 export function sortedPlaylists() {
  return sortPlaylists([...Lib.playlists.values()], store.plSort, store.plPlayed);
+}
+/* The sidebar list: the playlists above plus, while a real Apple Music account is connected, the one Apple Music
+   playlists row. That row is a view of the live account state only: it is never written to Lib.playlists, save() or
+   localStorage, and the provider's full playlist library stays in Library. */
+function sidebarPlaylists() {
+ const apple = sidebarAppleRow(SIDEBAR.apple);
+ return sortPlaylists(apple ? [...Lib.playlists.values(), apple] : [...Lib.playlists.values()], store.plSort, store.plPlayed);
 }
 const lookup = id => Lib.songs.get(id);
 
@@ -63,6 +71,7 @@ export function applyPlaylistMenuChoice(pick) {
 }
 
 function providerVisible(p) {
+ if (p && p.shortcut) return true;
  const source = playlistSource(p);
  if (source === 'banana') return true;
  if (!providerActive()) return true;
@@ -71,6 +80,13 @@ function providerVisible(p) {
 }
 
 function playlistRow(p, opts) {
+ if (p.shortcut) {
+  const current = route.name === 'library' && route.source === 'apple' && (route.section || 'songs') === 'playlists';
+  const line = p.count !== null && p.count !== undefined ? plural(p.count, 'playlist', 'playlists') : SERVICE_NAMES.apple;
+  return '<button class="plrow plshortcut" data-act="appleSidebarPlaylists" data-id="' + esc(p.id) + '" data-fk="pl:apple:shortcut"' + (current ? ' aria-current="page"' : '') + '>' +
+   '<span class="art plappleart" aria-hidden="true">' + serviceIcon('apple') + '</span>' +
+   '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span><span class="s plsub"><span class="cnt">' + esc(line) + '</span></span></span></button>';
+ }
  const count = plural(playlistSongCount(p), 'song', 'songs');
  const fullServices = playlistServices(p, lookup);
  const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
@@ -117,7 +133,7 @@ function filterPill(multi, chosen) {
 export function renderPlaylists() {
  const multi = multiService(), connected = connectedServices(), showService = providerShowService();
  const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true, failed = failedServices();
- let list = sortedPlaylists().filter(providerVisible);
+ let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
  list = searchPlaylists(list, PLS.filter);
  const hasQuery = !!PLS.filter.trim();

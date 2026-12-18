@@ -1,5 +1,5 @@
 import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
-import {onAppleDisconnected} from './appleBrowse.js';
+import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanSearchArt, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
@@ -57,10 +57,13 @@ export function onAppleStatus(p) {
  AP.status = st;
  clearWait();
  if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
+ else syncAppleSidebar();
  if (st.state === 'signedOut') forgetArtistLinks();
  repaintCard();
  // Home changes with the connection: its Apple section appears or goes, and a signed out Home offers the way to connect.
  if (route.name === 'home' && was !== st.state) renderView({keepFocus: true});
+ // Library and Liked songs keep the local view and show the Apple source's connect or unavailable state instead.
+ if ((route.name === 'library' || route.name === 'liked') && was !== st.state) renderView({keepFocus: true});
  // A search page or an artist page already open asks for its content when the account connects (renderView does it), so it
  // does not stay empty.
  repaintSearch();
