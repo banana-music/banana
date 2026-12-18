@@ -110,14 +110,14 @@ test('contains matching finds languages without spaces and inner word matches as
  assert.equal(textScore('Friend','it'),0);
 });
 
-test('local self-titled albums and songs keep the top result and exact local artists get the same bonus',()=>{
+test('local self-titled exact artists get the same localExact bonus as their albums and songs and keep top result',()=>{
  const art=(name,pop)=>({id:name,name,srcs:['local'],pop});
  const alb=(title,artist,pop)=>({id:title,title,artist,src:'local',pop});
  let r=search(CAT([S('e','Enter Sandman','Metallica','Metallica',5,'local')],[art('Metallica',5)],[alb('Metallica','Metallica',5)]),'Metallica','all');
- assert.equal(r.top&&r.top.kind+':'+r.top.id,'album:Metallica','a self-titled local album keeps top result');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:Metallica','the exact local artist keeps top result over the self-titled album');
  assert.equal(r.artists.find(a=>a.id==='Metallica').score,r.albums[0].score,'the local exact artist gets the same bonus as the album');
  r=search(CAT([S('i','Iron Maiden','Iron Maiden','Iron Maiden',5,'local')],[art('Iron Maiden',5)],[alb('Iron Maiden','Iron Maiden',5)]),'Iron Maiden','all');
- assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:i','a self-titled local song keeps top result');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:Iron Maiden','the exact local artist keeps top result over the self-titled song');
  assert.equal(r.artists[0].score,r.songs[0].score);
 });
 
@@ -132,7 +132,7 @@ test('stop words in a title do not count as title hits and artist-only songs kee
  assert.deepEqual(r.songs.map(s=>s.id),['y','l','w'],'Yesterday and Let It Be rank above The Long and Winding Road');
  const withoutThe=CAT([S('y','Yesterday','The Beatles','Help!',30)], [{id:'beatles',name:'The Beatles',srcs:['apple'],pop:28}]);
  r=search(withoutThe,'Beatles','all');
- assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:y','Yesterday still ranks over The Beatles artist');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:beatles','The Beatles artist ranks over Yesterday for Beatles');
 });
 
 test('an album holding a matching song still keeps its own title and artist score',()=>{

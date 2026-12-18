@@ -18,7 +18,7 @@ export const SEARCH_RULES = {
   playlistHit: 20,   // playlist matched only because it holds matching songs
   playlistPerHit: 5, // plus this per matching song, counted up to 3
   playlistNamePartial: 60, // some query words match a playlist name in a multi-word query
-  kindOrder: ['song', 'album', 'artist', 'playlist'], // tie break for the top result
+  kindOrder: ['artist', 'song', 'album', 'playlist'], // tie break for the top result
 };
 const R = SEARCH_RULES;
 
@@ -141,8 +141,8 @@ export function search(catalog, query, source) {
         const artistScore = textScore(s.artist, query);
         const albumScore = textScore(s.album, query);
         const spread = R.songByOtherFields * (cover.matched / cover.total);
-        // Restore the dedicated 35-point artist-only bonus and 25-point album-only bonus on top of the spread base.
-        base = spread + (artistScore ? R.songByArtist : albumScore ? R.songByAlbum : 0);
+        // An artist-only song uses its dedicated 35 points (album-only its 25); otherwise use the spread base.
+        base = artistScore ? R.songByArtist : albumScore ? R.songByAlbum : spread;
       }
       if (whole) base = Math.max(base, R.contains);
       score = tiered(base, full);
