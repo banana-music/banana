@@ -4,7 +4,7 @@ import {keyOk, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
 import {curFixButtons, renderBar} from './bar.js';
-import {coverInSidebar, flyCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
+import {coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
@@ -98,9 +98,12 @@ export function toggleCoverInSidebar(open, opts = {}) {
  // Moving the cover is instant: stop running song animations and drop every old-cover copy before measuring.
  settleSongTransitions();
  const from = rectOf($(next ? '#barNow .barcover' : '#sideCover'));
+ // The panel's own cover is measured before the redraw drops it, so it can fold away instead of vanishing.
+ const panelCover = next ? rectOf($('#np .bigart')) : null;
  rememberCover(next);
  resetNPKey();
  onPlayerChange();
+ foldPanelCover(next, s, panelCover);
  const dest = $(next ? '#sideCover' : '#barNow .barcover');
  const to = rectOf(dest);
  const reveal = () => { if (dest && dest.classList) dest.classList.remove('cover-arriving'); };

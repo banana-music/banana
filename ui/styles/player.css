@@ -88,6 +88,8 @@
 .sidecover .coverarrow{top:8px;right:8px;width:30px;height:30px}
 .sidecover .coverarrow svg{width:16px;height:16px}
 .cover-arriving{opacity:0!important}
+/* The panel cover's copy while it folds away; the animation sets its height, the box clips the art. */
+.np .bigart.coverfold{overflow:hidden;transform-origin:top center;pointer-events:none}
 .coverfly{position:fixed;z-index:45;overflow:hidden;border-radius:12px;background:var(--s4);pointer-events:none;transform-origin:top left}
 .coverfly .art,.coverfly svg,.coverfly img{display:block;width:100%;height:100%}
 /* The song title and artist slide into the room the small cover left behind, and back. */

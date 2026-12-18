@@ -552,6 +552,63 @@ test('Reduce animations swaps the cover with no flying layer and no text slide',
  env.classes.delete('reduce-motion');
 });
 
+test('the Now playing cover folds away and back instead of vanishing when the cover moves', () => {
+ // The move measures the panel cover before the redraw drops it, then folds it.
+ const NP = read('ui/js/player/nowplaying.js');
+ assert.match(NP, /const panelCover = next \? rectOf\(\$\('#np \.bigart'\)\) : null;\n rememberCover\(next\);\n resetNPKey\(\);\n onPlayerChange\(\);\n foldPanelCover\(next, s, panelCover\);/);
+ assert.match(css['player.css'], /\.np \.bigart\.coverfold\{overflow:hidden;transform-origin:top center;pointer-events:none\}/);
+ assert.match(css['motion.css'], /\.reduce-motion \.coverfold\{display:none!important\}/);
+
+ const np = env.el('#np');
+ const anims = [];
+ const animate = el => (frames, opts) => { const a = { frames, opts, onfinish: null, oncancel: null, cancelled: false, cancel() { this.cancelled = true; } }; anims.push(a); return a; };
+ const copy = { attrs: {}, removed: false, setAttribute(k, v) { this.attrs[k] = v; }, remove() { this.removed = true; } };
+ copy.animate = animate(copy);
+ let inserted = null;
+ const head = { insertAdjacentHTML(pos, markup) { inserted = { pos, markup }; this.nextElementSibling = copy; } };
+ const big = { getBoundingClientRect: () => ({ left: 1100, top: 82, width: 318, height: 318 }) };
+ big.animate = animate(big);
+ const realQuery = np.querySelector;
+ np.querySelector = sel => sel === '.nphead' ? head : sel === '.bigart' ? big : null;
+ try {
+  env.classes.delete('reduce-motion');
+  // Leaving for the sidebar: a copy of the panel cover takes its place and folds from its height to zero.
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 1100, top: 82, width: 318, height: 318 }), true);
+  assert.equal(inserted.pos, 'afterend');
+  assert.match(inserted.markup, /^<span class="art bigart coverfold"/);
+  assert.equal(copy.attrs['aria-hidden'], 'true');
+  let a = anims.at(-1);
+  assert.equal(a.opts.duration, cover.COVER_DURATION);
+  assert.equal(a.opts.easing, cover.COVER_EASE);
+  assert.deepEqual(a.frames[0], { height: '318px', opacity: 1, transform: 'none' });
+  assert.deepEqual(a.frames[1], { height: '0px', opacity: 0, transform: 'scale(.92)', marginTop: '0px' });
+  assert.equal(copy.removed, false, 'the copy stays while it folds');
+  a.onfinish();
+  assert.equal(copy.removed, true, 'and is gone once folded');
+  // Coming back: the real panel cover unfolds from zero to its own height and stays.
+  assert.equal(cover.foldPanelCover(false, { id: 'c001' }, null), true);
+  a = anims.at(-1);
+  assert.deepEqual(a.frames[0], { height: '0px', opacity: 0, transform: 'scale(.92)', marginTop: '0px' });
+  assert.deepEqual(a.frames[1], { height: '318px', opacity: 1, transform: 'none' });
+  // A quick second move cuts the first short instead of stacking two.
+  copy.removed = false;
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), true);
+  assert.equal(a.cancelled, true, 'the unfold in progress is stopped');
+  const leaving = anims.at(-1);
+  cover.foldPanelCover(false, { id: 'c001' }, null);
+  assert.equal(leaving.cancelled, true);
+  assert.equal(copy.removed, true, 'the cut-short copy is removed');
+  // Reduce animations: nothing is drawn or animated.
+  env.classes.add('reduce-motion');
+  inserted = null; const count = anims.length;
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, { left: 0, top: 0, width: 318, height: 318 }), false);
+  assert.equal(inserted, null); assert.equal(anims.length, count);
+  env.classes.delete('reduce-motion');
+  // No measured panel cover (it was not shown): nothing to fold.
+  assert.equal(cover.foldPanelCover(true, { id: 'c001' }, null), false);
+ } finally { np.querySelector = realQuery; env.classes.delete('reduce-motion'); }
+});
+
 // A last check that main.js does not depend on a Settings node in the sidebar.
 test('main.js wires every Settings entry without a sidebar Settings element', () => {
  assert.match(MAIN, /case 'settings': openSettings\(\); break;/);

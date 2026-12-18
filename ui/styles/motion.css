@@ -48,6 +48,7 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 /* The bigger cover swaps places with no flying layer and no text slide when motion is reduced. */
 .reduce-motion .coverfly{display:none!important}
 .reduce-motion .cover-arriving{opacity:1!important}
+.reduce-motion .coverfold{display:none!important}
 @media (prefers-reduced-motion:reduce){
  /* Before motion.js has run, or if it never does */
  *,*::before,*::after{animation:none!important;transition:none!important}

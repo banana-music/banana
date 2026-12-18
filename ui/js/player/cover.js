@@ -74,6 +74,49 @@ export function slideBar(dir) {
  if (slideTimer && typeof slideTimer.unref === 'function') slideTimer.unref();
 }
 
+/* The Now playing view's own big cover leaves and comes back with the same timing as the flying cover,
+   so the panel never jumps: when the cover moves to the sidebar a throwaway copy of the panel cover
+   folds away (height to zero, fading and shrinking a little) while Up next slides up into its room,
+   and when it comes back the real panel cover unfolds the same way. `rect` is the panel cover's box
+   before it left; `leaving` is true for the move to the sidebar. Returns whether anything animates. */
+let folding = null;
+export function foldPanelCover(leaving, s, rect) {
+ if (folding) folding.cancel();
+ const np = $('#np');
+ if (motionReduced() || !np || typeof np.querySelector !== 'function') return false;
+ let el;
+ if (leaving) {
+  const head = np.querySelector('.nphead');
+  if (!rect || !head || typeof head.insertAdjacentHTML !== 'function') return false;
+  // The same markup the panel drew for its cover, so the copy looks exactly like what left.
+  head.insertAdjacentHTML('afterend', artHtml(songCover(s.id), 'bigart coverfold'));
+  el = head.nextElementSibling;
+  if (!el) return false;
+  el.setAttribute('aria-hidden', 'true');
+ } else {
+  el = np.querySelector('.bigart');
+  rect = rectOf(el);
+  if (!rect) return false;
+ }
+ if (typeof el.animate !== 'function') { if (leaving) el.remove(); return false; }
+ const open = {height: rect.height + 'px', opacity: 1, transform: 'none'};
+ const shut = {height: '0px', opacity: 0, transform: 'scale(.92)', marginTop: '0px'};
+ const anim = el.animate(leaving ? [open, shut] : [shut, open], {duration: COVER_DURATION, easing: COVER_EASE});
+ let ended = false, fallback = 0, handle = null;
+ const end = () => {
+  if (ended) return; ended = true;
+  clearTimeout(fallback);
+  if (leaving) el.remove();
+  if (folding === handle) folding = null;
+ };
+ handle = {cancel: () => { if (typeof anim.cancel === 'function') anim.cancel(); end(); }};
+ folding = handle;
+ fallback = setTimeout(end, COVER_DURATION + 150);
+ if (fallback && typeof fallback.unref === 'function') fallback.unref();
+ anim.onfinish = end; anim.oncancel = end;
+ return true;
+}
+
 /* The cover grows from the player bar into the sidebar and shrinks back the same way: a throwaway
    fixed layer flies between the two boxes while the destination waits (cover-arriving). With Reduce
    animations on nothing flies and the swap is instant. */
