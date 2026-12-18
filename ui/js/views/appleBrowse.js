@@ -116,35 +116,72 @@ const supported = it => it.kind === 'song' || (it.kind === 'card' && it.ref.kind
 const usable = g => g.kind === 'shelf' && g.items.some(supported);
 export const isHeavyRotation = g => /^heavy rotation$/i.test(g.title.trim());
 
-/* The Home shelves from the two feeds, in the plan's order: Top picks (the first recommendation group with supported items, in
-   Apple's order), Recently played (history, newest first, as Apple returns it), Heavy rotation (only when Apple supplies that
-   group, and never a second time when it is the Top picks group), then up to two more named recommendation groups, with items
-   already shown above left out and a group that would be left empty skipped. Titles of those groups are Apple's own: the page
-   never makes up a genre or category. */
+// Apple supplies localized group titles, without a stable category on the shelf reference.
+// Match whole history labels only. Editorial titles and playlist names stay in Apple's language.
+const fold = s => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+const recentLabels = new Set([fold(W.recent), 'reproduções recentes', 'reproduzidas recentemente', 'reproduzidos recentemente']);
+const isHistory = group => recentLabels.has(fold(group.title));
+
+// Handles belong to a feed. A second feed can issue another handle for the same record,
+// and two editions can have identical labels. Collapse those only in Home previews.
+// Keep the original objects and feed order for actions, refresh and the full See all page.
+function previewItems(source, shown) {
+ const seen = new Set(shown);
+ return source.filter(it => {
+  if (!supported(it)) return false;
+  const keys = previewKeys(it);
+  if (keys.some(k => seen.has(k))) return false;
+  for (const k of keys) seen.add(k);
+  return true;
+ });
+}
+function previewKeys(it) {
+ const keys = [itemKey(it, false)];
+ if (it.kind === 'card') {
+  // Different catalog IDs can identify distinct playlists with the same name and curator.
+  if (it.catalogId) keys.push('catalog:' + it.ref.kind + ':' + it.catalogId);
+  else keys.push(JSON.stringify([it.ref.kind, fold(it.title), fold(subOf(it))]));
+ }
+ return keys;
+}
+
 export function homeShelves() {
  const rec = colOf('recommendations'), recent = colOf('recent');
- const out = [];
+ const out = [], shown = new Set();
  const groups = rec && rec.state === 'done' ? rec.items.filter(usable) : [];
- const top = groups[0] || null;
- const heavy = groups.find(g => g !== top && isHeavyRotation(g)) || null;
- const shown = new Set();
- const mark = items => { for (const it of items.slice(0, shelfCols)) shown.add(itemKey(it, false)); };
- const shelfSee = (g, title) => ({view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner: rec ? {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref} : null});
- const groupSee = (g, title) => g.items.filter(supported).length > shelfCols && viewOn('recommendations') ? shelfSee(g, title) : null;
- if (top) { const items = top.items.filter(supported); out.push({key: 'tp', title: W.topPicks, items, entry: rec, see: groupSee(top, W.topPicks)}); mark(items); }
- if (recent && recent.state === 'done' && recent.items.length) {
-  const items = recent.items.filter(supported);
-  if (items.length) { out.push({key: 'rp', title: W.recent, items, entry: recent, see: items.length > shelfCols || recent.cursor ? {view: 'recent', ref: null, title: W.recent, label: 'recently played', key: 'recent'} : null}); mark(items); }
+ const top = groups.find(g => !isHistory(g));
+ const heavy = groups.find(g => g !== top && isHeavyRotation(g));
+ const mark = items => {
+  for (const it of items.slice(0, shelfCols)) for (const k of previewKeys(it)) shown.add(k);
+ };
+ function addGroup(g, key, title, items = previewItems(g.items)) {
+  if (!items.length) return false;
+  const more = g.items.filter(supported).length > Math.min(items.length, shelfCols);
+  const owner = {key: rec.key, view: rec.view, detail: null, kind: 'shelf', shelfTitle: g.title, ref: g.ref};
+  const see = more && viewOn('recommendations') ? {view: 'recommendations', ref: g.ref, title, label: title, key: refKey(g.ref), owner} : null;
+  out.push({key, title, items, entry: rec, see});
+  mark(items);
+  return true;
  }
- if (heavy) { const items = heavy.items.filter(supported); out.push({key: 'hr', title: heavy.title, items, entry: rec, see: groupSee(heavy, heavy.title)}); mark(items); }
+ if (top) addGroup(top, 'tp', W.topPicks);
+ const history = recent && recent.state === 'done' ? recent.items.filter(supported) : [];
+ if (history.length) {
+  const items = previewItems(history);
+  const more = history.length > Math.min(items.length, shelfCols) || recent.cursor;
+  const see = more ? {view: 'recent', ref: null, title: W.recent, label: 'recently played', key: 'recent'} : null;
+  out.push({key: 'rp', title: W.recent, items, entry: recent, see});
+  mark(items);
+ } else if (!viewOn('recent') || recent?.state === 'done') {
+  // Keep the real feed's loading and retry slots. Use Apple's group only for absent or empty history.
+  const fallback = groups.find(isHistory);
+  if (fallback) addGroup(fallback, 'rp', W.recent);
+ }
+ if (heavy) addGroup(heavy, 'hr', heavy.title);
  let more = 0;
  for (const g of groups) {
   if (more >= 2) break;
-  if (g === top || g === heavy || !g.title) continue;
-  const items = g.items.filter(it => supported(it) && !shown.has(itemKey(it, false)));
-  if (!items.length) continue;
-  out.push({key: 'g' + refKey(g.ref), title: g.title, items, entry: rec, see: groupSee(g, g.title)});
-  mark(items); more++;
+  if (g === top || g === heavy || !g.title || isHistory(g)) continue;
+  if (addGroup(g, 'g' + refKey(g.ref), g.title, previewItems(g.items, shown))) more++;
  }
  return out;
 }
@@ -168,9 +205,8 @@ export function appleHomeHtml() {
  let n = 0;
  const slot = (view, key, title) => {
   const e = feeds.find(x => x.view === view);
-  if (!e) return;
-  if (e.state === 'loading' || e.state === 'idle') { body += skeletonShelf('ashk' + view, title); return; }
-  if (e.state === 'failed') { if (!same) body += '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'; return; }
+  if (e && (e.state === 'loading' || e.state === 'idle')) { body += skeletonShelf('ashk' + view, title); return; }
+  if (e?.state === 'failed') { if (!same) body += '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'; return; }
   const s = shelves.find(x => x.key === key);
   if (s) body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see);
  };
