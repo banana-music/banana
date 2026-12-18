@@ -146,8 +146,8 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  const side = /<nav class=side[^]*?<\/nav>/.exec(page)[0];
  const top = /<div class=topbar id=topbar>[^]*?(?=<div class=view)/.exec(page)[0];
  assert.doesNotMatch(side, /settingsBtn|data-act=["']?settings|>\s*Settings\s*</, 'the sidebar no longer holds Settings');
- assert.match(top, /<\/div><button class="circle gear" id=settingsBtn data-act=settings aria-label="Settings" title="Settings"><\/button><\/div>\s*$/, 'the gear sits after search at the end of the top bar row');
- assert.ok(top.indexOf('id=back') < top.indexOf('id=fwd') && top.indexOf('id=fwd') < top.indexOf('id=q') && top.indexOf('id=q') < top.indexOf('id=settingsBtn'), 'back, forward, search, then the gear');
+ assert.match(top, /<\/div><button class="circle help" id=shortcutHelpBtn data-act=shortcutHelp aria-label="Keyboard shortcuts" title="Keyboard shortcuts" aria-keyshortcuts="\?"><\/button><button class="circle gear" id=settingsBtn data-act=settings aria-label="Settings" title="Settings"><\/button><\/div>\s*$/, 'the help and gear buttons sit after search at the end of the top bar row');
+ assert.ok(top.indexOf('id=back') < top.indexOf('id=fwd') && top.indexOf('id=fwd') < top.indexOf('id=q') && top.indexOf('id=q') < top.indexOf('id=shortcutHelpBtn') && top.indexOf('id=shortcutHelpBtn') < top.indexOf('id=settingsBtn'), 'back, forward, search, shortcuts help, then the gear');
  // Sidebar order: logo, Home, Library, Liked songs, Playlists header, playlist list, cover slot, demo note.
  const order = ['class=brand', 'id=nav', 'class=rule', 'class=plhead', 'id=plFilterPill', 'id=plSearchRow', 'id=pllist', 'id=sideCover', 'id=demo'].map(k => side.indexOf(k));
  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), 'sidebar order is ' + JSON.stringify(order));
@@ -156,6 +156,11 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'var(--circle)'], ['color', 'var(--text)']]) assert.equal(decl(gear, prop), val, 'gear ' + prop + ' uses the same theme token as Back/Forward');
  assert.equal(find('.topbar .gear svg', 'width'), '19px');
  assert.equal(find('.topbar .gear svg', 'height'), '19px');
+ const help = selectorBody('.topbar .help');
+ for (const [prop, val] of [['margin-left', 'auto'], ['width', '36px'], ['height', '36px'], ['border-radius', '50%'], ['border', '0'], ['background', 'var(--circle)'], ['color', 'var(--text)']]) assert.equal(decl(help, prop), val, 'help ' + prop);
+ assert.equal(find('.topbar .help svg', 'width'), '19px');
+ assert.equal(find('.topbar .help svg', 'height'), '19px');
+ assert.equal(find('.topbar .help+.gear', 'margin-left'), '0', 'the gear follows the help button without a second auto gap');
  const gearHover = selectorBody('.topbar .gear:hover:not(:disabled)');
  assert.equal(decl(gearHover, 'background'), 'var(--s5)');
  assert.equal(decl(gearHover, 'color'), 'var(--text)');
@@ -192,6 +197,12 @@ test('the gear click, Ctrl+comma and the Apple Settings links all open the exist
  assert.equal(prevented, true); assert.equal(dialog.open, true, 'Cmd+, works too');
  closeSettings();
  assert.equal(dialog.open, false);
+ // Ctrl+, still works from a text field such as the search box or a Settings field.
+ const field = { id: 'q', tagName: 'INPUT', isContentEditable: false, closest: () => null, matches: () => false, value: '' };
+ prevented = fireKey(',', { ctrlKey: true, target: field });
+ assert.equal(prevented, true); assert.equal(dialog.open, true, 'Ctrl+, opens Settings from a text field');
+ prevented = fireKey(',', { ctrlKey: true, target: field });
+ assert.equal(prevented, true); assert.equal(dialog.open, false, 'Ctrl+, closes Settings again from a text field');
  assert.equal(isSettingsShortcut(null), false);
  assert.equal(isSettingsShortcut({ ctrlKey: true, key: ',' }), true);
  assert.equal(isSettingsShortcut({ metaKey: true, key: ',' }), true);

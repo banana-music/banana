@@ -209,7 +209,12 @@ test('every settings section renders labelled, inline-style-free controls', () =
     // A control is labelled by its row, by an aria-label, or by its own text (the folder buttons).
     for (const m of html.matchAll(/<(button|select|input)\b([^>]*)>([^<]*)/g)) assert.ok(/aria-label|aria-labelledby/.test(m[2]) || m[3].trim(), id + ': ' + m[0] + ' is labelled');
   }
-  assert.match(sectionHtml('shortcuts'), /Space[^]*Ctrl[^]*Ctrl[^]*<kbd class="kbd">\/<\/kbd>[^]*<kbd class="kbd">L<\/kbd>[^]*<kbd class="kbd">,<\/kbd>/);
+  const shortcuts = sectionHtml('shortcuts');
+ assert.match(shortcuts, /data-act="shortcutHelp"[^>]*>Open shortcut sheet<\/button>/);
+ assert.match(shortcuts, /<kbd class="kbd">Space<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">→<\/kbd>[^]*<kbd class="kbd">L<\/kbd>/);
+ assert.match(shortcuts, /Move between list rows[^]*?<kbd class="kbd">↑<\/kbd>[^]*?<kbd class="kbd">↓<\/kbd>/);
+ assert.match(shortcuts, /<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">F<\/kbd>[^]*<kbd class="kbd">Alt<\/kbd><kbd class="kbd">Shift<\/kbd><kbd class="kbd">R<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">,<\/kbd>/);
+ assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
 });
 
 test('reduced motion follows the app setting or the OS preference, live', () => {
