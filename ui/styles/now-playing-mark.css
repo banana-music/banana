@@ -1,0 +1,341 @@
+/* Banana now playing mark: Equalizer. Generated from the design board's own numbers. Do not hand edit. */
+.bn-np rect { animation: none; }
+@keyframes bn-eq-m0 {
+  0.0% { y: 63.62px; height: 14.76px; }
+  4.17% { y: 62.17px; height: 17.65px; }
+  8.33% { y: 61.32px; height: 19.37px; }
+  12.5% { y: 61.36px; height: 19.27px; }
+  16.67% { y: 62.22px; height: 17.57px; }
+  20.83% { y: 63.45px; height: 15.11px; }
+  25.0% { y: 64.52px; height: 12.96px; }
+  29.17% { y: 65.07px; height: 11.87px; }
+  33.33% { y: 65.02px; height: 11.95px; }
+  37.5% { y: 64.6px; height: 12.79px; }
+  41.67% { y: 64.12px; height: 13.75px; }
+  45.83% { y: 63.79px; height: 14.41px; }
+  50.0% { y: 63.62px; height: 14.76px; }
+  54.17% { y: 63.45px; height: 15.11px; }
+  58.33% { y: 63.12px; height: 15.77px; }
+  62.5% { y: 62.64px; height: 16.73px; }
+  66.67% { y: 62.22px; height: 17.57px; }
+  70.83% { y: 62.17px; height: 17.65px; }
+  75.0% { y: 62.72px; height: 16.56px; }
+  79.17% { y: 63.79px; height: 14.41px; }
+  83.33% { y: 65.02px; height: 11.95px; }
+  87.5% { y: 65.88px; height: 10.25px; }
+  91.67% { y: 65.92px; height: 10.15px; }
+  95.83% { y: 65.07px; height: 11.87px; }
+  100.0% { y: 63.62px; height: 14.76px; }
+}
+.bn-np.is-playing.bn-np--m .b0 { animation: bn-eq-m0 1.6s linear infinite; }
+@keyframes bn-eq-m1 {
+  0.0% { y: 49.29px; height: 23.03px; }
+  4.17% { y: 50.62px; height: 20.37px; }
+  8.33% { y: 52.46px; height: 16.68px; }
+  12.5% { y: 54.07px; height: 13.46px; }
+  16.67% { y: 54.77px; height: 12.06px; }
+  20.83% { y: 54.32px; height: 12.97px; }
+  25.0% { y: 52.95px; height: 15.69px; }
+  29.17% { y: 51.31px; height: 18.97px; }
+  33.33% { y: 50.06px; height: 21.47px; }
+  37.5% { y: 49.61px; height: 22.38px; }
+  41.67% { y: 49.94px; height: 21.71px; }
+  45.83% { y: 50.71px; height: 20.18px; }
+  50.0% { y: 51.48px; height: 18.65px; }
+  54.17% { y: 51.96px; height: 17.67px; }
+  58.33% { y: 52.18px; height: 17.25px; }
+  62.5% { y: 52.32px; height: 16.97px; }
+  66.67% { y: 52.58px; height: 16.44px; }
+  70.83% { y: 52.97px; height: 15.66px; }
+  75.0% { y: 53.24px; height: 15.12px; }
+  79.17% { y: 53.06px; height: 15.47px; }
+  83.33% { y: 52.26px; height: 17.09px; }
+  87.5% { y: 50.96px; height: 19.68px; }
+  91.67% { y: 49.66px; height: 22.28px; }
+  95.83% { y: 48.96px; height: 23.68px; }
+  100.0% { y: 49.29px; height: 23.03px; }
+}
+.bn-np.is-playing.bn-np--m .b1 { animation: bn-eq-m1 1.6s linear infinite; }
+@keyframes bn-eq-m2 {
+  0.0% { y: 39.38px; height: 19.09px; }
+  4.17% { y: 39.86px; height: 18.14px; }
+  8.33% { y: 38.93px; height: 20.0px; }
+  12.5% { y: 36.79px; height: 24.28px; }
+  16.67% { y: 34.24px; height: 29.37px; }
+  20.83% { y: 32.34px; height: 33.16px; }
+  25.0% { y: 31.91px; height: 34.04px; }
+  29.17% { y: 33.09px; height: 31.66px; }
+  33.33% { y: 35.36px; height: 27.13px; }
+  37.5% { y: 37.73px; height: 22.4px; }
+  41.67% { y: 39.25px; height: 19.34px; }
+  45.83% { y: 39.48px; height: 18.88px; }
+  50.0% { y: 38.59px; height: 20.68px; }
+  54.17% { y: 37.17px; height: 23.5px; }
+  58.33% { y: 35.92px; height: 26.0px; }
+  62.5% { y: 35.22px; height: 27.4px; }
+  66.67% { y: 35.03px; height: 27.78px; }
+  70.83% { y: 35.03px; height: 27.8px; }
+  75.0% { y: 34.91px; height: 28.04px; }
+  79.17% { y: 34.66px; height: 28.54px; }
+  83.33% { y: 34.57px; height: 28.72px; }
+  87.5% { y: 35.04px; height: 27.77px; }
+  91.67% { y: 36.25px; height: 25.35px; }
+  95.83% { y: 37.92px; height: 22.0px; }
+  100.0% { y: 39.38px; height: 19.09px; }
+}
+.bn-np.is-playing.bn-np--m .b2 { animation: bn-eq-m2 1.6s linear infinite; }
+@keyframes bn-eq-m3 {
+  0.0% { y: 30.26px; height: 29.48px; }
+  4.17% { y: 28.7px; height: 32.6px; }
+  8.33% { y: 27.56px; height: 34.89px; }
+  12.5% { y: 27.56px; height: 34.88px; }
+  16.67% { y: 29.0px; height: 32.01px; }
+  20.83% { y: 31.49px; height: 27.02px; }
+  25.0% { y: 34.07px; height: 21.85px; }
+  29.17% { y: 35.65px; height: 18.7px; }
+  33.33% { y: 35.49px; height: 19.01px; }
+  37.5% { y: 33.65px; height: 22.7px; }
+  41.67% { y: 30.91px; height: 28.19px; }
+  45.83% { y: 28.41px; height: 33.19px; }
+  50.0% { y: 27.11px; height: 35.77px; }
+  54.17% { y: 27.38px; height: 35.24px; }
+  58.33% { y: 28.84px; height: 32.32px; }
+  62.5% { y: 30.69px; height: 28.61px; }
+  66.67% { y: 32.15px; height: 25.71px; }
+  70.83% { y: 32.81px; height: 24.39px; }
+  75.0% { y: 32.79px; height: 24.42px; }
+  79.17% { y: 32.51px; height: 24.97px; }
+  83.33% { y: 32.35px; height: 25.31px; }
+  87.5% { y: 32.34px; height: 25.33px; }
+  91.67% { y: 32.19px; height: 25.62px; }
+  95.83% { y: 31.54px; height: 26.92px; }
+  100.0% { y: 30.26px; height: 29.48px; }
+}
+.bn-np.is-playing.bn-np--m .b3 { animation: bn-eq-m3 1.6s linear infinite; }
+@keyframes bn-eq-m4 {
+  0.0% { y: 35.8px; height: 26.24px; }
+  4.17% { y: 36.41px; height: 25.03px; }
+  8.33% { y: 37.43px; height: 22.99px; }
+  12.5% { y: 38.55px; height: 20.75px; }
+  16.67% { y: 39.17px; height: 19.51px; }
+  20.83% { y: 38.75px; height: 20.35px; }
+  25.0% { y: 37.17px; height: 23.51px; }
+  29.17% { y: 34.9px; height: 28.06px; }
+  33.33% { y: 32.84px; height: 32.17px; }
+  37.5% { y: 31.93px; height: 33.99px; }
+  41.67% { y: 32.64px; height: 32.58px; }
+  45.83% { y: 34.72px; height: 28.4px; }
+  50.0% { y: 37.34px; height: 23.17px; }
+  54.17% { y: 39.4px; height: 19.05px; }
+  58.33% { y: 40.13px; height: 17.59px; }
+  62.5% { y: 39.38px; height: 19.1px; }
+  66.67% { y: 37.64px; height: 22.58px; }
+  70.83% { y: 35.76px; height: 26.34px; }
+  75.0% { y: 34.47px; height: 28.91px; }
+  79.17% { y: 34.07px; height: 29.71px; }
+  83.33% { y: 34.38px; height: 29.1px; }
+  87.5% { y: 34.92px; height: 28.01px; }
+  91.67% { y: 35.33px; height: 27.18px; }
+  95.83% { y: 35.55px; height: 26.75px; }
+  100.0% { y: 35.8px; height: 26.24px; }
+}
+.bn-np.is-playing.bn-np--m .b4 { animation: bn-eq-m4 1.6s linear infinite; }
+@keyframes bn-eq-m5 {
+  0.0% { y: 52.01px; height: 17.59px; }
+  4.17% { y: 51.77px; height: 18.06px; }
+  8.33% { y: 51.57px; height: 18.45px; }
+  12.5% { y: 51.21px; height: 19.18px; }
+  16.67% { y: 50.64px; height: 20.32px; }
+  20.83% { y: 50.09px; height: 21.43px; }
+  25.0% { y: 49.92px; height: 21.75px; }
+  29.17% { y: 50.46px; height: 20.68px; }
+  33.33% { y: 51.69px; height: 18.23px; }
+  37.5% { y: 53.21px; height: 15.18px; }
+  41.67% { y: 54.38px; height: 12.83px; }
+  45.83% { y: 54.64px; height: 12.32px; }
+  50.0% { y: 53.77px; height: 14.06px; }
+  54.17% { y: 52.08px; height: 17.45px; }
+  58.33% { y: 50.24px; height: 21.11px; }
+  62.5% { y: 49.02px; height: 23.56px; }
+  66.67% { y: 48.88px; height: 23.85px; }
+  70.83% { y: 49.78px; height: 22.04px; }
+  75.0% { y: 51.25px; height: 19.09px; }
+  79.17% { y: 52.65px; height: 16.3px; }
+  83.33% { y: 53.45px; height: 14.7px; }
+  87.5% { y: 53.52px; height: 14.57px; }
+  91.67% { y: 53.05px; height: 15.49px; }
+  95.83% { y: 52.45px; height: 16.7px; }
+  100.0% { y: 52.01px; height: 17.59px; }
+}
+.bn-np.is-playing.bn-np--m .b5 { animation: bn-eq-m5 1.6s linear infinite; }
+@keyframes bn-eq-m6 {
+  0.0% { y: 62.66px; height: 16.67px; }
+  4.17% { y: 63.31px; height: 15.38px; }
+  8.33% { y: 63.75px; height: 14.5px; }
+  12.5% { y: 63.96px; height: 14.09px; }
+  16.67% { y: 64.07px; height: 13.87px; }
+  20.83% { y: 64.26px; height: 13.49px; }
+  25.0% { y: 64.56px; height: 12.87px; }
+  29.17% { y: 64.82px; height: 12.36px; }
+  33.33% { y: 64.76px; height: 12.48px; }
+  37.5% { y: 64.19px; height: 13.61px; }
+  41.67% { y: 63.19px; height: 15.63px; }
+  45.83% { y: 62.09px; height: 17.82px; }
+  50.0% { y: 61.4px; height: 19.19px; }
+  54.17% { y: 61.51px; height: 18.98px; }
+  58.33% { y: 62.47px; height: 17.07px; }
+  62.5% { y: 63.94px; height: 14.13px; }
+  66.67% { y: 65.33px; height: 11.35px; }
+  70.83% { y: 66.06px; height: 9.89px; }
+  75.0% { y: 65.85px; height: 10.3px; }
+  79.17% { y: 64.84px; height: 12.32px; }
+  83.33% { y: 63.5px; height: 15.0px; }
+  87.5% { y: 62.39px; height: 17.21px; }
+  91.67% { y: 61.9px; height: 18.2px; }
+  95.83% { y: 62.07px; height: 17.85px; }
+  100.0% { y: 62.66px; height: 16.67px; }
+}
+.bn-np.is-playing.bn-np--m .b6 { animation: bn-eq-m6 1.6s linear infinite; }
+@keyframes bn-eq-s0 {
+  0.0% { y: 55.98px; height: 18.04px; }
+  4.17% { y: 54.21px; height: 21.58px; }
+  8.33% { y: 53.17px; height: 23.67px; }
+  12.5% { y: 53.22px; height: 23.56px; }
+  16.67% { y: 54.27px; height: 21.47px; }
+  20.83% { y: 55.77px; height: 18.46px; }
+  25.0% { y: 57.08px; height: 15.84px; }
+  29.17% { y: 57.75px; height: 14.5px; }
+  33.33% { y: 57.69px; height: 14.61px; }
+  37.5% { y: 57.18px; height: 15.64px; }
+  41.67% { y: 56.59px; height: 16.81px; }
+  45.83% { y: 56.19px; height: 17.62px; }
+  50.0% { y: 55.98px; height: 18.04px; }
+  54.17% { y: 55.77px; height: 18.46px; }
+  58.33% { y: 55.37px; height: 19.27px; }
+  62.5% { y: 54.78px; height: 20.44px; }
+  66.67% { y: 54.27px; height: 21.47px; }
+  70.83% { y: 54.21px; height: 21.58px; }
+  75.0% { y: 54.88px; height: 20.24px; }
+  79.17% { y: 56.19px; height: 17.62px; }
+  83.33% { y: 57.69px; height: 14.61px; }
+  87.5% { y: 58.74px; height: 12.52px; }
+  91.67% { y: 58.79px; height: 12.41px; }
+  95.83% { y: 57.75px; height: 14.5px; }
+  100.0% { y: 55.98px; height: 18.04px; }
+}
+.bn-np.is-playing.bn-np--s .b0 { animation: bn-eq-s0 1.6s linear infinite; }
+@keyframes bn-eq-s1 {
+  0.0% { y: 39.63px; height: 28.45px; }
+  4.17% { y: 41.27px; height: 25.16px; }
+  8.33% { y: 43.55px; height: 20.6px; }
+  12.5% { y: 45.53px; height: 16.63px; }
+  16.67% { y: 46.4px; height: 14.89px; }
+  20.83% { y: 45.84px; height: 16.02px; }
+  25.0% { y: 44.16px; height: 19.38px; }
+  29.17% { y: 42.13px; height: 23.44px; }
+  33.33% { y: 40.59px; height: 26.52px; }
+  37.5% { y: 40.03px; height: 27.64px; }
+  41.67% { y: 40.44px; height: 26.82px; }
+  45.83% { y: 41.39px; height: 24.92px; }
+  50.0% { y: 42.33px; height: 23.03px; }
+  54.17% { y: 42.93px; height: 21.83px; }
+  58.33% { y: 43.2px; height: 21.31px; }
+  62.5% { y: 43.37px; height: 20.96px; }
+  66.67% { y: 43.7px; height: 20.31px; }
+  70.83% { y: 44.17px; height: 19.35px; }
+  75.0% { y: 44.51px; height: 18.68px; }
+  79.17% { y: 44.29px; height: 19.11px; }
+  83.33% { y: 43.29px; height: 21.11px; }
+  87.5% { y: 41.69px; height: 24.31px; }
+  91.67% { y: 40.09px; height: 27.52px; }
+  95.83% { y: 39.23px; height: 29.25px; }
+  100.0% { y: 39.63px; height: 28.45px; }
+}
+.bn-np.is-playing.bn-np--s .b1 { animation: bn-eq-s1 1.6s linear infinite; }
+@keyframes bn-eq-s2 {
+  0.0% { y: 34.55px; height: 20.91px; }
+  4.17% { y: 35.07px; height: 19.86px; }
+  8.33% { y: 34.05px; height: 21.9px; }
+  12.5% { y: 31.71px; height: 26.58px; }
+  16.67% { y: 28.92px; height: 32.16px; }
+  20.83% { y: 26.84px; height: 36.31px; }
+  25.0% { y: 26.36px; height: 37.27px; }
+  29.17% { y: 27.66px; height: 34.67px; }
+  33.33% { y: 30.15px; height: 29.71px; }
+  37.5% { y: 32.74px; height: 24.53px; }
+  41.67% { y: 34.41px; height: 21.18px; }
+  45.83% { y: 34.66px; height: 20.68px; }
+  50.0% { y: 33.68px; height: 22.64px; }
+  54.17% { y: 32.13px; height: 25.74px; }
+  58.33% { y: 30.76px; height: 28.47px; }
+  62.5% { y: 30.0px; height: 30.0px; }
+  66.67% { y: 29.79px; height: 30.42px; }
+  70.83% { y: 29.78px; height: 30.44px; }
+  75.0% { y: 29.65px; height: 30.7px; }
+  79.17% { y: 29.37px; height: 31.25px; }
+  83.33% { y: 29.28px; height: 31.44px; }
+  87.5% { y: 29.8px; height: 30.41px; }
+  91.67% { y: 31.12px; height: 27.76px; }
+  95.83% { y: 32.95px; height: 24.1px; }
+  100.0% { y: 34.55px; height: 20.91px; }
+}
+.bn-np.is-playing.bn-np--s .b2 { animation: bn-eq-s2 1.6s linear infinite; }
+@keyframes bn-eq-s3 {
+  0.0% { y: 42.02px; height: 23.67px; }
+  4.17% { y: 40.76px; height: 26.18px; }
+  8.33% { y: 39.84px; height: 28.01px; }
+  12.5% { y: 39.85px; height: 28.01px; }
+  16.67% { y: 41.0px; height: 25.7px; }
+  20.83% { y: 43.0px; height: 21.7px; }
+  25.0% { y: 45.08px; height: 17.55px; }
+  29.17% { y: 46.34px; height: 15.02px; }
+  33.33% { y: 46.22px; height: 15.27px; }
+  37.5% { y: 44.74px; height: 18.22px; }
+  41.67% { y: 42.53px; height: 22.63px; }
+  45.83% { y: 40.53px; height: 26.65px; }
+  50.0% { y: 39.49px; height: 28.72px; }
+  54.17% { y: 39.7px; height: 28.29px; }
+  58.33% { y: 40.88px; height: 25.95px; }
+  62.5% { y: 42.36px; height: 22.97px; }
+  66.67% { y: 43.53px; height: 20.64px; }
+  70.83% { y: 44.06px; height: 19.58px; }
+  75.0% { y: 44.05px; height: 19.61px; }
+  79.17% { y: 43.82px; height: 20.05px; }
+  83.33% { y: 43.69px; height: 20.32px; }
+  87.5% { y: 43.68px; height: 20.34px; }
+  91.67% { y: 43.57px; height: 20.57px; }
+  95.83% { y: 43.04px; height: 21.62px; }
+  100.0% { y: 42.02px; height: 23.67px; }
+}
+.bn-np.is-playing.bn-np--s .b3 { animation: bn-eq-s3 1.6s linear infinite; }
+@keyframes bn-eq-s4 {
+  0.0% { y: 55.7px; height: 18.59px; }
+  4.17% { y: 56.13px; height: 17.74px; }
+  8.33% { y: 56.86px; height: 16.29px; }
+  12.5% { y: 57.65px; height: 14.7px; }
+  16.67% { y: 58.09px; height: 13.82px; }
+  20.83% { y: 57.79px; height: 14.42px; }
+  25.0% { y: 56.67px; height: 16.66px; }
+  29.17% { y: 55.06px; height: 19.88px; }
+  33.33% { y: 53.6px; height: 22.79px; }
+  37.5% { y: 52.96px; height: 24.08px; }
+  41.67% { y: 53.46px; height: 23.08px; }
+  45.83% { y: 54.94px; height: 20.12px; }
+  50.0% { y: 56.79px; height: 16.42px; }
+  54.17% { y: 58.25px; height: 13.49px; }
+  58.33% { y: 58.77px; height: 12.46px; }
+  62.5% { y: 58.23px; height: 13.53px; }
+  66.67% { y: 57.0px; height: 16.0px; }
+  70.83% { y: 55.67px; height: 18.66px; }
+  75.0% { y: 54.76px; height: 20.49px; }
+  79.17% { y: 54.48px; height: 21.05px; }
+  83.33% { y: 54.69px; height: 20.62px; }
+  87.5% { y: 55.08px; height: 19.84px; }
+  91.67% { y: 55.37px; height: 19.26px; }
+  95.83% { y: 55.52px; height: 18.96px; }
+  100.0% { y: 55.7px; height: 18.59px; }
+}
+.bn-np.is-playing.bn-np--s .b4 { animation: bn-eq-s4 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .bn-np.is-playing rect { animation: none !important; }
+}

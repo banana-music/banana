@@ -494,7 +494,8 @@ test('a row plays from its own occurrence, so a repeated song starts at the row 
   assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'p9', 'library'), refresh: false }]);
   page(lastId('playlistTracks'), 'playlistTracks', [row(1, { position: 0 }), row(2, { position: 1 }), row(1, { occurrenceKey: 'w1-1-9', position: 2 }), row(3, { position: 3 })], { detail: ref('playlist', 'p9', 'library'), next_cursor: 'k5' });
   const html = view();
-  assert.match(html, />Play loaded songs<\/button>/, 'a partial list says so');
+  assert.match(html, />Play<\/button>/, 'the action is labelled Play; the chips carry the loaded-only limit');
+  assert.match(html, /<span class="chip">4 songs shown<\/span>/, 'a partial list still says how many songs are loaded');
   assert.match(html, /<div class="kind">Playlist<\/div><h1>Repeat list<\/h1><div class="madeby">Made for you<\/div><div class="chips"><span class="chip">4 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/, 'a partial collection shows only the loaded count, never a made-up total or duration');
   assert.doesNotMatch(html, /class="albfoot"/, 'no complete-collection footer while another page exists');
   env.take();
@@ -696,7 +697,7 @@ test('at 760px and below a list page header stacks and its actions wrap, so Shuf
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('w1', 'Wide album')])]);
   act('appleOpen', 'Open Wide album');
   page(lastId('albumTracks'), 'albumTracks', [row(801, { position: 0 }), row(802, { position: 1 })], { detail: ref('album', 'w1'), next_cursor: 'k2' });
-  assert.match(view(), /^<div class="colhead"><span class="art cover">[^]*?<div class="kind">Album<\/div><h1>Wide album<\/h1><div class="madeby">Curator w1<\/div><div class="chips"><span class="chip">2 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*>[^]*?Play loaded songs<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*>[^]*?Shuffle loaded songs<\/button>/);
+  assert.match(view(), /^<div class="colhead"><span class="art cover">[^]*?<div class="kind">Album<\/div><h1>Wide album<\/h1><div class="madeby">Curator w1<\/div><div class="chips"><span class="chip">2 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*>[^]*?Play<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*>[^]*?Shuffle<\/button>/);
   assert.match(block, /\n \.colhead\{flex-direction:column;align-items:flex-start\}/);
   assert.match(block, /\n \.colacts\{flex-wrap:wrap\}/);
   back();

@@ -1,4 +1,6 @@
 import {clamp} from '../logic/util.js';
+import {zoomFactor} from '../shellZoom.js';
+import {store} from '../state.js';
 import {$, esc} from './dom.js';
 import {icon} from './icons.js';
 
@@ -27,14 +29,20 @@ export function openMenu(btn, items, opts = {}) {
  m.innerHTML = parts.join('');
  if (opts.title) m.setAttribute('aria-labelledby', 'menuTitle'); else m.removeAttribute('aria-labelledby');
  m.hidden = false; m._items = items; m._onPick = opts.onPick;
- const r = opts.at ? {left: opts.at.x, bottom: opts.at.y, right: opts.at.x, top: opts.at.y} : btn.getBoundingClientRect();
+ // Under CSS zoom, pointer events, getBoundingClientRect and innerWidth/innerHeight are visual pixels, while
+ // offsetWidth/offsetHeight and the left/top we set are logical CSS pixels. Convert the anchor or pointer to the
+ // same logical box as the menu's size and the logical viewport before clamping and writing left/top.
+ const z = zoomFactor(store.settings.zoom) || 1;
+ const raw = opts.at ? {left: opts.at.x, right: opts.at.x, top: opts.at.y, bottom: opts.at.y} : btn.getBoundingClientRect();
+ const r = {left: raw.left / z, right: raw.right / z, top: raw.top / z, bottom: raw.bottom / z};
+ const vw = innerWidth / z, vh = innerHeight / z;
  // The sidebar's sort and filter menu sits under the Playlists header flush with the window's left edge; its width and item size
  // are in components.css (reference 18).
  if (opts.align === 'side') m.dataset.kind = 'side'; else delete m.dataset.kind;
  const mw = m.offsetWidth, mh = m.offsetHeight;
  let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + 6);
- if (opts.align === 'side') { x = 0; y = r.bottom + 7; } else x = clamp(x, 8, innerWidth - mw - 8);
- if (y + mh > innerHeight - 8) y = Math.max(8, (opts.at ? r.top : r.top - 6) - mh);
+ if (opts.align === 'side') { x = 0; y = r.bottom + 7; } else x = clamp(x, 8, vw - mw - 8);
+ if (y + mh > vh - 8) y = Math.max(8, (opts.at ? r.top : r.top - 6) - mh);
  m.style.left = x + 'px'; m.style.top = y + 'px';
  menuOpener = btn; if (btn) btn.setAttribute('aria-expanded', 'true');
  const first = m.querySelector('[aria-checked="true"]') || m.querySelector('[data-mi]'); if (first) first.focus();

@@ -4,6 +4,7 @@ import {applyMotion} from './motion.js';
 import {renderBar} from './player/bar.js';
 import {settleSongPlace} from './player/songTransition.js';
 import {syncNPShown} from './player/nowplaying.js';
+import {zoomedViewport} from './shellZoom.js';
 import {curSong, store} from './state.js';
 import {coverTint, songCover} from './ui/art.js';
 import {$} from './ui/dom.js';
@@ -22,6 +23,7 @@ export function applySettings() {
   send('windowTheme', {light});
  }
  applyMotion();
+ applyZoom();
  $('#app').classList.toggle('no-np', !st.showNowPlaying);
  if (!st.showNowPlaying) settleSongPlace('np');
  // Now playing shown again: its cover is drawn again and asks for its large form only now.
@@ -29,6 +31,23 @@ export function applySettings() {
  applyAccent();
  if (wasLight !== light) renderView({keepFocus: true});
  renderBar(); measureShelves();
+}
+/* Appearance zoom scales the whole page with CSS zoom on <html>. The app box is sized to the logical viewport
+   (window size / zoom), so at 90-120% it still fills the window with no scrollbars or clipped edges. */
+export function applyZoom() {
+ const root = document.documentElement;
+ const box = zoomedViewport(store.settings.zoom, Number(window.innerWidth) || 0, Number(window.innerHeight) || 0);
+ root.style.setProperty('--ui-zoom', String(box.zoom));
+ if (box.width > 0) root.style.setProperty('--ui-view-w', box.width + 'px');
+ if (box.height > 0) root.style.setProperty('--ui-view-h', box.height + 'px');
+}
+let zoomBound = false;
+export function initShellZoom() {
+ if (!zoomBound) {
+  zoomBound = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('resize', applyZoom);
+ }
+ applyZoom();
 }
 export function applyAccent() {
  const root = document.documentElement.style, light = document.documentElement.classList.contains('light');
