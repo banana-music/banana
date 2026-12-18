@@ -275,7 +275,7 @@ test('a failed feed keeps the other shelves and offers Retry for that feed only'
   failed(rec, 'recommendations', 'busy');
   let html = view();
   assert.deepEqual(h3s(html), ['Recently played']);
-  assert.match(html, /<section class="sec" aria-labelledby="ashfrecommendations"><div class="sechead"><h3 id="ashfrecommendations">Top picks for you<\/h3><\/div><div class="amsg"><p role="status">Couldn&#39;t load this shelf\.<\/p><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="retry:recommendations">Retry<\/button><\/div><\/section>/);
+  assert.match(html, /<section class="sec" aria-labelledby="ashfrecommendations"><div class="sechead"><h3 id="ashfrecommendations">Top picks for you<\/h3><\/div><div class="amsg"><p role="status">Couldn&#39;t load this shelf\. Apple Music is busy\. Try again in a moment\.<\/p><button class="btn ghost" data-act="browseRetry" data-ai="a\d+" data-fk="retry:recommendations">Retry<\/button><\/div><\/section>/, 'a busy helper says so after the scoped line');
   assert.ok(html.indexOf('ashfrecommendations') < html.indexOf('>Recently played<'), 'the failed feed keeps its place');
   env.take();
   const ai = /data-act="browseRetry" data-ai="(a\d+)"/.exec(html)[1];

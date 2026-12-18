@@ -1085,12 +1085,16 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
     notInStorefront: 'Not available in your Apple Music region',
     subscriptionInactive: 'Your Apple Music subscription isn\'t active',
     authorizationExpired: 'Apple Music needs you to sign in again',
-    restricted: 'Blocked by Apple Music content settings. Check Screen Time on your device and Parental Controls at music.apple.com.',
+    restricted: 'Apple Music\'s web player blocked this song for your account. Turn off Content Restrictions at music.apple.com, then sign out and back in to Apple Music in Settings and restart Banana.',
     connection: 'Couldn\'t reach Apple Music'
   };
-  assert.match(wanted.restricted, /Screen Time on your device/);
-  assert.match(wanted.restricted, /Parental Controls at music\.apple\.com/);
+  // The web player's own restrictions flag decides (saved at sign in); device Screen Time does not, so it is not named, and
+  // the line never claims the listener's settings block explicit songs.
+  assert.doesNotMatch(wanted.restricted, /Screen Time/);
+  assert.match(wanted.restricted, /sign out and back in to Apple Music in Settings and restart Banana/);
+  assert.match(wanted.restricted, /Turn off Content Restrictions at music\.apple\.com/);
   assert.doesNotMatch(wanted.restricted, /explicit/i, 'CONTENT_RESTRICTED is not only about explicit ratings');
+  assert.equal(reasonShort('restricted'), 'Blocked by Apple');
   assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
   const down = (id, catalog, reason) => entry(id, catalog, {}, { availability: { state: 'unavailable', reason } });
   let n = 60;

@@ -28,13 +28,20 @@ const HIRES_TIMEOUT: Duration = Duration::from_secs(60);
 /// The rendition asked for a large cover: Apple caps it at the uploaded original (never upscaled) and `-999` is its highest
 /// JPEG quality. Sizes above 10000 are refused by the CDN.
 pub const HIRES_RENDITION: &str = "10000x10000-999.jpg";
+/// The edge of a large editorial cover. An editorial descriptor such as `SC.DN01` is Apple's own rendering of an official
+/// playlist cover: the CDN composes the square cover with its title and the Apple Music logo. It renders that composition
+/// at 3000 px; at 10000 px it does not, and answers with a framed preview instead. Without the descriptor the same source
+/// is the bare background, often not square and without the logo, so a large cover keeps the descriptor at this edge.
+pub const HIRES_EDITORIAL_EDGE: u16 = 3000;
 
 /// The high-resolution form of an Apple cover: the same `https://*.mzstatic.com/image/thumb/...` image with only its final
 /// rendition segment (`<w>x<h><crop>[-<quality>].<ext>`, for example `300x300bb.jpg`, `300x300SC.DN02.jpg` or
-/// `4320x1080cc.jpg`) replaced by [`HIRES_RENDITION`]. Editorial playlist artwork may carry Apple's `?l=<language>`
-/// selector; that exact language query is kept. `None` for anything else: another path, any other query or a fragment,
-/// a last segment of another shape, or a result that is not a valid [`ArtworkUrl`]. Directory names are never read, so
-/// a `300x300` inside the path is left alone.
+/// `4320x1080cc.jpg`) replaced. An ordinary cover becomes [`HIRES_RENDITION`]. An official playlist cover, whose segment
+/// carries an editorial descriptor (`SC.DN02`, `AM.RSAB01`), keeps that descriptor and its extension at
+/// [`HIRES_EDITORIAL_EDGE`] (`3000x3000SC.DN02.jpg`), so the large cover is the same composition as its thumbnail, Apple
+/// Music logo included. Editorial playlist artwork may carry Apple's `?l=<language>` selector; that exact language query is
+/// kept. `None` for anything else: another path, any other query or a fragment, a last segment of another shape, or a
+/// result that is not a valid [`ArtworkUrl`]. Directory names are never read, so a `300x300` inside the path is left alone.
 pub fn hires_url(url: &ArtworkUrl) -> Option<ArtworkUrl> {
     let text = url.as_str();
     if text.contains('#') {
@@ -72,7 +79,47 @@ pub fn hires_url(url: &ArtworkUrl) -> Option<ArtworkUrl> {
         return None;
     }
     let base = &path_text[..path_text.len() - last.len()];
-    ArtworkUrl::parse(&format!("{base}{HIRES_RENDITION}{query_suffix}"))
+    let rendition = match editorial_descriptor(last) {
+        Some((descriptor, extension)) => {
+            format!("{HIRES_EDITORIAL_EDGE}x{HIRES_EDITORIAL_EDGE}{descriptor}.{extension}")
+        }
+        None => HIRES_RENDITION.to_owned(),
+    };
+    ArtworkUrl::parse(&format!("{base}{rendition}{query_suffix}"))
+}
+
+/// The editorial descriptor (`SC.DN02`) and extension of a rendition segment [`is_rendition`] already accepted, when it
+/// has one. A plain crop (`bb`, `cc`) or no crop is not editorial.
+fn editorial_descriptor(segment: &str) -> Option<(&str, &str)> {
+    let after_size = segment.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after_size = after_size
+        .strip_prefix('x')?
+        .trim_start_matches(|c: char| c.is_ascii_digit());
+    let letters = after_size
+        .bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    let after_dot = after_size[letters..].strip_prefix('.')?;
+    if !(2..=4).contains(&letters) {
+        return None;
+    }
+    let code_len = after_dot
+        .bytes()
+        .take_while(u8::is_ascii_alphanumeric)
+        .count();
+    if !(2..=16).contains(&code_len) {
+        // `bb.jpg`: the two letters are a plain crop and the alphanumerics after the dot are the extension.
+        return None;
+    }
+    let descriptor = &after_size[..letters + 1 + code_len];
+    let rest = &after_dot[code_len..];
+    // An optional quality goes; the extension stays as Apple named it.
+    let rest = match rest.strip_prefix('-') {
+        Some(quality) => quality.trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => rest,
+    };
+    let extension = rest.strip_prefix('.')?;
+    matches!(extension, "jpg" | "jpeg" | "png").then_some((descriptor, extension))
 }
 
 /// `<1-5 digits>x<1-5 digits>`, then either no crop, a two-letter lowercase crop (`bb`, `cc`, `sr`), or an editorial
@@ -539,12 +586,18 @@ mod tests {
         let base =
             "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/49/f0/f6/editorial/source/";
         for (tail, want) in [
-            ("300x300SC.DN02.jpg", "10000x10000-999.jpg"),
-            ("300x300SC.DN01.jpeg", "10000x10000-999.jpg"),
-            ("300x300AM.RSAB01.jpeg", "10000x10000-999.jpg"),
-            ("1080x1080SC.CAESS02.jpg", "10000x10000-999.jpg"),
+            // An official playlist cover keeps Apple's editorial descriptor, so the large cover is the same composition
+            // with the Apple Music logo, at the edge the CDN renders it.
+            ("300x300SC.DN02.jpg", "3000x3000SC.DN02.jpg"),
+            ("300x300SC.DN01.jpeg", "3000x3000SC.DN01.jpeg"),
+            ("300x300AM.RSAB01.jpeg", "3000x3000AM.RSAB01.jpeg"),
+            ("1080x1080SC.CAESS02.jpg", "3000x3000SC.CAESS02.jpg"),
+            ("300x300SC.DN01-60.jpg", "3000x3000SC.DN01.jpg"),
+            ("300x300SC.DN01.png", "3000x3000SC.DN01.png"),
+            ("300x300SC.DN02.jpg?l=en-US", "3000x3000SC.DN02.jpg?l=en-US"),
+            ("300x300SC.DN01.jpg?l=pt-BR", "3000x3000SC.DN01.jpg?l=pt-BR"),
+            // A plain crop is not editorial: the ordinary largest rendition.
             ("4320x1080cc.jpg", "10000x10000-999.jpg"),
-            ("300x300SC.DN02.jpg?l=en-US", "10000x10000-999.jpg?l=en-US"),
             ("300x300bb.jpg?l=en-GB", "10000x10000-999.jpg?l=en-GB"),
         ] {
             let hi = hires_url(&art(&format!("{base}{tail}"))).unwrap_or_else(|| panic!("{tail}"));

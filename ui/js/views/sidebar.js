@@ -8,6 +8,7 @@ import {artHtml, markArtBroken} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon, navIcon, serviceIcon, serviceStack} from '../ui/icons.js';
 import {artFailed} from './index.js';
+import {recoverBrokenArt} from '../appleBrowse.js';
 
 export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
 /* ---------- Rendering: sidebar ---------- */
@@ -242,7 +243,7 @@ function drawList(html, busy) {
   if (again && typeof again.focus === 'function') again.focus({preventScroll: true});
  }
  $$('img[data-tint-src]', el).forEach(img => {
-  const failed = () => { if (markArtBroken(img.getAttribute('src'))) artFailed(); };
+  const failed = () => { const src = img.getAttribute('src'); if (markArtBroken(src)) { artFailed(); recoverBrokenArt(src); } };
   if (img.complete) { if (img.naturalWidth === 0) failed(); return; }
   img.addEventListener('error', failed, {once: true});
  });

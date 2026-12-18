@@ -534,6 +534,99 @@ test('a failed or offline Apple library section keeps its heading and offers a s
  assert.match(viewLibrary({ name: 'library', source: 'pc' }), /data-ctx="library"/);
 });
 
+test('a failed Apple library section says why for a busy, slow or unreadable answer, and stays plain otherwise', () => {
+ for (const code of ['busy', 'timeout', 'malformed', 'unavailable']) {
+  connectApple();
+  openLibrary('songs', 'apple');
+  failed(lastId('librarySongs'), 'librarySongs', code);
+  const m = /<div class="amsg"><p role="status">([^<]*)<\/p><button class="btn ghost" data-act="browseRetry"/.exec(view());
+  assert.ok(m, code + ' keeps its scoped Retry');
+  assert.match(m[1], /^Couldn&#39;t load /, code);
+  const why = words.browseWhy(code);
+  if (code === 'busy' || code === 'timeout' || code === 'malformed') {
+   assert.ok(why, code + ' has a reason');
+   assert.ok(m[1].endsWith(' ' + esc(why)), code + ': ' + m[1]);
+  } else {
+   assert.equal(why, '', code + ' adds nothing');
+   assert.doesNotMatch(m[1], /busy|in time|couldn&#39;t read/, code);
+  }
+ }
+ assert.equal(words.browseWhy('__proto__'), '', 'only its own codes');
+ // The page waits longer than the host may spend on one read: queued behind two others, Apple's 10 s limit and one retry.
+ assert.ok(browse.BROWSE_TIMEOUT_MS >= 35000);
+});
+
+test('Library covers that went missing or failed to load come back from the host\'s cache, bounded, without a restart', async () => {
+ const realNow = Date.now;
+ let clock = realNow.call(Date);
+ Date.now = () => clock;
+ try {
+  connectApple();
+  openLibrary('songs', 'apple');
+  const id = lastId('librarySongs');
+  const rows = [{ ...songRow(1, { pos: 0, key: 'cv1' }), artKey: 'sa1' }, { ...songRow(2, { pos: 1, key: 'cv2' }), artKey: 'sa2' }];
+  page(id, 'librarySongs', rows);
+  art(id, 'sa1', 'cv1');
+  const entry = browse.colOf('librarySongs');
+  const items = entry.items;
+  env.take(); sentLog.length = 0;
+  // Right after its page a cover may still be on its way: shown again, the list asks for nothing yet.
+  assert.equal(browse.recoverMissingArt(entry), false);
+  renderView({ keepFocus: true });
+  assert.deepEqual(browses(), [], 'a redraw right after the page never asks');
+  // Later, shown again with the second cover still missing: one quiet ask for the cached first page, no Retry, no refresh.
+  clock += browse.ART_MISSING_AFTER_MS;
+  renderView({ keepFocus: true });
+  assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: false }], 'one ask for the list the host still holds');
+  assert.equal(entry.state, 'done', 'the rows stay on screen while it is asked');
+  renderView({ keepFocus: true });
+  assert.equal(browses().length, 1, 'one ask at a time');
+  // The host answers from its cache (same collection and revision): the rows stay as they are, then the covers follow.
+  page(lastId('librarySongs'), 'librarySongs', rows, { more: true });
+  assert.equal(entry.items, items, 'the same rows, not a new list');
+  assert.equal(entry.reqId, null);
+  art(id, 'sa2', 'cv2', '/art/fedcba9876543210fedcba9876543210.png');
+  assert.equal(Lib.songs.get(entry.items[1].sid).thumb, '/art/fedcba9876543210fedcba9876543210.png', 'the missing cover arrived');
+  // A cover that fails to load on screen (the host dropped it) asks again for every list that shows it, after the pause.
+  const { markArtBroken, artBroken } = await import('../../ui/js/ui/art.js');
+  markArtBroken(ARTP);
+  assert.equal(browse.recoverBrokenArt(ARTP), 0, 'not sooner than ART_RECOVER_MS after the last ask');
+  clock += browse.ART_RECOVER_MS;
+  assert.equal(browse.recoverBrokenArt(ARTP), 1);
+  assert.equal(browses().length, 2);
+  // The ask fails (the helper is busy): nothing changes, the rows and Load more state stay, no failure line appears.
+  failed(lastId('librarySongs'), 'librarySongs', 'busy');
+  assert.equal(entry.state, 'done');
+  assert.equal(entry.items, items);
+  assert.doesNotMatch(view(), /browseRetry/);
+  // The resent path is held again and drawn.
+  art(id, 'sa1', 'cv1');
+  assert.equal(artBroken(ARTP), false);
+  // Bounded: three asks per list in a minute, however often covers fail or the list is shown.
+  markArtBroken(ARTP);
+  clock += browse.ART_RECOVER_MS;
+  assert.equal(browse.recoverBrokenArt(ARTP), 1, 'the third ask in the window');
+  failed(lastId('librarySongs'), 'librarySongs', 'busy');
+  clock += browse.ART_RECOVER_MS;
+  assert.equal(browse.recoverBrokenArt(ARTP), 0, 'a fourth in the same minute is refused');
+  renderView({ keepFocus: true });
+  assert.equal(browses().length, 3, 'a broken cover on a list shown again does not ask past the bound either');
+  // After the window the list shown again may ask once more: a placeholder for a broken cover counts as missing.
+  clock += browse.ART_RECOVER_WINDOW_MS;
+  renderView({ keepFocus: true });
+  assert.equal(browses().length, 4);
+  // A host answer with another revision (the host had to read the list anew) replaces the rows as a first page.
+  onBridge({ op: 'appleBrowsePage', payload: { id: lastId('librarySongs'), provider: 'appleMusic', generation: GEN, view: 'librarySongs', collection: { provider: 'appleMusic', key: 'k' + id, revision: 1 }, items: [songRow(3, { pos: 0, key: 'cv3' })] } });
+  assert.deepEqual(browse.colOf('librarySongs').items.map(it => it.key), ['cv3']);
+  // Another account's answer never draws: the asks go with the account.
+  assert.equal(AB.artRec.size > 0, true);
+  connectApple();
+  assert.equal(AB.artRec.size, 0, 'recovery bookkeeping goes with the account');
+ } finally {
+  Date.now = realNow;
+ }
+});
+
 // ---------- Apple Music Library: playlists, albums, artists ----------
 
 test('Library Apple Music playlists use plcard tiles with Play and More, open their detail and share the sidebar read', () => {

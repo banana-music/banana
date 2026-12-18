@@ -42,6 +42,7 @@ const ERROR_CODES = [
   'cdm-unavailable', 'player-not-ready', 'musickit-unavailable', 'not-configured', 'already-configured',
   'configure-failed', 'auth-failed', 'playback-failed', 'api-failed', 'response-too-large', 'response-filtered',
   'request-blocked', 'csp-violation', 'player-load-failed', 'player-crashed', 'bad-event', 'busy', 'internal',
+  'queue-not-loaded',
 ];
 
 class Reject extends Error {

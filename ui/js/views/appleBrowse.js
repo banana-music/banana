@@ -2,7 +2,7 @@ import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
 import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
-import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/appleText.js';
+import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
 import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
@@ -96,7 +96,8 @@ export function failureHtml(entries, line) {
  if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
  if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
  const x = reg({entries});
- return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
+ const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
+ return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p><button class="btn ghost" data-act="browseRetry" data-ai="' + x + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button></div>';
 }
 
 const shelfId = n => 'ash' + n;

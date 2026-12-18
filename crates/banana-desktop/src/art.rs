@@ -138,10 +138,14 @@ pub const MEMORY_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many Apple covers stay in the shared cover list, kept apart from the main list. Search, artist and browse
 /// covers share it, so a burst of covers pushes out older covers only, never the SoundCloud or now playing artwork in
-/// the [`MEMORY_ART_CAP`] list. 150 entries fit a full search plus several visible Home/Library pages.
-pub const THUMB_ART_CAP: usize = 150;
-/// Total bytes the shared cover list may hold. The oldest covers go first.
-pub const THUMB_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// the [`MEMORY_ART_CAP`] list. The page can show far more covers at once than a single list: 200 sidebar playlist rows,
+/// a 200-row Library list and the Home shelves. With 150, visiting Library Songs (100 rows followed on its own) pushed out
+/// covers other sections still showed, and their paths answered 404. 640 entries hold everything one screen and its
+/// neighbours show; a cover pushed out anyway is downloaded again when its list is asked for again.
+pub const THUMB_ART_CAP: usize = 640;
+/// Total bytes the shared cover list may hold. The oldest covers go first. A 300 px cover is about 15 to 40 KB, so 640 of
+/// them fit; one cover is at most `COVER_MAX_BYTES` (256 KiB).
+pub const THUMB_ART_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many high-resolution covers stay in memory. Only the large surfaces on screen ask for one (an album or playlist
 /// header, Now playing and the sidebar cover), so a few cover the current song and the page being read.

@@ -453,8 +453,8 @@ fn thumbnails_are_served_capped_apart_and_never_push_out_the_main_list() {
 fn the_main_and_shared_cover_lists_enforce_count_and_byte_budgets_separately() {
     assert_eq!(MEMORY_ART_CAP, 64);
     assert_eq!(MEMORY_ART_MAX_BYTES, 16 * 1024 * 1024);
-    assert_eq!(THUMB_ART_CAP, 150);
-    assert_eq!(THUMB_ART_MAX_BYTES, 16 * 1024 * 1024);
+    assert_eq!(THUMB_ART_CAP, 640);
+    assert_eq!(THUMB_ART_MAX_BYTES, 32 * 1024 * 1024);
     let memory = MemoryArt::default();
     // Main list: 16 MiB total. Three 6 MiB images evict the oldest, leaving two.
     let six_mib = vec![1u8; 6 * 1024 * 1024];
@@ -481,13 +481,13 @@ fn the_main_and_shared_cover_lists_enforce_count_and_byte_budgets_separately() {
             .is_some()
     );
 
-    // Cover list: 16 MiB total. Three 6 MiB covers evict the oldest cover, without touching the main list.
-    let six_mib = vec![2u8; 6 * 1024 * 1024];
+    // Cover list: 32 MiB total. Three 12 MiB covers evict the oldest cover, without touching the main list.
+    let twelve_mib = vec![2u8; 12 * 1024 * 1024];
     for n in 0..3 {
         memory.insert_thumb(
             &format!("https://is1.mzstatic.com/cover-{n}.jpg"),
             ArtKind::Jpeg,
-            six_mib.clone(),
+            twelve_mib.clone(),
         );
     }
     assert_eq!(

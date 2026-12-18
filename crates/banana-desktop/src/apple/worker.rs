@@ -332,6 +332,8 @@ pub(crate) struct BrowsePolicy {
     pub(crate) refresh_cooldown: Duration,
     pub(crate) retry_base: Duration,
     pub(crate) max_attempts: u8,
+    /// The least time between the starts of two background playlist count pages.
+    pub(crate) count_pace: Duration,
 }
 
 impl Default for BrowsePolicy {
@@ -341,6 +343,7 @@ impl Default for BrowsePolicy {
             refresh_cooldown: Duration::from_millis(1_000),
             retry_base: Duration::from_millis(100),
             max_attempts: BROWSE_MAX_ATTEMPTS,
+            count_pace: PLAYLIST_COUNT_PACE,
         }
     }
 }
@@ -527,6 +530,8 @@ pub(crate) const PLAYLIST_COUNT_PAGE_LIMIT: u8 = 100;
 pub(crate) const PLAYLIST_COUNT_MAX_PAGES: u8 = 10;
 pub(crate) const PLAYLIST_COUNT_MAX_SONGS: u32 = 1000;
 pub(crate) const PLAYLIST_COUNT_JOBS: usize = 256;
+/// The least time between the starts of two background count pages.
+pub(crate) const PLAYLIST_COUNT_PACE: Duration = Duration::from_millis(400);
 
 #[derive(Debug)]
 struct PlaylistCountJob {
@@ -668,6 +673,8 @@ struct Browse {
     count_values: HashMap<String, u32>,
     /// While set, no count read starts before this instant (rate limit or server refusal backoff).
     counts_not_before: Option<Duration>,
+    /// The next count page starts no sooner than this (the steady pace); answers are still collected meanwhile.
+    counts_next_start: Option<Duration>,
     /// Consecutive 429/5xx count failures; grows the shared pause and resets on a successful page.
     count_failures: u8,
     /// Inbound ids still waiting for an answer from an active job.
@@ -695,6 +702,7 @@ impl Default for Browse {
             count_seen: HashSet::new(),
             count_values: HashMap::new(),
             counts_not_before: None,
+            counts_next_start: None,
             count_failures: 0,
             active_ids: HashSet::new(),
             next_handle: 1,
@@ -2472,6 +2480,7 @@ impl<P: HelperPort> Worker<P> {
         self.browse.count_seen.clear();
         self.browse.count_values.clear();
         self.browse.counts_not_before = None;
+        self.browse.counts_next_start = None;
         self.browse.count_failures = 0;
         // Also clear from browse reset so any reset path drops covers and moves the store epoch; account generation
         // changes do the same in drop_old_account_work even when no browse collection was active.
@@ -2943,6 +2952,27 @@ impl<P: HelperPort> Worker<P> {
             &page.art_refs,
             out,
         );
+        // The first page asked for again also brings back the covers of the collection's other cached pages, in page
+        // order: the page still shows their rows, and a cover the shared cover list dropped since (its path now answers
+        // 404) is downloaded again under its own row key. Held covers are reported at once without a download.
+        if offset == 0 {
+            let rest: Vec<(u64, Vec<BrowseArtRef>)> = self
+                .browse
+                .collections
+                .get(key)
+                .map(|collection| {
+                    collection
+                        .pages
+                        .iter()
+                        .filter(|cached| cached.offset != 0)
+                        .map(|cached| (cached.scope, cached.art_refs.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (scope, refs) in rest {
+                self.queue_browse_art(generation, collection_scope.clone(), scope, &refs, out);
+            }
+        }
         if view == AppleBrowseView::LibraryPlaylists {
             self.queue_playlist_counts(generation, collection_scope, page.scope, &page.items, out);
         }
@@ -3348,7 +3378,33 @@ impl<P: HelperPort> Worker<P> {
         error: &CatalogError,
         out: &mut Vec<WorkerOut>,
     ) {
+        // A page too large for the helper, or withheld by its credential filter, is asked for again at the same offset
+        // in smaller pages: a library page of 25 big items, or one item the filter refuses, no longer fails the whole
+        // section. Bounded by BROWSE_MIN_LIMIT, so it ends after three smaller asks.
+        if matches!(
+            error,
+            CatalogError::ResponseTooLarge | CatalogError::ResponseFiltered
+        ) && job.limit > BROWSE_MIN_LIMIT
+        {
+            job.limit = smaller_browse_limit(job.limit);
+            job.in_flight = false;
+            job.pending = None;
+            job.not_before = self.now();
+            out.push(WorkerOut::Log(format!(
+                "apple browse page too large or filtered, asking for {} rows",
+                job.limit
+            )));
+            self.browse.jobs.push(job);
+            return;
+        }
         let max_attempts = self.browse.policy.max_attempts.max(1);
+        // A read that already used the helper's whole request time gets one more try, not two: two further timeouts
+        // would outlast the page's own wait for the answer.
+        let max_attempts = if *error == CatalogError::Timeout {
+            max_attempts.min(2)
+        } else {
+            max_attempts
+        };
         if browse_retryable(error) && job.attempt < max_attempts {
             job.attempt += 1;
             job.in_flight = false;
@@ -3364,6 +3420,13 @@ impl<P: HelperPort> Worker<P> {
             self.browse.jobs.push(job);
             return;
         }
+        // Names only, for the local log: which read failed and the closed catalog reason, never a URL, id or token.
+        out.push(WorkerOut::Log(format!(
+            "apple browse {} failed: {} (attempt {})",
+            browse_key_name(&job.key),
+            error_name(error),
+            job.attempt
+        )));
         self.emit_browse_failures(job, map_browse_error(error), out);
     }
 
@@ -3731,7 +3794,17 @@ impl<P: HelperPort> Worker<P> {
         if self.browse.counts.iter().any(|job| job.pending.is_some()) {
             return;
         }
-        if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+        // Counts are background work: they wait while any page read is queued, backing off or in flight, so a section the
+        // listener opened (Library Albums while the sidebar counts its playlists) is never stuck behind them, and they
+        // leave the shared catalog room for playback lookups.
+        if self.catalog.in_flight() >= 2 || !self.browse.jobs.is_empty() {
+            return;
+        }
+        if self
+            .browse
+            .counts_next_start
+            .is_some_and(|at| self.now() < at)
+        {
             return;
         }
         // Drop any job whose page scope retired since the loop above, then start one live job.
@@ -3750,7 +3823,12 @@ impl<P: HelperPort> Worker<P> {
             job.offset,
             None,
         ) {
-            Ok(pending) => job.pending = Some(pending),
+            Ok(pending) => {
+                job.pending = Some(pending);
+                // Paced: the next count page starts no sooner than this, so a large library is counted at a steady
+                // pace instead of back to back against Apple's per-account limits.
+                self.browse.counts_next_start = Some(self.now() + self.browse.policy.count_pace);
+            }
             Err(_) => {
                 self.browse.counts.remove(index);
             }
@@ -4408,6 +4486,32 @@ impl<P: HelperPort> Worker<P> {
                 }
             },
         }
+    }
+}
+
+/// The smallest page a too large or filtered browse answer is asked for again in.
+pub(crate) const BROWSE_MIN_LIMIT: u8 = 5;
+
+/// The next smaller page size after a too large or filtered answer: 25, then 10, then 5.
+fn smaller_browse_limit(limit: u8) -> u8 {
+    if limit > 10 {
+        10
+    } else {
+        BROWSE_MIN_LIMIT.min(limit)
+    }
+}
+
+/// The collection a browse read belongs to, by name only, for the local log.
+fn browse_key_name(key: &BrowseCollectionKey) -> &'static str {
+    match key {
+        BrowseCollectionKey::Recommendations => "recommendations",
+        BrowseCollectionKey::RecommendationShelf(_) => "recommendation shelf",
+        BrowseCollectionKey::Recent => "recent",
+        BrowseCollectionKey::LibrarySongs => "library songs",
+        BrowseCollectionKey::LibraryAlbums => "library albums",
+        BrowseCollectionKey::LibraryArtists => "library artists",
+        BrowseCollectionKey::LibraryPlaylists => "library playlists",
+        BrowseCollectionKey::Tracks(_) => "tracks",
     }
 }
 

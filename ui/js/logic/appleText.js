@@ -149,6 +149,14 @@ export const LIBRARY_LINES = {
 
 /* Which failure codes get which line: offline and expired have their own, the rest are a scoped Retry. */
 export const browseError = code => code === 'offline' ? 'offline' : code === 'expired' ? 'expired' : code === 'forbidden' ? 'forbidden' : 'failed';
+/* What a scoped Retry line adds after "Couldn't load …": the closed host code says why, so a live report shows the real
+   cause (a busy helper, no answer in time, or an answer Banana could not read) instead of one line for all of them. */
+const BROWSE_WHY = {
+ busy: 'Apple Music is busy. Try again in a moment.',
+ timeout: 'Apple Music didn\'t answer in time.',
+ malformed: 'Apple Music sent an answer Banana couldn\'t read.'
+};
+export const browseWhy = code => Object.prototype.hasOwnProperty.call(BROWSE_WHY, code) ? BROWSE_WHY[code] : '';
 
 /* A calm message for a transport refusal that names Apple. bounds and notAllowed are shared with every other request, so the
    page leaves them on its normal error path. */

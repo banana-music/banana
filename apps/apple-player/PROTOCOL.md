@@ -76,7 +76,23 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
 
-Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal`.
+Error codes: `bad-json bad-envelope bad-version unknown-op bad-payload too-large rate-limited cdm-unavailable player-not-ready musickit-unavailable not-configured already-configured configure-failed auth-failed playback-failed api-failed response-too-large response-filtered request-blocked csp-violation player-load-failed player-crashed bad-event busy internal queue-not-loaded`.
+
+`player-load-failed` means the player page itself failed to load: the host treats it as a lost page and loads the page
+again. A `play` refused because the last `setQueue` failed or has not confirmed yet is answered with
+`error{code:"queue-not-loaded"}` (and `replyTo`) instead. That refusal is not a page failure: the page and the sign in stay
+as they are, and the failed `setQueue` already reported why with its own `playback-failed`.
+
+A `playback-failed` message starts with MusicKit's own error reason when it has one, for example
+`CONTENT_RESTRICTED: Content restricted`. For `CONTENT_RESTRICTED` it ends with `[web restrictions flag on]` or
+`[web restrictions flag off]`: MusicKit's restrictions flag for the signed-in account on the web (`restrictedEnabled`).
+With the flag on, MusicKit itself removes explicit songs from a queue before asking Apple for them. Neither part carries
+a token or any account data.
+
+The helper keeps Apple's own sign-in answer for that flag and replaces only MusicKit's storefront guess (on for br, ch, gt,
+hu, id, in, it, kr, la, lt, my, ru, sg and tr when Apple sent no answer). It does this after configure, after sign-in
+and before every `setQueue`. After a sign-out in the same page MusicKit ignores the next answer, so the guess is kept
+until the helper starts again; such a failure ends with `[web restrictions flag on, storefront default]`.
 
 Refusals that answer a command carry its id, so a host that waits for one request never has to wait out its timeout:
 
