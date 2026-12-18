@@ -50,7 +50,8 @@ export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
- if (pick === 'next' || pick === 'queue') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (pick === 'queue') { if (opts.playable !== false) A.addToQueue([id]); return true; }
  if (opts.playlistEdit && (pick === 'plmoveup' || pick === 'plmovedown' || pick === 'plremove')) {
   const e = opts.playlistEdit;
   if (pick === 'plremove') return removePlaylistTrack(e.id, e.index, id).ok;

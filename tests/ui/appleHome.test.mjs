@@ -529,7 +529,7 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   act('appleMore', 'More options for First album');
   env.el('#menu')._onPick('queue');
   calls = env.take();
-  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNext', 'c13'], ['playNext', 'c11']], 'queued in collection order (playNext is sent last first)');
+  assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['addToEnd', 'c11'], ['addToEnd', 'c13']], 'Add to queue appends in collection order (addToEnd is sent first to last)');
   // Open goes to the album page and reuses the loaded tracks.
   act('appleOpen', 'Open First album');
   assert.equal(router.route.name, 'appleList');
@@ -630,8 +630,8 @@ test('Play and Add to queue on a card that is still loading both run once, in th
   assert.equal(env.take().filter(c => c[0] === 'appleBrowse').length, 1, 'one read for the collection');
   assert.equal(browse.colOf('albumTracks', ref('album', 'aq1')).after.length, 2, 'a repeat of the same action is not kept twice');
   page(lastId('albumTracks'), 'albumTracks', [row(711, { position: 0 }), row(712, { position: 1 })], { detail: ref('album', 'aq1') });
-  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').map(c => [c[0], c[1].track.identity.catalog]),
-    [['playNow', 'c711'], ['playNext', 'c712'], ['playNext', 'c712'], ['playNext', 'c711']], 'Play, then Add to queue');
+  assert.deepEqual(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'addToEnd').map(c => [c[0], c[1].track.identity.catalog]),
+    [['playNow', 'c711'], ['playNext', 'c712'], ['addToEnd', 'c711'], ['addToEnd', 'c712']], 'Play starts at the picks, then Add to queue appends in list order');
   assert.deepEqual(browse.colOf('albumTracks', ref('album', 'aq1')).after, []);
 });
 
