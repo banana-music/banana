@@ -11,6 +11,7 @@ import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
+import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
 import {mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
@@ -20,7 +21,7 @@ import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, looksLikeSoundCloud} from './soundcloud.js';
-import {Lib, S, album, flushSave, isLocal, loadLibrary, save, seekDrag, setSeekDrag, song, store} from './state.js';
+import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -29,7 +30,7 @@ import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput, searchAction, searchKeys} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
-import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
+import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -159,19 +160,15 @@ document.addEventListener('input', e => {
  const t = e.target;
  if (t.id === 'q') { onSearchInput(t.value); return; }
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
- if (t.id === 'vol') { A.volume(+t.value, false); return; }
- if (t.id === 'seek') { setSeekDrag(true); tickProgress(); A.seekPreview(+t.value * 1000); return; }
  if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
 });
 document.addEventListener('change', e => {
  const t = e.target;
- if (t.id === 'seek') { setSeekDrag(false); A.seek(+t.value * 1000); tickProgress(); return; }
  if (t.matches('select[data-set]')) setSetting(t.dataset.set, t.value);
 });
 document.addEventListener('focusout', e => {
  const t = e.target;
  if (t.id === 'plTitle') { const p = store.playlists.find(x => x.id === t.dataset.id); const v = t.textContent.replace(/\s+/g, ' ').trim().slice(0, 100); if (p && v && v !== p.title) { p.title = v; save(); loadLibrary(Lib.data); renderPlaylists(); } else if (p) t.textContent = p.title; }
- if (t.id === 'seek' && seekDrag) { setSeekDrag(false); A.seekCancel(); tickProgress(); }
 });
 function focusSearchBox() {
  const q = $('#q'); if (!q) return;
@@ -270,6 +267,7 @@ document.addEventListener('keydown', e => {
   if (openContextMenuFor(t, {x: r.left + 24, y: r.bottom}, {returnTo: t})) { e.preventDefault(); return; }
  }
  if (isTypingTarget(t)) return;
+ // Slider keys ([role=slider] for seek and volume) are left to player/sliders.js; shortcuts.js decides app chords.
  const action = resolveShortcut(e, shortcutContext(t));
  if (!action) return;
  if (runShortcut(action, t)) e.preventDefault();
@@ -277,8 +275,11 @@ document.addEventListener('keydown', e => {
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();
 bindShortcutSheet();
+initSliders();
 $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid = L.prompt; L.prompt = null; send('resolveKeepQueue', {prompt: pid, choice: 'cancel'}); } });
 watchListEdges();
+// Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
+initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: true}); });
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
@@ -298,7 +299,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------- Start ---------- */
 try {
-$('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = icon('sort'); $('#plNewBtn').innerHTML = icon('plus');
+$('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = '<span class="sorticon">' + icon('sort') + '</span>'; $('#plNewBtn').innerHTML = icon('plus');
+$('#plSearchIcon').outerHTML = icon('search'); $('#plSearchClose').innerHTML = icon('x', 2);
 $('#settingsBtn').innerHTML = icon('settings', 2);
 $('#shortcutHelpBtn').innerHTML = icon('help', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);

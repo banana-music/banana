@@ -92,9 +92,36 @@ export function rowSrLabel(p, opts = {}) {
  return joinWords(services.map(s => SERVICE_NAMES[s])) + ', ' + (knownSongCount(p) === null ? 'playlist' : songCountLabel(p));
 }
 
+/* Custom order is the user's own order (sidebar-motion handoff): a saved list of playlist ids. Playlists the saved list does not
+   know yet (a new one, or one that only just appeared) go first, newest play first, so nothing is hidden at the bottom;
+   saved ids with no playlist any more are simply skipped. The other sorts never read or change it. */
+export const PLAYLIST_SORTS = ['custom', 'recent', 'name', 'songs'];
+export function sortCustom(list, order, played) {
+ const pos = new Map((Array.isArray(order) ? order : []).map((id, i) => [id, i]));
+ const known = list.filter(p => pos.has(p.id)).sort((a, b) => pos.get(a.id) - pos.get(b.id));
+ const fresh = sortPlaylists(list.filter(p => !pos.has(p.id)), 'recent', played);
+ return [...fresh, ...known];
+}
+/* The new full custom order after the user reorders the playlists that are on screen. `base` is every playlist id in the
+   order it had before (the current sort, Custom order or not), `shown` the on-screen ids in their new order, which fill the
+   places the shown ids held in `base`: playlists that are not on screen (another service filter, another group) keep their
+   places. Saved ids that are not in `base` at all stay at the end so a disconnected service remembers its places. */
+export function applyShownOrder(base, shown, saved = []) {
+ // A playlist can disappear while a row is dragged (a sync, a delete): ids that are no longer in the list are dropped first,
+ // so the slots and the ids stay the same count.
+ const have = new Set(base);
+ shown = shown.filter((id, i) => have.has(id) && shown.indexOf(id) === i);
+ const want = new Set(shown);
+ let i = 0;
+ const out = base.map(id => want.has(id) ? shown[i++] : id);
+ const seen = new Set(out);
+ for (const id of saved) if (!seen.has(id)) { out.push(id); seen.add(id); }
+ return out;
+}
 /* Recently played: newest play first; rows never played keep their service's own order (order), then the title. Most songs
    puts rows with an unknown count after every known count. */
-export function sortPlaylists(list, sort, played) {
+export function sortPlaylists(list, sort, played, order) {
+ if (sort === 'custom') return sortCustom(list, order, played);
  const out = list.slice();
  const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
  const pos = p => Number.isInteger(p && p.order) ? p.order : Infinity;
@@ -110,9 +137,30 @@ export function filterByService(list, service, lookup) {
  if (!chosen) return list.slice();
  return list.filter(p => playlistServices(p, lookup).includes(chosen));
 }
+/* Matching is case and accent insensitive. normText keeps one output piece per input character, so the matched span of the
+   normalized text maps back to the real characters for the highlight (playlistMatch). */
+const fold = ch => ch.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+export const normText = v => [...String(v || '')].map(fold).join('');
+/* Where a playlist title matches a query: {at, len} in characters of the title, or null. An empty query matches nothing here. */
+export function playlistMatch(title, query) {
+ const q = normText(String(query || '').trim());
+ if (!q) return null;
+ const chars = [...String(title || '')], pieces = chars.map(fold);
+ const flat = pieces.join(''), found = flat.indexOf(q);
+ if (found < 0) return null;
+ // Map the character offsets of the folded text back to character indexes of the title.
+ let at = -1, end = -1, off = 0;
+ for (let i = 0; i < pieces.length; i++) {
+  const next = off + pieces[i].length;
+  if (at < 0 && found < next) at = i;
+  if (found + q.length <= next || i === pieces.length - 1) { end = i + 1; if (found + q.length <= next) break; }
+  off = next;
+ }
+ return at < 0 ? null : {at, len: Math.max(1, end - at)};
+}
 export function searchPlaylists(list, query) {
- const q = String(query || '').trim().toLowerCase();
- return q ? list.filter(p => String(p.title || '').toLowerCase().includes(q)) : list.slice();
+ const q = String(query || '').trim();
+ return q ? list.filter(p => playlistMatch(p.title, q)) : list.slice();
 }
 
 /* Grouped by service: one section per connected service in model order, then Banana-owned local

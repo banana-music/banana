@@ -149,10 +149,24 @@ test('shortcutContext recognizes typing fields, controls, menu/tab targets and q
  assert.equal(shortcutContext(target(() => false), { menuOpen: true }).menuOpen, true);
  assert.equal(shortcutContext(null).editing, false);
 
+ // Handoff keys keep their own behaviour: the seek/volume sliders own arrows, Home and End; Alt+Arrow on a playlist row
+ // belongs to sidebar reordering (Up/Down passthrough) while Alt+Left/Right stays Back/Forward elsewhere.
+ const slider = shortcutContext(target(sel => sel.includes('[role=slider]') || sel.includes('#seek')));
+ assert.equal(slider.inArrowList, true);
+ assert.equal(slider.onControl, true);
+ for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', ' ']) assert.equal(resolveShortcut(ev(key), slider), null, 'slider key ' + key);
+ assert.equal(resolveShortcut(ev('ArrowRight', { ctrlKey: true }), slider), 'next', 'Ctrl/Cmd+arrow still skips songs from a slider');
+ assert.equal(resolveShortcut(ev('ArrowDown', { altKey: true }), OPEN), null, 'Alt+Down passes through to sidebar playlist reordering');
+ assert.equal(resolveShortcut(ev('ArrowUp', { altKey: true }), OPEN), null, 'Alt+Up passes through to sidebar playlist reordering');
+ assert.equal(resolveShortcut(ev('ArrowLeft', { altKey: true }), OPEN), 'back');
+ assert.equal(resolveShortcut(ev('ArrowRight', { altKey: true }), OPEN), 'fwd');
+
  // Wiring: the sheet and resolver are connected, and the page keeps the typing guard in front of every shortcut.
  assert.match(MAIN, /bindShortcutSheet\(\);/);
  assert.match(MAIN, /const action = resolveShortcut\(e, shortcutContext\(t\)\);/);
- assert.match(MAIN, /if \(isTypingTarget\(t\)\) return;\n const action = resolveShortcut/);
+ assert.match(MAIN, /if \(isTypingTarget\(t\)\) return;\n[^]*?const action = resolveShortcut\(e, shortcutContext\(t\)\);/);
+ assert.match(MAIN, /\[role=slider\]/, 'the handoff slider keys stay documented next to the shortcut layer');
+ assert.match(MAIN, /initSliders\(\);/);
  assert.match(MAIN, /if \(!isTypingTarget\(t\) && isSettingsShortcut\(e\)\)/);
  assert.match(MAIN, /\$\('#shortcutHelpBtn'\)\.innerHTML = icon\('help', 2\);/);
  assert.match(MAIN, /case 'shortcutHelp': openShortcutSheet\(\); break;/);

@@ -22,9 +22,10 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 .sling.up.far{transition:opacity var(--t-fast) ease-out,top var(--t-throw) cubic-bezier(.2,1.15,.4,1),bottom var(--t-trail) cubic-bezier(.3,0,.2,1)}
 .sling.snap{transition:none}
 
-/* Controls: a small press on the main play button */
-.ctl.big{transition:background var(--t-fast),transform var(--t-fast) var(--ease)}
-.ctl.big:active:not(:disabled){transform:scale(.94)}
+/* Controls: the main play button grows a little on hover and presses in (play bar handoff, playbar.css) */
+.ctl.big{transition:transform .12s ease-out,filter .15s,background var(--t-fast)}
+.ctl.big:hover:not(:disabled),.ctl.big.hv:not(:disabled){transform:scale(1.05)}
+.ctl.big:active:not(:disabled){transform:scale(.9)}
 
 /* Reduced motion: the in-app setting and the OS preference both put .reduce-motion on <html>
    (motion.js). Hover lifts, fades, menu and dialog pop-ins and the moving bars all stop. The startup
@@ -37,9 +38,9 @@ dialog[open]::backdrop{animation:veil var(--t) ease-out}
 /* Slider thumbs fade in on hover; * does not reach that pseudo-element */
 .reduce-motion input[type=range]::-webkit-slider-thumb{transition:none!important}
 .reduce-motion .card:hover .open .art,.reduce-motion .circ:hover .open .art{transform:none;box-shadow:none}
-.reduce-motion .heart:hover,.reduce-motion .heart.pop svg{transform:none;animation:none!important}
+.reduce-motion .heart:hover,.reduce-motion .heart.pop svg,.reduce-motion .heart.burst .hburst i{transform:none;animation:none!important}
 .reduce-motion .hoverplay{transform:none}
-.reduce-motion .ctl.big:active:not(:disabled){transform:none}
+.reduce-motion .ctl.big:hover:not(:disabled),.reduce-motion .ctl.big.hv:not(:disabled),.reduce-motion .ctl.big:active:not(:disabled){transform:none}
 /* The bigger cover swaps places with no flying layer and no text slide when motion is reduced. */
 .reduce-motion .coverfly{display:none!important}
 .reduce-motion .cover-arriving{opacity:1!important}

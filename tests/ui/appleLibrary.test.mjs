@@ -694,7 +694,9 @@ test('a supplied Apple Music curator line becomes a genre chip, never a raw byli
 const ARTP = '/art/0123456789abcdef0123456789abcdef.jpg';
 const sideHtml = () => env.el('#pllist').innerHTML;
 const appleRowIds = html => [...html.matchAll(/data-act="appleSidebarOpen" data-id="([^"]+)"/g)].map(m => m[1]);
-const sideTitles = html => [...html.matchAll(/<span class="t ellipsis db">([^<]*)<\/span>/g)].map(m => m[1]);
+// The titles of the rows that show: a row a search folds away keeps its element (class plr gone) and is left out here. A
+// matching title wraps its matched letters in <mark>, which the text of the title ignores.
+const sideTitles = html => [...html.replace(/<div class="plr gone"[^]*?<\/button><\/div><\/div>/g, '').matchAll(/<span class="t ellipsis db">([^]*?)<\/span><span class="s plsub">/g)].map(m => m[1].replace(/<\/?mark>/g, ''));
 const art = (pageId, artKey, resourceId, url = ARTP) => onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 }, art_key: artKey, resource_id: resourceId, art_url: url } });
 const NATE = () => ['Alternate Electronic', 'Eletrônica', 'Músicas favoritas', 'indie', 'JoJo\'s Bizarre Adventure: essenciais', 'kpop', 'pagode', 'rock', '2017']
  .map((t, i) => ({ ...card('playlist', 'n' + i, t, i === 4 ? 'Apple Music' : null, { ns: 'library', trackCount: i === 0 ? 9 : i === 1 ? 1 : undefined }), artKey: 'b1-' + i }));
@@ -718,12 +720,12 @@ test('Apple Music alone: each library playlist is a real sidebar row in Apple or
  assert.doesNotMatch(html, /svc-stack/);
  assert.deepEqual(sideTitles(html), ['Alternate Electronic', 'Eletrônica', 'Músicas favoritas', 'indie', 'JoJo&#39;s Bizarre Adventure: essenciais', 'kpop', 'pagode', 'rock', '2017'], 'never played: Apple\'s own order');
  assert.equal(appleRowIds(html).length, 9);
- assert.match(html, /^<button class="plrow" data-act="appleSidebarOpen" data-id="apple:library\.playlist\.n0" data-fk="pl:apple:library\.playlist\.n0"><span class="art "><svg viewBox="0 0 100 100"/, 'a placeholder cover until the real one arrives');
+ assert.match(html, /^<div class="plr" data-mk="r:apple:library\.playlist\.n0" data-id="apple:library\.playlist\.n0"><div class="plr-in" data-mk="i"><button class="plrow" data-act="appleSidebarOpen" data-id="apple:library\.playlist\.n0" data-fk="pl:apple:library\.playlist\.n0" aria-roledescription="playlist, draggable" data-mk="b"><span class="art "><svg viewBox="0 0 100 100"/, 'a placeholder cover until the real one arrives');
  assert.match(html, /Alternate Electronic<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<\/svg><span class="cnt"><span class="sr">Apple Music, 9 songs<\/span><span aria-hidden="true">9 songs<\/span><\/span><\/span><\/span><\/button>/, 'Apple\'s own count and the provider mark');
  assert.match(html, /Eletrônica<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<span aria-hidden="true">1 song<\/span>/);
  assert.match(html, /kpop<\/span><span class="s plsub"><svg class="svc-logo sm"[^]*?<span class="sr">Apple Music, playlist<\/span><span aria-hidden="true">Playlist<\/span>/, 'no count from Apple: an honest neutral line');
  assert.equal(multiService(), false);
- assert.deepEqual(playlistMenuItems().map(i => i.id || i.heading || i), ['Sort by', 'sort:recent', 'sort:name', 'sort:songs'], 'no Show or Group options');
+ assert.deepEqual(playlistMenuItems().map(i => i.id || i.heading || i), ['Sort by', 'sort:custom', 'sort:recent', 'sort:name', 'sort:songs'], 'no Show or Group options');
  assert.deepEqual(connectedServices(), ['apple']);
  // Rows are views: never library playlists, never saved.
  assert.equal([...Lib.playlists.keys()].some(k => k.startsWith('apple:')), false);
@@ -870,7 +872,7 @@ test('Save playlist in a playlist More menu adds a persistent sidebar row that o
   assert.doesNotMatch(menu, /Remove from sidebar/);
   env.el('#menu')._onPick('save');
   let side = sideHtml();
-  assert.match(side, /data-act="appleSidebarOpen" data-id="appleSaved:1" data-fk="pl:appleSaved:1">.*<span class="t ellipsis db">Rock: hits de 2025<\/span>.*<span class="cnt"><span class="sr">Apple Music, 25 songs<\/span><span aria-hidden="true">25 songs<\/span>/, 'saved row looks like an Apple playlist row with Apple\'s own count and provider mark');
+  assert.match(side, /data-act="appleSidebarOpen" data-id="appleSaved:1" data-fk="pl:appleSaved:1"[^>]*>.*<span class="t ellipsis db">Rock: hits de 2025<\/span>.*<span class="cnt"><span class="sr">Apple Music, 25 songs<\/span><span aria-hidden="true">25 songs<\/span>/, 'saved row looks like an Apple playlist row with Apple\'s own count and provider mark');
   assert.match(side, /data-id="pl\.golden-hour"/, 'it sits alongside the local playlists');
   assert.ok(appleRowIds(side).includes('appleSaved:1'));
   assert.equal(SIDEBAR.apple.saved.length, 1);
@@ -1285,7 +1287,7 @@ test('Apple rows: covers arrive without a page redraw, a failed cover falls back
  assert.equal(router.route.title, 'pagode');
  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'n6', 'library'), refresh: false }]);
  html = sideHtml();
- assert.match(html, /data-id="apple:library\.playlist\.n6" data-fk="pl:apple:library\.playlist\.n6" aria-current="page">/);
+ assert.match(html, /data-id="apple:library\.playlist\.n6" data-fk="pl:apple:library\.playlist\.n6" aria-current="page"/);
  assert.equal((html.match(/aria-current="page"/g) || []).length, 1, 'only that row');
  // Playing it moves it to the top of Recently played; the order lives in memory only.
  page(lastId('playlistTracks'), 'playlistTracks', [songRow(901, { pos: 0, key: 'pg-1' }), songRow(902, { pos: 1, key: 'pg-2' })], { detail: ref('playlist', 'n6', 'library') });
@@ -1320,7 +1322,7 @@ test('Apple rows join the merged list with their mark, and follow Show, Group an
  applyPlaylistMenuChoice('show:all');
  assert.equal(applyPlaylistMenuChoice('group:service'), true);
  html = sideHtml();
- const appleGroup = /<section class="plgroup" aria-label="Apple Music">[^]*?<\/section>/.exec(html)[0];
+ const appleGroup = /<section class="plgroup" aria-label="Apple Music"[^>]*>[^]*?<\/section>/.exec(html)[0];
  assert.match(appleGroup, /<span class="plgroup-name">Apple Music<\/span><span class="plgroup-count">9<\/span>/);
  assert.equal(appleRowIds(appleGroup).length, 9, 'Apple rows sit in the Apple Music group');
  assert.equal((appleGroup.slice(appleGroup.indexOf('plgroup-rows')).match(/<svg class="svc-logo sm"/g) || []).length, 9, 'grouped Apple rows keep the provider mark');

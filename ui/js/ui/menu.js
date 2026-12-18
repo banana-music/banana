@@ -1,15 +1,28 @@
 import {clamp} from '../logic/util.js';
+import {motionReduced} from '../motion.js';
 import {zoomFactor} from '../shellZoom.js';
 import {store} from '../state.js';
 import {$, esc} from './dom.js';
 import {icon} from './icons.js';
 
 /* ---------- Menus ---------- */
+/* The sidebar's sort menu grows from its button (menuIn, 140 ms) and shrinks back (menuOut, 100 ms, the exit easing) before it
+   is hidden; every other menu appears and goes at once as before. */
+export const MENU_CLOSE_MS = 100;
+let closeTimer = 0;
+function finishClose() {
+ clearTimeout(closeTimer); closeTimer = 0;
+ const m = $('#menu');
+ if (m.classList) m.classList.remove('closing');
+ m.hidden = true;
+}
 export let menuOpener = null;
 export let menuReturn = null;
 export function openMenu(btn, items, opts = {}) {
  closeMenu();
+ if (closeTimer) finishClose();
  const m = $('#menu');
+ if (m.classList) m.classList.remove('closing');
  const parts = [opts.title ? '<div class="mh" id="menuTitle">' + esc(opts.title) + '</div>' : ''];
  let openGroup = null;
  for (const it of items) {
@@ -43,6 +56,8 @@ export function openMenu(btn, items, opts = {}) {
  const mw = m.offsetWidth, mh = m.offsetHeight;
  let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + 6);
  if (opts.align === 'side') { x = 0; y = r.bottom + 7; } else x = clamp(x, 8, vw - mw - 8);
+ // The sidebar menu grows from its button: the transform origin sits under the button's centre.
+ m.style.transformOrigin = opts.align === 'side' && btn ? ((r.left + r.right) / 2 - x) + 'px 0px' : '';
  if (y + mh > vh - 8) y = Math.max(8, (opts.at ? r.top : r.top - 6) - mh);
  m.style.left = x + 'px'; m.style.top = y + 'px';
  menuOpener = btn; if (btn) btn.setAttribute('aria-expanded', 'true');
@@ -52,7 +67,9 @@ export function openMenu(btn, items, opts = {}) {
 /* Closes the menu. `refocus` puts focus back on the opener, or on the row/card a context menu was opened on. */
 export function closeMenu(refocus) {
  const m = $('#menu'); if (m.hidden) return;
- m.hidden = true;
+ if (m.classList && m.classList.contains('closing')) return;
+ if (m.dataset.kind === 'side' && !motionReduced() && typeof setTimeout === 'function' && m.classList) { m.classList.add('closing'); closeTimer = setTimeout(finishClose, MENU_CLOSE_MS); }
+ else m.hidden = true;
  const opener = menuOpener, back = menuReturn || opener;
  if (opener) opener.setAttribute('aria-expanded', 'false');
  menuOpener = null; menuReturn = null;

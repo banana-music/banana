@@ -100,8 +100,8 @@ export function shortcutSheetHtml(mac = isMacPlatform()) {
 
 /* ---------- Target classification and key resolution (pure, so tests cover every chord) ---------- */
 const EDIT_SEL = 'input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]';
-const PLAY_CONTROL_SEL = 'button,[role=switch],[role=radio],[role=tab],a,input,tr';
-const ARROW_JOB_SEL = '.tt tbody tr, .uprow, [role="tablist"], [role="tab"], [role="radiogroup"], [role="radio"], [role="menu"], [role="menuitem"], .rz-handle, dialog, #menu';
+const PLAY_CONTROL_SEL = 'button,[role=switch],[role=radio],[role=tab],[role=slider],a,input,tr';
+const ARROW_JOB_SEL = '.tt tbody tr, .uprow, #seek, #vol, [role="slider"], [role="tablist"], [role="tab"], [role="radiogroup"], [role="radio"], [role="menu"], [role="menuitem"], .rz-handle, dialog, #menu';
 export function isTypingTarget(t) {
  if (!t) return false;
  if (t.isContentEditable) return true;
