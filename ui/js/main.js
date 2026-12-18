@@ -13,7 +13,7 @@ import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {onPlayerChange, toggleCoverInSidebar} from './player/nowplaying.js';
+import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {initSlingshot} from './slingshot.js';
@@ -221,6 +221,8 @@ installHiRes(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
+addEventListener('pagehide', unmountSonicBrand);
+addEventListener('pageshow', e => { if (e.persisted) mountSonicBrand(); });
 addEventListener('pageshow', resumeSyncRetries);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
@@ -239,6 +241,7 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
 }
 applySettings();
 renderView({keepFocus: true});
+mountSonicBrand();
 onPlayerChange();
 if (live) {
  connectHost();
