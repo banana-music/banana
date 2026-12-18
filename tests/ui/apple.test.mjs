@@ -1097,6 +1097,13 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
   assert.doesNotMatch(wanted.restricted, /parental|your settings|blocked by your|content settings/i);
   assert.doesNotMatch(wanted.restricted, /explicit/i, 'CONTENT_RESTRICTED is not only about explicit ratings');
   assert.equal(reasonShort('restricted'), 'Blocked by Apple');
+  // Up next: the short status of an unavailable row sits beside Skip and Retry in about 75px, so it wraps to a second line
+  // instead of being cut to "Blocked by ..." (measured whole at 1366x900, panel 300 and 340px, zoom 90 to 120%).
+  const css = read('ui/styles/player.css');
+  const rule = (/\n\.uprow \.warn\{([^}]*)\}/.exec(css) || [])[1] || '';
+  assert.match(rule, /white-space:normal/, 'the Up next status may wrap');
+  assert.match(rule, /-webkit-line-clamp:2/, 'at most two lines');
+  assert.doesNotMatch(rule, /nowrap/);
   assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
   const down = (id, catalog, reason) => entry(id, catalog, {}, { availability: { state: 'unavailable', reason } });
   let n = 60;
