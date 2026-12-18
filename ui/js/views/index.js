@@ -1,5 +1,5 @@
 import {ensureAppleSearch} from '../apple.js';
-import {clearReg, ensureHome} from '../appleBrowse.js';
+import {clearReg, ensureHome, recoverBrokenArt} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {backStack, fwdStack, route} from '../router.js';
@@ -62,8 +62,9 @@ export function renderView(opts = {}) {
   if (route.name === 'appleArtist') tintAppleArtist(route.id);
   else if (route.name === 'appleList') tintAppleList(route);
  };
- // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image.
- const failed = img => { if (markArtBroken(img.getAttribute('src'))) artFailed(); };
+ // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image,
+ // and the Apple Music lists that show it ask the host for their covers again.
+ const failed = img => { const src = img.getAttribute('src'); if (markArtBroken(src)) { artFailed(); recoverBrokenArt(src); } };
  $$('img[data-tint-src]', v).forEach(img => {
   if (img.complete) { if (img.naturalWidth === 0) failed(img); else sampled(img); return; }
   img.addEventListener('load', () => { sampled(img); }, {once: true});

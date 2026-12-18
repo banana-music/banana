@@ -41,6 +41,37 @@
     return m.slice(0, 200);
   }
 
+  // MusicKit's own reason code of an error (MKError.errorCode / reason, for example CONTENT_RESTRICTED), when it has one
+  // of the closed upper-case form. Nothing else of the error object is read.
+  function errorReason(e) {
+    var r = e && (typeof e.errorCode === 'string' ? e.errorCode : typeof e.reason === 'string' ? e.reason : '');
+    return typeof r === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(r) ? r : '';
+  }
+
+  // A playback failure for the host: MusicKit's reason first, so the host classifies the code rather than guessing from
+  // free text, then the message. A CONTENT_RESTRICTED also says whether MusicKit's web restrictions flag is on for this
+  // sign in (restrictedEnabled): with it on, MusicKit removes explicit songs from the queue itself, before Apple is asked.
+  // Only a boolean is read; no token or account data. `guessKept` marks a flag that is MusicKit's storefront guess, kept
+  // because Apple's answer cannot be read in this page any more (see alignRestrictions).
+  function playbackMessage(e, music, guessKept) {
+    var reason = errorReason(e);
+    var text = safeMessage(e);
+    var out = reason && text.indexOf(reason) !== 0 ? reason + ': ' + text : text;
+    if (reason === 'CONTENT_RESTRICTED' && music) {
+      var flag = null;
+      try {
+        flag = music.restrictedEnabled;
+      } catch (_) {
+        flag = null;
+      }
+      var note = flag === true
+        ? guessKept ? ' [web restrictions flag on, storefront default]' : ' [web restrictions flag on]'
+        : flag === false ? ' [web restrictions flag off]' : '';
+      out = out.slice(0, 200 - note.length) + note;
+    }
+    return out.slice(0, 200);
+  }
+
   // UTF-8 size of the event as the page sends it. A value that cannot be serialised counts as too large.
   function eventBytes(op, payload, replyTo) {
     var json;
@@ -191,6 +222,47 @@
     var staleQueue = false;
     var queueSeq = 0;
 
+    // MusicKit's explicit content flag (restrictedEnabled). While it is on, MusicKit removes every explicit song from a queue
+    // before Apple is asked and fails an emptied queue with CONTENT_RESTRICTED. Apple's sign-in answer sets it, and MusicKit
+    // saves that answer. Without a saved answer MusicKit guesses from the storefront, and it guesses on for br, ch, gt, hu,
+    // id, in, it, kr, la, lt, my, ru, sg and tr, whatever the account allows. Banana keeps Apple's own answer, on or off,
+    // and replaces only that guess, so Apple's servers decide as they do for Apple's own apps: a song they refuse still
+    // fails as restricted. restrictionAnswer() gives Apple's saved answer ('1' or '0') or null; nothing else is read.
+    // Once the flag is set from outside, MusicKit ignores any later sign-in answer in this page. So after a sign-out here the
+    // guess is kept, never cleared, until the helper starts again: an answer Banana cannot read is never overridden.
+    var restrictionAnswer = typeof deps.restrictionAnswer === 'function' ? deps.restrictionAnswer : function () { return null; };
+    var guessCleared = false;
+    var answerHidden = false;
+    var guessKept = false;
+    function alignRestrictions() {
+      guessKept = false;
+      if (!music || !music.isAuthorized) return;
+      var answer = null;
+      try {
+        answer = restrictionAnswer();
+      } catch (_) {
+        answer = null;
+      }
+      if (answer === '1' || answer === '0') return;
+      var on = null;
+      try {
+        on = music.restrictedEnabled;
+      } catch (_) {
+        return;
+      }
+      if (on !== true) return;
+      if (answerHidden) {
+        guessKept = true;
+        return;
+      }
+      try {
+        music.restrictedEnabled = false;
+        guessCleared = true;
+      } catch (_) {
+        guessKept = true;
+      }
+    }
+
     function authState(reason) {
       var authorized = !!(music && music.isAuthorized);
       var p = { configured: !!music, state: authorized ? 'signedIn' : 'signedOut' };
@@ -266,7 +338,7 @@
         sendAuth();
       });
       on('mediaPlaybackError', function (e) {
-        send('error', { code: 'playback-failed', message: safeMessage(e) });
+        send('error', { code: 'playback-failed', message: playbackMessage(e, music, guessKept) });
       });
     }
 
@@ -385,6 +457,7 @@
             }
             music = instance || MK.getInstance();
             attach();
+            alignRestrictions();
             sendAuth();
             sendState();
             return;
@@ -394,6 +467,7 @@
             sendAuth('authorizing');
             try {
               await openAuthorize();
+              alignRestrictions();
               sendAuth(undefined, undefined, id);
             } catch (e) {
               sendAuth('failed', 'unknown', id);
@@ -403,6 +477,9 @@
           case 'signOut':
             if (!needMusic(id)) return;
             await music.unauthorize();
+            // MusicKit ignores the next sign-in's answer in this page now: keep its own flag from here on.
+            if (guessCleared) answerHidden = true;
+            guessCleared = false;
             sendAuth();
             return;
           case 'setQueue': {
@@ -412,6 +489,8 @@
             // nor close it for a newer queue that failed.
             var seq = ++queueSeq;
             staleQueue = true;
+            // MusicKit reads the flag here, and a reset inside MusicKit can bring its guess back: check before every load.
+            alignRestrictions();
             await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
             if (seq !== queueSeq) return;
             staleQueue = false;
@@ -423,7 +502,9 @@
           case 'play':
             if (!needMusic(id)) return;
             if (staleQueue) {
-              send('error', { code: 'player-load-failed', message: 'queue not loaded' }, id);
+              // Not a page failure: player-load-failed would make the host load the page again and drop the
+              // connection. The failed setQueue already said why with its own playback-failed.
+              send('error', { code: 'queue-not-loaded', message: 'queue not loaded' }, id);
               return;
             }
             await music.play();
@@ -480,7 +561,7 @@
             send('error', { code: 'unknown-op', message: 'unsupported command' }, id);
         }
       } catch (e) {
-        send('error', { code: 'playback-failed', message: safeMessage(e) }, id);
+        send('error', { code: 'playback-failed', message: playbackMessage(e, music, guessKept) }, id);
       }
     }
 

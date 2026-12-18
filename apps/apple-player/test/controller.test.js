@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createController } = require('../web/controller');
 const P = require('../lib/protocol');
 
-function setup(overrides = {}) {
+function setup(overrides = {}, extraDeps = {}) {
   const sent = [];
   const calls = [];
   const listeners = {};
@@ -59,7 +59,7 @@ function setup(overrides = {}) {
     getInstance: () => music,
   };
   let clock = 0;
-  const ctl = createController({ getMusicKit: () => MK, send: (op, payload, replyTo) => sent.push({ op, payload, replyTo }), now: () => clock });
+  const ctl = createController({ getMusicKit: () => MK, send: (op, payload, replyTo) => sent.push({ op, payload, replyTo }), now: () => clock, ...extraDeps });
   const fire = (name, arg) => (listeners[name] || []).forEach((fn) => fn(arg));
   return { ctl, sent, calls, music, fire, tick: (ms) => { clock += ms; }, MK };
 }
@@ -515,13 +515,175 @@ test('a failed setQueue keeps the previous queue stale so a following play never
   // The engine's following play command arrives after the failed load: it must not play the old queue.
   await t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
   assert.deepEqual(calls, [['setQueue', ['restricted']]], 'play was refused and the old queue never started');
-  assert.equal(t.sent.at(-1).payload.code, 'player-load-failed');
+  // The refusal is not a page failure: player-load-failed would make the host reload the page and drop Apple Music.
+  assert.equal(t.sent.at(-1).payload.code, 'queue-not-loaded');
   assert.equal(t.sent.at(-1).replyTo, 3);
+  assert.equal(t.sent.some((e) => e.payload && e.payload.code === 'player-load-failed'), false);
   // A new successful queue clears the stale state and plays normally.
   fail = false;
   await t.ctl.handleCommand({ id: 4, op: 'setQueue', payload: { ids: ['next'] } });
   await t.ctl.handleCommand({ id: 5, op: 'play', payload: {} });
   assert.deepEqual(calls, [['setQueue', ['restricted']], ['setQueue', ['next']], ['play']]);
+});
+
+test('a restricted queue reports MusicKit reason and web restrictions flag, and the refused play stays encodable', async () => {
+  // MusicKit v3 removes explicit songs from a queue itself while its restrictedEnabled flag is on, then fails with
+  // MKError(CONTENT_RESTRICTED, "Content restricted"). The host must see that reason code and the flag, never a token.
+  for (const [flag, note] of [[true, ' [web restrictions flag on]'], [false, ' [web restrictions flag off]'], [undefined, '']]) {
+    const t = setup({
+      restrictedEnabled: flag,
+      async setQueue() {
+        throw Object.assign(new Error('Content restricted'), { errorCode: 'CONTENT_RESTRICTED', reason: 'CONTENT_RESTRICTED' });
+      },
+    });
+    await configure(t.ctl);
+    t.sent.length = 0;
+    await t.ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['1'] } });
+    const failed = t.sent.find((e) => e.replyTo === 2);
+    assert.equal(failed.payload.code, 'playback-failed');
+    assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted' + note, String(flag));
+    assert.equal(P.encodeEvent('error', failed.payload, 2).ok, true);
+    await t.ctl.handleCommand({ id: 3, op: 'play', payload: {} });
+    const refused = t.sent.find((e) => e.replyTo === 3);
+    assert.deepEqual([refused.op, refused.payload.code], ['error', 'queue-not-loaded']);
+    assert.equal(P.encodeEvent('error', refused.payload, 3).ok, true, 'the helper protocol accepts the new refusal code');
+  }
+  // A MusicKit event without a reason keeps its plain message; a message already led by its reason is not doubled.
+  const t = setup();
+  await configure(t.ctl);
+  t.sent.length = 0;
+  t.fire('mediaPlaybackError', new Error('something odd'));
+  t.fire('mediaPlaybackError', Object.assign(new Error('CONTENT_UNAVAILABLE: gone'), { errorCode: 'CONTENT_UNAVAILABLE' }));
+  t.fire('mediaPlaybackError', Object.assign(new Error('x'), { errorCode: 'not a code' }));
+  assert.deepEqual(t.sent.map((e) => e.payload.message), ['something odd', 'CONTENT_UNAVAILABLE: gone', 'x']);
+});
+
+/* MusicKit v3's explicit content flag as its bundle implements it: Apple's sign-in answer is saved as itre ('1' or '0');
+   without one the getter guesses from the storefront (on for br and 13 others) and caches the guess; the public setter
+   saves the value while signed in and then ignores every later sign-in answer in this page; a sign-out forgets the saved
+   answer and the cached value, not that lock. setQueue removes explicit songs while the flag is on, as prepareQueue does. */
+const GUESS_ON = ['br', 'ch', 'gt', 'hu', 'id', 'in', 'it', 'kr', 'la', 'lt', 'my', 'ru', 'sg', 'tr'];
+function restrictedMusicKit({ storefront = 'br', answer, serverRefuses = false } = {}) {
+  const store = { itre: null };
+  let cached;
+  let locked = false;
+  let nextAnswer = answer;
+  const queued = [];
+  const t = setup({
+    async authorize() {
+      this.isAuthorized = true;
+      // Apple's popup: restricted is n && n === '1', so no answer stays undefined and is not saved.
+      const restricted = nextAnswer === undefined ? undefined : nextAnswer === '1';
+      if (!locked) {
+        if (restricted !== undefined) store.itre = restricted ? '1' : '0';
+        cached = restricted;
+      }
+      return 'SECRET-USER-TOKEN-MUST-NOT-APPEAR';
+    },
+    async unauthorize() {
+      this.isAuthorized = false;
+      store.itre = null;
+      cached = undefined;
+    },
+    async setQueue(o) {
+      const restrictedQueue = t.music.restrictedEnabled === true;
+      const songs = restrictedQueue ? o.songs.filter((id) => !id.startsWith('explicit')) : o.songs;
+      queued.push(songs);
+      if (!songs.length || (serverRefuses && o.songs.some((id) => id.startsWith('explicit')))) {
+        throw Object.assign(new Error('Content restricted'), { errorCode: 'CONTENT_RESTRICTED' });
+      }
+      this.queue = { items: songs.map((id) => ({ id, attributes: { name: id } })) };
+    },
+  }, { restrictionAnswer: () => store.itre });
+  Object.defineProperty(t.music, 'restrictedEnabled', {
+    configurable: true,
+    get() {
+      if (!this.isAuthorized) return undefined;
+      if (typeof cached !== 'boolean') {
+        if (store.itre) cached = store.itre !== '0';
+        else cached = GUESS_ON.includes(storefront) || undefined;
+      }
+      return cached;
+    },
+    set(v) {
+      if (this.isAuthorized && v !== undefined) store.itre = v ? '1' : '0';
+      cached = v;
+      locked = true;
+    },
+  });
+  return { ...t, store, queued, answerNext: (a) => { nextAnswer = a; } };
+}
+const signIn = async (t, id = 20) => {
+  await t.ctl.handleCommand({ id, op: 'authorize', payload: {} });
+};
+const loadExplicit = async (t, id) => {
+  t.sent.length = 0;
+  await t.ctl.handleCommand({ id, op: 'setQueue', payload: { ids: ['explicit-runaway'] } });
+  return t.sent.find((e) => e.replyTo === id && e.op === 'error');
+};
+
+test('MusicKit\'s storefront guess is replaced, so an explicit song loads in br like in Apple\'s own apps', async () => {
+  const t = restrictedMusicKit({ storefront: 'br' });
+  await configure(t.ctl);
+  await signIn(t);
+  assert.equal(t.store.itre, '0', 'no answer from Apple: the guess was replaced and MusicKit saved the plain value');
+  assert.equal(await loadExplicit(t, 21), undefined, 'no CONTENT_RESTRICTED');
+  assert.deepEqual(t.queued.at(-1), ['explicit-runaway'], 'MusicKit kept the explicit song in the queue');
+  // The sign-in is still never touched: no event carries the user token.
+  assert.equal(JSON.stringify(t.sent).includes('SECRET'), false);
+  // A storefront MusicKit does not guess for is left alone.
+  const us = restrictedMusicKit({ storefront: 'us' });
+  await configure(us.ctl);
+  await signIn(us);
+  assert.equal(us.store.itre, null, 'nothing to replace, nothing written');
+  assert.equal(await loadExplicit(us, 21), undefined);
+});
+
+test('Apple\'s own answer is kept: restricted stays restricted, allowed stays allowed', async () => {
+  const on = restrictedMusicKit({ storefront: 'br', answer: '1' });
+  await configure(on.ctl);
+  await signIn(on);
+  const failed = await loadExplicit(on, 21);
+  assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted [web restrictions flag on]');
+  assert.equal(on.store.itre, '1', 'Apple\'s restricted answer is never overwritten');
+  assert.deepEqual(on.queued.at(-1), [], 'MusicKit removed the explicit song, as Apple asked');
+  const off = restrictedMusicKit({ storefront: 'br', answer: '0' });
+  await configure(off.ctl);
+  await signIn(off);
+  assert.equal(await loadExplicit(off, 21), undefined);
+});
+
+test('a song Apple\'s server refuses still fails as restricted with the flag off', async () => {
+  const t = restrictedMusicKit({ storefront: 'br', serverRefuses: true });
+  await configure(t.ctl);
+  await signIn(t);
+  const failed = await loadExplicit(t, 21);
+  assert.equal(failed.payload.code, 'playback-failed');
+  assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted [web restrictions flag off]');
+});
+
+test('a sign-in restored at configure and a MusicKit reset before a load are both corrected', async () => {
+  const t = restrictedMusicKit({ storefront: 'br' });
+  t.music.isAuthorized = true; // MusicKit restored a saved sign-in, with no saved answer from Apple
+  await configure(t.ctl);
+  assert.equal(t.store.itre, '0', 'corrected at configure');
+  assert.equal(await loadExplicit(t, 21), undefined);
+});
+
+test('after a sign-out in the same page MusicKit ignores the next answer, so its guess is kept and never cleared', async () => {
+  const t = restrictedMusicKit({ storefront: 'br' });
+  await configure(t.ctl);
+  await signIn(t);
+  assert.equal(await loadExplicit(t, 21), undefined, 'first sign-in: guess replaced');
+  await t.ctl.handleCommand({ id: 22, op: 'signOut', payload: {} });
+  // Another sign-in in this page, this time with Apple saying restricted. MusicKit ignores the answer (the lock), so Banana
+  // cannot tell it from no answer: it keeps MusicKit's own guess instead of clearing a possible restriction.
+  t.answerNext('1');
+  await signIn(t, 23);
+  const failed = await loadExplicit(t, 24);
+  assert.equal(failed.payload.message, 'CONTENT_RESTRICTED: Content restricted [web restrictions flag on, storefront default]');
+  assert.equal(t.store.itre, null, 'nothing written for the hidden answer');
+  assert.equal(P.encodeEvent('error', failed.payload, 24).ok, true);
 });
 
 test('a setQueue still pending when its slot times out keeps play refused until it confirms', async () => {
@@ -548,7 +710,7 @@ test('a setQueue still pending when its slot times out keeps play refused until 
   await new Promise((r) => setTimeout(r, 35));
   await ctl.handleCommand({ id: 3, op: 'play', payload: {} });
   assert.deepEqual(log, [['setQueue:start', ['slow']]], 'no audio started before the load confirmed');
-  assert.equal(t.sent.find((e) => e.replyTo === 3).payload.code, 'player-load-failed');
+  assert.equal(t.sent.find((e) => e.replyTo === 3).payload.code, 'queue-not-loaded');
   // The slow load finally succeeds: only now is the guard cleared and play allowed.
   gate.resolve();
   await slow;

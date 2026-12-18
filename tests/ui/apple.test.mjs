@@ -1085,12 +1085,25 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
     notInStorefront: 'Not available in your Apple Music region',
     subscriptionInactive: 'Your Apple Music subscription isn\'t active',
     authorizationExpired: 'Apple Music needs you to sign in again',
-    restricted: 'Blocked by Apple Music content settings. Check Screen Time on your device and Parental Controls at music.apple.com.',
+    restricted: 'Apple Music on the web wouldn\'t play this song for this account. If Content Restrictions are on at music.apple.com, turning them off, then signing out and back in to Apple Music in Settings and restarting Banana may help.',
     connection: 'Couldn\'t reach Apple Music'
   };
-  assert.match(wanted.restricted, /Screen Time on your device/);
-  assert.match(wanted.restricted, /Parental Controls at music\.apple\.com/);
+  // The web player's own restrictions flag decides (saved at sign in); device Screen Time does not, so it is not named, and
+  // the line never claims the listener's settings block explicit songs.
+  assert.doesNotMatch(wanted.restricted, /Screen Time/);
+  // The listener's settings are offered as a condition, never named as the cause: Nate's restrictions allow Explicit.
+  assert.match(wanted.restricted, /^Apple Music on the web wouldn't play this song for this account\. If Content Restrictions are on at music\.apple\.com/);
+  assert.match(wanted.restricted, /signing out and back in to Apple Music in Settings and restarting Banana may help\.$/);
+  assert.doesNotMatch(wanted.restricted, /parental|your settings|blocked by your|content settings/i);
   assert.doesNotMatch(wanted.restricted, /explicit/i, 'CONTENT_RESTRICTED is not only about explicit ratings');
+  assert.equal(reasonShort('restricted'), 'Blocked by Apple');
+  // Up next: the short status of an unavailable row sits beside Skip and Retry in about 75px, so it wraps to a second line
+  // instead of being cut to "Blocked by ..." (measured whole at 1366x900, panel 300 and 340px, zoom 90 to 120%).
+  const css = read('ui/styles/player.css');
+  const rule = (/\n\.uprow \.warn\{([^}]*)\}/.exec(css) || [])[1] || '';
+  assert.match(rule, /white-space:normal/, 'the Up next status may wrap');
+  assert.match(rule, /-webkit-line-clamp:2/, 'at most two lines');
+  assert.doesNotMatch(rule, /nowrap/);
   assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
   const down = (id, catalog, reason) => entry(id, catalog, {}, { availability: { state: 'unavailable', reason } });
   let n = 60;

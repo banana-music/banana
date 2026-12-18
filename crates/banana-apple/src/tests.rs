@@ -942,6 +942,42 @@ fn cdm_unavailable_waits_for_the_user_retry() {
 }
 
 #[test]
+fn a_play_refused_after_a_failed_queue_load_is_not_a_lost_page() {
+    // A restricted song fails its setQueue, and the play queued behind it is refused with queue-not-loaded. Before, the
+    // helper sent player-load-failed for that refusal, which reloaded the page and dropped Apple Music for about 30 s.
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Event(queue_ab()));
+    let a = m.step(
+        secs(11),
+        Input::Event(Event::Error(HelperError {
+            code: ErrorCode::QueueNotLoaded,
+            message: "queue not loaded".into(),
+        })),
+    );
+    assert!(
+        !has(&a, |x| matches!(x, Action::Status(_))),
+        "no status change: {a:?}"
+    );
+    assert!(m.accepts_commands(), "the page and the sign in stay up");
+    // The code still parses off the wire, with the command id it answers.
+    let r = parse_event(&line(
+        "error",
+        r#"{"code":"queue-not-loaded","message":"queue not loaded"}"#,
+    ))
+    .expect("queue-not-loaded is a known helper code");
+    assert!(matches!(r.event, Event::Error(ref e) if e.code == ErrorCode::QueueNotLoaded));
+    // A real page load failure still recovers the page.
+    let a = m.step(
+        secs(12),
+        Input::Event(Event::Error(HelperError {
+            code: ErrorCode::PlayerLoadFailed,
+            message: "load failed -3".into(),
+        })),
+    );
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+}
+
+#[test]
 fn page_crash_waits_for_ready_reconfigures_and_restores_the_queue() {
     let mut m = ready_machine(secs(86_400));
     m.step(secs(10), Input::Event(queue_ab()));

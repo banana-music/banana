@@ -635,7 +635,7 @@ wire_enum!(
         PlaybackFailed = "playback-failed", ApiFailed = "api-failed", ResponseTooLarge = "response-too-large",
         ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
         PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
-        Internal = "internal",
+        Internal = "internal", QueueNotLoaded = "queue-not-loaded",
     }
 );
 

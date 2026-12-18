@@ -176,8 +176,33 @@ fn catalog_id(slot: &banana_core::player::WindowSlot) -> Option<String> {
     }
 }
 
-/// The reason for a `playback-failed`. MusicKit's message is the only detail; S6 records the real texts and S7 narrows this.
+/// The reason for a `playback-failed`. The helper leads the message with MusicKit's own reason code when it has one
+/// (`CONTENT_RESTRICTED: Content restricted [web restrictions flag on]`); that code decides. Only a message without a known
+/// code falls back to words in MusicKit's text, which Apple may localise.
 pub(crate) fn failure_reason(message: &str) -> UnavailableReason {
+    let code = message
+        .split(':')
+        .next()
+        .filter(|code| {
+            code.len() >= 2
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .unwrap_or("");
+    match code {
+        "CONTENT_RESTRICTED" => return UnavailableReason::Restricted,
+        "SUBSCRIPTION_ERROR" | "STREAM_UPSELL" => return UnavailableReason::SubscriptionInactive,
+        "AUTHORIZATION_ERROR" | "TOKEN_EXPIRED" | "UNAUTHORIZED_ERROR" => {
+            return UnavailableReason::AuthorizationExpired;
+        }
+        "GEO_BLOCK" => return UnavailableReason::NotInStorefront,
+        "NETWORK_ERROR" | "TIMEOUT" => return UnavailableReason::Connection,
+        // MusicKit named a reason this build has no sentence for: an honest unknown, not a guess from its words.
+        "" => {}
+        _ if code.contains('_') => return UnavailableReason::Unknown,
+        _ => {}
+    }
     let text = message.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     if has(&["subscription"]) {
@@ -1093,6 +1118,27 @@ impl AppleEngine {
                 };
                 let reason = failure_reason(message);
                 let entry = current.entry;
+                // Names only: which MusicKit refusal it was, and for a restriction whether MusicKit's own web flag
+                // removed the song before Apple was asked.
+                out.push(EngineOut::Log(match reason {
+                    UnavailableReason::Restricted if message.ends_with("[web restrictions flag on]") => {
+                        "apple playback failed: restricted, MusicKit web restrictions flag on from Apple's sign-in answer"
+                    }
+                    UnavailableReason::Restricted
+                        if message.ends_with("[web restrictions flag on, storefront default]") =>
+                    {
+                        "apple playback failed: restricted, MusicKit storefront default kept after a sign-out, restart Banana"
+                    }
+                    UnavailableReason::Restricted if message.ends_with("[web restrictions flag off]") => {
+                        "apple playback failed: restricted by Apple, MusicKit web restrictions flag off"
+                    }
+                    UnavailableReason::Restricted => "apple playback failed: restricted",
+                    UnavailableReason::SubscriptionInactive => "apple playback failed: subscription",
+                    UnavailableReason::AuthorizationExpired => "apple playback failed: authorization",
+                    UnavailableReason::Connection => "apple playback failed: connection",
+                    UnavailableReason::NotInStorefront => "apple playback failed: storefront",
+                    _ => "apple playback failed: other",
+                }));
                 self.want_playing = false;
                 self.pending_since = None;
                 if let Some(current) = &mut self.current {
@@ -1117,6 +1163,11 @@ impl AppleEngine {
                 }
             }
             ErrorCode::Busy => out.push(EngineOut::Log("apple helper busy")),
+            // A play after a failed queue load was refused: the failed load already reported its reason, and the page and
+            // the sign in are fine, so nothing changes here.
+            ErrorCode::QueueNotLoaded => {
+                out.push(EngineOut::Log("apple play refused: queue not loaded"));
+            }
             _ => out.push(EngineOut::Log("apple helper error")),
         }
     }
@@ -2355,12 +2406,96 @@ mod tests {
                 UnavailableReason::NotInStorefront,
             ),
             ("decode failed", UnavailableReason::Unknown),
+            // The helper leads with MusicKit's reason code (and, for a restriction, MusicKit's own web flag). The code
+            // decides, whatever language the text after it is in.
+            (
+                "CONTENT_RESTRICTED: Content restricted [web restrictions flag on]",
+                UnavailableReason::Restricted,
+            ),
+            (
+                "CONTENT_RESTRICTED: Conteudo restrito [web restrictions flag off]",
+                UnavailableReason::Restricted,
+            ),
+            (
+                "SUBSCRIPTION_ERROR: Assinatura necessaria",
+                UnavailableReason::SubscriptionInactive,
+            ),
+            ("TOKEN_EXPIRED: x", UnavailableReason::AuthorizationExpired),
+            ("GEO_BLOCK: x", UnavailableReason::NotInStorefront),
+            // A known code is never overridden by words in the text, and an unknown code is an honest unknown.
+            (
+                "CONTENT_UNAVAILABLE: restricted in your region",
+                UnavailableReason::Unknown,
+            ),
+            (
+                "MEDIA_KEY: explicit parental restricted",
+                UnavailableReason::Unknown,
+            ),
         ] {
             assert_eq!(failure_reason(message), reason, "{message}");
         }
         // No Apple item: nothing to fail.
         let mut engine = AppleEngine::default();
         assert!(reports(&engine.notice(ms(0), failed("subscription"), &mut helper)).is_empty());
+    }
+
+    #[test]
+    fn each_restriction_source_has_its_own_log_line() {
+        for (message, line) in [
+            (
+                "CONTENT_RESTRICTED: Content restricted [web restrictions flag on, storefront default]",
+                "apple playback failed: restricted, MusicKit storefront default kept after a sign-out, restart Banana",
+            ),
+            (
+                "CONTENT_RESTRICTED: Content restricted [web restrictions flag off]",
+                "apple playback failed: restricted by Apple, MusicKit web restrictions flag off",
+            ),
+            (
+                "CONTENT_RESTRICTED: Content restricted",
+                "apple playback failed: restricted",
+            ),
+        ] {
+            let (mut engine, mut helper) = playing(0);
+            let out = engine.notice(ms(1_000), failed(message), &mut helper);
+            assert!(out.contains(&EngineOut::Log(line)), "{message}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_play_after_a_restricted_queue_changes_nothing_and_logs_the_web_flag() {
+        // MusicKit removed the explicit song itself (its web restrictions flag is on): the item is restricted and paused.
+        let (mut engine, mut helper) = playing(0);
+        let out = engine.notice(
+            ms(1_000),
+            failed("CONTENT_RESTRICTED: Content restricted [web restrictions flag on]"),
+            &mut helper,
+        );
+        assert_eq!(
+            reports(&out),
+            [PlayerReport::Failed {
+                entry: entry(1),
+                reason: UnavailableReason::Restricted
+            }]
+        );
+        assert!(out.contains(&EngineOut::Log(
+            "apple playback failed: restricted, MusicKit web restrictions flag on from Apple's sign-in answer"
+        )));
+        helper.take();
+        // The helper then refuses the play queued behind the failed load. That refusal is not a failure of the page or of
+        // the sign in: no report, no status change, no command, no account event.
+        let refused = engine.notice(
+            ms(1_010),
+            event(Event::Error(HelperError {
+                code: ErrorCode::QueueNotLoaded,
+                message: "queue not loaded".into(),
+            })),
+            &mut helper,
+        );
+        assert_eq!(
+            refused,
+            [EngineOut::Log("apple play refused: queue not loaded")]
+        );
+        assert!(helper.take().is_empty());
     }
 
     #[test]

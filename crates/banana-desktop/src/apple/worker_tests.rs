@@ -49,6 +49,8 @@ enum BrowseReply {
     Ok,
     Status(u16),
     Malformed,
+    /// The helper's own refusal of an answer over its event size limit (`error{code:"response-too-large"}`).
+    TooLarge,
 }
 
 /// How the fake catalog answers.
@@ -512,6 +514,13 @@ impl HelperLink for Link {
                     }
                     BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
                     BrowseReply::Malformed => answer(id, None, json!({"data": "not a page"})),
+                    BrowseReply::TooLarge => Notice::Event(Received {
+                        event: Event::Error(HelperError {
+                            code: ErrorCode::ResponseTooLarge,
+                            message: "the answer is too large".into(),
+                        }),
+                        reply_to: Some(id),
+                    }),
                 };
                 if a.browse_hold {
                     a.browse_held.push_back(notice);
@@ -3068,6 +3077,7 @@ fn quick_browse(rig: &mut Rig) {
     policy.load_more_cooldown = Duration::ZERO;
     policy.refresh_cooldown = Duration::ZERO;
     policy.retry_base = Duration::from_millis(2);
+    policy.count_pace = Duration::ZERO;
 }
 
 type PageEvent = (
@@ -4189,6 +4199,152 @@ fn cached_browse_pages_reuse_keys_and_requeue_evicted_covers_while_refresh_gets_
     assert!(browse_arts(&out).iter().all(|(_, _, scope, key, ..)| {
         *scope == refreshed.2 && new_keys.contains(&key.as_str().to_owned())
     }));
+}
+
+#[test]
+fn asking_for_a_first_page_again_brings_back_the_dropped_covers_of_every_cached_page() {
+    // Library Songs followed onto its second page, then the shared cover list dropped every cover (other sections
+    // filled it). The page still shows both pages' rows, so asking for the first page again must bring back the covers
+    // of both pages, under the same row keys, without reading Apple again.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    let first = rig.browse(300, req(AppleBrowseView::LibrarySongs));
+    let first_page = page_for(&first, 300).expect("first page");
+    let cursor = first_page.5.clone().expect("a next page");
+    let second = rig.browse(
+        301,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let second_page = page_for(&second, 301).expect("second page");
+    let mut all = first;
+    all.extend(second);
+    all.extend(rig.until(|seen| !browse_arts(seen).is_empty()));
+    all.extend(rig.drain(Duration::from_millis(60)));
+    let keys: HashSet<String> = first_page
+        .4
+        .iter()
+        .chain(second_page.4.iter())
+        .filter_map(item_art_key)
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 3, "three rows with covers over two pages");
+    for n in 0..THUMB_ART_CAP {
+        rig.worker.art.store.insert_thumb(
+            &format!("https://is1-ssl.mzstatic.com/evict/{n}/300x300bb.jpg"),
+            ArtKind::Jpeg,
+            vec![1],
+        );
+    }
+    let reads = rig.browse_sent().len();
+    let downloads = rig.fetcher.count.load(Ordering::SeqCst);
+    let mut out = rig.send(browse_msg(302, req(AppleBrowseView::LibrarySongs)));
+    assert!(
+        page_for(&out, 302).is_some(),
+        "the cached first page answers at once"
+    );
+    out.extend(rig.until(|seen| browse_arts(seen).len() >= 3));
+    let back: HashSet<(u64, String)> = browse_arts(&out)
+        .into_iter()
+        .map(|(_, _, scope, key, ..)| (scope, key.as_str().to_owned()))
+        .collect();
+    assert_eq!(
+        back.iter()
+            .map(|(_, key)| key.clone())
+            .collect::<HashSet<_>>(),
+        keys,
+        "every row of both cached pages gets its cover again"
+    );
+    assert!(
+        back.iter().any(|(scope, _)| *scope == second_page.2),
+        "the second page's covers come back under its own scope"
+    );
+    assert_eq!(rig.browse_sent().len(), reads, "no new Apple read");
+    assert_eq!(
+        rig.fetcher.count.load(Ordering::SeqCst),
+        downloads + 3,
+        "the dropped covers are downloaded again once each"
+    );
+}
+
+#[test]
+fn a_page_too_large_for_the_helper_is_asked_for_again_in_smaller_pages() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    // Two refusals: 25 rows, then 10 rows, are too large; 5 rows fit.
+    rig.script_browse([BrowseReply::TooLarge, BrowseReply::TooLarge]);
+    let out = rig.browse(310, req(AppleBrowseView::LibraryAlbums));
+    assert!(
+        page_for(&out, 310).is_some(),
+        "the albums page loads: {out:?}"
+    );
+    assert_eq!(
+        rig.browse_sent(),
+        [
+            ("libraryAlbums".to_string(), 25, 0),
+            ("libraryAlbums".to_string(), 10, 0),
+            ("libraryAlbums".to_string(), 5, 0)
+        ]
+    );
+    // At the smallest page a further refusal is an honest failure, not an endless loop.
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.script_browse([BrowseReply::TooLarge; 4]);
+    let out = rig.browse(311, req(AppleBrowseView::LibraryAlbums));
+    assert_eq!(
+        failure_for(&out, 311).map(|failure| failure.4),
+        Some(AppleBrowseFailure::Malformed)
+    );
+    assert_eq!(
+        rig.browse_sent().len(),
+        3,
+        "25, 10 and 5 rows, then it stops"
+    );
+}
+
+#[test]
+fn playlist_counts_wait_for_page_reads_and_keep_a_steady_pace() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    let out = rig.browse(320, req(AppleBrowseView::LibraryPlaylists));
+    let scope = page_for(&out, 320).expect("playlists page").2;
+    rig.drain(Duration::from_millis(30));
+    rig.worker.browse.counts.clear();
+    rig.worker.browse.count_seen.clear();
+    // A page the listener opened is in flight (held): no count read starts beside it.
+    rig.hold_browse();
+    rig.send(browse_msg(321, req(AppleBrowseView::LibraryAlbums)));
+    for n in 0..6 {
+        rig.worker
+            .browse
+            .counts
+            .push(live_count_job(generation, scope, n));
+    }
+    let before = count_reads(&rig);
+    rig.drain(Duration::from_millis(80));
+    assert_eq!(
+        count_reads(&rig),
+        before,
+        "counts wait while a page read is open"
+    );
+    // Then they go one at a time at the configured pace, not back to back.
+    rig.worker.browse.policy.count_pace = Duration::from_millis(150);
+    rig.release_all_browse();
+    let out = rig.until(|seen| page_for(seen, 321).is_some());
+    assert!(page_for(&out, 321).is_some());
+    rig.drain(Duration::from_millis(200));
+    let started = count_reads(&rig) - before;
+    assert!(
+        (1..=2).contains(&started),
+        "about one count page per pace interval, saw {started}"
+    );
 }
 
 #[test]
@@ -7322,7 +7478,8 @@ fn hires_failed(out: &[WorkerOut], request: u32) -> bool {
 fn an_editorial_playlist_cover_with_a_language_query_downloads_its_large_form_once() {
     let mut rig = signed_in_rig(&[]);
     let cover = "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/aa/bb/cc/source/300x300SC.DN02.jpg?l=en-US";
-    let large = "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/aa/bb/cc/source/10000x10000-999.jpg?l=en-US";
+    // The large form keeps the editorial descriptor, so the official cover keeps its Apple Music logo.
+    let large = "https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/aa/bb/cc/source/3000x3000SC.DN02.jpg?l=en-US";
     let shown = rig
         .worker
         .art
