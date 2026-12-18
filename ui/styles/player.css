@@ -101,11 +101,11 @@
 .ctrls{display:flex;align-items:center;gap:19px}
 .ctl{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;color:var(--text);transition:color var(--t-fast),background var(--t-fast)}
 .ctl svg{width:20px;height:20px}
-.ctl:hover:not(:disabled){background:var(--hover2)}
+.ctl:hover:not(:disabled),.ctl.hv:not(:disabled){background:var(--hover2)}
 .ctl:disabled{opacity:.4}
 .ctl[aria-pressed="true"],.ctl.on{color:var(--accent-text)}
 .ctl.big{width:48px;height:48px;background:var(--accent);color:var(--on-accent);margin:0}
-.ctl.big:hover:not(:disabled){background:var(--accent);filter:brightness(1.06)}
+.ctl.big:hover:not(:disabled),.ctl.big.hv:not(:disabled){background:var(--accent);filter:brightness(1.06)}
 .ctl.big svg{width:20px;height:20px}
 .prog{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) minmax(40px,auto);align-items:center;width:100%}
 .prog .tm{font-size:12px;color:var(--text2);font-variant-numeric:tabular-nums}
