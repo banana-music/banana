@@ -11,11 +11,16 @@
 .nptitle .sub{font-size:14px;color:var(--text2);margin-top:3px}
 .nptitle .heart{flex:none;margin-top:3px;margin-right:5px}
 .nptitle .heart svg{width:14px;height:14px}
-.np .rule{margin:18px 0 24px}
-.uphead{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.np .rule{flex:none;margin:18px 0 24px}
+.uphead{display:flex;align-items:center;justify-content:space-between;flex:none;margin-bottom:10px}
 .uphead h2{font:600 14px/1 var(--ui);color:var(--text2)}
 .uphead .linkbtn{font-size:13px}
-.uplist{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding-bottom:16px}
+.uplist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:8px;margin-right:-4px;padding-right:4px;padding-bottom:16px;scroll-padding-block:8px}
+.uplist::-webkit-scrollbar{width:4px}
+.uplist::-webkit-scrollbar-track{background:transparent}
+.uplist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.uplist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
+@supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
 .uprow{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0}
 .upbtn:hover .tl{text-decoration:underline}

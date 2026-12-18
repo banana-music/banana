@@ -17,8 +17,9 @@ import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
 import {syncSling} from '../slingshot.js';
 
 /* ---------- Now playing panel and player bar ---------- */
-// Up next shows 4 songs beside the big cover, and 8 while the big cover lives in the sidebar.
-export const UP_NEXT = 4, UP_NEXT_EXPANDED = 8;
+// Up next shows up to 25 songs whether the big cover sits beside it or lives in the sidebar; the list scrolls inside the rail.
+export const UP_NEXT_CAP = 25;
+export const UP_NEXT = UP_NEXT_CAP, UP_NEXT_EXPANDED = UP_NEXT_CAP;
 
 /* Whether the Now playing panel is on screen: the setting is on and the window is wide enough (responsive.css hides the panel
    at this width). A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
@@ -53,7 +54,8 @@ export function renderNP() {
   if (s.sc) body += scCredit(s);
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
- const up = S.up.slice(0, side ? UP_NEXT_EXPANDED : UP_NEXT);
+
+ const up = S.up.slice(0, UP_NEXT_CAP);
  const list = up.length ? up.map(e => { const u = song(e.song); if (!u) return ''; const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled'; return '<div class="uprow' + (u.sc ? ' sc' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + esc(u.title) + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + esc(u.title) + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + '</span>') + (e.unavailable ? upWarn(e.unavailable) : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + '</div>'; }).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph">' + list + '</div>';
  if (np.classList) np.classList.toggle('cover-side', side);

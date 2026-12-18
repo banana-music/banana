@@ -74,7 +74,7 @@ test('the wire: the page sends only the local path it shows and reads only an ex
   ]) assert.equal(wire.cleanHiResArt(bad), null, JSON.stringify(bad));
 });
 
-test('nothing is asked while Apple Music is not connected, and list rows, cards and the player bar never ask', () => {
+test('nothing is asked while Apple Music is not connected; album or song cards, the player bar and table rows never ask', () => {
   hiRes.dropHiRes();
   assert.equal(bigArtHtml({ art: A1 }, 'cover'), '<span class="art cover" data-big="' + A1 + '"><img alt="" src="' + A1 + '" data-tint-src></span>');
   assert.equal(askedFor(A1).length, 0, 'not connected');
@@ -84,7 +84,7 @@ test('nothing is asked while Apple Music is not connected, and list rows, cards 
   assert.ok(!barCoverHtml(s).includes('data-big'));
   assert.equal(coverArt(s), artHtml(songCover('hr1')));
   assert.equal(askedFor(A1).length, 0);
-  // Only the three large surfaces use the large path: the album or playlist header, Now playing and the sidebar cover.
+  // Only the three large surfaces use the immediate large path: the album or playlist header, Now playing and the sidebar cover.
   const uses = {};
   for (const f of ['ui/js/views/appleBrowse.js', 'ui/js/player/nowplaying.js', 'ui/js/player/cover.js', 'ui/js/views/shared.js', 'ui/js/views/home.js', 'ui/js/views/appleLibrary.js', 'ui/js/views/appleArtist.js', 'ui/js/views/sidebar.js', 'ui/js/player/bar.js', 'ui/js/views/search.js']) {
     uses[f] = (read(f).match(/\bbig(?:ArtHtml|CoverArt)\(|coverOpen\(s, true\)/g) || []).length;
@@ -95,6 +95,47 @@ test('nothing is asked while Apple Music is not connected, and list rows, cards 
     'ui/js/player/bar.js': 0, 'ui/js/views/search.js': 0
   });
   assert.match(read('ui/js/views/appleBrowse.js'), /'<div class="colhead">' \+ bigArtHtml\(cover, 'cover'\)/);
+});
+
+test('playlist cards and sidebar rows use 300px thumbnails and never ask for large covers or evict Now playing', async () => {
+  hiRes.dropHiRes();
+  connect();
+  const { appleCard, applePlaylistCard } = await import('../../ui/js/views/appleBrowse.js');
+  const ref = (kind, id) => ({ provider: 'appleMusic', namespace: 'catalog', kind, id });
+  const A3 = '/art/' + '3'.repeat(32) + '.jpg', A4 = '/art/' + '4'.repeat(32) + '.jpg';
+  const A5 = '/art/' + '5'.repeat(32) + '.jpg';
+  const NP_ART = '/art/' + '6'.repeat(32) + '.jpg', NP_HI = '/art/' + '7'.repeat(32) + '.png';
+  // The large Now playing cover asks and receives its high-resolution path.
+  const s = appleSong('hr11', NP_ART);
+  const beforeNP = askedFor(NP_ART).length;
+  bigCoverArt(s, 'bigart');
+  answer(lastAsk(NP_ART), NP_ART, NP_HI);
+  assert.equal(HR.big.get(NP_ART), NP_HI);
+  assert.equal(askedFor(NP_ART).length, beforeNP + 1);
+  // A 72 px library playlist tile keeps its 300 px thumbnail and asks for nothing.
+  const tile = applePlaylistCard({ kind: 'card', ref: ref('playlist', 'p3'), title: 'Rock', subtitle: 'Apple Music: rock', art: A3 }, null, 'i0');
+  assert.ok(tile.includes('<img alt="" src="' + A3 + '" data-tint-src>'));
+  assert.equal(tile.includes('data-big'), false);
+  assert.equal(askedFor(A3).length, 0);
+  // A Home playlist card and an album card of the same shape also stay on the thumbnail path.
+  const homeList = appleCard({ kind: 'card', ref: ref('playlist', 'p4'), title: 'List', subtitle: null, art: A4 }, null, 'tp:/p4');
+  assert.ok(homeList.includes('<img alt="" src="' + A4 + '" data-tint-src>'));
+  assert.equal(homeList.includes('data-big'), false);
+  assert.equal(askedFor(A4).length, 0);
+  const album = appleCard({ kind: 'card', ref: ref('album', 'a7'), title: 'Album', subtitle: 'Artist', art: A5 }, null, 'tp:/a7');
+  assert.equal(album.includes('data-big'), false);
+  assert.equal(askedFor(A5).length, 0);
+  // Many playlist covers never touch the host's four-cover large store or push out Now playing.
+  for (let n = 0; n < 25; n++) {
+    applePlaylistCard({ kind: 'card', ref: ref('playlist', 'p' + n), title: 'List ' + n, subtitle: null, art: '/art/' + (0xabc000 + n).toString(16).padStart(32, '0') + '.jpg' }, null, 'i' + n);
+  }
+  assert.equal(askedFor(NP_ART).length, beforeNP + 1, 'only the large Now playing cover asked');
+  assert.equal(HR.big.get(NP_ART), NP_HI, 'playlist rows never evict the large Now playing cover');
+  // Sidebar rows and playlist tiles draw through artHtml, not a large-cover helper.
+  assert.doesNotMatch(read('ui/js/views/sidebar.js'), /playlistArtHtml|wantPlaylistHiRes|wantHiRes|bigArtHtml/);
+  assert.doesNotMatch(read('ui/js/views/appleBrowse.js'), /playlistArtHtml|wantPlaylistHiRes/);
+  assert.doesNotMatch(read('ui/js/appleHiRes.js'), /wantPlaylistHiRes|playlistArtHtml|HIRES_QUEUE/);
+  hiRes.dropHiRes();
 });
 
 test('a large cover asks once for its high-resolution form, and a local song never asks', () => {

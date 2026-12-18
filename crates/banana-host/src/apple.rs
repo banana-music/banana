@@ -1471,6 +1471,12 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
                 card.subtitle = card
                     .subtitle
                     .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
+                card.catalog_id = card.catalog_id.filter(|id| {
+                    card.reference.provider == ResourceProvider::AppleMusic
+                        && card.reference.namespace == ResourceNamespace::Catalog
+                        && card.reference.kind == ResourceKind::Playlist
+                        && banana_ipc::is_apple_path_id(id)
+                });
                 card.art_key = valid_browse_art_key(card.art_key);
                 AppleBrowseItem::Card(card)
             }
@@ -4383,6 +4389,7 @@ mod tests {
                 title: "Album card".into(),
                 subtitle: Some("Artist".into()),
                 track_count: Some(9),
+                catalog_id: None,
                 art_key: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
@@ -4390,6 +4397,7 @@ mod tests {
                 title: "Playlist card".into(),
                 subtitle: None,
                 track_count: None,
+                catalog_id: Some("pl.5".into()),
                 art_key: None,
             }),
         ];
@@ -4445,6 +4453,7 @@ mod tests {
                 title: "List".into(),
                 subtitle: None,
                 track_count: None,
+                catalog_id: None,
                 art_key: Some(key("b3c-1")),
             }),
             AppleBrowseItem::Shelf(AppleBrowseShelf {
@@ -4456,6 +4465,7 @@ mod tests {
                         title: "Album".into(),
                         subtitle: None,
                         track_count: None,
+                        catalog_id: None,
                         art_key: Some(key("b3c-2")),
                     }),
                     AppleBrowseItem::Song(AppleBrowseSongRow {
@@ -4756,6 +4766,7 @@ mod tests {
                     title: quotes.clone(),
                     subtitle: Some(quotes.clone()),
                     track_count: Some(10),
+                    catalog_id: None,
                     art_key: Some(key),
                 }));
             }
@@ -5093,6 +5104,7 @@ mod tests {
             title: "Library Album".into(),
             subtitle: Some("Artist".into()),
             track_count: Some(9),
+            catalog_id: None,
             art_key: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
@@ -5128,6 +5140,7 @@ mod tests {
             title: "Library Artist".into(),
             subtitle: None,
             track_count: None,
+            catalog_id: None,
             art_key: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
@@ -5150,6 +5163,7 @@ mod tests {
             title: "Artist Album".into(),
             subtitle: Some("Library Artist".into()),
             track_count: None,
+            catalog_id: None,
             art_key: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
@@ -5243,6 +5257,7 @@ mod tests {
             title: "T".repeat(900),
             subtitle: Some("S".repeat(900)),
             track_count: None,
+            catalog_id: None,
             art_key: None,
         }));
         items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
@@ -5314,6 +5329,7 @@ mod tests {
                     title: quotes.clone(),
                     subtitle: Some(quotes.clone()),
                     track_count: Some(10),
+                    catalog_id: None,
                     art_key: None,
                 }));
             }
@@ -5421,6 +5437,7 @@ mod tests {
                     title: quotes.clone(),
                     subtitle: Some(quotes.clone()),
                     track_count: Some(10),
+                    catalog_id: None,
                     art_key: None,
                 }));
             }
@@ -5934,6 +5951,7 @@ mod tests {
                 title: "List".into(),
                 subtitle: None,
                 track_count: None,
+                catalog_id: None,
                 art_key: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
@@ -5941,6 +5959,7 @@ mod tests {
                 title: "Album".into(),
                 subtitle: None,
                 track_count: None,
+                catalog_id: None,
                 art_key: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
@@ -5948,6 +5967,7 @@ mod tests {
                 title: "Catalog List".into(),
                 subtitle: None,
                 track_count: None,
+                catalog_id: None,
                 art_key: None,
             }),
         ];

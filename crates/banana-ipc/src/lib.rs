@@ -802,7 +802,10 @@ pub struct AppleBrowseSongRow {
     pub art_key: Option<AppleBrowseArtKey>,
 }
 
-/// An album or playlist card with a typed resource reference, bounded text and optional count or art key.
+/// An album or playlist card with a typed resource reference, bounded text and optional count or art key. A catalog
+/// playlist card may also carry Apple's stable catalog playlist id as non-reference metadata (`catalog_id`): it names the
+/// playlist across refreshes, while the reference stays an opaque handle this host issued. It is never sent to the host
+/// from the page or stored as a reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppleBrowseCard {
@@ -812,6 +815,8 @@ pub struct AppleBrowseCard {
     pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_key: Option<AppleBrowseArtKey>,
 }
@@ -1161,9 +1166,9 @@ struct AppleHiResArtPayload {
     art_url: String,
 }
 
-/// An Apple catalog id that is safe in a request path: letters, digits, `.`, `_` and `-`, with at least one letter or digit,
-/// no `..`, at most [`MAX_APPLE_ID_BYTES`].
-fn is_apple_path_id(s: &str) -> bool {
+/// An Apple catalog id that is safe in a request path or as non-reference card metadata: letters, digits, `.`, `_` and
+/// `-`, with at least one letter or digit, no `..`, at most [`MAX_APPLE_ID_BYTES`].
+pub fn is_apple_path_id(s: &str) -> bool {
     (1..=MAX_APPLE_ID_BYTES).contains(&s.len())
         && !s.contains("..")
         && s.bytes()

@@ -2,14 +2,14 @@ import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
-import {APPLE_ROW_PREFIX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, libState, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
+import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedCatalogId, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanRef, refKey, sameRef} from './logic/appleWire.js';
+import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
 import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
-import {Lib, S} from './state.js';
+import {APPLE_SAVED_KEY, Lib, S, save, store} from './state.js';
 import {$} from './ui/dom.js';
 import {closeMenu, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -24,9 +24,13 @@ import {renderView} from './views/index.js';
    account or a new storefront clears it at once, and nothing is written to the page's saved state. */
 
 export const BROWSE_TIMEOUT_MS = 15000;
-/* Bounded like the host: at most eight collections, and a list stops offering Load more after eight pages. */
+/* Bounded like the host: at most eight collections, and a collection keeps at most eight pages of 25 rows in the worker.
+   Page nine retires the oldest page and its play/open bindings, so the UI list cap is derived from those retained rows
+   (8 x 25 = 200) and never shows rows that can no longer open. */
 export const COL_LIMIT = 8;
-export const MAX_LIST_ITEMS = 5000;
+export const LIST_MAX_PAGES = 8;
+export const LIST_PAGE_ROWS = 25;
+export const MAX_LIST_ITEMS = LIST_MAX_PAGES * LIST_PAGE_ROWS;
 export const RECOVERY_MAX_PAGES = 8;
 /* The host refuses a next page asked for within 250 ms of the last one (its Load more cooldown), so a page that nobody
    clicked for waits a little longer than that. */
@@ -147,6 +151,145 @@ export function sidebarCard(id) {
  return card ? {entry: e, card} : null;
 }
 
+/* ---------- Saved catalog playlists ----------
+   The page keeps a bounded Banana-owned list of catalog playlist metadata for this Apple account session, joined to the
+   sidebar by live cards in this run. No host reference is stored on disk: references can be reused for another playlist
+   after a restart, so savedRefs remembers one only in memory while this run issued it and a live card confirms the supplied
+   title/subtitle. The sidebar rows are the live library rows when the same reference is already there, else the saved
+   records with a matched live cover and any reference issued in this run. */
+const savedRefs = new Map();
+const isCatalogPlaylist = ref => !!ref && ref.namespace === 'catalog' && ref.kind === 'playlist';
+function savedRecords() {
+ const raw = Array.isArray(store.appleSaved) ? store.appleSaved : [];
+ const clean = cleanSavedApplePlaylists(raw);
+ if (JSON.stringify(clean) !== JSON.stringify(raw)) { store.appleSaved = clean; save(); }
+ const keep = new Set(clean.map(r => r.id));
+ for (const id of [...savedRefs.keys()]) if (!keep.has(id)) savedRefs.delete(id);
+ return clean;
+}
+export function appleSavedRecords() { return savedRecords().slice(); }
+function clearSavedSession() {
+ savedRefs.clear();
+ if (store.appleSaved.length) store.appleSaved = [];
+ // Remove the session key directly: write() saves localStorage first, so a full localStorage could keep the old list.
+ try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(APPLE_SAVED_KEY); } catch { /* blocked storage */ }
+}
+function livePlaylistCards() {
+ const cards = [];
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   if (it.kind === 'card' && it.ref && it.ref.kind === 'playlist') cards.push(it);
+   else if (it.kind === 'shelf') for (const x of it.items) if (x.kind === 'card' && x.ref && x.ref.kind === 'playlist') cards.push(x);
+  }
+ }
+ return cards;
+}
+function relinkSaved() {
+ const records = savedRecords();
+ if (!records.length) return false;
+ const cards = livePlaylistCards();
+ let changed = false;
+ for (const rec of records) {
+  const bound = savedRefs.get(rec.id) || null;
+  const match = resolveSavedCard(rec, bound, cards);
+  if (!match) continue;
+  const ref = cleanRef(match.ref || (match.card && match.card.ref));
+  if (ref && (!bound || !sameRef(bound, ref))) savedRefs.set(rec.id, ref);
+  if (!isCatalogId(rec.catalogId) && match.card && isCatalogId(match.card.catalogId)) { rec.catalogId = match.card.catalogId; changed = true; }
+  if (!rec.genre) { const genre = cleanGenre(match.card.genre) || genreFromSubtitle(match.card.subtitle); if (genre) { rec.genre = genre; changed = true; } }
+  if (rec.trackCount == null && Number.isInteger(match.card.trackCount) && match.card.trackCount > 0) { rec.trackCount = match.card.trackCount; changed = true; }
+ }
+ if (changed) { store.appleSaved = cleanSavedApplePlaylists(records); save(); }
+ return changed;
+}
+function catalogIdForRef(ref) {
+ const clean = cleanRef(ref);
+ if (!isCatalogPlaylist(clean)) return null;
+ for (const card of livePlaylistCards()) {
+  if (sameRef(cleanRef(card.ref), clean) && isCatalogId(card.catalogId)) return card.catalogId;
+ }
+ for (const rec of savedRecords()) {
+  const stable = savedCatalogId(rec);
+  if (stable && sameRef(cleanRef(savedRefs.get(rec.id) || null), clean)) return stable;
+ }
+ return null;
+}
+function playlistSaveInfo(x) {
+ if (!x) return null;
+ if (x.collection) {
+  const ref = cleanRef(x.collection);
+  if (!isCatalogPlaylist(ref)) return null;
+  return {ref, title: typeof x.title === 'string' ? x.title : '', subtitle: typeof x.sub === 'string' ? x.sub : null, genre: x.genre, trackCount: x.trackCount ?? null, catalogId: catalogIdForRef(ref)};
+ }
+ const it = x.item;
+ if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist') return null;
+ const ref = cleanRef(it.ref);
+ if (!isCatalogPlaylist(ref)) return null;
+ return {ref, title: it.title, subtitle: it.subtitle || null, genre: it.genre, trackCount: Number.isInteger(it.trackCount) ? it.trackCount : null, catalogId: isCatalogId(it.catalogId) ? it.catalogId : null};
+}
+export function saveApplePlaylist(item) {
+ const ref = cleanRef(item && item.ref);
+ if (!isCatalogPlaylist(ref)) return null;
+ const catalogId = isCatalogId(item && item.catalogId) ? item.catalogId : null;
+ const info = {ref, title: item.title, subtitle: item.subtitle || null, genre: item.genre, trackCount: item.trackCount ?? null, catalogId};
+ const title = String(info.title || '').trim().slice(0, 200);
+ if (!title) return null;
+ const subtitle = typeof info.subtitle === 'string' && info.subtitle.trim() ? info.subtitle.trim().slice(0, 512) : null;
+ const saved = savedRecords();
+ const card = {kind: 'card', ref, title, subtitle};
+ if (catalogId) card.catalogId = catalogId;
+ // The exact record already bound to this live card in this run.
+ let rec = saved.find(r => {
+  const bound = cleanRef(savedRefs.get(r.id) || null);
+  return isCatalogPlaylist(bound) && sameRef(bound, ref) && savedMetaMatches(r, card);
+ }) || null;
+ // The same stable catalog playlist under a current-run reference.
+ if (!rec && catalogId) rec = saved.find(r => savedCatalogId(r) === catalogId && savedMetaMatches(r, card)) || null;
+ // An explicit re-save may bind a metadata-only record, but never one already bound to a different live card and never
+ // one that already holds a stable id that this card cannot confirm.
+ if (!rec) {
+  rec = saved.find(r => {
+   if (isCatalogId(r.catalogId)) return false;
+   const bound = cleanRef(savedRefs.get(r.id) || null);
+   if (isCatalogPlaylist(bound) && !sameRef(bound, ref)) return false;
+   return savedMetaMatches(r, card);
+  }) || null;
+ }
+ if (!rec) {
+  if (saved.length >= SAVED_APPLE_MAX) {
+   const oldest = saved.reduce((min, r, i) => r.savedAt < saved[min].savedAt ? i : min, 0);
+   const [gone] = saved.splice(oldest, 1);
+   if (gone) savedRefs.delete(gone.id);
+  }
+  const n = saved.reduce((max, r) => Math.max(max, Number(r.id.slice('appleSaved:'.length)) || 0), 0) + 1;
+  rec = {id: 'appleSaved:' + n, title, subtitle, trackCount: Number.isInteger(info.trackCount) && info.trackCount > 0 && info.trackCount < 100000 ? info.trackCount : null, savedAt: Date.now(), catalog: true};
+  if (catalogId) rec.catalogId = catalogId;
+  saved.push(rec);
+ } else {
+  rec.catalog = true;
+  if (!isCatalogId(rec.catalogId) && catalogId) rec.catalogId = catalogId;
+  if (rec.trackCount == null && Number.isInteger(info.trackCount) && info.trackCount > 0) rec.trackCount = info.trackCount;
+ }
+ const genre = cleanGenre(info.genre) || genreFromSubtitle(rec.subtitle);
+ if (genre) rec.genre = genre;
+ // This reference came from the live item in this run and its title/subtitle matched the saved record.
+ savedRefs.set(rec.id, ref);
+ store.appleSaved = cleanSavedApplePlaylists(saved);
+ save();
+ syncAppleSidebar();
+ return rec;
+}
+export function removeApplePlaylist(item) {
+ const saved = savedRecords();
+ const rec = savedPlaylistFor(saved, item, savedRefs, livePlaylistCards());
+ if (!rec) return false;
+ savedRefs.delete(rec.id);
+ store.appleSaved = cleanSavedApplePlaylists(saved.filter(r => r.id !== rec.id));
+ save();
+ syncAppleSidebar();
+ return true;
+}
+export function isApplePlaylistSaved(item) { return !!savedPlaylistFor(savedRecords(), item, savedRefs, livePlaylistCards()); }
 /* Keeps the sidebar's Apple Music rows fed by the live account and the playlists read, and starts that read when it can.
    Rows from the last good read of this account generation stay while a Retry loads or fails, so the list never blanks. */
 let sidebarKey = '';
@@ -157,17 +300,74 @@ export function syncAppleSidebar(force = false) {
  const e = connected ? ensureSidebarPlaylists() : null;
  if (e && e.state === 'done') AB.sideLast = e.items.slice();
  const rows = e ? sidebarAppleRows(sideItems(e), AB.played) : [];
+ if (connected) relinkSaved();
+ let saved = connected ? savedRowsFor(e) : [];
  const failure = e ? sideFailure(e) : null;
  const snap = {
   on, connected, enabled: connected && AB.gen !== null ? AB.enabled : null,
   state: failure !== null ? 'failed' : e ? e.state : 'idle', error: failure, partial: failure !== null && e.state === 'done', retrying: !!AB.sideRetry,
-  count: null, rows
+  count: null, rows, saved
  };
- const key = JSON.stringify({...snap, rows: rows.map(r => [r.id, r.title, r.trackCount, artKey(r.art), r.played])});
+ const key = JSON.stringify({...snap, rows: rows.map(r => [r.id, r.title, r.trackCount, artKey(r.art), r.played]), saved: saved.map(r => [r.id, r.title, r.trackCount, artKey(r.art), r.ref ? refKey(r.ref) : '', r.genre || ''])});
  if (key === sidebarKey && !force) return;
  sidebarKey = key;
  setSidebarApple(snap);
  if (typeof AB.onSidebar === 'function') AB.onSidebar();
+}
+function savedRowsFor(entry) {
+ const records = savedRecords();
+ if (!records.length) return [];
+ const cards = livePlaylistCards();
+ const liveLibCards = entry && entry.state === 'done' ? sideItems(entry) : [];
+ const rows = savedAppleRows(records, savedRefs, cards, AB.played);
+ return rows.filter(row => {
+  const rec = records.find(r => r.id === row.id);
+  // Only the same live library card hides a saved row; a same-named unrelated card never does.
+  return !liveLibCards.some(card => row.ref && sameRef(row.ref, card.ref) && savedMetaMatches(rec, card));
+ });
+}
+/* The live card object and owning entry for a resolved card: keep the real item so cardOrigin names the feed that owns
+   it (stale recovery refreshes that feed), falling back to a ref scan if identity was lost. */
+function cardOwner(card, ref) {
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   if (it === card) return {entry, card: it};
+   if (it.kind === 'shelf') for (const x of it.items) if (x === card) return {entry, card: x};
+  }
+ }
+ if (!isCatalogPlaylist(ref)) return null;
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   if (it.kind === 'card' && sameRef(cleanRef(it.ref), ref)) return {entry, card: it};
+   if (it.kind === 'shelf') for (const x of it.items) if (x.kind === 'card' && sameRef(cleanRef(x.ref), ref)) return {entry, card: x};
+  }
+ }
+ return null;
+}
+function openSavedPlaylist(id) {
+ if (!savedRecords().some(r => r.id === id)) return;
+ relinkSaved();
+ const rec = savedRecords().find(r => r.id === id);
+ if (!rec) return;
+ const cards = livePlaylistCards();
+ const match = resolveSavedCard(rec, savedRefs.get(id) || null, cards);
+ let origin = null, item = null, ref = null;
+ if (match) {
+  const owner = cardOwner(match.card, match.ref);
+  const live = owner ? owner.card : match.card;
+  ref = cleanRef(match.ref || (live && live.ref));
+  item = live;
+  if (owner) origin = cardOrigin(owner.entry, live);
+ } else {
+  const runRef = cleanRef(savedRefs.get(id) || null);
+  // If a live card still uses this reference but did not match the saved record, the handle no longer belongs to it.
+  const conflict = isCatalogPlaylist(runRef) && cards.some(card => sameRef(cleanRef(card.ref), runRef));
+  if (isCatalogPlaylist(runRef) && !conflict) { ref = runRef; item = {...rec, ref}; }
+ }
+ // A saved record after a restart has no live match and no reference this run issued: fail locally, never send an old ref.
+ if (!isCatalogPlaylist(ref)) { toast(BROWSE_LINES.itemGone); return; }
+ if (ref && !savedRefs.has(id)) savedRefs.set(id, ref);
+ openList('playlistTracks', ref, item.title, item.subtitle, origin, item.genre);
 }
 /* The quiet retries are counted again once the list is whole or longer than it has been since it last was. Loading the same
    first pages again is no progress, so a next page that always fails cannot keep them going for good. */
@@ -299,6 +499,18 @@ const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTracks' :
 const cardStableKey = it => it && it.kind === 'card'
  ? 'card|' + it.ref.namespace + '|' + it.ref.kind + '|' + it.title + '|' + (it.subtitle || '') + '|' + (it.trackCount == null ? '' : it.trackCount)
  : '';
+/* A catalog playlist card with a stable catalog id names the same playlist when its title and subtitle also match, even
+   after a refresh gives it a new opaque handle. Other cards have no identity here beyond their reference: metadata alone
+   is never proof. */
+const sameCatalogPlaylist = (original, candidate) => !!(original && candidate
+ && original.kind === 'card' && candidate.kind === 'card'
+ && original.ref && candidate.ref
+ && original.ref.namespace === 'catalog' && original.ref.kind === 'playlist'
+ && candidate.ref.namespace === 'catalog' && candidate.ref.kind === 'playlist'
+ && isCatalogId(original.catalogId)
+ && candidate.catalogId === original.catalogId
+ && candidate.title === original.title
+ && (candidate.subtitle || '') === (original.subtitle || ''));
 /* Visits cards in a feed directly or inside nested recommendation shelves, and rows/tabs in list pages. */
 function eachFreshItem(entry, fn) {
  for (const it of entry.items) {
@@ -307,19 +519,24 @@ function eachFreshItem(entry, fn) {
  }
  return false;
 }
-/* Exact typed references win even when cards reorder. Metadata-only candidates are never used to open or play an item:
-   the wire cannot attest that a cursorless page is complete rather than trimmed, so the scan is exact-reference-only.
-   Two indistinguishable candidates still report ambiguity instead of picking by position. */
+/* Exact typed references win even when cards reorder. A catalog playlist card with the same stable catalog id and
+   matching title/subtitle is the same playlist even when its opaque handle changed, so it is an exact identity match
+   too. Metadata-only candidates are never used to open or play an item: the wire cannot attest that a cursorless page
+   is complete rather than trimmed, so without a stable catalog id the scan stays exact-reference-only. Two
+   indistinguishable candidates still report ambiguity instead of picking by position. */
 function matchFreshCard(entry, original) {
  const wantRef = cleanRef(original && original.ref), wantKey = cardStableKey(original);
- let exact = null; const candidates = [];
+ let exactRefCard = null, catalogCard = null; const candidates = [];
  eachFreshItem(entry, it => {
   if (!it || it.kind !== 'card') return false;
-  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exact = it; return true; }
+  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exactRefCard = it; return true; }
+  if (!catalogCard && sameCatalogPlaylist(original, it)) catalogCard = it;
   if (wantKey && cardStableKey(it) === wantKey) candidates.push(it);
   return false;
  });
- return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
+ const exact = exactRefCard || catalogCard;
+ if (exact) return {exact, fallback: null, ambiguous: false};
+ return {exact: null, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
 function matchFreshShelf(entry, origin) {
  const wantRef = cleanRef(origin && origin.ref);
@@ -331,21 +548,22 @@ function matchFreshShelf(entry, origin) {
  }
  return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
-function remapDetail(entry, freshRef, title, sub) {
+function remapDetail(entry, freshRef, title, sub, genre) {
  const oldKey = entry.key, newKey = colKey(entry.view, freshRef);
  const origin = AB.origins.get(oldKey) || entry.origin || null;
  entry.detail = freshRef;
  if (title) entry.title = title;
  if (sub !== undefined) entry.sub = sub;
+ if (genre !== undefined) entry.genre = genre;
  if (origin) entry.origin = origin;
  if (newKey !== oldKey) {
   if (AB.cols.get(oldKey) === entry) AB.cols.delete(oldKey);
   entry.key = newKey; AB.cols.set(newKey, entry);
   if (origin) { AB.origins.delete(oldKey); AB.origins.set(newKey, origin); }
  }
- const fix = r => r && r.name === 'appleList' && r.id === oldKey ? {...r, id: newKey, ref: freshRef, title: entry.title || r.title, sub: entry.sub !== null && entry.sub !== undefined ? entry.sub : r.sub} : r;
+ const fix = r => r && r.name === 'appleList' && r.id === oldKey ? {...r, id: newKey, ref: freshRef, title: entry.title || r.title, sub: entry.sub !== null && entry.sub !== undefined ? entry.sub : r.sub, ...(entry.genre || r.genre ? {genre: entry.genre || r.genre} : {})} : r;
  const cur = fix(route);
- if (cur !== route && (cur.id !== route.id || cur.ref !== route.ref || cur.title !== route.title || cur.sub !== route.sub)) setRoute(cur);
+ if (cur !== route && (cur.id !== route.id || cur.ref !== route.ref || cur.title !== route.title || cur.sub !== route.sub || cur.genre !== route.genre)) setRoute(cur);
  for (const list of [backStack, fwdStack]) for (let i = 0; i < list.length; i++) {
   const item = list[i];
   if (item && item.route) { const n = fix(item.route); if (n !== item.route) list[i] = {...item, route: n}; }
@@ -360,11 +578,12 @@ function ownerEntry(origin, child) {
  if (!parent) parent = newEntry(origin.view, origin.detail || null);
  return parent;
 }
-/* A refresh of the owning feed has arrived: look for the exact typed reference. When it is not on the loaded pages yet,
-   keep following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the
-   scan ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting
-   exhaustion. Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly
-   because staleTries is already one. */
+/* A refresh of the owning feed has arrived: look for the exact typed reference, or for a catalog playlist card with the
+   same stable catalog id and matching metadata when its handle rotated. When it is not on the loaded pages yet, keep
+   following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the scan
+   ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting exhaustion.
+   Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly because
+   staleTries is already one. */
 function makeRecoveryHandler(entry, origin, retryMode) {
  const handler = freshParent => {
   if (!appleConnected() || AB.gen === null || AB.cols.get(entry.key) !== entry) return;
@@ -395,7 +614,8 @@ function makeRecoveryHandler(entry, origin, retryMode) {
   }
   const fits = freshRef && (origin.kind === 'shelf' ? freshRef.kind === 'shelf' : detailViewOf(freshRef) === entry.view);
   if (!fits) { fail(entry, retryMode, 'notFound'); return; }
-  remapDetail(entry, freshRef, title, sub);
+  const genre = origin.kind === 'shelf' ? undefined : freshItem.genre;
+  remapDetail(entry, freshRef, title, sub, genre);
   if (!request(entry, retryMode)) { fail(entry, retryMode, 'unavailable'); return; }
   repaintFor(entry);
  };
@@ -577,6 +797,8 @@ export function onAppleBrowsePage(p) {
   purgeSongs(oldSongs);
  }
  const sidebar = isSidebar(entry);
+ const hasSaved = savedRecords().length > 0;
+ if (hasSaved) { relinkSaved(); syncAppleSidebar(); }
  if (sidebar) { clearSideRetry(); syncAppleSidebar(); }
  const after = entry.after; entry.after = [];
  repaintFor(entry);
@@ -659,8 +881,9 @@ function repaintArt() {
  AB.artTimer = 0;
  const dirty = [...AB.artDirty];
  AB.artDirty.clear();
- // The sidebar rows draw the covers of the playlists read: they take them first, without a page redraw.
- if (dirty.some(isSidebar)) syncAppleSidebar(true);
+ // The sidebar rows draw the covers of the playlists read: they take them first, without a page redraw. Saved rows
+ // also take a cover that arrives on their matched card in any loaded list.
+ if (dirty.some(isSidebar) || (dirty.length && savedRecords().length)) syncAppleSidebar(true);
  if (route.name === 'appleList' || dirty.some(e => pageRegion(e) !== null)) renderView({keepFocus: true});
 }
 /* The cover of an album or playlist card the page has loaded, for the header of its list page; undefined when none has one. */
@@ -700,7 +923,7 @@ export function dropBrowse(accountEnded = true) {
  // The sidebar's Apple rows, their last good read and quiet retry go with the generation; their play order with the account.
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
- if (accountEnded) { dropHiRes(); AB.played.clear(); }
+ if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
  AB.origins.clear();
  clearReg();
@@ -788,11 +1011,14 @@ function focusRow(entry) {
 }
 
 /* ---------- Routes ---------- */
-export function listRoute(view, detail, title, sub = null) {
+export function listRoute(view, detail, title, sub = null, genre = null) {
  const ref = detail ? cleanRef(detail) : null;
- return {name: 'appleList', id: colKey(view, ref), view, ref, title, sub, gen: AB.gen};
+ const clean = cleanGenre(genre);
+ const r = {name: 'appleList', id: colKey(view, ref), view, ref, title, sub, gen: AB.gen};
+ if (clean) r.genre = clean;
+ return r;
 }
-export function openList(view, detail, title, sub = null, origin = null) {
+export function openList(view, detail, title, sub = null, origin = null, genre = null) {
  if (!viewOn(view)) return;
  const ref = detail ? cleanRef(detail) : null;
  if (detail && !ref) return;
@@ -803,7 +1029,7 @@ export function openList(view, detail, title, sub = null, origin = null) {
   const old = AB.cols.get(key);
   if (old && old.state === 'failed' && (old.error === 'notFound' || old.error === 'ambiguous')) { retire(old); AB.cols.delete(key); }
  }
- go(listRoute(view, ref, title, sub));
+ go(listRoute(view, ref, title, sub, genre));
  pruneOrigins();
 }
 const cardOpenable = item => !!(item && item.kind === 'card' && item.ref && detailViewOf(item.ref));
@@ -869,12 +1095,18 @@ function itemMenu(btn, x) {
    actCollection(it.ref, it.title, {queue: true}, cardOrigin(entry, it));
   }
  };
- if (x.collection) {
-  openMenu(btn, [{id: 'queue', label: BROWSE_LINES.addToQueue}], {align: 'right', onPick: () => actCollection(x.collection, x.title, {queue: true})});
-  return;
- }
- const it = x.item;
- openMenu(btn, [{id: 'queue', label: BROWSE_LINES.addToQueue}], {align: 'right', onPick: () => queueItem(it, x.entry)});
+ const info = playlistSaveInfo(x);
+ const saved = info ? savedPlaylistFor(savedRecords(), info, savedRefs, livePlaylistCards()) : null;
+ const items = [{id: 'queue', label: BROWSE_LINES.addToQueue}];
+ if (info) items.push({id: saved ? 'unsave' : 'save', label: saved ? BROWSE_LINES.removeFromSidebar : BROWSE_LINES.savePlaylist});
+ const pickItem = id => {
+  if (id === 'queue') {
+   if (x.collection) actCollection(x.collection, x.title, {queue: true});
+   else queueItem(x.item, x.entry);
+  } else if (id === 'save' && info) saveApplePlaylist(info);
+  else if (id === 'unsave' && info) removeApplePlaylist(info);
+ };
+ openMenu(btn, items, {align: 'right', onPick: pickItem});
 }
 
 /* Clicks on Apple controls. True when the action was one of these. */
@@ -883,14 +1115,16 @@ export function browseAct(act, el) {
  switch (act) {
   // A sidebar row opens its Apple playlist page exactly as its Library card does, with the read as the card's owner.
   case 'appleSidebarOpen': {
-   const found = sidebarCard(el && el.dataset ? el.dataset.id : undefined);
-   if (found && cardOpenable(found.card)) openList(detailViewOf(found.card.ref), found.card.ref, found.card.title, found.card.subtitle, cardOrigin(found.entry, found.card));
+   const id = el && el.dataset ? el.dataset.id : undefined;
+   if (isSavedAppleId(id)) { openSavedPlaylist(id); return true; }
+   const found = sidebarCard(id);
+   if (found && cardOpenable(found.card)) openList(detailViewOf(found.card.ref), found.card.ref, found.card.title, found.card.subtitle, cardOrigin(found.entry, found.card), found.card.genre);
    return true;
   }
   case 'appleSidebarRetry': retrySidebarPlaylists(); return true;
   case 'appleOpen': {
    const it = x && x.item;
-   if (cardOpenable(it)) openList(detailViewOf(it.ref), it.ref, it.title, it.subtitle, cardOrigin(x.entry, it));
+   if (cardOpenable(it)) openList(detailViewOf(it.ref), it.ref, it.title, it.subtitle, cardOrigin(x.entry, it), it.genre);
    return true;
   }
   case 'applePlay': {

@@ -200,6 +200,9 @@ export function cleanArtistFailed(p) {
      appleBrowsePage {id, provider, generation, view, detail?, collection, items, next_cursor?}
                                                                 id is the appleBrowse message id; at most 25 items, each a song
                                                                 row, a card or a shelf of at most 10 song rows and cards
+                                                                A catalog playlist card may carry catalogId, Apple's stable
+                                                                catalog playlist id as non-reference metadata (safe id text,
+                                                                never a host handle or address).
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
      appleBrowseArt {provider, generation, collection, art_key, resource_id, art_url}
                                                                 the cover of one row or card, sent after its page: art_key is the
@@ -222,6 +225,26 @@ export const HANDLE = /^[A-Za-z0-9_-]{1,64}$/;
 const handle = v => typeof v === 'string' && HANDLE.test(v);
 const gen = v => Number.isSafeInteger(v) && v >= 0;
 const clip = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+const MAX_GENRE = 40;
+/* Apple's stable catalog playlist id as metadata: the same closed safe-id form as other catalog ids, never a reference. */
+export const isCatalogId = v => typeof v === 'string' && APPLE_ID.test(v) && !v.includes('..');
+
+/* A playlist genre from Apple's own data. `"Apple Music: rock"` carries the genre after the provider prefix; keep the
+   supplied word and title-case it (`Rock`), never invent one. Anything else is not a genre. */
+export function genreFromSubtitle(subtitle) {
+ if (typeof subtitle !== 'string') return undefined;
+ const m = /^\s*Apple\s+Music\s*:\s*(.+?)\s*$/i.exec(subtitle);
+ if (!m) return undefined;
+ const text = m[1].replace(/\s+/g, ' ').trim();
+ if (!text || text.length > MAX_GENRE || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+ return text.replace(/(^|[\s/-])(\p{L})/gu, (_, pre, ch) => pre + ch.toUpperCase());
+}
+export function cleanGenre(value) {
+ if (typeof value !== 'string') return undefined;
+ const text = value.replace(/\s+/g, ' ').trim();
+ if (!text || text.length > MAX_GENRE || /[\u0000-\u001f\u007f]/.test(text)) return undefined;
+ return text;
+}
 
 /* A typed reference the host issued, or null. Only an Apple Music reference of a kind the page can open is kept; the four
    fields are copied, so an extra field never travels back to the host. */
@@ -276,6 +299,9 @@ function cleanCard(c) {
  if (!title) return null;
  const sub = clip(c.subtitle, MAX_CARD_TEXT).trim();
  const card = {kind: 'card', ref, title, subtitle: sub || null, trackCount: u32(c.trackCount) && c.trackCount > 0 && c.trackCount < 100000 ? c.trackCount : null};
+ const genre = genreFromSubtitle(sub);
+ if (genre) card.genre = genre;
+ if (ref.namespace === 'catalog' && ref.kind === 'playlist' && isCatalogId(c.catalogId)) card.catalogId = c.catalogId;
  if (handle(c.artKey)) card.artKey = c.artKey;
  return card;
 }

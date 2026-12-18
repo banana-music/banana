@@ -10,7 +10,7 @@ import { installEnv } from './env.mjs';
 const env = installEnv();
 globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
 const { onBridge, A, QUEUE_CAP } = await import('../../ui/js/host.js');
-const { S, Lib, song, loadLibrary, store, KEY, save, flushSave } = await import('../../ui/js/state.js');
+const { S, Lib, song, loadLibrary, store, KEY, APPLE_SAVED_KEY, save, flushSave } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 loadLibrary(DEMO);
 const wire = await import('../../ui/js/logic/appleWire.js');
@@ -54,7 +54,7 @@ const songRow = (n, { pos, key, title, artist, album, ms, availability = 'playab
  kind: 'song', occurrenceKey: key || ('w' + (++occ)), position: pos !== undefined ? pos : ++occ, availability,
  track: { identity: identity || { catalog: 'c' + n }, libraryId: null, title: title || ('Song ' + n), artist: artist || ('Artist ' + n), album: album === undefined ? ('Album ' + n) : album, durationMs: ms === undefined ? 200000 : ms }
 });
-const card = (kind, id, title, subtitle, extra = {}) => ({ kind: 'card', reference: ref(kind, id, extra.ns || 'catalog'), title, subtitle: subtitle === undefined ? ('Sub ' + id) : subtitle, trackCount: extra.trackCount === undefined ? null : extra.trackCount });
+const card = (kind, id, title, subtitle, extra = {}) => ({ kind: 'card', reference: ref(kind, id, extra.ns || 'catalog'), title, subtitle: subtitle === undefined ? ('Sub ' + id) : subtitle, trackCount: extra.trackCount === undefined ? null : extra.trackCount, ...(extra.catalogId !== undefined ? { catalogId: extra.catalogId } : {}) });
 const shelf = (id, title, items) => ({ kind: 'shelf', reference: ref('shelf', id), title, items });
 const colByView = new Map();
 /* A page for the first read of a view gets a fresh collection key; a next page (extra.more) keeps the key of the
@@ -189,11 +189,94 @@ test('library views, sections and references are cleaned and gated; Favorites st
  m = libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] });
  assert.deepEqual(m.chips, ['2 songs shown'], 'loaded counts stay neutral with unknown durations too');
  assert.equal(m.footer, '');
+
+ assert.equal(libLogic.detailMeta(r, { state: 'done', cursor: null, items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 0 } }] }).chips.join(), '2 songs shown');
+ // A supplied `Apple Music: rock` curator line becomes a title-cased genre chip, never a raw byline; real bylines stay.
+ const doneSongs = { state: 'done', items: [{ kind: 'song', track: { durationMs: 200000 } }, { kind: 'song', track: { durationMs: 240000 } }] };
+ const rockMeta = libLogic.detailMeta({ ...r, sub: 'Apple Music: rock' }, doneSongs);
+ assert.deepEqual(rockMeta.chips, ['2 songs shown', 'Rock']);
+ assert.equal(rockMeta.byline, '');
+ assert.equal(rockMeta.genre, 'Rock');
+ assert.equal(wire.genreFromSubtitle('Apple Music: rock'), 'Rock');
+ assert.equal(wire.genreFromSubtitle('  apple music :  hip-hop  '), 'Hip-Hop');
+ assert.equal(wire.genreFromSubtitle('Curated by Sam'), undefined);
+ assert.equal(wire.genreFromSubtitle('Apple Music:'), undefined);
+ let bylineMeta = libLogic.detailMeta({ ...r, sub: 'Curated by Sam' }, doneSongs);
+ assert.equal(bylineMeta.byline, 'Curated by Sam');
+ assert.equal(bylineMeta.genre, '');
+ assert.deepEqual(bylineMeta.chips, ['2 songs shown']);
+ bylineMeta = libLogic.detailMeta({ ...r, sub: 'Curated by Sam', genre: 'Rock' }, doneSongs);
+ assert.equal(bylineMeta.byline, 'Curated by Sam');
+ assert.equal(bylineMeta.genre, 'Rock');
+ assert.deepEqual(bylineMeta.chips, ['2 songs shown', 'Rock']);
+ const noMeta = libLogic.detailMeta({ ...r, sub: null }, doneSongs);
+ assert.equal(noMeta.byline, '');
+ assert.equal(noMeta.genre, '');
+ assert.deepEqual(noMeta.chips, ['2 songs shown']);
+ const [rockCard] = wire.cleanBrowseItems([card('playlist', 'g1', 'Rock: hits de 2025', 'Apple Music: rock', { ns: 'catalog' })]);
+ assert.equal(rockCard.subtitle, 'Apple Music: rock', 'the supplied subtitle stays for relinking');
+ assert.equal(rockCard.genre, 'Rock');
+ assert.equal(wire.cleanBrowseItems([card('playlist', 'g2', 'Road Trip', 'Curated by Sam')])[0].genre, undefined);
+ const [catalogCard] = wire.cleanBrowseItems([card('playlist', 'c9', 'Mix', null, { catalogId: 'pl.9' })]);
+ assert.equal(catalogCard.catalogId, 'pl.9', 'a catalog playlist card keeps its stable catalog id as metadata');
+ assert.equal(wire.cleanBrowseItems([card('playlist', 'c10', 'Mix', null, { catalogId: 'bad/../id' })])[0].catalogId, undefined, 'an unsafe catalog id is dropped');
+ assert.equal(wire.cleanBrowseItems([card('playlist', 'l9', 'My list', null, { ns: 'library', catalogId: 'pl.9' })])[0].catalogId, undefined, 'library playlists never carry a catalog id');
+ // Saved catalog playlists keep metadata only, never host references; library playlists and old library refs are refused.
+ const legacy = { id: 'appleSaved:1', ref: ref('playlist', 'old', 'catalog'), title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 25, savedAt: 10 };
+ const saved = libLogic.cleanSavedApplePlaylists([
+  legacy,
+  { id: 'bad', ref: ref('playlist', 'x'), title: 'Bad id' },
+  { id: 'appleSaved:2', ref: ref('playlist', 'lib', 'library'), title: 'Library list' },
+  { id: 'appleSaved:3', ref: ref('album', 'x', 'catalog'), title: 'Not a playlist' },
+  { id: 'appleSaved:4', ref: ref('playlist', 'x', 'catalog'), title: '' },
+  { id: 'appleSaved:1', catalog: true, title: 'Duplicate id' },
+  { id: 'appleSaved:5', title: 'No catalog marker' },
+  { id: 'appleSaved:6', catalog: true, title: 'Plain metadata', subtitle: null, savedAt: 2 },
+  null
+ ]);
+ assert.equal(saved.length, 2);
+ assert.deepEqual(saved[0], { id: 'appleSaved:1', title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 25, savedAt: 10, catalog: true, genre: 'Rock' });
+ assert.equal('ref' in saved[0], false, 'the legacy host reference is dropped, never stored');
+ assert.equal('ref' in saved[1], false);
+ // Matching: an exact reference issued in this run wins only with matching title/subtitle; metadata needs one live card.
+ const exactRef = ref('playlist', 'exact', 'catalog');
+ const exactCard = { kind: 'card', ref: exactRef, title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 31, genre: 'Rock', art: '/art/' + 'b'.repeat(32) + '.jpg' };
+ const sameMetaOther = { kind: 'card', ref: ref('playlist', 'other', 'catalog'), title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 26 };
+ assert.deepEqual(libLogic.resolveSavedCard(saved[0], exactRef, [sameMetaOther, exactCard]).card.ref, exactRef, 'exact match outranks an earlier card with identical metadata');
+ assert.equal(libLogic.resolveSavedCard(saved[0], exactRef, [sameMetaOther, exactCard]).exact, true);
+ const wrongRef = ref('playlist', 'wrong-match', 'catalog');
+ assert.equal(libLogic.resolveSavedCard(saved[0], wrongRef, [{ kind: 'card', ref: wrongRef, title: 'Different playlist', subtitle: 'Someone' }]), null, 'a reference whose title differs matches nothing');
+ assert.equal(libLogic.resolveSavedCard(saved[0], null, [sameMetaOther, exactCard]), null, 'two cards with the same metadata are ambiguous');
+ assert.equal(libLogic.resolveSavedCard(saved[0], null, [exactCard]), null, 'a record without a stable id never binds by metadata alone');
+ // A stable catalog playlist id is kept as metadata, binds across a refresh and keeps same-named playlists apart.
+ const stable = libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:7', catalog: true, catalogId: 'pl.rock', title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 25, savedAt: 12 }])[0];
+ assert.equal(stable.catalogId, 'pl.rock');
+ assert.equal('ref' in stable, false, 'the catalog id is metadata, not a host reference');
+ assert.equal(libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:8', catalog: true, catalogId: '../bad', title: 'Bad id' }])[0].catalogId, undefined, 'an unsafe catalog id is dropped');
+ const stableOther = { ...sameMetaOther, catalogId: 'pl.other' };
+ const stableExact = { ...exactCard, catalogId: 'pl.rock' };
+ assert.deepEqual(libLogic.resolveSavedCard(stable, null, [stableOther, stableExact]).card.ref, exactRef, 'stable catalog id binds the matching live card');
+ assert.equal(libLogic.resolveSavedCard(stable, null, [stableOther]), null, 'a different catalog id with identical metadata never binds');
+ assert.equal(libLogic.resolveSavedCard(stable, null, [{ ...stableExact, title: 'Changed title' }]), null, 'stable id and metadata must both match');
+ const runRefs = new Map([['appleSaved:1', exactRef]]);
+ const savedRow = libLogic.savedAppleRows(saved, runRefs, [sameMetaOther, exactCard], null)[0];
+ assert.deepEqual([savedRow.id, savedRow.title, savedRow.source, savedRow.ref.id, savedRow.trackCount, savedRow.genre, savedRow.art], ['appleSaved:1', 'Rock: hits de 2025', 'apple', 'exact', 31, 'Rock', exactCard.art]);
+ const ambiguousRow = libLogic.savedAppleRows(saved, new Map(), [sameMetaOther, exactCard], null)[0];
+ assert.equal('ref' in ambiguousRow, false, 'ambiguous metadata leaves the saved row without a reference until one card is clear');
+ const itemInfo = { ref: sameMetaOther.ref, title: sameMetaOther.title, subtitle: sameMetaOther.subtitle };
+ assert.equal(libLogic.savedPlaylistFor(saved, itemInfo, runRefs, [sameMetaOther, exactCard]), null, 'a same-named different card is not conflated with the exact saved card');
+ assert.equal(libLogic.savedPlaylistFor(saved, { ...itemInfo, ref: exactRef }, runRefs, [sameMetaOther, exactCard]), saved[0]);
+ assert.equal(libLogic.savedPlaylistFor(saved, itemInfo, new Map(), [sameMetaOther]), null, 'an unbound metadata-only record is not guessed from its name');
+ assert.equal(libLogic.savedPlaylistFor([stable], { ref: stableExact.ref, title: stable.title, subtitle: stable.subtitle, catalogId: 'pl.rock' }, new Map(), [stableOther, stableExact]), stable, 'a stable catalog id names the saved record');
+ assert.equal(libLogic.savedPlaylistFor([stable], { ref: stableOther.ref, title: stable.title, subtitle: stable.subtitle, catalogId: 'pl.other' }, new Map(), [stableOther, stableExact]), null, 'another catalog id with the same name is not the saved record');
+ assert.equal(libLogic.savedPlaylistFor(saved, { ...itemInfo, ref: ref('playlist', 'lib', 'library') }, runRefs, [sameMetaOther, exactCard]), null, 'library playlists are never save/remove targets');
+ assert.equal(saved[0].ref, undefined, 'rows carry the live reference without mutating the record');
+
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, items: [{ kind: 'song' }] }), '1 song loaded');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', total: 1245, items: [{ kind: 'song' }] }), '1,245 songs', 'Apple total wins when the host received one');
- assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 1245, items: Array.from({ length: 10 }, () => ({ kind: 'song' })) }), '10 of 1,245 songs', 'a list stopped before Apple\'s total says how many are shown');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 1245, items: Array.from({ length: 10 }, () => ({ kind: 'song' })) }), '10 of 1,245 songs loaded', 'a list stopped before Apple\'s total says how many are loaded');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 10, items: Array.from({ length: 10 }, () => ({ kind: 'song' })) }), '10 songs', 'the full total is not capped wording');
- assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 6200, items: Array.from({ length: browse.MAX_LIST_ITEMS }, () => ({ kind: 'song' })) }), '5,000 of 6,200 songs', 'a capped list says how many of the real total are shown');
+ assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: null, total: 6200, items: Array.from({ length: browse.MAX_LIST_ITEMS }, () => ({ kind: 'song' })) }), '200 of 6,200 songs loaded', 'a capped list says how many of the real total are loaded');
  assert.equal(libLogic.sectionMeta('songs', { state: 'done', cursor: 'n2', items: Array.from({ length: 100 }, () => ({ kind: 'song' })) }), '100+ songs', 'a verified cursor is a lower bound without a total');
  assert.equal(libLogic.sectionMeta('albums', { state: 'done', cursor: null, total: 25, items: [] }), '', 'no loaded rows draws no meta');
  // Sidebar rows: one per library playlist card, in Apple's order, never a shortcut; only Apple's own count is kept.
@@ -401,7 +484,7 @@ test('Library Apple Music first load quietly follows to 100, shows a known total
  connectApple();
  openLibrary('songs', 'apple');
  capture(() => page(lastId('librarySongs'), 'librarySongs', rows(0, 3), { total: 1245, hold: true }));
- assert.match(view(), /<div class="meta">3 of 1,245 songs<\/div>/, 'three loaded rows with no cursor say 3 of 1,245, never just the total');
+ assert.match(view(), /<div class="meta">3 of 1,245 songs loaded<\/div>/, 'three loaded rows with no cursor say 3 of 1,245 loaded, never just the total');
 });
 
 test('Library Apple Music Load more appends without duplicates, asks with the verified cursor and focuses the first new row', () => {
@@ -480,6 +563,38 @@ test('Library Apple Music playlists use plcard tiles with Play and More, open th
  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'p1', 'library'), refresh: false }]);
 });
 
+test('a supplied Apple Music curator line becomes a genre chip, never a raw byline, while real bylines stay', () => {
+ connectApple();
+ openLibrary('playlists', 'apple');
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', [
+  card('playlist', 'rocky', 'Rock: hits de 2025', 'Apple Music: rock', { ns: 'library', trackCount: 25 }),
+  card('playlist', 'sunday', 'Sunday mix', 'Curated by Sam', { ns: 'library', trackCount: 8 })
+ ]);
+ let html = view();
+ assert.match(html, /data-act="appleOpen"[^>]*aria-label="Open Rock: hits de 2025"[^>]*>.*<span class="t ellipsis db">Rock: hits de 2025<\/span><span class="s ellipsis db">Rock<\/span>/, 'the tile subtitle is the supplied genre label');
+ assert.match(html, /data-act="appleOpen"[^>]*aria-label="Open Sunday mix"[^>]*>.*<span class="s ellipsis db">Curated by Sam<\/span>/);
+ assert.doesNotMatch(html, /Apple Music: rock/);
+ env.take();
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Rock: hits de 2025')));
+ assert.equal(router.route.genre, 'Rock');
+ html = view();
+ assert.match(html, /<div class="kind">Playlist<\/div><h1>Rock: hits de 2025<\/h1><div class="chips"><span class="chip">Rock<\/span><span class="chip">Apple Music<\/span><\/div>/, 'loading header carries the genre chip beside the provider');
+ assert.doesNotMatch(html, /class="madeby"|Apple Music: rock/);
+ const pref = ref('playlist', 'rocky', 'library');
+ page(lastId('playlistTracks'), 'playlistTracks', [songRow(1, { pos: 0, key: 'rk1' }), songRow(2, { pos: 1, key: 'rk2' })], { detail: pref });
+ html = view();
+ assert.match(html, /<h1>Rock: hits de 2025<\/h1><div class="chips"><span class="chip">2 songs shown<\/span><span class="chip">Rock<\/span><span class="chip">Apple Music<\/span><\/div>/);
+ assert.doesNotMatch(html, /madeby|Apple Music: rock/);
+ back();
+ // A real curator byline is kept and no genre chip is invented.
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Sunday mix')));
+ assert.equal(router.route.genre, undefined);
+ html = view();
+ assert.match(html, /<div class="kind">Playlist<\/div><h1>Sunday mix<\/h1><div class="madeby">Curated by Sam<\/div><div class="chips"><span class="chip">Apple Music<\/span><\/div>/);
+ assert.doesNotMatch(html, /<span class="chip">Curated by Sam<\/span>/);
+ back();
+});
+
 // ---------- the sidebar's Apple Music playlists ----------
 
 const ARTP = '/art/0123456789abcdef0123456789abcdef.jpg';
@@ -524,6 +639,407 @@ test('Apple Music alone: each library playlist is a real sidebar row in Apple or
  assert.equal(/apple:library|Alternate Electronic|kpop/.test(saved), false, 'nothing about Apple rows reaches saved state');
 });
 
+test('Save playlist in a playlist More menu adds a persistent sidebar row that opens the playlist and can be removed', () => {
+ const before = store.appleSaved;
+ const savedBefore = sessionStorage.getItem(APPLE_SAVED_KEY);
+ store.appleSaved = [];
+ try {
+  connectApple();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'p1', 'Rock: hits de 2025', 'Apple Music: rock', { trackCount: 25, catalogId: 'pl.rock' })])]);
+  renderPlaylists();
+  assert.equal(sideHtml().includes('Rock: hits de 2025'), false, 'not in the sidebar before saving');
+  const moreFor = title => el(new RegExp('data-act="appleMore" data-ai="(a\\d+)"[^>]*aria-label="More options for ' + title + '"').exec(view())[1]);
+  env.take();
+  browseAct('appleMore', moreFor('Rock: hits de 2025'));
+  let menu = env.el('#menu').innerHTML;
+  assert.match(menu, /data-mi="queue"[^>]*>.*Add to queue/);
+  assert.match(menu, /data-mi="save"[^>]*>.*Save playlist/);
+  assert.doesNotMatch(menu, /Remove from sidebar/);
+  env.el('#menu')._onPick('save');
+  let side = sideHtml();
+  assert.match(side, /data-act="appleSidebarOpen" data-id="appleSaved:1" data-fk="pl:appleSaved:1">.*<span class="t ellipsis db">Rock: hits de 2025<\/span>.*<span class="cnt"><span class="sr">Apple Music, 25 songs<\/span><span aria-hidden="true">25 songs<\/span>/, 'saved row looks like an Apple playlist row with Apple\'s own count and provider mark');
+  assert.match(side, /data-id="pl\.golden-hour"/, 'it sits alongside the local playlists');
+  assert.ok(appleRowIds(side).includes('appleSaved:1'));
+  assert.equal(SIDEBAR.apple.saved.length, 1);
+  assert.deepEqual(browse.appleSavedRecords().map(r => [r.id, r.title, r.genre, r.trackCount, r.catalog, r.catalogId]), [['appleSaved:1', 'Rock: hits de 2025', 'Rock', 25, true, 'pl.rock']], 'the stable catalog id is kept as metadata');
+  assert.equal('ref' in browse.appleSavedRecords()[0], false, 'no host reference is kept in the saved record');
+  save(); flushSave();
+  const persisted = JSON.parse(sessionStorage.getItem(APPLE_SAVED_KEY) || '[]');
+  assert.deepEqual(persisted.map(r => [r.id, r.title, r.genre, r.catalogId]), [['appleSaved:1', 'Rock: hits de 2025', 'Rock', 'pl.rock']], 'the saved metadata and catalog id are written to this session');
+  assert.equal('ref' in persisted[0], false, 'and no host reference is persisted');
+  assert.equal((localStorage.getItem(KEY) || '').includes('appleSaved'), false, 'saved playlists never enter the shared localStorage state');
+  assert.deepEqual(libLogic.cleanSavedApplePlaylists(persisted)[0], browse.appleSavedRecords()[0], 'and reads back as the same metadata record');
+  // The saved row opens its playlist page through the reference this run issued and its live card confirms.
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:1' } });
+  assert.equal(router.route.name, 'appleList');
+  assert.equal(router.route.view, 'playlistTracks');
+  assert.match(sideHtml(), /data-id="appleSaved:1"[^>]*aria-current="page"/);
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'p1'), refresh: false }]);
+  page(lastId('playlistTracks'), 'playlistTracks', [songRow(1, { pos: 0, key: 'rk-saved-1' })], { detail: ref('playlist', 'p1') });
+  assert.match(view(), /<h1>Rock: hits de 2025<\/h1><div class="chips"><span class="chip">1 song shown<\/span><span class="chip">Rock<\/span><span class="chip">Apple Music<\/span><\/div>/);
+  // The open playlist's More menu now offers removal.
+  env.take();
+  browseAct('appleMore', moreFor('Rock: hits de 2025'));
+  menu = env.el('#menu').innerHTML;
+  assert.match(menu, /data-mi="unsave"[^>]*>.*Remove from sidebar/);
+  assert.doesNotMatch(menu, /Save playlist/);
+  env.el('#menu')._onPick('unsave');
+  assert.equal(store.appleSaved.length, 0);
+  assert.equal(sideHtml().includes('appleSaved:1'), false, 'the row leaves the sidebar');
+  save(); flushSave();
+  assert.deepEqual(JSON.parse(sessionStorage.getItem(APPLE_SAVED_KEY) || '[]'), [], 'the removal is saved too');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  if (savedBefore !== null) sessionStorage.setItem(APPLE_SAVED_KEY, savedBefore); else save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('Library playlists never offer Save and stored library records are refused', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  openLibrary('playlists', 'apple');
+  page(lastId('libraryPlaylists'), 'libraryPlaylists', [
+   card('playlist', 'own1', 'My own list', 'Curated by me', { ns: 'library', trackCount: 4 })
+  ]);
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"/.exec(view())[1]));
+  const menu = env.el('#menu').innerHTML;
+  assert.match(menu, /Add to queue/);
+  assert.doesNotMatch(menu, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
+  assert.deepEqual(libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:1', ref: ref('playlist', 'own1', 'library'), title: 'My own list' }]), []);
+  assert.equal(browse.saveApplePlaylist({ ref: ref('playlist', 'own1', 'library'), title: 'My own list' }), null);
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('a saved playlist uses its exact current-run reference over duplicate metadata and is not hidden by a same-named library row', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  // The sidebar read is the first entry created after the account state, so its card comes before Home's card in the live list.
+  page(lastId('libraryPlaylists'), 'libraryPlaylists', [
+   card('playlist', 'other-same', 'Rock: hits de 2025', 'Apple Music: rock', { trackCount: 20 })
+  ]);
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'p1', 'Rock: hits de 2025', 'Apple Music: rock', { trackCount: 25 })])]);
+  renderPlaylists();
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Rock: hits de 2025"/.exec(view())[1]));
+  env.el('#menu')._onPick('save');
+  assert.match(sideHtml(), /data-id="appleSaved:1"[^>]*>.*<span class="t ellipsis db">Rock: hits de 2025<\/span>/, 'the saved row stays even though a same-named library card exists');
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:1' } });
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'p1'), refresh: false }], 'the exact reference wins over the earlier duplicate metadata card');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('after a reload a saved catalog playlist binds only by its stable id and never sends a reference this run did not issue', () => {
+ const before = store.appleSaved;
+ try {
+  connectApple();
+  // A page reload starts with metadata only: no runtime reference exists until a live card arrives.
+  store.appleSaved = libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:2', catalog: true, catalogId: 'pl.rock', title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', trackCount: 25, savedAt: 1 }]);
+  browse.syncAppleSidebar();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  assert.match(sideHtml(), /data-id="appleSaved:2"[^>]*>.*<span class="t ellipsis db">Rock: hits de 2025<\/span>/);
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:2' } });
+  assert.deepEqual(browses(), [], 'no old host reference is sent before a live card supplies one');
+  assert.equal(router.route.name, 'home', 'the page does not open an unverified reference');
+  assert.match(env.el('#toast').innerHTML, /This Apple Music item is no longer available\./);
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  // A same-named playlist with another catalog id comes first; only the card with pl.rock binds.
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [
+   card('playlist', 'impostor', 'Rock: hits de 2025', 'Apple Music: rock', { trackCount: 20, catalogId: 'pl.other' }),
+   card('playlist', 'fresh', 'Rock: hits de 2025', 'Apple Music: rock', { trackCount: 31, catalogId: 'pl.rock' })
+  ])]);
+  assert.match(sideHtml(), /data-id="appleSaved:2"[^>]*>.*<span class="cnt"><span class="sr">Apple Music, 31 songs<\/span><span aria-hidden="true">31 songs<\/span>/);
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:2' } });
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'fresh'), refresh: false }], 'the matching stable catalog id supplies the live reference');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('saving two same-named catalog playlists keeps two saved rows and each opens its own playlist', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [
+   card('playlist', 'pA', 'Twin mix', 'Apple Music: pop', { trackCount: 10, catalogId: 'pl.a' }),
+   card('playlist', 'pB', 'Twin mix', 'Apple Music: pop', { trackCount: 10, catalogId: 'pl.b' })
+  ])]);
+  renderPlaylists();
+  const moreButtons = () => [...view().matchAll(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Twin mix"/g)].map(m => m[1]);
+  assert.equal(moreButtons().length, 2);
+  env.take();
+  browseAct('appleMore', el(moreButtons()[0]));
+  assert.match(env.el('#menu').innerHTML, /data-mi="save"[^>]*>.*Save playlist/);
+  env.el('#menu')._onPick('save');
+  // Saving A must not make B's menu show Remove or reuse A's record.
+  browseAct('appleMore', el(moreButtons()[1]));
+  assert.match(env.el('#menu').innerHTML, /data-mi="save"[^>]*>.*Save playlist/, 'B still offers Save after its twin was saved');
+  env.el('#menu')._onPick('save');
+  assert.equal(store.appleSaved.length, 2, 'two distinct catalog playlists keep two records');
+  assert.deepEqual(browse.appleSavedRecords().map(r => [r.id, r.catalogId]), [['appleSaved:1', 'pl.a'], ['appleSaved:2', 'pl.b']]);
+  assert.equal(appleRowIds(sideHtml()).filter(id => id.startsWith('appleSaved:')).length, 2, 'both saved rows are in the sidebar');
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:1' } });
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'pA'), refresh: false }], 'the first saved row opens A');
+  back();
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:2' } });
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'pB'), refresh: false }], 'the second saved row opens B');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('saving two same-named cards without stable ids still keeps two records bound to their exact references', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  const A = { ref: ref('playlist', 'noIdA'), title: 'Twin no id', subtitle: 'Curated', catalogId: null };
+  const B = { ref: ref('playlist', 'noIdB'), title: 'Twin no id', subtitle: 'Curated', catalogId: null };
+  assert.ok(browse.saveApplePlaylist(A));
+  // The second card is a different live reference; A's bound record must not be reused.
+  assert.ok(browse.saveApplePlaylist(B));
+  assert.deepEqual(browse.appleSavedRecords().map(r => r.id), ['appleSaved:1', 'appleSaved:2']);
+  assert.equal(browse.appleSavedRecords().some(r => 'ref' in r || 'catalogId' in r), false);
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:2' } });
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'noIdB'), refresh: false }], 'B opens its own reference');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('a feed refresh showing only a same-named playlist does not rebind saved A', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rA', 'Twin refresh', 'Apple Music: pop', { trackCount: 10, catalogId: 'pl.a' })])]);
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Twin refresh"/.exec(view())[1]));
+  env.el('#menu')._onPick('save');
+  assert.equal(store.appleSaved.length, 1);
+  // Refresh the feed: only B, same title/subtitle, another stable id and reference.
+  env.take(); sentLog.length = 0;
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rB', 'Twin refresh', 'Apple Music: pop', { trackCount: 11, catalogId: 'pl.b' })])]);
+  assert.equal(store.appleSaved.length, 1);
+  assert.equal(store.appleSaved[0].catalogId, 'pl.a', 'the saved record keeps A\'s stable id');
+  assert.match(sideHtml(), /data-id="appleSaved:1"[^>]*>.*<span class="cnt"><span class="sr">Apple Music, 10 songs<\/span><span aria-hidden="true">10 songs<\/span>/, 'the row keeps A\'s own values and provider mark');
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:1' } });
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'rA'), refresh: false }], 'A is never rebound to B on refresh');
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('a record without a stable id does not silently rebind after a reload, but an explicit re-save binds it', () => {
+ const before = store.appleSaved;
+ try {
+  connectApple();
+  store.appleSaved = libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:3', catalog: true, title: 'Legacy twin', subtitle: 'Curated', savedAt: 1 }]);
+  browse.syncAppleSidebar();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'freshTwin', 'Legacy twin', 'Curated', { catalogId: 'pl.fresh' })])]);
+  assert.equal(sideHtml().includes('data-id="appleSaved:3"'), true);
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:3' } });
+  assert.deepEqual(browses(), [], 'title/subtitle alone does not bind the metadata-only record');
+  assert.match(env.el('#toast').innerHTML, /This Apple Music item is no longer available\./);
+  // Explicit re-save of the live card reuses that metadata-only record and binds it to the live reference.
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Legacy twin"/.exec(view())[1]));
+  assert.match(env.el('#menu').innerHTML, /data-mi="save"[^>]*>.*Save playlist/);
+  env.el('#menu')._onPick('save');
+  assert.equal(store.appleSaved.length, 1, 'the metadata-only record is reused');
+  assert.deepEqual(browse.appleSavedRecords().map(r => [r.id, r.catalogId]), [['appleSaved:3', 'pl.fresh']]);
+  env.take();
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:3' } });
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'freshTwin'), refresh: false }]);
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('a stale saved row refreshes its owning feed and retries with the rotated handle of the same catalog playlist', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rSaved', 'Saved feed list', 'Curated', { trackCount: 2, catalogId: 'pl.feed' })])]);
+  browse.saveApplePlaylist({ ref: ref('playlist', 'rSaved'), title: 'Saved feed list', subtitle: 'Curated', catalogId: 'pl.feed' });
+  assert.equal(store.appleSaved.length, 1);
+  env.take(); sentLog.length = 0;
+  browseAct('appleSidebarOpen', { dataset: { id: 'appleSaved:1' } });
+  const first = lastId('playlistTracks');
+  assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'rSaved'), refresh: false }]);
+  env.take(); sentLog.length = 0;
+  failed(first, 'playlistTracks', 'notFound', { detail: ref('playlist', 'rSaved') });
+  assert.deepEqual(browses(), [{ view: 'recommendations', refresh: true }], 'the owning recommendations feed is refreshed, not playlistTracks again');
+  const refresh = lastId('recommendations');
+  env.take(); sentLog.length = 0;
+  // The refresh gives the same stable catalog playlist a new opaque handle.
+  page(refresh, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rFresh', 'Saved feed list', 'Curated', { trackCount: 2, catalogId: 'pl.feed' })])]);
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'rFresh'), refresh: false }], 'recovery opens the new handle, never the dead one');
+  assert.equal(router.route.ref.id, 'rFresh');
+  page(lastId('playlistTracks'), 'playlistTracks', [songRow(611, { pos: 0, key: 'pr-1' })], { detail: ref('playlist', 'rFresh') });
+  assert.match(tableOf(view()), /Song 611/);
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('stale playlist recovery refuses a same-named card with a different or missing stable catalog id', () => {
+ openHome([shelf('g1', 'Made for you', [card('playlist', 'oldP', 'Catalog mix', 'Curated', { catalogId: 'pl.one' })])]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Catalog mix')));
+ const first = lastId('playlistTracks');
+ assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'oldP'), refresh: false }]);
+ env.take(); sentLog.length = 0;
+ failed(first, 'playlistTracks', 'notFound', { detail: ref('playlist', 'oldP') });
+ assert.deepEqual(browses(), [{ view: 'recommendations', refresh: true }]);
+ const refresh = lastId('recommendations');
+ env.take(); sentLog.length = 0;
+ // Same title/subtitle with another stable id and a new handle is not the same playlist.
+ page(refresh, 'recommendations', [shelf('g1', 'Made for you', [
+  card('playlist', 'otherP', 'Catalog mix', 'Curated', { catalogId: 'pl.two' }),
+  card('playlist', 'noIdP', 'Catalog mix', 'Curated')
+ ])]);
+ assert.deepEqual(browses(), [], 'metadata alone never opens a rotated playlist handle');
+ assert.match(view(), /could not be matched after the list changed/);
+});
+
+
+test('saved playlists clear on sign-out and on a new account generation, and do not reappear before new cards arrive', () => {
+ const before = store.appleSaved;
+ store.appleSaved = [];
+ try {
+  connectApple();
+  loadLibrary({ ...DEMO, playlists: [] });
+  for (const p of [...Lib.playlists.keys()]) Lib.playlists.delete(p);
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const recId = lastId('recommendations'), recentId = lastId('recent');
+  page(recentId, 'recent', []);
+  page(recId, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'acct-a', 'Account A list', 'Apple Music: rock', { trackCount: 12 })])]);
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Account A list"/.exec(view())[1]));
+  env.el('#menu')._onPick('save');
+  save(); flushSave();
+  assert.equal(JSON.parse(sessionStorage.getItem(APPLE_SAVED_KEY) || '[]').length, 1);
+  assert.match(sideHtml(), /Account A list/);
+  // Explicit sign-out clears the saved list at once.
+  status('signedOut');
+  assert.deepEqual(store.appleSaved, []);
+  assert.deepEqual(JSON.parse(sessionStorage.getItem(APPLE_SAVED_KEY) || '[]'), [], 'sign-out clears the saved session list');
+  renderPlaylists();
+  assert.equal(sideHtml().includes('Account A list'), false, 'the saved row is gone on sign-out');
+  // A new account starts empty even before any new cards arrive.
+  connectApple();
+  renderPlaylists();
+  assert.equal(sideHtml().includes('Account A list'), false, 'the previous account saved row does not reappear');
+  // Saving under one generation also clears when the account generation changes without an explicit sign-out.
+  page(lastId('libraryPlaylists'), 'libraryPlaylists', []);
+  setRoute({ name: 'home' });
+  env.take(); sentLog.length = 0;
+  renderView({ keepFocus: true });
+  const r1 = lastId('recommendations'), r2 = lastId('recent');
+  page(r2, 'recent', []);
+  page(r1, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'gen1', 'Generation one list', 'Curated', { trackCount: 3 })])]);
+  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Generation one list"/.exec(view())[1]));
+  env.el('#menu')._onPick('save');
+  assert.equal(store.appleSaved.length, 1);
+  bstate(GEN + 1);
+  assert.deepEqual(store.appleSaved, [], 'a new account generation clears the saved list');
+  renderPlaylists();
+  assert.equal(sideHtml().includes('Generation one list'), false);
+ } finally {
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
+test('sign-out removes the saved session key even when localStorage is full', () => {
+ const before = store.appleSaved;
+ const realSetItem = localStorage.setItem;
+ try {
+  connectApple();
+  store.appleSaved = libLogic.cleanSavedApplePlaylists([{ id: 'appleSaved:1', catalog: true, catalogId: 'pl.rock', title: 'Rock: hits de 2025', subtitle: 'Apple Music: rock', savedAt: 1 }]);
+  browse.syncAppleSidebar();
+  save(); flushSave();
+  assert.match(sessionStorage.getItem(APPLE_SAVED_KEY) || '', /pl\.rock/);
+  localStorage.setItem = () => { throw new Error('quota'); };
+  status('signedOut');
+  assert.deepEqual(store.appleSaved, []);
+  assert.equal(sessionStorage.getItem(APPLE_SAVED_KEY), null, 'the session key is removed directly without going through write()');
+ } finally {
+  localStorage.setItem = realSetItem;
+  store.appleSaved = before;
+  save(); flushSave();
+  browse.syncAppleSidebar();
+ }
+});
+
 test('Apple rows: covers arrive without a page redraw, a failed cover falls back, search, sort and the open row', async () => {
  const id = appleOnly();
  art(id, 'b1-0', 'n0');
@@ -531,7 +1047,7 @@ test('Apple rows: covers arrive without a page redraw, a failed cover falls back
  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
  let html = sideHtml();
  assert.match(html, /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "><img alt="" src="\/art\/0123456789abcdef0123456789abcdef\.jpg" data-tint-src><\/span>/, 'the real cover is drawn');
- assert.match(html, /data-id="apple:library\.playlist\.n5"[^>]*><span class="art "><img alt="" src="\/art\/fedcba9876543210fedcba9876543210\.png"/);
+ assert.match(html, /data-id="apple:library\.playlist\.n5"[^>]*><span class="art "><img alt="" src="\/art\/fedcba9876543210fedcba9876543210\.png" data-tint-src><\/span>/);
  assert.match(html, /data-id="apple:library\.playlist\.n1"[^>]*><span class="art "><svg/, 'one without a cover keeps its placeholder');
  // A cover the host no longer holds is drawn as the placeholder, never as a broken image, and comes back when resent.
  const { markArtBroken } = await import('../../ui/js/ui/art.js');
@@ -1487,7 +2003,7 @@ test('stale card recovery follows the raw host cursor past a duplicate-only page
  assert.match(tableOf(view()), /Song 541/);
 });
 
-test('stale card recovery refuses a metadata-only candidate when its bounded fresh scan ends', () => {
+test('stale card recovery refuses a metadata-only candidate when the UI row cap clears the display cursor', () => {
  connectApple();
  openLibrary('playlists', 'apple');
  const pref = ref('playlist', 'cap-target', 'library');
@@ -1508,10 +2024,10 @@ test('stale card recovery refuses a metadata-only candidate when its bounded fre
   page(req[0], 'libraryPlaylists', batch(n * 100, false), { more: true, next_cursor: 'q' + (n + 1) });
  }
  const parent = browse.colOf('libraryPlaylists');
- assert.equal(parent.items.length, browse.RECOVERY_MAX_PAGES * 25, 'the fresh scan stops at its page bound, below the larger list cap');
- assert.equal(parent.cursor, 'q' + (browse.RECOVERY_MAX_PAGES + 1), 'the next page stays unrequested past the bound');
+ assert.equal(parent.items.length, browse.MAX_LIST_ITEMS);
+ assert.equal(parent.cursor, null, 'the row cap clears Load more');
  assert.equal(parent.rawCursor, 'q' + (browse.RECOVERY_MAX_PAGES + 1), 'the raw host cursor remains separate');
- assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'the unique same-title candidate is never opened after a bounded scan');
+ assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'the unique same-title candidate is never opened after a capped scan');
  const html = view();
  assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
  assert.doesNotMatch(html, /browseRetry/);
@@ -1626,33 +2142,56 @@ test('stale card recovery stops honestly when fresh cursor pages are exhausted o
  assert.match(view(), /This Apple Music item is no longer available\./);
 });
 
-test('capped, trimmed and short null-cursor pages all keep neutral counts, duration and Play actions', () => {
- // Capped: the UI list cap is 5000 rows (well above an ordinary library); at the cap it drops the display cursor and
- // says how many songs are shown without pretending the list is complete.
- assert.equal(browse.MAX_LIST_ITEMS, 5000);
+test('the 200-row cap follows the worker retained pages, stops Load more and says N of T loaded', () => {
+ // The worker keeps only eight pages of 25 rows (200) for one collection; page nine retires the oldest rows and their
+ // play/open bindings. The UI cap is derived from the same numbers and this parity check keeps them from drifting.
+ const worker = read('crates/banana-desktop/src/apple/worker.rs');
+ const ipc = read('crates/banana-ipc/src/lib.rs');
+ const retainedPages = +/pub\(crate\) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = (\d+);/.exec(worker)[1];
+ const pageRows = +/pub\(crate\) const BROWSE_PAGE_ROWS: usize = (\d+);/.exec(worker)[1];
+ const hostRows = +/pub const MAX_APPLE_BROWSE_ROWS: usize = (\d+);/.exec(ipc)[1];
+ assert.equal(pageRows, hostRows, 'worker page rows match the host row cap');
+ assert.equal(browse.LIST_MAX_PAGES, retainedPages, 'UI list pages match the worker retained pages');
+ assert.equal(browse.LIST_PAGE_ROWS, pageRows, 'UI page rows match the worker page rows');
+ assert.equal(browse.MAX_LIST_ITEMS, retainedPages * pageRows, 'UI cap equals the rows the worker still holds');
+ assert.equal(browse.MAX_LIST_ITEMS, 200);
  connectApple();
- openLibrary('playlists', 'apple');
- const pref = ref('playlist', 'pcap', 'library');
- page(lastId('libraryPlaylists'), 'libraryPlaylists', [card('playlist', 'pcap', 'Capped List', 'Curator', { ns: 'library' })]);
- browseAct('appleOpen', el(tok('appleOpen', 'Open Capped List')));
- const rowsFrom = (from, count = 25) => Array.from({ length: count }, (_, i) => songRow(1000 + from + i, { pos: from + i, key: 'cap-' + (from + i), ms: 200000 }));
- page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(0), { detail: pref, next_cursor: 'n2' });
- const capped = browse.colOf('playlistTracks', pref);
- const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
- // Fill the entry to 25 rows below the cap with valid already-adopted rows, then load one real page of 25.
- capped.items = Array.from({ length: browse.MAX_LIST_ITEMS - 25 }, (_, i) => ({ kind: 'song', key: 'seed-' + i, position: i, availability: 'playable', sid: 'seed' + i, track: { identity: { catalog: 'seed' + i }, libraryId: null, title: 'Seed ' + i, artist: 'Artist', album: 'Album', durationMs: 200000 } }));
- browseAct('appleLoadMore', el(moreAi));
- page(lastId('playlistTracks'), 'playlistTracks', rowsFrom(6000), { detail: pref, more: true, next_cursor: 'n3' });
- assert.equal(capped.items.length, browse.MAX_LIST_ITEMS);
- assert.equal(capped.cursor, null, 'the list cap cleared the cursor');
- assert.equal('complete' in capped, false, 'there is no completion flag to trust');
- renderView({ keepFocus: true });
+ openLibrary('songs', 'apple');
+ const id = lastId('librarySongs');
+ const total = 1245;
+ const rows = pageNo => Array.from({ length: 25 }, (_, i) => songRow(100 + pageNo * 25 + i, { pos: pageNo * 25 + i, key: 'cap' + pageNo + '-' + i }));
+ page(id, 'librarySongs', rows(0), { total, next_cursor: 'c2' });
  let html = view();
- assert.match(html, /<div class="chips"><span class="chip">5000 songs shown<\/span><span class="chip">Apple Music<\/span><\/div>/);
- assert.doesNotMatch(html, /class="albfoot"/, 'no total footer on a capped list');
- assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered once the cap is reached');
- assert.match(html, /data-act="appleListPlay"[^>]*>[\s\S]*?Play<\/button>/, 'capped actions use loaded wording');
- assert.match(html, /data-act="appleListShuffle"[^>]*>[\s\S]*?Shuffle<\/button>/);
+ assert.match(html, /<div class="meta">1,245 songs<\/div>/);
+ assert.match(html, /data-act="appleLoadMore"/);
+ assert.equal(browse.colOf('librarySongs').cursor, 'c2');
+ for (let pageNo = 1; pageNo < retainedPages; pageNo++) {
+  const entry = browse.colOf('librarySongs');
+  const moreAi = /data-act="appleLoadMore" data-ai="(a\d+)"/.exec(view())[1];
+  env.take(); sentLog.length = 0;
+  browseAct('appleLoadMore', el(moreAi));
+  assert.deepEqual(browses(), [{ view: 'librarySongs', cursor: 'c' + (pageNo + 1), refresh: false }], 'Load more asks the verified cursor');
+  // Even when Apple still returns a next cursor on page eight, the UI cap clears it.
+  page(lastId('librarySongs'), 'librarySongs', rows(pageNo), { more: true, next_cursor: 'c' + (pageNo + 2), total });
+  assert.equal(entry.items.length, (pageNo + 1) * 25);
+  if (pageNo < retainedPages - 1) {
+   assert.equal(entry.cursor, 'c' + (pageNo + 2));
+   assert.match(view(), /data-act="appleLoadMore"/);
+  }
+ }
+ const capped = browse.colOf('librarySongs');
+ assert.equal(capped.items.length, browse.MAX_LIST_ITEMS);
+ assert.equal(capped.cursor, null, 'the UI cap cleared the display cursor at the worker retained row count');
+ assert.equal(capped.rawCursor, 'c' + (retainedPages + 1), 'the raw host cursor stays separate, never offered as Load more');
+ html = view();
+ assert.match(html, /<div class="meta">200 of 1,245 songs loaded<\/div>/, 'the header says how many of Apple total are loaded');
+ assert.doesNotMatch(html, /data-act="appleLoadMore"/, 'no Load more is offered past the cap');
+ assert.ok(html.includes('Song ' + (100 + retainedPages * 25 - 1)), 'the last loaded row is present');
+});
+
+test('trimmed and short null-cursor pages all keep neutral counts, duration and Play actions', () => {
+ const rowsFrom = (from, count = 25) => Array.from({ length: count }, (_, i) => songRow(1000 + from + i, { pos: from + i, key: 'trim-' + (from + i), ms: 200000 }));
+ let html;
  // Trimmed: the host can cut rows and drop the cursor to fit one frame, so a 24-row page with no cursor stays neutral.
  connectApple();
  openLibrary('playlists', 'apple');
