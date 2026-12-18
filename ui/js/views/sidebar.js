@@ -1,5 +1,4 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
-import {playlistArtHtml} from '../appleHiRes.js';
 import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
 import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
@@ -126,7 +125,7 @@ function playlistRow(p, opts) {
  }
  const current = apple ? appleRowOpen(route, p) : route.name === 'playlist' && route.id === p.id;
  const act = apple ? 'data-act="appleSidebarOpen"' : 'data-act="go" data-route="playlist"';
- return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + (apple ? playlistArtHtml({cover: p.cover, art: p.art}) : artHtml({cover: p.cover, art: p.art})) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
+ return '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + '>' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span>' + body + '</span></button>';
 }
 
 function syncFailedCard(service) {

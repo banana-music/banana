@@ -3360,10 +3360,12 @@ fn recommendations_shelves_and_recent_cards_open_through_opaque_references() {
         if card.reference.provider == ResourceProvider::AppleMusic
             && card.reference.namespace == ResourceNamespace::Catalog
             && card.reference.kind == ResourceKind::Playlist
-            && card.title == "Road Trip"));
+            && card.title == "Road Trip"
+            && card.catalog_id.as_deref() == Some("pl.1")));
     assert!(matches!(&shelf.items[1], AppleBrowseItem::Card(card)
         if card.reference.namespace == ResourceNamespace::Catalog
-            && card.reference.kind == ResourceKind::Album));
+            && card.reference.kind == ResourceKind::Album
+            && card.catalog_id.is_none()));
     assert!(matches!(&shelf.items[2], AppleBrowseItem::Song(row)
         if row.availability == AppleRowAvailability::Playable && row.track.title.as_str() == "Song One"));
     let cursor = page.5.clone().expect("more recommendation groups");

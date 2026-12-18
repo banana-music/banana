@@ -1,5 +1,5 @@
 import {AP} from '../apple.js';
-import {bigArtHtml, playlistArtHtml} from '../appleHiRes.js';
+import {bigArtHtml} from '../appleHiRes.js';
 import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError} from '../logic/appleText.js';
@@ -39,7 +39,7 @@ let noteN = 0;
 /* One card. A song has one main action, Play (there is no verified album link for it); an album or playlist opens its page from
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
-const artOf = it => it.kind === 'card' && it.ref.kind === 'playlist' ? playlistArtHtml(coverOf(it)) : artHtml(coverOf(it));
+const artOf = it => artHtml(coverOf(it));
 export function appleCard(it, entry, fk) {
  if (it.kind === 'card' && it.ref.kind === 'artist') return '';
  const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
@@ -62,7 +62,7 @@ export function applePlaylistCard(it, entry, fk) {
  if (it.kind !== 'card' || it.ref.kind === 'artist') return '';
  const t = esc(it.title), sub = esc(it.genre && genreFromSubtitle(it.subtitle) ? it.genre : (it.subtitle || L.playlistSub));
  const x = reg({item: it, entry});
- return '<div class="card aplcard"><button class="plcard open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + playlistArtHtml(coverOf(it)) + '<span class="ellipsis"><span class="t ellipsis db">' + t + '</span><span class="s ellipsis db">' + sub + '</span></span></button>' +
+ return '<div class="card aplcard"><button class="plcard open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artHtml(coverOf(it)) + '<span class="ellipsis"><span class="t ellipsis db">' + t + '</span><span class="s ellipsis db">' + sub + '</span></span></button>' +
   '<button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' +
   '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button></div>';
 }

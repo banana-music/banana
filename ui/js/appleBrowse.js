@@ -2,14 +2,14 @@ import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
-import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
+import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedCatalogId, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, refKey, sameRef} from './logic/appleWire.js';
+import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
 import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
-import {Lib, S, flushSave, save, store} from './state.js';
+import {APPLE_SAVED_KEY, Lib, S, save, store} from './state.js';
 import {$} from './ui/dom.js';
 import {closeMenu, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -162,11 +162,9 @@ function savedRecords() {
 export function appleSavedRecords() { return savedRecords().slice(); }
 function clearSavedSession() {
  savedRefs.clear();
- if (store.appleSaved.length) {
-  store.appleSaved = [];
-  save();
-  flushSave();
- }
+ if (store.appleSaved.length) store.appleSaved = [];
+ // Remove the session key directly: write() saves localStorage first, so a full localStorage could keep the old list.
+ try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(APPLE_SAVED_KEY); } catch { /* blocked storage */ }
 }
 function livePlaylistCards() {
  const cards = [];
@@ -187,40 +185,67 @@ function relinkSaved() {
   const bound = savedRefs.get(rec.id) || null;
   const match = resolveSavedCard(rec, bound, cards);
   if (!match) continue;
-  const ref = cleanRef(match.card.ref);
+  const ref = cleanRef(match.ref || (match.card && match.card.ref));
   if (ref && (!bound || !sameRef(bound, ref))) savedRefs.set(rec.id, ref);
+  if (!isCatalogId(rec.catalogId) && match.card && isCatalogId(match.card.catalogId)) { rec.catalogId = match.card.catalogId; changed = true; }
   if (!rec.genre) { const genre = cleanGenre(match.card.genre) || genreFromSubtitle(match.card.subtitle); if (genre) { rec.genre = genre; changed = true; } }
   if (rec.trackCount == null && Number.isInteger(match.card.trackCount) && match.card.trackCount > 0) { rec.trackCount = match.card.trackCount; changed = true; }
  }
  if (changed) { store.appleSaved = cleanSavedApplePlaylists(records); save(); }
  return changed;
 }
+function catalogIdForRef(ref) {
+ const clean = cleanRef(ref);
+ if (!isCatalogPlaylist(clean)) return null;
+ for (const card of livePlaylistCards()) {
+  if (sameRef(cleanRef(card.ref), clean) && isCatalogId(card.catalogId)) return card.catalogId;
+ }
+ for (const rec of savedRecords()) {
+  const stable = savedCatalogId(rec);
+  if (stable && sameRef(cleanRef(savedRefs.get(rec.id) || null), clean)) return stable;
+ }
+ return null;
+}
 function playlistSaveInfo(x) {
  if (!x) return null;
  if (x.collection) {
   const ref = cleanRef(x.collection);
   if (!isCatalogPlaylist(ref)) return null;
-  return {ref, title: typeof x.title === 'string' ? x.title : '', subtitle: typeof x.sub === 'string' ? x.sub : null, genre: x.genre, trackCount: x.trackCount ?? null};
+  return {ref, title: typeof x.title === 'string' ? x.title : '', subtitle: typeof x.sub === 'string' ? x.sub : null, genre: x.genre, trackCount: x.trackCount ?? null, catalogId: catalogIdForRef(ref)};
  }
  const it = x.item;
  if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist') return null;
  const ref = cleanRef(it.ref);
  if (!isCatalogPlaylist(ref)) return null;
- return {ref, title: it.title, subtitle: it.subtitle || null, genre: it.genre, trackCount: Number.isInteger(it.trackCount) ? it.trackCount : null};
+ return {ref, title: it.title, subtitle: it.subtitle || null, genre: it.genre, trackCount: Number.isInteger(it.trackCount) ? it.trackCount : null, catalogId: isCatalogId(it.catalogId) ? it.catalogId : null};
 }
 export function saveApplePlaylist(item) {
  const ref = cleanRef(item && item.ref);
  if (!isCatalogPlaylist(ref)) return null;
- const info = {ref, title: item.title, subtitle: item.subtitle || null, genre: item.genre, trackCount: item.trackCount ?? null};
+ const catalogId = isCatalogId(item && item.catalogId) ? item.catalogId : null;
+ const info = {ref, title: item.title, subtitle: item.subtitle || null, genre: item.genre, trackCount: item.trackCount ?? null, catalogId};
  const title = String(info.title || '').trim().slice(0, 200);
  if (!title) return null;
  const subtitle = typeof info.subtitle === 'string' && info.subtitle.trim() ? info.subtitle.trim().slice(0, 512) : null;
  const saved = savedRecords();
  const card = {kind: 'card', ref, title, subtitle};
- let rec = savedPlaylistFor(saved, info, savedRefs, livePlaylistCards());
+ if (catalogId) card.catalogId = catalogId;
+ // The exact record already bound to this live card in this run.
+ let rec = saved.find(r => {
+  const bound = cleanRef(savedRefs.get(r.id) || null);
+  return isCatalogPlaylist(bound) && sameRef(bound, ref) && savedMetaMatches(r, card);
+ }) || null;
+ // The same stable catalog playlist under a current-run reference.
+ if (!rec && catalogId) rec = saved.find(r => savedCatalogId(r) === catalogId && savedMetaMatches(r, card)) || null;
+ // An explicit re-save may bind a metadata-only record, but never one already bound to a different live card and never
+ // one that already holds a stable id that this card cannot confirm.
  if (!rec) {
-  const sameMeta = saved.filter(r => savedMetaMatches(r, card));
-  if (sameMeta.length === 1) rec = sameMeta[0];
+  rec = saved.find(r => {
+   if (isCatalogId(r.catalogId)) return false;
+   const bound = cleanRef(savedRefs.get(r.id) || null);
+   if (isCatalogPlaylist(bound) && !sameRef(bound, ref)) return false;
+   return savedMetaMatches(r, card);
+  }) || null;
  }
  if (!rec) {
   if (saved.length >= SAVED_APPLE_MAX) {
@@ -230,9 +255,11 @@ export function saveApplePlaylist(item) {
   }
   const n = saved.reduce((max, r) => Math.max(max, Number(r.id.slice('appleSaved:'.length)) || 0), 0) + 1;
   rec = {id: 'appleSaved:' + n, title, subtitle, trackCount: Number.isInteger(info.trackCount) && info.trackCount > 0 && info.trackCount < 100000 ? info.trackCount : null, savedAt: Date.now(), catalog: true};
+  if (catalogId) rec.catalogId = catalogId;
   saved.push(rec);
  } else {
   rec.catalog = true;
+  if (!isCatalogId(rec.catalogId) && catalogId) rec.catalogId = catalogId;
   if (rec.trackCount == null && Number.isInteger(info.trackCount) && info.trackCount > 0) rec.trackCount = info.trackCount;
  }
  const genre = cleanGenre(info.genre) || genreFromSubtitle(rec.subtitle);
@@ -291,6 +318,24 @@ function savedRowsFor(entry) {
   return !liveLibCards.some(card => row.ref && sameRef(row.ref, card.ref) && savedMetaMatches(rec, card));
  });
 }
+/* The live card object and owning entry for a resolved card: keep the real item so cardOrigin names the feed that owns
+   it (stale recovery refreshes that feed), falling back to a ref scan if identity was lost. */
+function cardOwner(card, ref) {
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   if (it === card) return {entry, card: it};
+   if (it.kind === 'shelf') for (const x of it.items) if (x === card) return {entry, card: x};
+  }
+ }
+ if (!isCatalogPlaylist(ref)) return null;
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   if (it.kind === 'card' && sameRef(cleanRef(it.ref), ref)) return {entry, card: it};
+   if (it.kind === 'shelf') for (const x of it.items) if (x.kind === 'card' && sameRef(cleanRef(x.ref), ref)) return {entry, card: x};
+  }
+ }
+ return null;
+}
 function openSavedPlaylist(id) {
  if (!savedRecords().some(r => r.id === id)) return;
  relinkSaved();
@@ -298,18 +343,18 @@ function openSavedPlaylist(id) {
  if (!rec) return;
  const cards = livePlaylistCards();
  const match = resolveSavedCard(rec, savedRefs.get(id) || null, cards);
- const card = match ? match.card : null;
  let origin = null, item = null, ref = null;
- if (card) {
-  ref = cleanRef(card.ref);
-  item = card;
-  for (const entry of AB.cols.values()) {
-   const found = entry.items.includes(card) || entry.items.some(it => it.kind === 'shelf' && it.items.includes(card));
-   if (found) { origin = cardOrigin(entry, card); break; }
-  }
+ if (match) {
+  const owner = cardOwner(match.card, match.ref);
+  const live = owner ? owner.card : match.card;
+  ref = cleanRef(match.ref || (live && live.ref));
+  item = live;
+  if (owner) origin = cardOrigin(owner.entry, live);
  } else {
   const runRef = cleanRef(savedRefs.get(id) || null);
-  if (isCatalogPlaylist(runRef)) { ref = runRef; item = {...rec, ref}; }
+  // If a live card still uses this reference but did not match the saved record, the handle no longer belongs to it.
+  const conflict = isCatalogPlaylist(runRef) && cards.some(card => sameRef(cleanRef(card.ref), runRef));
+  if (isCatalogPlaylist(runRef) && !conflict) { ref = runRef; item = {...rec, ref}; }
  }
  // A saved record after a restart has no live match and no reference this run issued: fail locally, never send an old ref.
  if (!isCatalogPlaylist(ref)) { toast(BROWSE_LINES.itemGone); return; }
