@@ -37,8 +37,12 @@ export function bordersOf(side) {
 export function boxOf(row, side) {
  const r = row.getBoundingClientRect(), s = side.getBoundingClientRect(), k = bordersOf(side);
  const z = zoomFactor(store.settings.zoom) || 1;
- if (z === 1) return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: r.top - s.top - k.t, b: s.bottom - k.b - r.bottom};
- return {l: (r.left - s.left) / z - k.l, r: (s.right - r.right) / z - k.r, t: (r.top - s.top) / z - k.t, b: (s.bottom - r.bottom) / z - k.b};
+ // The overlay lives outside the scrolling list. Trim partially visible rows at its edges.
+ const list = row.closest?.('#pllist')?.getBoundingClientRect();
+ const top = list ? Math.max(list.top, r.top) : r.top;
+ const bottom = list ? Math.min(list.bottom, r.bottom) : r.bottom;
+ if (z === 1) return {l: r.left - s.left - k.l, r: s.right - k.r - r.right, t: top - s.top - k.t, b: s.bottom - k.b - r.bottom};
+ return {l: (r.left - s.left) / z - k.l, r: (s.right - r.right) / z - k.r, t: (top - s.top) / z - k.t, b: (s.bottom - bottom) / z - k.b};
 }
 /* Overshoot is a share of the travel, so a long throw (a fast flick past rows) uses a softer curve than a neighbour move. */
 export const isFar = (delta, rowHeight) => Math.abs(delta) > FAR * rowHeight;
@@ -83,11 +87,11 @@ export function createSling(side, hl, doc = document, reduced = motionReduced) {
   if (!row || !side.contains(row) || row === st.row) return;
   enter(row, e.clientY, lastY);
  };
- const move = e => { st.x = e.clientX; st.y = e.clientY; };
+ const move = e => { if (e.pointerType === 'touch') return; st.x = e.clientX; st.y = e.clientY; };
  const out = e => {
   if (e.pointerType === 'touch' || e.target.isConnected === false) return;   // a removed row says goodbye: ignore it
   const to = e.relatedTarget;
-  if (!to || !side.contains(to)) { settle(); return; }          // left the sidebar (or the window)
+  if (!to || !side.contains(to)) { st.x = st.y = null; settle(); return; }          // left the sidebar (or the window)
   // The destination decides, wherever the exit began (a row, or a gap after the pointer already left the row):
   // another row or a gap keeps the highlight; the brand, a header, the rule or the sidebar's padding clear it.
   if (st.row && !rowOf(to) && !GAP_IDS.includes(to.id)) settle();
@@ -99,7 +103,15 @@ export function createSling(side, hl, doc = document, reduced = motionReduced) {
   const el = st.x == null ? null : doc.elementFromPoint(st.x, st.y), row = rowOf(el);
   if (row && side.contains(row)) { st.row = row; const b = boxOf(row, side); place(b, b, 0, true); } else settle();
  }
- return {st, enter, over, move, out, sync, settle};
+ // Scroll can move a different row under a stationary pointer without disconnecting the old one.
+ function scroll() {
+  if (st.x == null || st.y == null) return;
+  const row = rowOf(doc.elementFromPoint(st.x, st.y));
+  if (!row || !side.contains(row)) { settle(); return; }
+  st.row = row;
+  sync();
+ }
+ return {st, enter, over, move, out, sync, scroll, settle};
 }
 
 export let sling = null;
@@ -116,6 +128,7 @@ export function initSlingshot() {
  side.addEventListener('pointermove', sling.move, {passive: true});
  side.addEventListener('pointerout', sling.out);
  side.addEventListener('click', syncSling);
+ $('#pllist').addEventListener('scroll', sling.scroll, {passive: true});
  window.addEventListener('resize', syncSling);
  side.classList.add('sling-on');   // from here the overlay draws the row hover; without it the plain row hover stays
 }

@@ -196,11 +196,11 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   assert.equal((html.match(/<h1\b/g) || []).length, 1, 'one page heading');
 });
 
-test('Home uses one monochrome Apple Music lockup and subordinate shelf headings with a thin rule', () => {
+test('Home uses one monochrome Apple Music lockup and subordinate shelf headings with space instead of a second divider', () => {
   const css = read('ui/styles/components.css'), tokens = read('ui/styles/tokens.css');
   assert.match(tokens, /--apple-ink:#F6F2EA/);
   assert.match(tokens, /:root\.light\{[\s\S]*?--apple-ink:#171513/);
-  assert.match(css, /\.applesrc \.srchead\{padding-bottom:16px;margin-bottom:24px;border-bottom:1px solid var\(--b1\)\}/);
+  assert.match(css, /\.applesrc \.srchead\{padding-top:20px;margin-bottom:24px\}/);
   assert.match(css, /\.srchead h2\.applelock\{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var\(--apple-ink\)/);
   assert.match(css, /\.applelock \.applemark\{display:block;flex:none;width:24px;height:24px\}/);
   assert.match(css, /\.applelock \.amword\{font-family:var\(--ui\);font-size:26px;line-height:1;font-weight:600\}/);

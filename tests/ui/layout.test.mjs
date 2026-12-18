@@ -341,6 +341,7 @@ test('slingshot.js moves the overlay only through CSSOM custom properties and ne
   assert.match(src, /hl\.style\.setProperty\(k, v \+ 'px'\)/);
   assert.match(src, /'--sl'.*'--sr'.*'--st'.*'--sb'/s);
   // Delegated on the sidebar: no per-row listeners, and the sidebar renderers re-sync after rebuilding the lists.
+  assert.equal(find('.sling-on .pllist', 'z-index'), '1', 'masked list stays above the highlight');
   assert.match(src, /side\.addEventListener\('pointerover'/);
   assert.doesNotMatch(src, /querySelectorAll|forEach/);
   const sidebar = readFileSync(join(ROOT, 'ui/js/views/sidebar.js'), 'utf8');
@@ -407,6 +408,7 @@ test('Latest release is never hidden, and only a card that is a button looks lik
 // PR1 shell polish: top bar divider, resizable sidebars, appearance zoom, Settings surface and nav icons.
 test('the top bar has the same thin neutral divider as the side frames and no duplicate stuck shadow', () => {
   assert.equal(find('.topbar', 'border-bottom'), '1px solid var(--b1)');
+  assert.equal(find('.tint.active + .topbar', 'border-bottom-color'), 'transparent');
   assert.equal(find('.topbar.stuck', 'box-shadow'), null, 'the divider replaces the stuck shadow');
   assert.match(css['components.css'], /\.topbar\.stuck\{background:var\(--scrim\);backdrop-filter:blur\(14px\)\}/);
 });
@@ -448,6 +450,7 @@ test('CSS zoom scales the whole page and the app box fills the logical viewport 
   assert.equal(find('.app', 'height'), 'var(--ui-view-h)');
   assert.equal(find('.app', 'position'), 'relative');
   // Dialogs size from the logical viewport behind zoom, so they never exceed the visual window at 120%.
+  assert.equal(find('#settings:has(#zoomRange)', 'zoom'), 'calc(1 / var(--ui-zoom))');
   assert.equal(find('.setwin', 'width'), 'min(980px,calc(var(--ui-view-w,100vw) - 48px))');
   assert.equal(find('.setwin', 'height'), 'min(680px,calc(var(--ui-view-h,100vh) - 48px))');
   assert.equal(find('.prompt', 'width'), 'min(440px,calc(var(--ui-view-w,100vw) - 32px))');
