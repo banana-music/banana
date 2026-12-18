@@ -211,7 +211,8 @@ test('every settings section renders labelled, inline-style-free controls', () =
   }
   const shortcuts = sectionHtml('shortcuts');
  assert.match(shortcuts, /data-act="shortcutHelp"[^>]*>Open shortcut sheet<\/button>/);
- assert.match(shortcuts, /<kbd class="kbd">Space<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">→<\/kbd>[^]*<kbd class="kbd">↓<\/kbd>[^]*<kbd class="kbd">L<\/kbd>/);
+ assert.match(shortcuts, /<kbd class="kbd">Space<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">→<\/kbd>[^]*<kbd class="kbd">L<\/kbd>/);
+ assert.match(shortcuts, /Move between list rows[^]*?<kbd class="kbd">↑<\/kbd>[^]*?<kbd class="kbd">↓<\/kbd>/);
  assert.match(shortcuts, /<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">F<\/kbd>[^]*<kbd class="kbd">Alt<\/kbd><kbd class="kbd">Shift<\/kbd><kbd class="kbd">R<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">,<\/kbd>/);
  assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
 });

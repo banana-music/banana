@@ -32,8 +32,8 @@ const labelOf = (token, mac, spoken = false) => TOKENS[token] ? TOKENS[token](ma
 const CATALOG = [
  {title: 'Playback', items: [
   {id: 'play', label: 'Play or pause', keys: [['Space']], desc: 'When focus is not on a button, link or song row.'},
-  {id: 'next', label: 'Next song', keys: [['Mod', '→'], ['↓']], desc: 'When focus is not in a list, tab or slider.'},
-  {id: 'prev', label: 'Previous song', keys: [['Mod', '←'], ['↑']], desc: 'When focus is not in a list, tab or slider.'},
+  {id: 'next', label: 'Next song', keys: [['Mod', '→']]},
+  {id: 'prev', label: 'Previous song', keys: [['Mod', '←']]},
   {id: 'mute', label: 'Mute or unmute', keys: [['M']]},
   {id: 'shuffle', label: 'Turn shuffle on or off', keys: [['Mod', 'S']]},
   {id: 'repeat', label: 'Cycle repeat', keys: [['Mod', 'R']]},
@@ -153,8 +153,6 @@ export function resolveShortcut(e, ctx = {}) {
  if (low === '/') return 'search';
  if (low === 'm') return 'mute';
  if (low === 'l') return 'like';
- if (key === 'ArrowDown' && !ctx.inArrowList) return 'next';
- if (key === 'ArrowUp' && !ctx.inArrowList) return 'prev';
  return null;
 }
 /* Index after Home, End, Page Up/Down or an arrow in a focused list; -1 when the key is not a list key. */

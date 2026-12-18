@@ -539,6 +539,9 @@ impl Router {
             Command::PlayNext { track } => Command::PlayNext {
                 track: self.prepare_track(track)?,
             },
+            Command::AddToEnd { track } => Command::AddToEnd {
+                track: self.prepare_track(track)?,
+            },
             Command::StartCollection {
                 source, start_at, ..
             } if self.mode == HostMode::Local => {

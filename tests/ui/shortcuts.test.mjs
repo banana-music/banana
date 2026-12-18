@@ -32,10 +32,10 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
  assert.deepEqual(displays(mac, 'search'), [['⌘', 'K'], ['/']]);
  assert.deepEqual(displays(win, 'find'), [['Ctrl', 'F']]);
  assert.deepEqual(displays(mac, 'find'), [['⌘', 'F']]);
- assert.deepEqual(displays(win, 'next'), [['Ctrl', '→'], ['↓']]);
- assert.deepEqual(displays(mac, 'next'), [['⌘', '→'], ['↓']]);
- assert.deepEqual(displays(win, 'prev'), [['Ctrl', '←'], ['↑']]);
- assert.deepEqual(displays(mac, 'prev'), [['⌘', '←'], ['↑']]);
+ assert.deepEqual(displays(win, 'next'), [['Ctrl', '→']]);
+ assert.deepEqual(displays(mac, 'next'), [['⌘', '→']]);
+ assert.deepEqual(displays(win, 'prev'), [['Ctrl', '←']]);
+ assert.deepEqual(displays(mac, 'prev'), [['⌘', '←']]);
  assert.deepEqual(displays(win, 'shuffle'), [['Ctrl', 'S']]);
  assert.deepEqual(displays(mac, 'shuffle'), [['⌘', 'S']]);
  assert.deepEqual(displays(win, 'repeat'), [['Ctrl', 'R']]);
@@ -64,7 +64,7 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
  for (const it of ITEMS(mac)) for (const combo of it.keys) {
   assert.ok(!combo.display.some(k => k === 'Ctrl' || k === 'Alt' || k === 'Shift'), it.id + ' keeps Windows modifier words on macOS');
  }
- assert.match(keysHtml(itemOf(win, 'next').keys), /aria-label="Ctrl plus → or ↓"/);
+ assert.match(keysHtml(itemOf(win, 'next').keys), /aria-label="Ctrl plus →"/);
  assert.match(keysHtml(itemOf(mac, 'search').keys), /aria-label="Command plus K or \/"/);
  assert.match(keysHtml(itemOf(mac, 'search').keys), /<kbd class="kbd">⌘<\/kbd><kbd class="kbd">K<\/kbd>/);
  assert.match(keysHtml(itemOf(mac, 'panel').keys), /aria-label="Option plus Shift plus R"/);
@@ -108,8 +108,11 @@ test('the resolver covers every app-wide shortcut and stays quiet while typing, 
  assert.equal(resolveShortcut(ev('?', { shiftKey: true }), OPEN), 'help');
  assert.equal(resolveShortcut(ev(' '), OPEN), 'playPause');
  assert.equal(resolveShortcut(ev(' '), { ...OPEN, onControl: true }), null, 'Space belongs to the focused button or link');
- assert.equal(resolveShortcut(ev('ArrowDown'), OPEN), 'next');
- assert.equal(resolveShortcut(ev('ArrowUp'), OPEN), 'prev');
+ assert.equal(resolveShortcut(ev('ArrowDown'), OPEN), null, 'bare Down is not a playback shortcut');
+ assert.equal(resolveShortcut(ev('ArrowUp'), OPEN), null, 'bare Up is not a playback shortcut');
+ const mainTarget = { id: 'main', tagName: 'MAIN', isContentEditable: false, closest: () => null };
+ assert.equal(resolveShortcut(ev('ArrowDown'), shortcutContext(mainTarget)), null, 'ArrowDown on #main scrolls instead of skipping songs');
+ assert.equal(resolveShortcut(ev('ArrowUp'), shortcutContext(mainTarget)), null, 'ArrowUp on #main scrolls instead of skipping songs');
  assert.equal(resolveShortcut(ev('ArrowDown'), { ...OPEN, inArrowList: true }), null, 'list rows keep the arrows');
  assert.equal(resolveShortcut(ev('ArrowUp'), { ...OPEN, inArrowList: true }), null);
  assert.equal(resolveShortcut(ev('ArrowRight', { ctrlKey: true }), OPEN), 'next');
@@ -163,11 +166,13 @@ test('shortcutContext recognizes typing fields, controls, menu/tab targets and q
 
  // Wiring: the sheet and resolver are connected, and the page keeps the typing guard in front of every shortcut.
  assert.match(MAIN, /bindShortcutSheet\(\);/);
- assert.match(MAIN, /const action = resolveShortcut\(e, shortcutContext\(t\)\);/);
- assert.match(MAIN, /if \(isTypingTarget\(t\)\) return;\n[^]*?const action = resolveShortcut\(e, shortcutContext\(t\)\);/);
+ assert.match(MAIN, /const action = resolveShortcut\(e, shortcutContext\(t, \{dialogOpen: !!document\.querySelector\('dialog\[open\]'\), menuOpen: !\$\('#menu'\)\.hidden\}\)\);/);
+ assert.match(MAIN, /if \(isTypingTarget\(t\)\) return;\n[^]*?const action = resolveShortcut\(e, shortcutContext\(t, \{dialogOpen: !!document\.querySelector\('dialog\[open\]'\), menuOpen: !\$\('#menu'\)\.hidden\}\)\);/);
+ assert.equal(resolveShortcut(ev('m'), shortcutContext(target(() => false), { dialogOpen: true })), null, 'a dialog stops shortcuts behind it');
+ assert.equal(resolveShortcut(ev('m'), shortcutContext(target(() => false), { menuOpen: true })), null, 'an open menu stops shortcuts behind it');
  assert.match(MAIN, /\[role=slider\]/, 'the handoff slider keys stay documented next to the shortcut layer');
  assert.match(MAIN, /initSliders\(\);/);
- assert.match(MAIN, /if \(!isTypingTarget\(t\) && isSettingsShortcut\(e\)\)/);
+ assert.match(MAIN, /if \(isSettingsShortcut\(e\)\) \{ e\.preventDefault\(\); settingsOpen \? closeSettings\(\) : openSettings\(\); return; \}/, 'Ctrl+, keeps working from the search box and Settings fields');
  assert.match(MAIN, /\$\('#shortcutHelpBtn'\)\.innerHTML = icon\('help', 2\);/);
  assert.match(MAIN, /case 'shortcutHelp': openShortcutSheet\(\); break;/);
  assert.match(MAIN, /case 'closeShortcuts': closeShortcutSheet\(\); break;/);

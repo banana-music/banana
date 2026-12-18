@@ -197,6 +197,12 @@ test('the gear click, Ctrl+comma and the Apple Settings links all open the exist
  assert.equal(prevented, true); assert.equal(dialog.open, true, 'Cmd+, works too');
  closeSettings();
  assert.equal(dialog.open, false);
+ // Ctrl+, still works from a text field such as the search box or a Settings field.
+ const field = { id: 'q', tagName: 'INPUT', isContentEditable: false, closest: () => null, matches: () => false, value: '' };
+ prevented = fireKey(',', { ctrlKey: true, target: field });
+ assert.equal(prevented, true); assert.equal(dialog.open, true, 'Ctrl+, opens Settings from a text field');
+ prevented = fireKey(',', { ctrlKey: true, target: field });
+ assert.equal(prevented, true); assert.equal(dialog.open, false, 'Ctrl+, closes Settings again from a text field');
  assert.equal(isSettingsShortcut(null), false);
  assert.equal(isSettingsShortcut({ ctrlKey: true, key: ',' }), true);
  assert.equal(isSettingsShortcut({ metaKey: true, key: ',' }), true);
@@ -683,7 +689,7 @@ test('reduced motion turning on ends a cover flight in progress at once, reveali
 // A last check that main.js does not depend on a Settings node in the sidebar.
 test('main.js wires every Settings entry without a sidebar Settings element', () => {
  assert.match(MAIN, /case 'settings': openSettings\(\); break;/);
- assert.match(MAIN, /if \(!isTypingTarget\(t\) && isSettingsShortcut\(e\)\) \{ e\.preventDefault\(\); settingsOpen \? closeSettings\(\) : openSettings\(\); return; \}/);
+ assert.match(MAIN, /if \(isSettingsShortcut\(e\)\) \{ e\.preventDefault\(\); settingsOpen \? closeSettings\(\) : openSettings\(\); return; \}/);
  assert.match(MAIN, /case 'showCover': toggleCoverInSidebar\(true, \{focus: keyboardFocus\(\)\}\); break;/);
  assert.match(MAIN, /case 'hideCover': toggleCoverInSidebar\(false, \{focus: keyboardFocus\(\)\}\); break;/);
  assert.doesNotMatch(MAIN, /settingsBtn'\)\.innerHTML = .*<span>Settings/, 'no text row is ever drawn for Settings');
