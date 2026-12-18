@@ -4,7 +4,7 @@ import {clamp, fmt} from '../logic/util.js';
 import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
-import {artistLinkHtml} from '../ui/links.js';
+import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
 import {barCoverHtml, coverInSidebar} from './cover.js';
 
@@ -21,7 +21,7 @@ export function buildBar() {
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, s.appleArtistId].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, s.art, appleCreditKey(s)].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });

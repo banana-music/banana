@@ -74,6 +74,8 @@ struct Answers {
     search_artists: bool,
     /// The status a lookup that asks for artists answers with, when it is not a success.
     refs_status: Option<u16>,
+    /// A lookup that asks for artists credits each song to two named artists (see [`duo_of`]).
+    duo_artists: bool,
     /// The artist page: its status when not a success, and the songs and albums it lists.
     artist_status: Option<u16>,
     artist_songs: Vec<String>,
@@ -429,6 +431,17 @@ fn artist_of(id: &str) -> Value {
     json!({"artists": {"data": [{"id": format!("a{id}"), "type": "artists"}]}})
 }
 
+/// The relationship of a song credited to two artists, as `include=artists` returns it: each artist with its name, in
+/// credit order, plus entries the parser must skip (the first artist again, and a resource of another type).
+fn duo_of(id: &str) -> Value {
+    json!({"artists": {"data": [
+        {"id": format!("a{id}"), "type": "artists", "attributes": {"name": "Loathe"}},
+        {"id": format!("b{id}"), "type": "artists", "attributes": {"name": "NOWHERE2RUN"}},
+        {"id": format!("a{id}"), "type": "artists", "attributes": {"name": "Loathe"}},
+        {"id": "x1", "type": "albums", "attributes": {"name": "Not an artist"}}
+    ]}})
+}
+
 fn answer(id: u32, status: Option<u16>, data: Value) -> Notice {
     let ok = status.is_none();
     Notice::Event(Received {
@@ -617,7 +630,11 @@ impl HelperLink for Link {
                 .split(',')
                 .map(|id| {
                     let mut item = song(id);
-                    item["relationships"] = artist_of(id);
+                    item["relationships"] = if a.duo_artists {
+                        duo_of(id)
+                    } else {
+                        artist_of(id)
+                    };
                     item
                 })
                 .collect();
@@ -1200,6 +1217,7 @@ fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
+            artists: Vec::new(),
             year: None,
         })
         .collect()
@@ -1919,7 +1937,34 @@ fn pairs(out: &[WorkerOut]) -> Vec<(String, String)> {
             _ => None,
         })
         .flatten()
-        .map(|(song, artist)| (song.as_str().to_owned(), artist.as_str().to_owned()))
+        .map(|(song, artists)| (song.as_str().to_owned(), artists[0].id.as_str().to_owned()))
+        .collect()
+}
+
+/// The `(song, [(artist, name)])` credits in some output, in order.
+type Credits = Vec<(String, Vec<(String, Option<String>)>)>;
+fn credits(out: &[WorkerOut]) -> Credits {
+    events(out)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppleEvent::TrackArtists(pairs) => Some(pairs.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|(song, artists)| {
+            (
+                song.as_str().to_owned(),
+                artists
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.id.as_str().to_owned(),
+                            a.name.as_ref().map(|n| n.as_str().to_owned()),
+                        )
+                    })
+                    .collect(),
+            )
+        })
         .collect()
 }
 
@@ -1974,6 +2019,43 @@ fn after_a_search_each_result_gets_its_artist_in_a_message_of_its_own() {
             "/v1/catalog/us/songs"
         ]
     );
+}
+
+#[test]
+fn a_song_credited_to_two_artists_names_both_in_order_with_their_own_ids_and_names() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().duo_artists = true;
+    rig.send(search(7));
+    let out = rig.until(|seen| !credits(seen).is_empty());
+    let duo = |id: &str| {
+        (
+            id.to_owned(),
+            vec![
+                (format!("a{id}"), Some("Loathe".to_owned())),
+                (format!("b{id}"), Some("NOWHERE2RUN".to_owned())),
+            ],
+        )
+    };
+    // The first stays first, the second keeps its own id, a repeat and a resource of another type are skipped.
+    assert_eq!(credits(&out), [duo("101"), duo("102")]);
+}
+
+#[test]
+fn browse_rows_shown_again_name_every_credited_artist_from_memory() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().duo_artists = true;
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.send(browse_msg(1, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| !credits(seen).is_empty());
+    let both = vec![
+        ("a101".to_owned(), Some("Loathe".to_owned())),
+        ("b101".to_owned(), Some("NOWHERE2RUN".to_owned())),
+    ];
+    assert_eq!(credits(&out), [("101".to_owned(), both.clone())]);
+    // From the cache, the remembered credits go out whole, not cut to the first artist.
+    let out = rig.send(browse_msg(2, req(AppleBrowseView::LibrarySongs)));
+    assert_eq!(credits(&out), [("101".to_owned(), both)]);
 }
 
 #[test]

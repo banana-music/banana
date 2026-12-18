@@ -34,6 +34,8 @@ const status = (state, extra = {}) => onBridge({ op: 'appleStatus', payload: { s
 const LOCAL = () => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
 const track = (id, title = 'Song ' + id, extra = {}) => ({ identity: { catalog: id }, libraryId: null, title, artist: 'The Band', album: 'Album', durationMs: 180000, ...extra });
 const songOf = catalog => [...Lib.songs.values()].find(s => s.apple && s.identity && s.identity.catalog === catalog);
+/* The first artist a song still links to, or undefined. */
+const firstArtist = catalog => { const s = songOf(catalog); const c = s && Array.isArray(s.appleArtists) ? s.appleArtists.find(a => a.id) : null; return c ? c.id : undefined; };
 function withTimers(fn) {
   const timers = [];
   const real = globalThis.setTimeout;
@@ -73,7 +75,7 @@ const reset = () => { setRoute({ name: 'home' }); status('unavailable'); status(
 // ---------- the wire ----------
 
 test('the page keeps only well formed artist messages and cuts them to the host\'s caps', () => {
-  assert.deepEqual(wire.cleanTrackArtists({ tracks: [{ id: '1', artist: '2' }, { id: BAD, artist: '2' }, { id: '3', artist: BAD }, { id: '4' }, null, 'x', { id: '5', artist: '6', extra: 1 }] }), [{ id: '1', artist: '2' }, { id: '5', artist: '6' }]);
+  assert.deepEqual(wire.cleanTrackArtists({ tracks: [{ id: '1', artist: '2' }, { id: BAD, artist: '2' }, { id: '3', artist: BAD }, { id: '4' }, null, 'x', { id: '5', artist: '6', extra: 1 }] }), [{ id: '1', artist: '2', artists: [{ id: '2', name: null }] }, { id: '5', artist: '6', artists: [{ id: '6', name: null }] }]);
   assert.deepEqual(wire.cleanTrackArtists({ tracks: Array.from({ length: 40 }, (_, n) => ({ id: String(n + 1), artist: '9' })) }).length, wire.MAX_RESULTS);
   for (const bad of [undefined, null, 'x', [], {}, { tracks: 'x' }, { tracks: {} }]) assert.deepEqual(wire.cleanTrackArtists(bad), [], JSON.stringify(bad));
 
@@ -116,8 +118,8 @@ test('an Apple song links its artist only after the host names one, in search ro
   assert.doesNotMatch(rows(), /data-route="appleArtist"/, 'no link until the host names the artist');
   assert.match(rows(), /The Band/);
   trackArtists([{ id: 's1', artist: '5765' }, { id: 'nobody', artist: '1' }, { id: 's2', artist: BAD }]);
-  assert.equal(songOf('s1').appleArtistId, '5765');
-  assert.equal(songOf('s2').appleArtistId, undefined, 'a bad artist id is not kept');
+  assert.equal(firstArtist('s1'), '5765');
+  assert.equal(firstArtist('s2'), undefined, 'a bad artist id is not kept');
   assert.equal(songOf('nobody'), undefined, 'a song the page does not have is not made up');
   const linked = rows();
   assert.equal((linked.match(/data-route="appleArtist" data-id="5765"/g) || []).length, 1, 'one row links, the other stays text');
@@ -137,17 +139,84 @@ test('an Apple song links its artist only after the host names one, in search ro
   assert.match(env.el('#np').innerHTML, /data-route="appleArtist" data-id="5765"/);
   assert.match(nowHtml(song(S.cur.song)), /data-route="appleArtist" data-id="5765"/);
   // The same answer again changes nothing.
-  assert.equal(songOf('s2').appleArtistId, '5765');
+  assert.equal(firstArtist('s2'), '5765');
+});
+
+test('each credited artist links only its own name in the artist line, and nothing is guessed', async () => {
+  const { creditSegments } = await import('../../ui/js/logic/artistCredits.js');
+  const seg = (line, credits) => creditSegments(line, credits).map(p => (p.id ? '[' + p.text + '=' + p.id + ']' : p.text)).join('');
+  const c = (id, name = null) => ({ id, name });
+  // Nate's case: two names, each to its own artist, the first stays first.
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c('1', 'Loathe'), c('2', 'NOWHERE2RUN')]), '[Loathe=1] & [NOWHERE2RUN=2]');
+  // Credits in another order than the line still land on their own names.
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c('2', 'NOWHERE2RUN'), c('1', 'Loathe')]), '[Loathe=1] & [NOWHERE2RUN=2]');
+  // Commas, feat. and ft., x and "with".
+  assert.equal(seg('A, B & C', [c('1', 'A'), c('2', 'B'), c('3', 'C')]), '[A=1], [B=2] & [C=3]');
+  assert.equal(seg('Drake feat. Rihanna', [c('1', 'Drake'), c('2', 'Rihanna')]), '[Drake=1] feat. [Rihanna=2]');
+  assert.equal(seg('Drake ft. Rihanna', [c('1', 'Drake'), c('2', 'Rihanna')]), '[Drake=1] ft. [Rihanna=2]');
+  assert.equal(seg('Skrillex x Fred again..', [c('1', 'Skrillex'), c('2', 'Fred again..')]), '[Skrillex=1] x [Fred again..=2]');
+  // Names with punctuation stay whole: the comma in "Tyler, The Creator" never splits it, "&" inside a band name stays.
+  assert.equal(seg('Tyler, The Creator & Kali Uchis', [c('1', 'Tyler, The Creator'), c('2', 'Kali Uchis')]), '[Tyler, The Creator=1] & [Kali Uchis=2]');
+  assert.equal(seg('Simon & Garfunkel', [c('1', 'Simon & Garfunkel')]), '[Simon & Garfunkel=1]');
+  assert.equal(seg('Earth, Wind & Fire & Friend', [c('1', 'Earth, Wind & Fire'), c('2', 'Friend')]), '[Earth, Wind & Fire=1] & [Friend=2]');
+  // A short name inside a longer word is not a match; a different case still is.
+  assert.equal(seg('Annie & Ann', [c('1', 'Ann'), c('2', 'Annie')]), '[Annie=2] & [Ann=1]');
+  assert.equal(seg('LOATHE & nowhere2run', [c('1', 'Loathe'), c('2', 'NOWHERE2RUN')]), '[LOATHE=1] & [nowhere2run=2]');
+  assert.equal(seg('Beyoncé & JAY-Z', [c('1', 'Beyoncé'), c('2', 'JAY-Z')]), '[Beyoncé=1] & [JAY-Z=2]');
+  // Mixed known and unknown: a guest Apple did not credit, or credited without a name, stays plain.
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c('1', 'Loathe')]), '[Loathe=1] & NOWHERE2RUN');
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c('1', 'Loathe'), c('2')]), '[Loathe=1] & NOWHERE2RUN');
+  assert.equal(seg('A & B', [c('1', 'Someone else'), c('2', 'Other')]), 'A & B', 'names that are not in the line link nothing');
+  // One credited artist with no placeable name: the whole line is that artist, unless the line reads like several.
+  assert.equal(seg('The Weeknd', [c('1')]), '[The Weeknd=1]');
+  assert.equal(seg('The Weeknd', [c('1', 'Weeknd, The')]), '[The Weeknd=1]');
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c('1')]), 'Loathe & NOWHERE2RUN', 'one id cannot say which name it is');
+  assert.equal(seg('A feat. B', [c('1', 'Nobody')]), 'A feat. B');
+  // Several unnamed credits: no way to tell them apart, so no link at all.
+  assert.equal(seg('A & B', [c('1'), c('2')]), 'A & B');
+  // A forgotten artist (id null) is plain; the rest keep their links.
+  assert.equal(seg('Loathe & NOWHERE2RUN', [c(null, 'Loathe'), c('2', 'NOWHERE2RUN')]), 'Loathe & [NOWHERE2RUN=2]');
+  assert.deepEqual(creditSegments('', [c('1', 'A')]), []);
+});
+
+test('a song with two artists opens each artist from its own name in rows, Now playing and the player bar', () => {
+  status('connected');
+  LOCAL();
+  apple.appleSearch('revenant');
+  results(nextQuery, [track('rv1', 'Revenant', { artist: 'Loathe & NOWHERE2RUN' })]);
+  // The host names both credited artists, each with its own id.
+  trackArtists([{ id: 'rv1', artist: '5765', artists: [{ id: '5765', name: 'Loathe' }, { id: '6001', name: 'NOWHERE2RUN' }] }]);
+  const both = /<button class="textlink" data-act="go" data-route="appleArtist" data-id="5765">Loathe<\/button> &amp; <button class="textlink" data-act="go" data-route="appleArtist" data-id="6001">NOWHERE2RUN<\/button>/;
+  const rows = (/<section class="sec" aria-label="Apple Music">[^]*?<\/section>/.exec(viewSearch('revenant')) || [''])[0];
+  assert.match(rows, both);
+  snapshot(entry(4, 'rv1'));
+  renderNP();
+  assert.match(env.el('#np').innerHTML, both);
+  assert.match(nowHtml(song(S.cur.song)), both);
+  assert.doesNotMatch(env.el('#np').innerHTML, /data-id="5765">Loathe &amp; NOWHERE2RUN</, 'never one link for both names');
+  // The second artist is open to request on its own.
+  const { request, sent } = open('6001');
+  assert.deepEqual(sent, [['appleArtist', { artist: '6001' }]]);
+  setRoute({ name: 'home' });
+  // A list that does not start with the first artist is not believed: no link goes anywhere unexpected.
+  trackArtists([{ id: 'rv1', artist: '5765', artists: [{ id: '6001', name: 'NOWHERE2RUN' }, { id: '5765', name: 'Loathe' }] }]);
+  assert.match(env.el('#np').innerHTML, both, 'the earlier, consistent credits stay');
+  // When the host forgets the second artist, only its name turns to text.
+  withTimers(t => { failed(request, 'notListed'); assert.equal(t.length, 0); });
+  assert.match(nowHtml(song(S.cur.song)), /data-id="5765">Loathe<\/button> &amp; NOWHERE2RUN/);
+  assert.doesNotMatch(nowHtml(song(S.cur.song)), /data-id="6001"/);
+  status('unavailable');
 });
 
 test('a hostile artist name is text, and the link of a library or SoundCloud song is unchanged', () => {
   status('connected');
-  const hostile = { apple: true, appleArtistId: '5765', artistName: BAD, title: 't' };
+  const one = [{ id: '5765', name: null }];
+  const hostile = { apple: true, appleArtists: one, artistName: BAD, title: 't' };
   const html = artistLinkHtml(hostile);
   assert.ok(html.includes(ESCAPED) && !html.includes(BAD));
-  assert.equal(artistLinkHtml({ apple: true, appleArtistId: '5765', artistName: '' }), '', 'no name, no link');
+  assert.equal(artistLinkHtml({ apple: true, appleArtists: one, artistName: '' }), '', 'no name, no link');
   assert.equal(artistLinkHtml({ apple: true, artistName: 'Plain' }), 'Plain');
-  assert.equal(artistLinkHtml({ sc: {}, appleArtistId: '5765', artistName: 'Uploader' }), 'Uploader', 'only an Apple song links an Apple artist');
+  assert.equal(artistLinkHtml({ sc: {}, appleArtists: one, artistName: 'Uploader' }), 'Uploader', 'only an Apple song links an Apple artist');
   assert.equal(artistLinkHtml(null), '');
   LOCAL();
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.one', size: 2 }]) });
@@ -387,13 +456,13 @@ test('signing out forgets the artists the host named, so no link goes to a refus
   apple.appleSearch('gone');
   results(nextQuery, [track('g1', 'Gone song')]);
   trackArtists([{ id: 'g1', artist: '77' }]);
-  assert.equal(songOf('g1').appleArtistId, '77');
+  assert.equal(firstArtist('g1'), '77');
   LOCAL();
   snapshot(entry(3, 'g1'));
   renderNP();
   assert.match(env.el('#np').innerHTML, /data-route="appleArtist" data-id="77"/);
   status('signedOut', { click: 9 });
-  assert.equal(songOf('g1').appleArtistId, undefined);
+  assert.equal(firstArtist('g1'), undefined);
   assert.doesNotMatch(env.el('#np').innerHTML, /data-route="appleArtist"/, 'Now playing drops the link at once');
   assert.doesNotMatch(nowHtml(song(S.cur.song)), /data-route="appleArtist"/);
   assert.doesNotMatch(artistLinkHtml(songOf('g1')), /appleArtist/);
@@ -404,7 +473,7 @@ test('signing out forgets the artists the host named, so no link goes to a refus
   trackArtists([{ id: 'g2', artist: '78' }]);
   status('recovering');
   status('connected');
-  assert.equal(songOf('g2').appleArtistId, '78');
+  assert.equal(firstArtist('g2'), '78');
 });
 
 test('a page for another artist than the route\'s never renders under it, and neither do its pictures', () => {
@@ -436,7 +505,7 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   apple.appleSearch('stale link');
   results(nextQuery, [track('n1', 'Stale song'), track('n2', 'Other song')]);
   trackArtists([{ id: 'n1', artist: '4242' }, { id: 'n2', artist: '4343' }]);
-  assert.equal(songOf('n1').appleArtistId, '4242');
+  assert.equal(firstArtist('n1'), '4242');
   const { request } = open('4242');
   assert.equal(artistData.AA.pending.size, 1);
   // The host answers the request with its own code, not with an error that names nothing.
@@ -446,8 +515,8 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   assert.match(view(), /This artist link is out of date/);
   assert.match(view(), /<h1>Artist<\/h1>/);
   assert.doesNotMatch(view(), /appleArtistRetry/, 'Try again would send the same refused request');
-  assert.equal(songOf('n1').appleArtistId, undefined, 'the stale link is gone');
-  assert.equal(songOf('n2').appleArtistId, '4343', 'other links stay');
+  assert.equal(firstArtist('n1'), undefined, 'the stale link is gone');
+  assert.equal(firstArtist('n2'), '4343', 'other links stay');
   assert.doesNotMatch(artistLinkHtml(songOf('n1')), /appleArtist/);
   // Going to the page again by navigating does not send the refused request again.
   env.take();
@@ -457,7 +526,7 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   apple.appleSearch('stale link');
   results(nextQuery, [track('n1', 'Stale song')]);
   withTimers(() => trackArtists([{ id: 'n1', artist: '4242' }]));
-  assert.equal(songOf('n1').appleArtistId, '4242');
+  assert.equal(firstArtist('n1'), '4242');
   assert.deepEqual(env.take().filter(c => c[0] === 'appleArtist'), [['appleArtist', { artist: '4242' }]]);
   assert.match(view(), /Loading from Apple Music/);
   status('unavailable');

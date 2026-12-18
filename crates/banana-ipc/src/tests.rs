@@ -1285,15 +1285,27 @@ fn apple_outbound_messages_have_exact_json() {
             json!({"op": "appleArtistFailed", "payload": {"request": 6, "code": wire}})
         );
     }
+    let cid = |s: &str| banana_core::ids::CatalogId::new(s).unwrap();
     let artists = Outbound::AppleTrackArtists {
         tracks: vec![AppleTrackArtist {
-            id: banana_core::ids::CatalogId::new("100").unwrap(),
-            artist: banana_core::ids::CatalogId::new("5765").unwrap(),
+            id: cid("100"),
+            artist: cid("5765"),
+            artists: vec![
+                crate::AppleArtistCredit {
+                    id: cid("5765"),
+                    name: Some(banana_core::track::PlainText::sanitize("Loathe")),
+                },
+                crate::AppleArtistCredit {
+                    id: cid("6001"),
+                    name: None,
+                },
+            ],
         }],
     };
+    // Every credited artist travels with its own id; a credit Apple did not name has no name field.
     assert_eq!(
         serde_json::to_value(&artists).unwrap(),
-        json!({"op": "appleTrackArtists", "payload": {"tracks": [{"id": "100", "artist": "5765"}]}})
+        json!({"op": "appleTrackArtists", "payload": {"tracks": [{"id": "100", "artist": "5765", "artists": [{"id": "5765", "name": "Loathe"}, {"id": "6001"}]}]}})
     );
     // S5 contract: a failed search names the search it answers and carries one of two codes, with the error wire names.
     for (code, wire) in [

@@ -42,11 +42,11 @@ use banana_core::player::WindowRev;
 use banana_core::track::{PlainText, TrackMeta};
 use banana_host::{AppleAccount, AppleEvent, AppleRequest};
 use banana_ipc::{
-    AppleAlbum, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard, AppleBrowseEnabled,
-    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf, AppleBrowseSongRow,
-    AppleBrowseView, AppleRowAvailability, AppleSimilarArtist, AppleSongYear, ArtistArtKind,
-    CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
+    AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
+    AppleBrowseSongRow, AppleBrowseView, AppleRowAvailability, AppleSimilarArtist, AppleSongYear,
+    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
+    MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -719,9 +719,9 @@ pub(crate) struct Worker<P: HelperPort> {
     signed_in: bool,
     clock: Instant,
     browse: Browse,
-    /// The first artist of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
+    /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
     /// the page dropped its songs) names its artists without another lookup. Cleared with the account.
-    artist_of: HashMap<CatalogId, CatalogId>,
+    artist_of: HashMap<CatalogId, Vec<AppleArtistCredit>>,
     /// Catalog songs whose artist was asked for (or is being asked for), so the same row is not looked up twice.
     artist_asked: HashSet<CatalogId>,
     pub(crate) artist_policy: ArtistPolicy,
@@ -840,12 +840,22 @@ fn normalize_art_rendition(file: &str) -> String {
     format!("{{w}}x{{h}}{crop}.{extension}")
 }
 
-/// The first artist of each song that names one, as `(song, artist)`.
-fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, CatalogId)> {
+/// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
+/// answer carried one.
+fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArtistCredit>)> {
     songs
         .iter()
-        .filter_map(|song| match (&song.track.identity, &song.artist) {
-            (TrackIdentity::Catalog(id), Some(artist)) => Some((id.clone(), artist.clone())),
+        .filter_map(|song| match &song.track.identity {
+            TrackIdentity::Catalog(id) if !song.artists.is_empty() => Some((
+                id.clone(),
+                song.artists
+                    .iter()
+                    .map(|a| AppleArtistCredit {
+                        id: a.id.clone(),
+                        name: a.name.clone(),
+                    })
+                    .collect(),
+            )),
             _ => None,
         })
         .collect()
@@ -1914,7 +1924,7 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// Keeps the artist links a lookup, a search or an artist page named.
-    fn remember_artists(&mut self, pairs: &[(CatalogId, CatalogId)]) {
+    fn remember_artists(&mut self, pairs: &[(CatalogId, Vec<AppleArtistCredit>)]) {
         if self.artist_of.len() + pairs.len() > MAX_ARTIST_LINKS {
             self.artist_of.clear();
         }
@@ -1947,7 +1957,7 @@ impl<P: HelperPort> Worker<P> {
         if ids.is_empty() {
             return;
         }
-        let known: Vec<(CatalogId, CatalogId)> = ids
+        let known: Vec<(CatalogId, Vec<AppleArtistCredit>)> = ids
             .iter()
             .filter_map(|id| Some((id.clone(), self.artist_of.get(id)?.clone())))
             .collect();
@@ -3475,7 +3485,7 @@ impl<P: HelperPort> Worker<P> {
                     self.queue_thumbs(query_id, &list.songs, out);
                     // The artists the results came with, and the ones learned before, go out now; the rest are asked.
                     self.remember_artists(&artist_pairs(&list.songs));
-                    let pairs: Vec<(CatalogId, CatalogId)> = list
+                    let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = list
                         .songs
                         .iter()
                         .filter_map(|song| match &song.track.identity {

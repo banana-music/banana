@@ -9,7 +9,7 @@ import {S, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {BARS, icon} from '../ui/icons.js';
-import {artistLinkHtml} from '../ui/links.js';
+import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -188,7 +188,7 @@ export const isTracksView = view => view === 'playlistTracks' || view === 'album
    and Now playing show); until then, and for a row that can't play, it is plain text, never a dead button. */
 function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
- return s && s.apple && s.appleArtistId ? artistLinkHtml(s) : esc(it.track.artist);
+ return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
 export function appleRowHtml(it, i, entry, title) {
  const t = esc(it.track.title), playable = it.availability === 'playable';

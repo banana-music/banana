@@ -15,12 +15,12 @@ use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot}
 use banana_core::session::{AccountEvent, Input, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{
-    AppleAlbum, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled, AppleBrowseFailure,
-    AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleReason, AppleRowAvailability,
-    AppleSearchFailure, AppleSimilarArtist, AppleSongYear, AppleState, AppleTrackArtist,
-    ArtistArtKind, CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS, MAX_APPLE_ARTIST_SIMILAR,
-    MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES, MAX_QUERY_BYTES, Outbound,
-    ResourceProvider, ResourceRef,
+    AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseEnabled,
+    AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseView, AppleReason,
+    AppleRowAvailability, AppleSearchFailure, AppleSimilarArtist, AppleSongYear, AppleState,
+    AppleTrackArtist, ArtistArtKind, CollectionScope, IpcError, MAX_APPLE_ARTIST_ALBUMS,
+    MAX_APPLE_ARTIST_SIMILAR, MAX_APPLE_ARTIST_SONGS, MAX_APPLE_RESULTS, MAX_FRAME_BYTES,
+    MAX_QUERY_BYTES, Outbound, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -43,6 +43,31 @@ pub const APPLE_SEARCH_REQUESTS: usize = 16;
 
 /// How many of the latest artist pages may still receive pictures. The page keeps the same number of artists.
 pub const ARTIST_ART_PAGES: usize = 8;
+
+/// Songs per `appleTrackArtists` message. Six credits with long names per song keep ten songs well inside one frame.
+pub const TRACK_ARTISTS_PER_MESSAGE: usize = 10;
+
+/// A song's credits as the page may see them: each id once, at most [`banana_ipc::MAX_APPLE_SONG_ARTISTS`], and a name only
+/// when it is not empty and within [`banana_ipc::MAX_APPLE_CREDIT_NAME_BYTES`].
+fn bounded_credits(credits: Vec<AppleArtistCredit>) -> Vec<AppleArtistCredit> {
+    let mut out: Vec<AppleArtistCredit> = Vec::new();
+    for credit in credits {
+        if out.len() == banana_ipc::MAX_APPLE_SONG_ARTISTS {
+            break;
+        }
+        if out.iter().any(|known| known.id == credit.id) {
+            continue;
+        }
+        let name = credit.name.filter(|n| {
+            !n.as_str().is_empty() && n.as_str().len() <= banana_ipc::MAX_APPLE_CREDIT_NAME_BYTES
+        });
+        out.push(AppleArtistCredit {
+            id: credit.id,
+            name,
+        });
+    }
+    out
+}
 
 /// Work for the Apple worker, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,8 +148,9 @@ pub enum AppleEvent {
         id: CatalogId,
         path: String,
     },
-    /// The first artist of some songs, as `(song, artist)`. Only songs the router knows are passed on.
-    TrackArtists(Vec<(CatalogId, CatalogId)>),
+    /// The credited artists of some songs, as `(song, artists)` in Apple's order. Only songs the router knows are passed
+    /// on, and every artist passed on may be opened.
+    TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -609,7 +635,7 @@ impl Router {
             }
             AppleEvent::TrackArtists(pairs) => {
                 let mut tracks = Vec::new();
-                for (song, artist) in pairs {
+                for (song, credits) in pairs {
                     if tracks.len() == MAX_APPLE_RESULTS {
                         break;
                     }
@@ -621,14 +647,27 @@ impl Router {
                     {
                         continue;
                     }
-                    self.allow_apple_artist(artist.clone());
-                    tracks.push(AppleTrackArtist { id: song, artist });
+                    let artists = bounded_credits(credits);
+                    let Some(first) = artists.first().map(|a| a.id.clone()) else {
+                        continue;
+                    };
+                    // Every credited artist may be opened from the page, not only the first.
+                    for credit in &artists {
+                        self.allow_apple_artist(credit.id.clone());
+                    }
+                    tracks.push(AppleTrackArtist {
+                        id: song,
+                        artist: first,
+                        artists,
+                    });
                 }
-                if tracks.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Outbound::AppleTrackArtists { tracks }]
-                }
+                // A few songs per message, so the largest credit lists still fit one transport frame.
+                tracks
+                    .chunks(TRACK_ARTISTS_PER_MESSAGE)
+                    .map(|chunk| Outbound::AppleTrackArtists {
+                        tracks: chunk.to_vec(),
+                    })
+                    .collect()
             }
             AppleEvent::SearchFailed { query_id, busy } => {
                 if !self.take_search_request(query_id) {
@@ -2474,6 +2513,21 @@ mod tests {
         CatalogId::new(id).unwrap()
     }
 
+    /// One unnamed credited artist.
+    fn credit(id: &str) -> Vec<AppleArtistCredit> {
+        vec![AppleArtistCredit {
+            id: cid(id),
+            name: None,
+        }]
+    }
+
+    fn named(id: &str, name: &str) -> AppleArtistCredit {
+        AppleArtistCredit {
+            id: cid(id),
+            name: Some(PlainText::sanitize(name)),
+        }
+    }
+
     fn album(id: &str) -> AppleAlbum {
         AppleAlbum {
             id: cid(id),
@@ -2551,8 +2605,8 @@ mod tests {
         // The artist of a song the router knows is named by a `TrackArtists` event.
         found(&mut router, &[apple("100", "Song")]);
         let out = router.apple_event(AppleEvent::TrackArtists(vec![
-            (cid("100"), cid("5765")),
-            (cid("999"), cid("777")),
+            (cid("100"), credit("5765")),
+            (cid("999"), credit("777")),
         ]));
         let [Outbound::AppleTrackArtists { tracks }] = out.as_slice() else {
             panic!("{out:?}");
@@ -2600,9 +2654,89 @@ mod tests {
         );
         assert!(
             router
-                .apple_event(AppleEvent::TrackArtists(vec![(cid("999"), cid("1"))]))
+                .apple_event(AppleEvent::TrackArtists(vec![(cid("999"), credit("1"))]))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn every_credited_artist_of_a_song_is_passed_on_with_its_own_id_and_may_be_opened() {
+        let (mut router, _) = router();
+        found(&mut router, &[apple("100", "Revenant")]);
+        let long = "x".repeat(banana_ipc::MAX_APPLE_CREDIT_NAME_BYTES + 1);
+        let mut credits = vec![
+            named("5765", "Loathe"),
+            named("6001", "NOWHERE2RUN"),
+            named("5765", "Loathe again"),
+            named("6002", &long),
+        ];
+        credits.extend((0..10).map(|n| named(&format!("{}", 7000 + n), "Guest")));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credits)]));
+        let [Outbound::AppleTrackArtists { tracks }] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        let t = &tracks[0];
+        // The first stays first; the second keeps its own id; a repeat counts once; an over-long name is dropped, not the
+        // artist; and the list is capped.
+        assert_eq!(t.artist.as_str(), "5765");
+        assert_eq!(t.artists.len(), banana_ipc::MAX_APPLE_SONG_ARTISTS);
+        assert_eq!(
+            t.artists
+                .iter()
+                .take(3)
+                .map(|a| (a.id.as_str(), a.name.as_ref().map(PlainText::as_str)))
+                .collect::<Vec<_>>(),
+            [
+                ("5765", Some("Loathe")),
+                ("6001", Some("NOWHERE2RUN")),
+                ("6002", None)
+            ]
+        );
+        // The second artist may be opened as its own page, as may every credit passed on; one past the cap may not.
+        for (n, id) in [(1, "6001"), (2, "5765"), (3, "6002"), (4, "7002")] {
+            assert!(!not_listed(&open_artist(&mut router, n, id), n), "{id}");
+        }
+        assert!(not_listed(&open_artist(&mut router, 5, "7003"), 5));
+        // A song with no credits at all names nothing.
+        assert!(
+            router
+                .apple_event(AppleEvent::TrackArtists(vec![(cid("100"), Vec::new())]))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn many_songs_with_long_credits_are_split_so_every_message_fits_a_frame() {
+        let (mut router, _) = router();
+        let songs: Vec<TrackMeta> = (0..MAX_APPLE_RESULTS)
+            .map(|n| apple(&format!("{}", 100 + n), "Song"))
+            .collect();
+        found(&mut router, &songs);
+        // The worst case: the longest ids and names that need the most escaping.
+        let name = "\"".repeat(banana_ipc::MAX_APPLE_CREDIT_NAME_BYTES);
+        let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = (0..MAX_APPLE_RESULTS)
+            .map(|n| {
+                let credits = (0..banana_ipc::MAX_APPLE_SONG_ARTISTS)
+                    .map(|k| named(&format!("{}{:0>120}", k, n), &name))
+                    .collect();
+                (cid(&format!("{}", 100 + n)), credits)
+            })
+            .collect();
+        let out = router.apple_event(AppleEvent::TrackArtists(pairs));
+        assert_eq!(
+            out.len(),
+            MAX_APPLE_RESULTS.div_ceil(TRACK_ARTISTS_PER_MESSAGE)
+        );
+        let mut total = 0;
+        for message in &out {
+            let Outbound::AppleTrackArtists { tracks } = message else {
+                panic!("{message:?}");
+            };
+            total += tracks.len();
+            assert!(tracks.len() <= TRACK_ARTISTS_PER_MESSAGE);
+            assert!(banana_ipc::encode(message).expect("encodes").len() <= MAX_FRAME_BYTES);
+        }
+        assert_eq!(total, MAX_APPLE_RESULTS);
     }
 
     #[test]
@@ -3102,8 +3236,8 @@ mod tests {
     fn artists_are_remembered_up_to_a_cap_and_forgotten_with_the_account() {
         let (mut router, _) = router();
         found(&mut router, &[apple("100", "t")]);
-        let many: Vec<(CatalogId, CatalogId)> = (0..APPLE_ARTIST_CAP as u32 + 10)
-            .map(|n| (cid("100"), cid(&format!("{}", 10_000 + n))))
+        let many: Vec<(CatalogId, Vec<AppleArtistCredit>)> = (0..APPLE_ARTIST_CAP as u32 + 10)
+            .map(|n| (cid("100"), credit(&format!("{}", 10_000 + n))))
             .collect();
         for chunk in many.chunks(MAX_APPLE_RESULTS) {
             router.apple_event(AppleEvent::TrackArtists(chunk.to_vec()));
@@ -3334,7 +3468,7 @@ mod tests {
             cover(&mut router, 5, "100", COVER).is_empty(),
             "no cover for a dropped search"
         );
-        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
         assert!(out.is_empty(), "{out:?}");
         assert!(not_listed(&open_artist(&mut router, 7, "5765"), 7));
         assert!(
@@ -3351,7 +3485,7 @@ mod tests {
             out.as_slice(),
             [Outbound::AppleSearchResults { query_id: 8, .. }]
         ));
-        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
         assert!(matches!(
             out.as_slice(),
             [Outbound::AppleTrackArtists { .. }]
@@ -3364,7 +3498,7 @@ mod tests {
         let (mut router, _) = router();
         // A lookup on the live account: its tracks may be queued from the page, and their artists may be opened.
         router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
-        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
         assert!(matches!(
             out.as_slice(),
             [Outbound::AppleTrackArtists { .. }]
@@ -3383,12 +3517,12 @@ mod tests {
                 .allowed_apple_track(&apple("100", "Song").identity)
                 .is_none()
         );
-        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
         assert!(out.is_empty(), "{out:?}");
         assert!(not_listed(&open_artist(&mut router, 4, "5765"), 4));
         // A fresh lookup of the same account works as usual.
         router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
-        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), cid("5765"))]));
+        let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
         assert!(matches!(
             out.as_slice(),
             [Outbound::AppleTrackArtists { .. }]
@@ -3902,8 +4036,8 @@ mod tests {
         // The worker names the artists after the page: the playable row's link reaches the page, so its artist name
         // opens the artist page wherever the song is drawn (row, player bar, Now playing, queue).
         let out = router.apple_event(AppleEvent::TrackArtists(vec![
-            (cid("701"), cid("5001")),
-            (cid("702"), cid("5002")),
+            (cid("701"), credit("5001")),
+            (cid("702"), credit("5002")),
         ]));
         let [Outbound::AppleTrackArtists { tracks }] = out.as_slice() else {
             panic!("{out:?}");

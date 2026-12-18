@@ -95,11 +95,32 @@ export function cleanSearchArt(p) {
 const isAppleId = v => typeof v === 'string' && APPLE_ID.test(v);
 const record = p => !!p && typeof p === 'object' && !Array.isArray(p);
 
-/* The artists of songs the page has: [{id, artist}], both catalog ids. Anything else is dropped. */
+/* The artists of songs the page has: [{id, artist, artists}]. id and artist are catalog ids; artists is every credited
+   artist in Apple's order, [{id, name|null}], each id once, at most MAX_CREDITS, and always starts with artist. A name is
+   kept only as plain bounded text; a bad credit is skipped. A song whose list does not start with its first artist is
+   dropped whole, so a link never goes to an artist the host did not put first. An older message without the list names
+   the first artist only. */
+export const MAX_CREDITS = 6, MAX_CREDIT_NAME = 128;
+function cleanCredits(t) {
+ if (t.artists === undefined) return [{id: t.artist, name: null}];
+ if (!Array.isArray(t.artists)) return null;
+ const out = [];
+ for (const c of t.artists) {
+  if (out.length === MAX_CREDITS) break;
+  if (!record(c) || !isAppleId(c.id) || out.some(x => x.id === c.id)) continue;
+  const name = typeof c.name === 'string' ? c.name.trim() : '';
+  out.push({id: c.id, name: name && name.length <= MAX_CREDIT_NAME ? name : null});
+ }
+ return out.length && out[0].id === t.artist ? out : null;
+}
 export function cleanTrackArtists(p) {
  if (!record(p) || !Array.isArray(p.tracks)) return [];
  const out = [];
- for (const t of p.tracks.slice(0, MAX_RESULTS)) if (record(t) && isAppleId(t.id) && isAppleId(t.artist)) out.push({id: t.id, artist: t.artist});
+ for (const t of p.tracks.slice(0, MAX_RESULTS)) {
+  if (!record(t) || !isAppleId(t.id) || !isAppleId(t.artist)) continue;
+  const artists = cleanCredits(t);
+  if (artists) out.push({id: t.id, artist: t.artist, artists});
+ }
  return out;
 }
 

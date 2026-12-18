@@ -900,13 +900,30 @@ pub struct AppleSongYear {
     pub year: u16,
 }
 
-/// The artist of one song.
+/// Most credited artists one song carries to the page.
+pub const MAX_APPLE_SONG_ARTISTS: usize = 6;
+/// Longest credited artist name, in bytes. A longer name is sent without its name.
+pub const MAX_APPLE_CREDIT_NAME_BYTES: usize = 128;
+
+/// One credited artist of a song: its catalog id and, when Apple named it, its name. The page links a name in the song's
+/// artist line to this id only where the name matches; an artist without a name is linked only when it is the song's one
+/// artist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppleArtistCredit {
+    pub id: banana_core::ids::CatalogId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<banana_core::track::PlainText>,
+}
+
+/// The artists of one song.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AppleTrackArtist {
     /// The catalog id of the song.
     pub id: banana_core::ids::CatalogId,
-    /// The catalog id of its first artist.
+    /// The catalog id of its first artist, the same as the first of `artists`.
     pub artist: banana_core::ids::CatalogId,
+    /// Every credited artist in Apple's order, at most [`MAX_APPLE_SONG_ARTISTS`], each id once.
+    pub artists: Vec<AppleArtistCredit>,
 }
 
 impl fmt::Debug for RawEnvelope {
