@@ -253,6 +253,7 @@ button.byline:hover{background:var(--hover)}
 .listempty-t{font-size:17px;font-weight:600;color:var(--text);margin:0 0 6px;overflow-wrap:anywhere}
 .listempty p{margin:0 0 6px}
 .listempty .btn{margin-top:14px}
+.tt .lkacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
 /* Long titles and album names must not size the table: their text has no width of its own, so it
    truncates in its column instead of pushing Time and the heart out of view. The number column keeps
    a gap before the cover even when the window is too narrow for its 64px. */
@@ -488,6 +489,7 @@ button.byline:hover{background:var(--hover)}
 .menu .mh-sub{margin-top:4px;padding-top:8px}
 .menu .mh-sub:first-child{margin-top:0;padding-top:4px}
 .menu .mi-ic{display:grid;place-items:center;width:14px;height:14px;flex:none}
+.menu .mi-ic svg{width:14px;height:14px}
 .menu .mi-t{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu .mi-ic .svc-logo{width:14px;height:14px}
 .tt .ti .ar{display:flex;align-items:center;gap:5px;min-width:0}

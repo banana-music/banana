@@ -10,7 +10,7 @@ import {icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
-import {ctxs, heartBtn, setTint, yearOf} from './shared.js';
+import {ctxs, heartBtn, overflowBtn, setTint, yearOf} from './shared.js';
 import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -156,29 +156,34 @@ function action(x, play) {
  return `${key} data-act="play${cap(x.kind)}" data-id="${id}"`;
 }
 function card(x, top = false) {
- const name = esc(x.name || x.title), yours = x.src === 'library';
+ const rawName = x.name || x.title || '';
+ const name = esc(rawName), yours = x.src === 'library';
  const cover = x.kind === 'playlist' ? x.cover?.[0] : Array.isArray(x.art) ? x.art : x.cover || songCover(x.id).cover;
  const accent = cover?.[2] || '#766243';
  const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
+ // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
+ const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
  ${topSong && likeable(topSong) ? heartBtn(x.id, 'findHeart') : ''}
+ ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
 function rows(list, full) {
  const head = full ? '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>' : '';
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
+  const acts = (likeable(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
   return `<div class="findRow" data-song="${esc(x.id)}">
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span><i aria-hidden="true">▂▆▄</i>${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
-   ${likeable(s) ? heartBtn(x.id) : ''}</div>`;
+   ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
 }
 export function resultsHtml(q, data, cols, filter='all', selected='all', status='') {
