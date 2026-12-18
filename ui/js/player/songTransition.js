@@ -45,9 +45,22 @@ const seekAnimation = (a, elapsed) => { if (a && elapsed > 0) { try { a.currentT
 const dirOf = direction => direction === 'prev' ? -1 : 1;
 const percent = value => `${Math.round(value * 10000) / 100}%`;
 
+/* A place inside a hidden layout (Now playing with the panel off or the narrow layout, the hidden sidebar
+   cover) has no on-screen old cover to freeze, and starting an animation there would leave an old-cover copy
+   waiting when the place is shown again. */
+function isLayoutShown(el) {
+ if (!el || el.hidden === true) return false;
+ if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) return false;
+ if (typeof getComputedStyle === 'function') {
+  const cs = getComputedStyle(el);
+  if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
+ }
+ return true;
+}
+
 /* Freezes the current on-screen state of a cover, including a half-finished animation, as a detached clone. */
 function cloneCover(cover) {
- if (!cover || typeof cover.cloneNode !== 'function' || typeof getComputedStyle !== 'function') return null;
+ if (!cover || !isLayoutShown(cover) || typeof cover.cloneNode !== 'function' || typeof getComputedStyle !== 'function') return null;
  const cs = getComputedStyle(cover);
  const g = cover.cloneNode(true);
  if (!g) return null;
@@ -121,6 +134,9 @@ function animateNew({cover, title, artist}, direction, elapsed = 0) {
  return anims;
 }
 
+/* Running reusable helpers settle too when reduced motion turns on mid-animation. */
+const activeHelpers = new Set();
+
 /* Reusable place helper from the kit. It works on persistent nodes; title and artist alone are enough
    for a lyrics-style header with no cover (pass cover:null and omit slot). */
 export function createSongTransition({slot, cover, title, artist}) {
@@ -128,6 +144,7 @@ export function createSongTransition({slot, cover, title, artist}) {
  const cancelRunning = () => { cancelAnimations(running); running = []; };
  function snapshot() {
   if (!slot || !cover || typeof slot.appendChild !== 'function') return;
+  if (!isLayoutShown(slot)) return;
   const g = cloneCover(cover);
   if (!g) return;
   if (g.style) Object.assign(g.style, {inset: '0', width: '100%', height: '100%'});
@@ -135,9 +152,14 @@ export function createSongTransition({slot, cover, title, artist}) {
   ghost = g;
   slot.appendChild(g);
  }
+ function settle() {
+  cancelRunning();
+  if (ghost) { removeNode(ghost); ghost = null; }
+  activeHelpers.delete(api);
+ }
  function run({direction = 'next', reducedMotion = false} = {}) {
   cancelRunning();
-  if (reducedMotion) { if (ghost) { removeNode(ghost); ghost = null; } return; }
+  if (reducedMotion) { if (ghost) { removeNode(ghost); ghost = null; } activeHelpers.delete(api); return; }
   const anims = [];
   if (ghost) {
    const g = ghost, a = animateGhost(g, direction, 0);
@@ -149,12 +171,10 @@ export function createSongTransition({slot, cover, title, artist}) {
   }
   anims.push(...animateNew({cover, title, artist}, direction, 0));
   running = anims;
+  if (anims.length) activeHelpers.add(api);
  }
- function settle() {
-  cancelRunning();
-  if (ghost) { removeNode(ghost); ghost = null; }
- }
- return {snapshot, run, settle};
+ const api = {snapshot, run, settle};
+ return api;
 }
 
 /* ---------- App places ---------- */
@@ -171,11 +191,12 @@ export function hintSongDirection(direction) {
  if (!pendingDirection) pendingDirection = {direction: direction === 'prev' ? 'prev' : 'next', at: Date.now()};
 }
 /* Consumes the pending direction on every player change. Without an explicit action or host hint, Previous
-   is inferred when the old current song shows up at the front of the new queue. */
-export function takeSongDirection(oldSongId, firstQueuedSongId) {
+   is inferred only when the old current queue entry itself shows up at the front of the new queue; another
+   occurrence of the same song has a different entry key, so a real Next or auto-advance stays Next. */
+export function takeSongDirection(oldEntryKey, firstQueuedEntryKey) {
  const p = pendingDirection; pendingDirection = null;
  if (p && Date.now() - p.at <= DIRECTION_WINDOW_MS) return p.direction;
- return oldSongId && firstQueuedSongId === oldSongId ? 'prev' : 'next';
+ return oldEntryKey != null && firstQueuedEntryKey != null && firstQueuedEntryKey === oldEntryKey ? 'prev' : 'next';
 }
 
 function clearPlace(key) {
@@ -186,7 +207,10 @@ function clearPlace(key) {
  if (st.ghost) removeNode(st.ghost);
  placeStates.delete(key);
 }
-export function settleSongTransitions() { for (const key of [...placeStates.keys()]) clearPlace(key); }
+export function settleSongTransitions() {
+ for (const helper of [...activeHelpers]) helper.settle();
+ for (const key of [...placeStates.keys()]) clearPlace(key);
+}
 export function settleSongPlace(key) { clearPlace(key); }
 
 function startPlaceAnimations(st, nodes, elapsed) {
@@ -222,6 +246,13 @@ function scheduleCleanup(key, st, elapsed) {
  if (st.timer && typeof st.timer.unref === 'function') st.timer.unref();
 }
 
+function placeRoot(key) {
+ if (key === 'bar') return $('#barNow');
+ if (key === 'np') return $('#np');
+ return $('#sideCover');
+}
+const placeShown = key => isLayoutShown(placeRoot(key));
+
 function nodesFor(key) {
  if (key === 'bar') return {
   slot: $('#barNow .barcover'),
@@ -243,18 +274,19 @@ function nodesFor(key) {
  };
 }
 
-/* Call before replacing the song DOM: freezes the old live covers, even mid-animation. */
+/* Call before replacing the song DOM: freezes the old live covers, even mid-animation, only where the
+   place is actually laid out on screen. */
 export function captureSongTransitionPlaces() {
  return {
-  bar: cloneCover($('#barNow .barcover .art:not(.song-ghost)')),
-  np: cloneCover($('#np .bigart:not(.song-ghost):not(.blank):not(.coverfold)')),
-  side: cloneCover($('#sideCover .art:not(.song-ghost)'))
+  bar: placeShown('bar') ? cloneCover($('#barNow .barcover .art:not(.song-ghost)')) : null,
+  np: placeShown('np') ? cloneCover($('#np .bigart:not(.song-ghost):not(.blank):not(.coverfold)')) : null,
+  side: placeShown('side') ? cloneCover($('#sideCover .art:not(.song-ghost)')) : null
  };
 }
 
 function runPlace(key, nodes, ghostTemplate, direction, songId) {
  clearPlace(key);
- if (!nodes || (!nodes.cover && !nodes.title && !nodes.artist)) return;
+ if (!placeShown(key) || !nodes || (!nodes.cover && !nodes.title && !nodes.artist)) return;
  if (!hasAnimate(nodes.cover) && !hasAnimate(nodes.title) && !hasAnimate(nodes.artist)) return;
  const st = {
   key, songId, direction: direction === 'prev' ? 'prev' : 'next', startedAt: nowMs(),
@@ -268,7 +300,7 @@ function runPlace(key, nodes, ghostTemplate, direction, songId) {
 /* Call after writing the new song DOM: starts or continues the transition on every visible place. */
 export function runSongTransitionPlaces({capture, direction, reduced = false, songId}) {
  for (const key of ['bar', 'np', 'side']) {
-  if (reduced) { clearPlace(key); continue; }
+  if (reduced || !placeShown(key)) { clearPlace(key); continue; }
   runPlace(key, nodesFor(key), capture ? capture[key] : null, direction, songId);
  }
 }
@@ -279,6 +311,7 @@ export function resumeSongTransitionPlaces(songId) {
  for (const key of ['bar', 'np', 'side']) {
   const st = placeStates.get(key);
   if (!st || st.songId !== songId) continue;
+  if (!placeShown(key)) { clearPlace(key); continue; }
   const elapsed = nowMs() - st.startedAt;
   if (elapsed >= SONG_TRANSITION_TOTAL_MS) { clearPlace(key); continue; }
   const nodes = nodesFor(key);

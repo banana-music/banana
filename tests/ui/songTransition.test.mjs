@@ -136,7 +136,7 @@ const { DEMO } = await import('../../ui/js/demo.js');
 const transition = await import('../../ui/js/player/songTransition.js');
 const { onPlayerChange, toggleCoverInSidebar, resetNPKey } = await import('../../ui/js/player/nowplaying.js');
 const { applySettings } = await import('../../ui/js/appearance.js');
-const { applyMotion } = await import('../../ui/js/motion.js');
+const { applyMotion, initMotion } = await import('../../ui/js/motion.js');
 const { noteSongDirection, takeSongDirection } = transition;
 
 const ids = [...DEMO.songs.map(s => s.id)];
@@ -233,6 +233,17 @@ test('the reusable helper plays next and prev, snaps mid-animation, keeps one gh
  assert.equal(ghostsIn(slot).length, 0);
  assert.equal(active().length, 0);
 
+ // Turning reduced motion on mid-run settles the reusable helper too (no ghost or animation left).
+ resetAnims();
+ t.snapshot(); t.run({ direction: 'next', reducedMotion: false });
+ assert.ok(active().length > 0 && ghostsIn(slot).length === 1);
+ store.settings.reduceMotion = true;
+ applyMotion();
+ assert.equal(active().length, 0, 'helper animations cancelled');
+ assert.equal(ghostsIn(slot).length, 0, 'helper ghost removed');
+ store.settings.reduceMotion = false;
+ applyMotion();
+
  resetAnims();
  const lyricTitle = new FakeEl('h3'), lyricArtist = new FakeEl('div');
  const lyrics = transition.createSongTransition({ slot: null, cover: null, title: lyricTitle, artist: lyricArtist });
@@ -256,6 +267,9 @@ test('explicit Next, Previous, queue jump and list selection note their directio
  assert.equal(takeSongDirection('a', 'b'), 'next');
  noteSongDirection('prev');
  assert.equal(takeSongDirection('a', 'b'), 'prev');
+ // Without an action, only the old queue entry itself back at the front of the new queue means Previous.
+ assert.equal(takeSongDirection('entry-a', 'entry-a'), 'prev');
+ assert.equal(takeSongDirection('entry-a', 'entry-b'), 'next');
  A.next();
  assert.equal(takeSongDirection('a', 'b'), 'next');
  A.prev();
@@ -424,6 +438,96 @@ test('reduced motion from the app setting or the OS swaps instantly with no ghos
  env.os.set('(prefers-reduced-motion: reduce)', false);
  applyMotion();
  assert.equal(env.classes.has('reduce-motion'), false);
+});
+
+test('a repeated song under another queue entry stays Next; only the old queue entry itself animates as Previous', () => {
+ const track = n => ({ identity: { local: localId(950 + n) }, title: 'Repeat ' + n, durationMs: 180000 });
+ const entry = (id, n) => ({ entry: { id, track: track(n) }, availability: { state: 'confirmed' } });
+ const snap = (current, lane) => onBridge({ op: 'snapshot', payload: { state: 'open', current, lane, picks: [], playing: true, position_ms: 0 } });
+ snap(entry(40, 1), [entry(41, 2), entry(42, 1)]); // current A(40), then B(41), then another occurrence of A(42)
+ transition.settleSongTransitions(); resetAnims();
+ // Native Next or auto-advance: current B(41), queue front A(42). The front song matches the old song,
+ // but it is a different queue entry, so the new song still rises from below.
+ snap(entry(41, 2), [entry(42, 1)]);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
+  assert.match(animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(-8%\) scale\(0\.94\)/);
+ }
+ transition.settleSongTransitions(); resetAnims();
+ // A media-key Previous puts the old current entry B(41) back at the front of the queue and returns to A(40).
+ snap(entry(40, 1), [entry(41, 2), entry(42, 1)]);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(-14%\) scale\(0\.88\)/);
+ assert.match(animWith(ghostsIn(ui.np.node)[0], 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(8%\) scale\(0\.94\)/);
+ transition.settleSongTransitions();
+});
+
+test('a song change while Now playing is layout-hidden leaves no animation or old-cover copy waiting on reopen', () => {
+ goto(0); resetAnims();
+ // Now playing is display:none when the panel is off or in the narrow layout, but its DOM stays mounted.
+ ui.np.node._computed = { display: 'none' };
+ Sim.skip(false);
+ assert.equal(curSong().id, ids[1]);
+ assert.equal(ghostsIn(ui.np.node).length, 0, 'no old-cover copy is mounted in the hidden panel');
+ assert.equal(active().filter(a => a.el === ui.np.cover || a.el === ui.np.title || a.el === ui.np.artist || ui.np.node.children.includes(a.el)).length, 0, 'the hidden panel starts no animation');
+ assert.equal(ghostsIn(ui.bar.slot).length, 1, 'the visible bar still animates');
+ assert.match(animWith(ui.bar.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ // Reopening it right away shows the new song's live DOM, with no old-cover copy or animation running.
+ ui.np.node._computed = null;
+ onPlayerChange();
+ assert.equal(ghostsIn(ui.np.node).length, 0);
+ assert.equal(active().filter(a => a.el === ui.np.cover || a.el === ui.np.title || a.el === ui.np.artist).length, 0);
+ transition.settleSongTransitions();
+});
+
+test('SoundCloud playlist sounds under one queue entry animate as song changes', () => {
+ const MIX = 'https://soundcloud.com/curator/sets/mix';
+ const scEntry = (soundUrl, title, artist) => ({
+  entry: { id: 70, track: { identity: { soundCloud: MIX }, title, artist, album: null, durationMs: null }, origin: { soundCloud: { soundUrl } } },
+  availability: { state: 'confirmed' }
+ });
+ const snap = current => onBridge({ op: 'snapshot', payload: { state: 'open', current, picks: [], lane: [], playing: true, positionMs: 0 } });
+ snap(scEntry('https://soundcloud.com/curator/one', 'First', 'Uploader One'));
+ assert.equal(S.cur.song, 'sc.70');
+ transition.settleSongTransitions(); resetAnims();
+ // The widget advances inside the playlist: the queue entry id stays sc.70, only the current sound changes.
+ snap(scEntry('https://soundcloud.com/curator/two', 'Second', 'Uploader Two'));
+ assert.equal(S.cur.song, 'sc.70');
+ assert.equal(curSong().title, 'Second');
+ assert.equal(ghostCount(), 2, 'bar and panel animate for the new playlist sound');
+ assert.match(animWith(ui.bar.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ assert.match(animWith(ui.np.cover, 'cubic-bezier(.34, 1.56, .64, 1)').frames[0].transform, /translateY\(14%\) scale\(0\.88\)/);
+ for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
+  assert.match(animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(-8%\) scale\(0\.94\)/);
+ }
+ transition.settleSongTransitions();
+});
+
+test('turning reduced motion on mid-skip settles running animations and drops old-cover copies for app and OS changes', () => {
+ goto(0); resetAnims();
+ store.settings.reduceMotion = false;
+ // The in-app setting flips through applySettings.
+ Sim.skip(false);
+ assert.ok(active().length > 0 && ghostCount() === 2, 'a transition is running');
+ store.settings.reduceMotion = true;
+ applySettings();
+ assert.equal(env.classes.has('reduce-motion'), true);
+ assert.equal(active().length, 0, 'running animations cancelled by the setting');
+ assert.equal(ghostCount(), 0, 'old-cover copies removed by the setting');
+ store.settings.reduceMotion = false;
+ applySettings();
+ assert.equal(env.classes.has('reduce-motion'), false);
+ // The OS query flips through the media-query listener wired by initMotion.
+ initMotion();
+ resetAnims();
+ Sim.skip(false);
+ assert.ok(active().length > 0 && ghostCount() === 2, 'another transition is running');
+ env.os.set('(prefers-reduced-motion: reduce)', true);
+ assert.equal(env.classes.has('reduce-motion'), true);
+ assert.equal(active().length, 0, 'running animations cancelled by the OS change');
+ assert.equal(ghostCount(), 0, 'old-cover copies removed by the OS change');
+ env.os.set('(prefers-reduced-motion: reduce)', false);
+ assert.equal(env.classes.has('reduce-motion'), false);
+ transition.settleSongTransitions();
 });
 
 test('the appearance change sends the light/dark windowTheme op only when the theme changes', () => {

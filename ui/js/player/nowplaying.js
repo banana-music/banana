@@ -45,14 +45,22 @@ export function markPlaying() {
  $$('[data-song]').forEach(el => { const on = el.dataset.song === id; el.classList.toggle('playing', on); });
  $$('.bars').forEach(b => b.classList.toggle('paused', !S.playing));
 }
-export let lastNPKey = '', lastApple = false, lastShownSong = null;
+export let lastNPKey = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
+/* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds; the current sound
+   link and the credit refreshed with it identify the sound playing now, so each move counts as a change. */
+function transitionSongKey(s) {
+ if (!s) return null;
+ if (!s.sc) return s.id;
+ return s.id + '|' + (s.sc.sound || '') + '|' + s.title + '|' + s.artistName;
+}
 export function onPlayerChange() {
  const s = curSong(), side = coverInSidebar();
- const songId = s ? s.id : null, prevSongId = lastShownSong;
+ const songId = transitionSongKey(s), prevSongId = lastShownSong;
  const changed = !!(prevSongId && songId && prevSongId !== songId);
  // The pending direction is consumed on every change so a Prev that only restarted the same song never leaks
- // into a later auto-advance.
- const direction = takeSongDirection(prevSongId, S.up && S.up[0] ? S.up[0].song : null);
+ // into a later auto-advance. Without an action or host hint, only the old queue entry itself back at the
+ // front of the new queue means Previous; a repeated song under another entry key stays Next.
+ const direction = takeSongDirection(lastShownEntryKey, S.up && S.up[0] ? S.up[0].key : null);
  const reduced = changed && motionReduced();
  let capture = null;
  if (changed) {
@@ -70,6 +78,7 @@ export function onPlayerChange() {
  if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
  else if (!changed && songId) resumeSongTransitionPlaces(songId);
  lastShownSong = songId;
+ lastShownEntryKey = S.cur ? S.cur.key : null;
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';
 }
 export function resetNPKey() { lastNPKey = ''; }

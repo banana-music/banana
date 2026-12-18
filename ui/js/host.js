@@ -185,8 +185,9 @@ export function applySnapshot(p) {
  beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
  S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
- // Previous puts the old current entry back at the front of its queue group; its id tells a media-key Previous
- // from any other snapshot that changes the song (those default to Next).
+ // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
+ // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
+ // that changes the song (those default to Next).
  if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
  const artChanged = endQueueArt();
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
