@@ -1211,7 +1211,8 @@ test('Apple song rows use shared context menus and the Banana local like path in
   assert.match(main, /import \{isNativeContextTarget, openContextMenuFor\} from '\.\/rowMenus\.js';/);
   assert.match(read('ui/js/rowMenus.js'), /appleContextTarget/);
   assert.match(read('ui/js/actions.js'), /store\.appleLikes/);
-  assert.match(main, /if \(s && !s\.sc && !s\.apple\) \{ toggleLike/, 'the keyboard shortcut still skips Apple items');
+  assert.match(main, /import \{likeCurrentShortcut, newPlaylist, toggleLike\} from '\.\/actions\.js';/, 'the page uses the shared like path for the L shortcut');
+ assert.match(main, /case 'like': likeCurrentShortcut\(\); return true;/, 'L goes through likeCurrentShortcut, which likes Apple catalog songs too');
   assert.match(read('ui/js/host.js'), /if \(!s \|\| s\.sc \|\| s\.apple\) return;/, 'Apple items still stay out of local recents and plays');
 });
 
