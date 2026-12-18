@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {installEnv} from './env.mjs';
 import {search,cardsPerRow} from '../../ui/js/logic/searchRanking.js';
 
-installEnv();
+const env=installEnv();
 const {resultsHtml,searchKeys} = await import('../../ui/js/views/search.js');
 const load = name => JSON.parse(readFileSync(new URL('./search/'+name+'.json',import.meta.url)));
 const data=load('demo-catalog'), expected=load('expected-results');
@@ -38,6 +38,47 @@ test('tabs include top, group playlists, disable zeros and fall back to All',()=
  assert.match(empty,/data-tab="all" aria-selected="true" tabindex="0"/);
  assert.equal((empty.match(/disabled/g)||[]).length,4);
  assert.equal(searchKeys({target:{dataset:{}},key:'ArrowRight'}),false);
+});
+
+for (const expanded of [false,true]) test('source privacy for '+(expanded?'appleBrowse':'appleSearch'),async t=>{
+ const {onBridge}=await import('../../ui/js/host.js');
+ const {setRoute}=await import('../../ui/js/router.js');
+ const {loadLibrary}=await import('../../ui/js/state.js');
+ const {DEMO}=await import('../../ui/js/demo.js');
+ const {selectSource,onSearchInput,searchAction}=await import('../../ui/js/views/search.js');
+ const {renderView}=await import('../../ui/js/views/index.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ loadLibrary(DEMO);
+ setRoute({name:'search',q:''});
+ onBridge({op:'appleStatus',payload:{state:'connected'}});
+ onBridge({op:'appleBrowseState',payload:{generation:expanded?3:2,provider:'appleMusic',enabled:{search:expanded}}});
+ const requests=()=>env.take().map(([op])=>op).filter(op=>op==='appleBrowse'||op==='appleSearch');
+ const op=expanded?'appleBrowse':'appleSearch';
+ env.take();
+ onSearchInput('public'+expanded);
+ t.mock.timers.tick(250);
+ assert.deepEqual(requests(),[op]);
+ onSearchInput('pending');
+ t.mock.timers.tick(100);
+ selectSource('local');
+ t.mock.timers.tick(300);
+ assert.deepEqual(requests(),[]);
+ for (const id of ['local','spotify','soundcloud']) {
+  selectSource(id);
+  onSearchInput('private '+id);
+  renderView({keepFocus:true});
+  renderView();
+  searchAction('findRetry',{});
+  t.mock.timers.tick(300);
+  assert.ok(env.calls.some(([name,p])=>name==='search' && p.query==='private '+id));
+  assert.deepEqual(requests(),[]);
+ }
+ selectSource('apple');
+ t.mock.timers.tick(250);
+ assert.deepEqual(requests(),[op]);
+ onSearchInput('');
+ selectSource('all');
+ onBridge({op:'appleStatus',payload:{state:'signedOut'}});
 });
 
 test('expanded Apple search scopes covers and actions to a generation and keeps 25 results',async()=>{

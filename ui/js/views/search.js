@@ -30,6 +30,8 @@ export function searchCols() {
  return v?.clientWidth ? cardsPerRow(v.clientWidth - 2 * parseFloat(getComputedStyle(v).paddingLeft || 40)) : 1;
 }
 let source = 'all', tab = 'all', recent = [], last = '', rememberTimer;
+export const allowsApple = () => source==='all' || source==='apple';
+let sourceVersion = 0;
 export let searchTimer = 0;
 
 function catalog(q) {
@@ -48,7 +50,7 @@ function catalog(q) {
  for (const a of Lib.artists.values()) artists.push({...a, srcs:['local'], pop:popularity.get('artist:'+a.id)||0});
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, src:'library', pop:6});
  const data = {songs, albums, artists, playlists};
- if (!viewOn('search')) return data;
+ if (!allowsApple() || !viewOn('search')) return data;
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
  const seen = new Set();
  function add(it,index,mine=false) {
@@ -79,16 +81,29 @@ function catalog(q) {
 }
 
 let pendingTerm='', catalogTimer;
-function scheduleCatalog(q) {
- const term = clipQuery(q.slice(0,256));
- if (pendingTerm===term && viewOn('search')) return;
+function cancelCatalog() {
  clearTimeout(catalogTimer);
  pendingTerm='';
+}
+export function selectSource(id) {
+ if (id!==source) {
+  source=id;
+  sourceVersion++;
+  cancelCatalog();
+ }
+ renderView({keepFocus:true});
+ $('.find [data-act=findSource]')?.focus();
+}
+function scheduleCatalog(q) {
+ if (!allowsApple()) return cancelCatalog();
+ const term = clipQuery(q.slice(0,256));
+ if (pendingTerm===term && viewOn('search')) return;
+ cancelCatalog();
  if (!viewOn('search') || !term || looksLikeSoundCloud(q) || colOf('search')?.query===term) return;
  pendingTerm=term;
  catalogTimer=setTimeout(()=>{
   pendingTerm='';
-  if (route.name==='search' && clipQuery(route.q.slice(0,256))===term) requestCatalog(term);
+  if (allowsApple() && viewOn('search') && route.name==='search' && clipQuery(route.q.slice(0,256))===term) requestCatalog(term);
  },250);
 }
 function catalogStatus(q) {
@@ -184,7 +199,7 @@ export function viewSearch(query) {
  scheduleCatalog(q);
  if (!q) return '<div class="find"><h2>Recent searches</h2><div class="findRecent">'+recent.map(t=>`<button data-act="findRecent" data-id="${esc(t)}"><span aria-hidden="true">◷</span>${esc(t)}</button>`).join('')+'</div></div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
- const status = source==='all' || source==='apple' ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
+ const status = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
 }
 
@@ -205,10 +220,10 @@ export function searchKeys(e) {
 }
 export function searchAction(act,b) {
  switch (act) {
-  case 'findRetry': requestCatalog(clipQuery(route.q.slice(0,256)),true); break;
+  case 'findRetry': if (allowsApple() && viewOn('search')) requestCatalog(clipQuery(route.q.slice(0,256)),true); break;
   case 'findOpen': case 'findPlay': {
    const item = AB.reg.get(b.dataset.ai);
-   if (!item || !viewOn('search')) break;
+   if (!allowsApple() || !item || !viewOn('search')) break;
    if (item.kind==='artist') {
     ensureAppleArtist(item.catalogId,true);
     const artist = appleArtistOf(item.catalogId);
@@ -226,11 +241,7 @@ export function searchAction(act,b) {
    break;
   case 'findTab': selectTab(b.dataset.tab); break;
   case 'findSource':
-   openMenu(b,['all',...sources.map(s=>s.id)].map(id=>({id,label:sourceName(id)+(['soundcloud','spotify'].includes(id) || (id==='apple' && !viewOn('search')) ? ' (disconnected)' : ''),icon:logo(id),checked:id===source})),{align:'right',onPick:id=>{
-    source=id;
-    renderView({keepFocus:true});
-    $('.find [data-act=findSource]')?.focus();
-   }});
+   openMenu(b,['all',...sources.map(s=>s.id)].map(id=>({id,label:sourceName(id)+(['soundcloud','spotify'].includes(id) || (id==='apple' && !viewOn('search')) ? ' (disconnected)' : ''),icon:logo(id),checked:id===source})),{align:'right',onPick:selectSource});
    break;
   default: return false;
  }
@@ -249,12 +260,14 @@ export function onSearchInput(v) {
  L.query=null;
  if (q && !looksLikeSoundCloud(q)) {
   rememberTimer=setTimeout(()=>{recent=[q,...recent.filter(t=>t!==q)].slice(0,8);},800);
+  // Invalidate the Apple part of the shared timer without cancelling local search.
+  const version=sourceVersion;
   if (live) searchTimer=setTimeout(()=>{
    if (route.name!=='search' || route.q!==q) return;
    let term=q.slice(0,256);
    while (new TextEncoder().encode(term).length>256) term=term.slice(0,-1);
    L.query=send('search',{query:term});
-   if (!viewOn('search')) appleSearch(q);
+   if (version===sourceVersion && allowsApple() && !viewOn('search')) appleSearch(q);
   },140);
  }
  if (route.name==='search') {
