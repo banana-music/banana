@@ -254,6 +254,40 @@ test('the reusable helper plays next and prev, snaps mid-animation, keeps one gh
  assert.equal(active().length, 0);
 });
 
+test('a finished reusable helper unregisters on natural completion and an earlier run cannot unregister a newer one', async () => {
+ resetAnims();
+ const slot = new FakeEl('div'); slot.rect = { left: 0, top: 0, width: 292, height: 292, right: 292, bottom: 292 };
+ const cover = freshCover('art', { left: 0, top: 0, width: 292, height: 292, right: 292, bottom: 292 });
+ const title = new FakeEl('h3'), artist = new FakeEl('div');
+ const t = transition.createSongTransition({ slot, cover, title, artist });
+ const flush = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+ assert.equal(transition.activeHelperCount(), 0, 'no helper before running');
+ t.snapshot(); t.run({ direction: 'next', reducedMotion: false });
+ assert.equal(transition.activeHelperCount(), 1, 'running helper registered');
+ for (const a of active().slice()) a.finish();
+ await flush();
+ assert.equal(transition.activeHelperCount(), 0, 'naturally finished helper unregistered');
+ assert.equal(ghostsIn(slot).length, 0, 'finished ghost removed');
+
+ resetAnims();
+ t.snapshot(); t.run({ direction: 'next', reducedMotion: false });
+ const older = active().slice();
+ t.snapshot(); t.run({ direction: 'prev', reducedMotion: false });
+ const newer = active().filter(a => !a.cancelled);
+ assert.ok(older.length > 0 && older.every(a => a.cancelled), 'the newer run cancelled the older one');
+ assert.ok(newer.length > 0, 'the newer run is active');
+ // The older run's animation promises settle late (a runtime that does not reject cancelled ones).
+ for (const a of older) a._resolve();
+ await flush();
+ assert.equal(transition.activeHelperCount(), 1, 'the older run cannot unregister the newer one');
+ assert.equal(ghostsIn(slot).length, 1, 'the older ghost completion cannot remove the newer ghost');
+ for (const a of newer) a.finish();
+ await flush();
+ assert.equal(transition.activeHelperCount(), 0, 'helper unregistered after the newer run finishes');
+ assert.equal(ghostsIn(slot).length, 0);
+ t.settle();
+});
+
 test('the first song mounting shows no animation and no ghost', () => {
  assert.equal(firstMountedId, ids[0]);
  assert.equal(mountAnimations, 0, 'mount never animates');
@@ -499,6 +533,26 @@ test('SoundCloud playlist sounds under one queue entry animate as song changes',
  for (const ghost of [...ghostsIn(ui.bar.slot), ...ghostsIn(ui.np.node)]) {
   assert.match(animWith(ghost, 'cubic-bezier(.4, 0, 1, 1)').frames[1].transform, /translateY\(-8%\) scale\(0\.94\)/);
  }
+ transition.settleSongTransitions();
+});
+
+test('a credit refresh for the same SoundCloud sound link starts no transition', () => {
+ const MIX = 'https://soundcloud.com/curator/sets/mix';
+ const SOUND = 'https://soundcloud.com/curator/one';
+ const scEntry = (title, artist) => ({
+  entry: { id: 71, track: { identity: { soundCloud: MIX }, title, artist, album: null, durationMs: null }, origin: { soundCloud: { soundUrl: SOUND } } },
+  availability: { state: 'confirmed' }
+ });
+ const snap = current => onBridge({ op: 'snapshot', payload: { state: 'open', current, picks: [], lane: [], playing: true, positionMs: 0 } });
+ snap(scEntry('First', 'Uploader One'));
+ assert.equal(S.cur.song, 'sc.71');
+ transition.settleSongTransitions(); resetAnims();
+ // Only the title and uploader metadata refresh; the sound link is unchanged, so this is not a song change.
+ snap(scEntry('First (Remastered)', 'Uploader Two'));
+ assert.equal(curSong().title, 'First (Remastered)');
+ assert.equal(curSong().artistName, 'Uploader Two');
+ assert.equal(ghostCount(), 0, 'same sound starts no old-cover copies');
+ assert.equal(active().length, 0, 'same sound starts no animation');
  transition.settleSongTransitions();
 });
 

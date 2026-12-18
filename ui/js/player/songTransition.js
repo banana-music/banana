@@ -136,11 +136,12 @@ function animateNew({cover, title, artist}, direction, elapsed = 0) {
 
 /* Running reusable helpers settle too when reduced motion turns on mid-animation. */
 const activeHelpers = new Set();
+export const activeHelperCount = () => activeHelpers.size;
 
 /* Reusable place helper from the kit. It works on persistent nodes; title and artist alone are enough
    for a lyrics-style header with no cover (pass cover:null and omit slot). */
 export function createSongTransition({slot, cover, title, artist}) {
- let ghost = null, running = [];
+ let ghost = null, running = [], runSeq = 0;
  const cancelRunning = () => { cancelAnimations(running); running = []; };
  function snapshot() {
   if (!slot || !cover || typeof slot.appendChild !== 'function') return;
@@ -153,25 +154,43 @@ export function createSongTransition({slot, cover, title, artist}) {
   slot.appendChild(g);
  }
  function settle() {
+  runSeq += 1;
   cancelRunning();
   if (ghost) { removeNode(ghost); ghost = null; }
   activeHelpers.delete(api);
  }
  function run({direction = 'next', reducedMotion = false} = {}) {
+  runSeq += 1;
+  const runId = runSeq;
   cancelRunning();
   if (reducedMotion) { if (ghost) { removeNode(ghost); ghost = null; } activeHelpers.delete(api); return; }
   const anims = [];
   if (ghost) {
    const g = ghost, a = animateGhost(g, direction, 0);
    if (a) {
-    const done = () => { removeNode(g); if (ghost === g) ghost = null; };
+    const done = () => { if (runSeq !== runId) return; removeNode(g); if (ghost === g) ghost = null; };
     if (a.finished && typeof a.finished.then === 'function') a.finished.then(done).catch(() => {});
     anims.push(a);
    } else { removeNode(g); ghost = null; }
   }
   anims.push(...animateNew({cover, title, artist}, direction, 0));
   running = anims;
-  if (anims.length) activeHelpers.add(api);
+  if (!anims.length) { activeHelpers.delete(api); return; }
+  activeHelpers.add(api);
+  // Unregister once every animation of this run has settled (finished or cancelled). An earlier run settling
+  // late must not clear the helper while a newer run is still active.
+  let left = anims.length;
+  const finishOne = () => {
+   left -= 1;
+   if (left > 0 || runSeq !== runId) return;
+   running = [];
+   activeHelpers.delete(api);
+  };
+  for (const a of anims) {
+   const finished = a && a.finished;
+   if (finished && typeof finished.then === 'function') finished.then(finishOne, finishOne);
+   else finishOne();
+  }
  }
  const api = {snapshot, run, settle};
  return api;

@@ -46,12 +46,16 @@ export function markPlaying() {
  $$('.bars').forEach(b => b.classList.toggle('paused', !S.playing));
 }
 export let lastNPKey = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
-/* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds; the current sound
-   link and the credit refreshed with it identify the sound playing now, so each move counts as a change. */
+/* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds. The sound link is
+   its identity whenever the queue supplies one, so a title or uploader refresh for the same sound is not a
+   song change. A single track's own link identifies it; only a playlist sound with no usable link falls back
+   to the refreshed credit. */
 function transitionSongKey(s) {
  if (!s) return null;
  if (!s.sc) return s.id;
- return s.id + '|' + (s.sc.sound || '') + '|' + s.title + '|' + s.artistName;
+ const sound = s.sc.sound || (s.sc.link && !/\/sets\//.test(s.sc.link) ? s.sc.link : '');
+ if (sound) return s.id + '|sound|' + sound;
+ return s.id + '|credit|' + s.title + '|' + s.artistName;
 }
 export function onPlayerChange() {
  const s = curSong(), side = coverInSidebar();
