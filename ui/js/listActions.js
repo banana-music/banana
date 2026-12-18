@@ -60,6 +60,15 @@ export function onListFilterInput(t) {
   return true;
 }
 
+/* Input and compositionend both pass through here: an input event during an IME composition never redraws or drops the
+   field, and compositionend applies the finished text. */
+export function onListFilterEvent(e) {
+  const t = e && e.target;
+  if (!t || !t.dataset || typeof t.dataset.listFilter !== 'string') return false;
+  if (e.type === 'input' && e.isComposing) return false;
+  return onListFilterInput(t);
+}
+
 export function listFilterKey(e, t) {
   if (!t || !t.dataset || typeof t.dataset.listFilter !== 'string') return false;
   const key = t.dataset.listFilter;
@@ -100,7 +109,7 @@ export function rowTypeAheadKey(t, e) {
   if (!t || typeof t.matches !== 'function' || !t.matches('.tt tbody tr')) return false;
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   const raw = typeof e.key === 'string' ? e.key : '';
-  if ([...raw].length !== 1 || raw === ' ' || /\s/.test(raw)) return false;
+  if ([...raw].length !== 1 || raw === ' ' || raw === '/' || /\s/.test(raw)) return false;
   const table = typeof t.closest === 'function' ? t.closest('table') : null;
   const rows = table && typeof table.querySelectorAll === 'function' ? [...table.querySelectorAll('tbody tr')] : [];
   if (!rows.length) return false;

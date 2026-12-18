@@ -14,7 +14,7 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
-import {listFilterKey, listToolsAction, onListFilterInput, rowTypeAheadKey} from './listActions.js';
+import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
 import {mountSonicBrand, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
@@ -157,10 +157,14 @@ document.addEventListener('contextmenu', e => {
 });
 document.addEventListener('input', e => {
  const t = e.target;
- if (t.dataset && typeof t.dataset.listFilter === 'string') { onListFilterInput(t); return; }
+ if (t.dataset && typeof t.dataset.listFilter === 'string') { onListFilterEvent(e); return; }
  if (t.id === 'q') { onSearchInput(t.value); return; }
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
  if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
+});
+document.addEventListener('compositionend', e => {
+ const t = e.target;
+ if (t && t.dataset && typeof t.dataset.listFilter === 'string') onListFilterEvent(e);
 });
 document.addEventListener('change', e => {
  const t = e.target;

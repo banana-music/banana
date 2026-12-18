@@ -10,8 +10,8 @@ const { Lib, store, metaOf, loadLibrary, save, flushSave, KEY } = await import('
 const { setRoute } = await import('../../ui/js/router.js');
 const { renderView } = await import('../../ui/js/views/index.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
-const { applyListSort, resetListSort, onListFilterInput, listFilterKey, listToolsAction, rowTypeAheadKey } = await import('../../ui/js/listActions.js');
-const { createTypeAhead, typeAhead, setListQuery, clearListQuery, listQueryOf, arrangeListItems, nextSortState, cleanListSort, clearAllListQueries, appleItemFields, appleItemText } = await import('../../ui/js/logic/listTools.js');
+const { applyListSort, resetListSort, onListFilterInput, onListFilterEvent, listFilterKey, listToolsAction, rowTypeAheadKey } = await import('../../ui/js/listActions.js');
+const { createTypeAhead, typeAhead, setListQuery, clearListQuery, listQueryOf, arrangeListItems, nextSortState, cleanListSort, persistentListSort, clearAllListQueries, appleItemFields, appleItemText } = await import('../../ui/js/logic/listTools.js');
 const { appleTableHtml } = await import('../../ui/js/views/appleBrowse.js');
 const { playLoaded } = await import('../../ui/js/appleBrowse.js');
 
@@ -219,6 +219,10 @@ test('type-ahead cycles and extends matches, resets after a pause, and jumps foc
  assert.equal(rows[1].focused, true, 'typing b moves focus to Bravo');
  assert.equal(rowTypeAheadKey(rows[1], { key: 'ArrowDown', preventDefault() {} }), false);
  assert.equal(rowTypeAheadKey(rows[1], { key: 'b', ctrlKey: true, preventDefault() {} }), false, 'modifier shortcuts are left alone');
+ typeAhead.reset();
+ let slashPrevented = false;
+ assert.equal(rowTypeAheadKey(rows[0], { key: '/', preventDefault() { slashPrevented = true; } }), false, 'slash stays the search shortcut');
+ assert.equal(slashPrevented, false);
 });
 
 test('Apple tables sort and filter the same way and their page playback follows the visible order', () => {
@@ -269,6 +273,47 @@ test('Apple tables sort and filter the same way and their page playback follows 
  assert.deepEqual(calls.map(([op, p]) => [op, p.track.identity.catalog]), [['playNow', 'cat-a1']], 'a filtered page Play queues only the visible match');
  clearListQuery('librarySongs');
  store.listSort = {};
+});
+
+test('Apple library list sorts stay in memory only and never reach saved state', () => {
+ loadLocal();
+ const secret = 'playlistTracks:library.playlist.p.PRIVATEplaylist1';
+ const secretView = 'libraryPlaylist:library.playlist.p.PRIVATEplaylist2';
+ assert.equal(applyListSort(secret, 'title'), true);
+ store.listSort[secretView] = { key: 'time', dir: 'desc' };
+ store.listSort.librarySongs = { key: 'title', dir: 'asc' };
+ assert.deepEqual(store.listSort[secret], { key: 'title', dir: 'asc' }, 'the sort stays live for this session');
+ assert.deepEqual(store.listSort[secretView], { key: 'time', dir: 'desc' });
+ save();
+ flushSave();
+ const raw = localStorage.getItem(KEY) || '';
+ const stored = JSON.parse(raw);
+ assert.equal(raw.includes('PRIVATEplaylist1'), false, 'a library playlist id never reaches localStorage');
+ assert.equal(raw.includes('PRIVATEplaylist2'), false, 'the older library playlist key form is stripped too');
+ assert.equal(raw.includes('library.playlist'), false);
+ assert.deepEqual(stored.listSort, { librarySongs: { key: 'title', dir: 'asc' } }, 'fixed account keys such as librarySongs still save');
+ assert.ok(store.listSort[secret] && store.listSort[secretView], 'in-memory sorts survive the save');
+ assert.deepEqual(persistentListSort({ 'albumTracks:library.album.SECRET': { key: 'title', dir: 'asc' }, 'playlistTracks:catalog.playlist.pub': { key: 'time', dir: 'asc' }, librarySongs: { key: 'artist', dir: 'desc' } }), { 'playlistTracks:catalog.playlist.pub': { key: 'time', dir: 'asc' }, librarySongs: { key: 'artist', dir: 'desc' } });
+ assert.deepEqual(cleanListSort({ [secret]: { key: 'title', dir: 'asc' }, librarySongs: { key: 'time', dir: 'asc' } }), { librarySongs: { key: 'time', dir: 'asc' } }, 'reading saved state also refuses a library key');
+ store.listSort = {};
+});
+
+test('IME composition does not redraw the filter and compositionend applies the finished text', () => {
+ loadLocal();
+ const input = value => ({ dataset: { listFilter: 'library' }, value, selectionStart: value.length, selectionEnd: value.length });
+ assert.equal(onListFilterEvent({ type: 'input', isComposing: true, target: input('zulu') }), false);
+ assert.equal(listQueryOf('library'), '', 'a composing input event changes nothing yet');
+ assert.deepEqual(rowIds(html()), ['s1', 's2', 's3'], 'the list is not redrawn mid-composition');
+ assert.equal(onListFilterEvent({ type: 'compositionend', target: input('zulu') }), true);
+ assert.equal(listQueryOf('library'), 'zulu');
+ assert.deepEqual(rowIds(html()), ['s1'], 'the finished composed text applies the filter');
+ assert.equal(onListFilterEvent({ type: 'input', isComposing: false, target: input('zzzz') }), true);
+ assert.equal(listQueryOf('library'), 'zzzz');
+ assert.match(html(), /No songs match "zzzz"\./);
+ const main = readFileSync(new URL('../../ui/js/main.js', import.meta.url), 'utf8');
+ assert.match(main, /onListFilterEvent\(e\)/);
+ assert.match(main, /addEventListener\('compositionend'/);
+ clearListQuery('library');
 });
 
 test('list tool styles define the filter field, sortable header buttons and empty state', () => {

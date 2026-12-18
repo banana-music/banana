@@ -7,7 +7,10 @@ export const LIST_SAVED_MAX = 400;
 export const TYPE_AHEAD_MS = 700;
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const keyOk = k => typeof k === 'string' && k.length > 0 && k.length <= 240 && !UNSAFE_KEYS.has(k);
+/* Apple library references are private to the connected account and this session. A sort key that names one
+   (view:library.kind.id, e.g. playlistTracks:library.playlist.x) stays in memory only and is never written or read back. */
+const APPLE_LIBRARY_LIST_KEY = /(?:^|:)library\.(?:album|playlist|artist|shelf)\./;
+const keyOk = k => typeof k === 'string' && k.length > 0 && k.length <= 240 && !UNSAFE_KEYS.has(k) && !APPLE_LIBRARY_LIST_KEY.test(k);
 
 export function cleanSortValue(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -30,6 +33,9 @@ export function cleanListSort(raw) {
   }
   return out;
 }
+/* The persisted copy drops account-library list keys (cleanListSort already refuses them); the live map may still hold
+   the current session's choice for those lists. */
+export const persistentListSort = raw => cleanListSort(raw);
 
 export function sortStateOf(map, key) {
   return cleanSortValue(map && typeof map === 'object' ? map[key] : null) || {key: '', dir: 'asc'};
