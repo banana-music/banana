@@ -240,6 +240,8 @@ pub enum TrayAction {
     Next,
     Previous,
     ToggleShuffle,
+    /// Moves repeat to its next mode (off, all, one), as the player bar's Repeat button does.
+    CycleRepeat,
     Quit,
 }
 

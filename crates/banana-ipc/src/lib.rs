@@ -278,6 +278,7 @@ pub enum TrayActionWire {
     Next,
     Previous,
     ToggleShuffle,
+    CycleRepeat,
     Quit,
 }
 

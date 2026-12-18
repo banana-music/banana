@@ -6,3 +6,6 @@
 104 ICON "../../assets/brand/app-icons/windows/taskbar-next.ico"
 105 ICON "../../assets/brand/app-icons/windows/taskbar-shuffle.ico"
 106 ICON "../../assets/brand/app-icons/windows/taskbar-shuffle-on.ico"
+107 ICON "../../assets/brand/app-icons/windows/taskbar-repeat.ico"
+108 ICON "../../assets/brand/app-icons/windows/taskbar-repeat-all.ico"
+109 ICON "../../assets/brand/app-icons/windows/taskbar-repeat-one.ico"

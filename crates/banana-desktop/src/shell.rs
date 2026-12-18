@@ -393,6 +393,10 @@ pub(crate) mod tests {
             route_tray(TrayAction::ToggleShuffle),
             TrayRoute::Core(TrayActionWire::ToggleShuffle)
         );
+        assert_eq!(
+            route_tray(TrayAction::CycleRepeat),
+            TrayRoute::Core(TrayActionWire::CycleRepeat)
+        );
     }
 
     #[test]

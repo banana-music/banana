@@ -342,6 +342,24 @@ fn typed_player_report_and_tray_action_decode() {
         decode(&input(&msg), Sender::Ui).unwrap_err(),
         IpcError::NotAllowed
     );
+    let msg = envelope("shell", "trayAction", json!({"action":"cycleRepeat"}));
+    assert!(matches!(
+        decode(&input(&msg), Sender::Shell),
+        Ok((7, Inbound::TrayAction(TrayActionWire::CycleRepeat)))
+    ));
+    // Shell-only: the page cannot send it, and no other sender can either.
+    for sender in ["ui", "player"] {
+        let msg = envelope(sender, "trayAction", json!({"action":"cycleRepeat"}));
+        let from = if sender == "ui" {
+            Sender::Ui
+        } else {
+            Sender::Player
+        };
+        assert_eq!(
+            decode(&input(&msg), from).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
 }
 
 #[test]
@@ -511,6 +529,7 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
         (TrayActionWire::Next, "next"),
         (TrayActionWire::Previous, "previous"),
         (TrayActionWire::ToggleShuffle, "toggleShuffle"),
+        (TrayActionWire::CycleRepeat, "cycleRepeat"),
         (TrayActionWire::Quit, "quit"),
     ];
     let frames = [

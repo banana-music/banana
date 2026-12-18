@@ -1,13 +1,18 @@
-//! Desktop policy for the four Windows thumbnail buttons.
+//! Desktop policy for the five Windows thumbnail buttons. They follow the player bar's order: Shuffle, Previous,
+//! Play/Pause, Next, Repeat.
 
+use banana_core::queue::RepeatMode;
 use banana_core::session::QueueSnapshot;
 use banana_os::TrayAction;
 use banana_win32::taskbar::{ThumbnailButton, ThumbnailToolbar};
 
+// Command ids keep their first values, so an id never changes meaning between builds; the order on the taskbar comes
+// from `Controls::buttons`, not from these numbers.
 const PREVIOUS: u16 = 0x5101;
 const PLAY_PAUSE: u16 = 0x5102;
 const NEXT: u16 = 0x5103;
 const SHUFFLE: u16 = 0x5104;
+const REPEAT: u16 = 0x5105;
 
 const PREVIOUS_ICON: u16 = 101;
 const PLAY_ICON: u16 = 102;
@@ -15,22 +20,31 @@ const PAUSE_ICON: u16 = 103;
 const NEXT_ICON: u16 = 104;
 const SHUFFLE_ICON: u16 = 105;
 const SHUFFLE_ON_ICON: u16 = 106;
+const REPEAT_ICON: u16 = 107;
+const REPEAT_ALL_ICON: u16 = 108;
+const REPEAT_ONE_ICON: u16 = 109;
 
-pub const ICONS: [u16; 6] = [
+/// Every icon resource the toolbar loads (ordinals in `banana.rc`, clear of the app icons 1 and 2).
+pub const ICONS: [u16; 9] = [
     PREVIOUS_ICON,
     PLAY_ICON,
     PAUSE_ICON,
     NEXT_ICON,
     SHUFFLE_ICON,
     SHUFFLE_ON_ICON,
+    REPEAT_ICON,
+    REPEAT_ALL_ICON,
+    REPEAT_ONE_ICON,
 ];
 
+/// The shell action for a clicked button. Any id the toolbar did not add is ignored.
 pub fn action(id: u16) -> Option<TrayAction> {
     match id {
+        SHUFFLE => Some(TrayAction::ToggleShuffle),
         PREVIOUS => Some(TrayAction::Previous),
         PLAY_PAUSE => Some(TrayAction::PlayPause),
         NEXT => Some(TrayAction::Next),
-        SHUFFLE => Some(TrayAction::ToggleShuffle),
+        REPEAT => Some(TrayAction::CycleRepeat),
         _ => None,
     }
 }
@@ -39,6 +53,7 @@ pub fn action(id: u16) -> Option<TrayAction> {
 struct Controls {
     pause: bool,
     shuffle: bool,
+    repeat: RepeatMode,
 }
 
 impl Controls {
@@ -49,16 +64,18 @@ impl Controls {
                 playing,
                 play_pending,
                 shuffle,
+                repeat,
                 ..
             } => Self {
                 pause: current.is_some() && (*playing || *play_pending),
                 shuffle: *shuffle,
+                repeat: *repeat,
             },
             QueueSnapshot::Locked { .. } => Self::default(),
         }
     }
 
-    fn buttons(self) -> [ThumbnailButton; 4] {
+    fn buttons(self) -> [ThumbnailButton; 5] {
         let (play_icon, play_tip) = if self.pause {
             (PAUSE_ICON, "Pause")
         } else {
@@ -69,7 +86,17 @@ impl Controls {
         } else {
             (SHUFFLE_ICON, "Shuffle: off")
         };
+        let (repeat_icon, repeat_tip) = match self.repeat {
+            RepeatMode::Off => (REPEAT_ICON, "Repeat: off"),
+            RepeatMode::All => (REPEAT_ALL_ICON, "Repeat: all"),
+            RepeatMode::One => (REPEAT_ONE_ICON, "Repeat: one song"),
+        };
         [
+            ThumbnailButton {
+                id: SHUFFLE,
+                icon: shuffle_icon,
+                tooltip: shuffle_tip,
+            },
             ThumbnailButton {
                 id: PREVIOUS,
                 icon: PREVIOUS_ICON,
@@ -86,9 +113,9 @@ impl Controls {
                 tooltip: "Next",
             },
             ThumbnailButton {
-                id: SHUFFLE,
-                icon: shuffle_icon,
-                tooltip: shuffle_tip,
+                id: REPEAT,
+                icon: repeat_icon,
+                tooltip: repeat_tip,
             },
         ]
     }
@@ -171,19 +198,76 @@ mod tests {
     use super::*;
     use crate::shell::tests::open;
 
+    fn with_repeat(mode: RepeatMode) -> QueueSnapshot {
+        let mut snapshot = open(false, 0);
+        let QueueSnapshot::Open { repeat, .. } = &mut snapshot else {
+            unreachable!();
+        };
+        *repeat = mode;
+        snapshot
+    }
+
     #[test]
-    fn buttons_map_only_the_four_thumbnail_ids() {
+    fn buttons_follow_the_player_bar_order_and_map_only_their_own_ids() {
         let buttons = Controls::default().buttons();
         assert_eq!(
             buttons.map(|button| action(button.id)),
             [
+                Some(TrayAction::ToggleShuffle),
                 Some(TrayAction::Previous),
                 Some(TrayAction::PlayPause),
                 Some(TrayAction::Next),
-                Some(TrayAction::ToggleShuffle),
+                Some(TrayAction::CycleRepeat),
             ]
         );
-        assert_eq!(action(0), None);
+        // Ids are unique, so a click names exactly one button.
+        let mut ids = buttons.map(|button| button.id).to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 5);
+        for id in [0, 0x5100, 0x5106, 0xffff] {
+            assert_eq!(action(id), None, "{id:#x}");
+        }
+        // Every icon a button can show is one the toolbar loads.
+        for state in [
+            Controls::default(),
+            Controls {
+                pause: true,
+                shuffle: true,
+                repeat: RepeatMode::All,
+            },
+            Controls {
+                repeat: RepeatMode::One,
+                ..Controls::default()
+            },
+        ] {
+            for button in state.buttons() {
+                assert!(ICONS.contains(&button.icon), "{}", button.tooltip);
+            }
+        }
+    }
+
+    #[test]
+    fn every_toolbar_icon_is_an_embedded_taskbar_resource_with_the_small_sizes() {
+        let rc = include_str!("../banana.rc");
+        for ordinal in ICONS {
+            let prefix = format!("{ordinal} ICON \"../../assets/brand/app-icons/windows/taskbar-");
+            assert!(
+                rc.lines().any(|line| line.trim().starts_with(&prefix)),
+                "{ordinal} is not in banana.rc"
+            );
+        }
+        // The repeat icons carry the same 16, 20, 24 and 32 px cuts as the others, so every scale picks a sharp one.
+        for bytes in [
+            include_bytes!("../../../assets/brand/app-icons/windows/taskbar-repeat.ico").as_slice(),
+            include_bytes!("../../../assets/brand/app-icons/windows/taskbar-repeat-all.ico"),
+            include_bytes!("../../../assets/brand/app-icons/windows/taskbar-repeat-one.ico"),
+        ] {
+            assert_eq!(&bytes[..4], &[0, 0, 1, 0], "not an ICO file");
+            let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+            let sizes: Vec<u8> = (0..count).map(|i| bytes[6 + i * 16]).collect();
+            assert_eq!(sizes, [16, 20, 24, 32]);
+        }
     }
 
     #[test]
@@ -203,7 +287,8 @@ mod tests {
             Controls::from_snapshot(&pending),
             Controls {
                 pause: true,
-                shuffle: true
+                shuffle: true,
+                repeat: RepeatMode::Off,
             }
         );
         assert!(Controls::from_snapshot(&open(true, 0)).pause);
@@ -211,6 +296,28 @@ mod tests {
         assert_eq!(
             Controls::from_snapshot(&QueueSnapshot::Locked { rev: 2 }),
             Controls::default()
+        );
+    }
+
+    #[test]
+    fn repeat_button_shows_the_core_mode_with_its_own_icon_and_tooltip() {
+        let shown = |mode| {
+            let button = Controls::from_snapshot(&with_repeat(mode)).buttons()[4];
+            (button.id, button.icon, button.tooltip)
+        };
+        assert_eq!(shown(RepeatMode::Off), (REPEAT, REPEAT_ICON, "Repeat: off"));
+        assert_eq!(
+            shown(RepeatMode::All),
+            (REPEAT, REPEAT_ALL_ICON, "Repeat: all")
+        );
+        assert_eq!(
+            shown(RepeatMode::One),
+            (REPEAT, REPEAT_ONE_ICON, "Repeat: one song")
+        );
+        // A locked session shows repeat off, whatever the last open state was.
+        assert_eq!(
+            Controls::from_snapshot(&QueueSnapshot::Locked { rev: 3 }).repeat,
+            RepeatMode::Off
         );
     }
 
@@ -235,9 +342,13 @@ mod tests {
         state.desired = Controls {
             pause: true,
             shuffle: true,
+            repeat: RepeatMode::Off,
         };
         state.sync(&mut backend).unwrap();
         state.desired.pause = false;
+        state.sync(&mut backend).unwrap();
+        state.desired.repeat = RepeatMode::One;
+        state.sync(&mut backend).unwrap();
         state.sync(&mut backend).unwrap();
         state.created();
         state.sync(&mut backend).unwrap();
@@ -248,22 +359,25 @@ mod tests {
                 Operation::Add,
                 Operation::Update,
                 Operation::Update,
+                Operation::Update,
                 Operation::Add,
             ]
         );
         assert_eq!(
             calls[0].1,
             [
+                (SHUFFLE_ICON, "Shuffle: off"),
                 (PREVIOUS_ICON, "Previous"),
                 (PLAY_ICON, "Play"),
                 (NEXT_ICON, "Next"),
-                (SHUFFLE_ICON, "Shuffle: off"),
+                (REPEAT_ICON, "Repeat: off"),
             ]
         );
-        assert_eq!(calls[1].1[1], (PAUSE_ICON, "Pause"));
-        assert_eq!(calls[1].1[3], (SHUFFLE_ON_ICON, "Shuffle: on"));
-        assert_eq!(calls[2].1[1], (PLAY_ICON, "Play"));
-        assert_eq!(calls[2].1, calls[3].1);
+        assert_eq!(calls[1].1[0], (SHUFFLE_ON_ICON, "Shuffle: on"));
+        assert_eq!(calls[1].1[2], (PAUSE_ICON, "Pause"));
+        assert_eq!(calls[2].1[2], (PLAY_ICON, "Play"));
+        assert_eq!(calls[3].1[4], (REPEAT_ONE_ICON, "Repeat: one song"));
+        assert_eq!(calls[3].1, calls[4].1);
     }
 
     #[test]
@@ -273,6 +387,7 @@ mod tests {
         state.sync(|_, _| Ok(())).unwrap();
         state.hidden();
         state.desired.pause = true;
+        state.desired.repeat = RepeatMode::All;
         state.sync(|_, _| panic!("toolbar is hidden")).unwrap();
         state.created();
         assert_eq!(
@@ -285,7 +400,8 @@ mod tests {
         state
             .sync(|op, buttons| {
                 assert_eq!(op, Operation::Add);
-                assert_eq!(buttons[1].icon, PAUSE_ICON);
+                assert_eq!(buttons[2].icon, PAUSE_ICON);
+                assert_eq!(buttons[4].icon, REPEAT_ALL_ICON);
                 Ok(())
             })
             .unwrap();
@@ -300,7 +416,7 @@ mod tests {
         state
             .sync(|op, buttons| {
                 assert_eq!(op, Operation::Update);
-                assert_eq!(buttons[3].icon, SHUFFLE_ON_ICON);
+                assert_eq!(buttons[0].icon, SHUFFLE_ON_ICON);
                 Ok(())
             })
             .unwrap();

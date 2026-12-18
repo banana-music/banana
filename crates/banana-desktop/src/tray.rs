@@ -31,7 +31,7 @@ use banana_core::session::QueueSnapshot;
 use banana_ipc::TrayActionWire;
 use banana_os::{TRAY_MENU_ITEMS, TrayAction, tray_menu_id_to_action};
 use std::sync::Arc;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::shell::{APP_ICON_ORDINAL, TRAY_ICON_ORDINAL};
@@ -40,11 +40,19 @@ const ICON_SIZE: u32 = 32;
 /// The tray cut of the brand icon is drawn for 16 px.
 const TRAY_ICON_PX: u32 = 16;
 const TOOLTIP: &str = "Banana";
+/// Menu id of the Now Playing line. No action maps to it, and the item is disabled, so a click does nothing.
+const NOW_PLAYING_ID: &str = "now_playing";
+/// The longest Now Playing line, in characters, before it is cut with "...".
+const NOW_PLAYING_MAX_CHARS: usize = 96;
 
 /// The tray icon. Keeps the native icon alive until it is dropped.
 pub struct Tray {
     icon: TrayIcon,
     playback: TrayPlayback,
+    menu: Menu,
+    now_playing: MenuItem,
+    now_playing_rule: PredefinedMenuItem,
+    now_playing_state: NowPlayingLine,
 }
 
 impl std::fmt::Debug for Tray {
@@ -80,6 +88,8 @@ impl Tray {
                 .map_err(|_| "Banana could not build its tray menu.".to_owned())?;
         }
         let icon = tray_icon_image(false)?;
+        // The menu handle is shared (muda keeps it behind an Rc), so this clone edits the menu the tray shows.
+        let shown_menu = menu.clone();
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(TOOLTIP)
@@ -90,16 +100,133 @@ impl Tray {
         Ok(Self {
             icon: tray,
             playback: TrayPlayback::default(),
+            menu: shown_menu,
+            now_playing: MenuItem::with_id(NOW_PLAYING_ID, "", false, None),
+            now_playing_rule: PredefinedMenuItem::separator(),
+            now_playing_state: NowPlayingLine::default(),
         })
     }
 
-    pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), String> {
-        self.playback.apply(snapshot, |playing| {
+    /// Follows playback: the icon turns yellow while music plays, and the menu opens with "Now Playing: Artist - Title"
+    /// while a song plays. Each part retries on the next snapshot when it fails. The error is a fixed name for the log,
+    /// never track data.
+    pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), &'static str> {
+        let icon = self.playback.apply(snapshot, |playing| {
+            let image = tray_icon_image(playing).map_err(|_| "tray icon image")?;
             self.icon
-                .set_icon(Some(tray_icon_image(playing)?))
-                .map_err(|_| "Banana could not update its tray icon.".to_owned())
-        })
+                .set_icon(Some(image))
+                .map_err(|_| "TrayIcon::set_icon")
+        });
+        let (menu, item, rule) = (&self.menu, &self.now_playing, &self.now_playing_rule);
+        let line =
+            self.now_playing_state
+                .apply(now_playing_label(snapshot), |change| match change {
+                    LineChange::Show(text) => {
+                        item.set_text(text);
+                        // Take out whatever a half-done earlier change left, so the pair is never added twice.
+                        remove_present(menu, &[item, rule])?;
+                        menu.prepend_items(&[item, rule])
+                            .map_err(|_| "tray menu now playing")
+                    }
+                    LineChange::Retitle(text) => {
+                        item.set_text(text);
+                        Ok(())
+                    }
+                    LineChange::Hide => remove_present(menu, &[item, rule]),
+                });
+        icon.and(line)
     }
+}
+
+/// Removes each of `items` that is in `menu`. An item that is already gone is not an error, so a removal that
+/// stopped halfway finishes on the next try.
+fn remove_present(
+    menu: &Menu,
+    items: &[&dyn tray_icon::menu::IsMenuItem],
+) -> Result<(), &'static str> {
+    for item in items {
+        let id = item.id();
+        if menu.items().iter().any(|present| present.id() == id) {
+            menu.remove(*item).map_err(|_| "tray menu now playing")?;
+        }
+    }
+    Ok(())
+}
+
+/// What the Now Playing line must do to match the latest snapshot.
+#[derive(Debug, PartialEq, Eq)]
+enum LineChange<'a> {
+    /// Put the line (and its separator) at the top of the menu with this text.
+    Show(&'a str),
+    /// The line is shown: change its text.
+    Retitle(&'a str),
+    /// Take the line and its separator out of the menu.
+    Hide,
+}
+
+/// The Now Playing text the menu shows, or None when the line is not in the menu.
+#[derive(Debug, Default)]
+struct NowPlayingLine(Option<String>);
+
+impl NowPlayingLine {
+    /// Brings the menu to `wanted` with at most one change. The state moves only when the change worked, so a failure
+    /// is tried again on the next snapshot.
+    fn apply<E>(
+        &mut self,
+        wanted: Option<String>,
+        change: impl FnOnce(LineChange<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match (&self.0, &wanted) {
+            (None, None) => return Ok(()),
+            (Some(shown), Some(text)) if shown == text => return Ok(()),
+            (None, Some(text)) => change(LineChange::Show(text))?,
+            (Some(_), Some(text)) => change(LineChange::Retitle(text))?,
+            (Some(_), None) => change(LineChange::Hide)?,
+        }
+        self.0 = wanted;
+        Ok(())
+    }
+}
+
+/// "Now Playing: Artist - Title" while a song is confirmed playing, the same moment the tray icon turns yellow;
+/// None while paused, stopped, starting, locked or empty. Line breaks, tabs and other control characters become
+/// spaces, so the menu shows one line, and `&` is doubled because Windows menus treat a single one as a shortcut
+/// marker.
+fn now_playing_label(snapshot: &QueueSnapshot) -> Option<String> {
+    let QueueSnapshot::Open {
+        current: Some(current),
+        playing: true,
+        play_pending: false,
+        ..
+    } = snapshot
+    else {
+        return None;
+    };
+    let track = &current.entry.track;
+    let title = one_line(track.title.as_str());
+    let artist = one_line(track.artist.as_str());
+    let song = match (artist.is_empty(), title.is_empty()) {
+        (_, true) => return None,
+        (true, false) => title,
+        (false, false) => format!("{artist} - {title}"),
+    };
+    let mut line = format!("Now Playing: {song}");
+    if line.chars().count() > NOW_PLAYING_MAX_CHARS {
+        line = line
+            .chars()
+            .take(NOW_PLAYING_MAX_CHARS - 3)
+            .collect::<String>();
+        line = line.trim_end().to_owned() + "...";
+    }
+    Some(line.replace('&', "&&"))
+}
+
+/// Collapses every run of whitespace or control characters to one space and trims the ends.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Default)]
@@ -163,6 +290,7 @@ pub fn tray_to_wire(action: TrayAction) -> TrayActionWire {
         TrayAction::Next => TrayActionWire::Next,
         TrayAction::Previous => TrayActionWire::Previous,
         TrayAction::ToggleShuffle => TrayActionWire::ToggleShuffle,
+        TrayAction::CycleRepeat => TrayActionWire::CycleRepeat,
         TrayAction::Quit => TrayActionWire::Quit,
     }
 }
@@ -209,6 +337,121 @@ mod tests {
     use tray_icon::Rect;
     use tray_icon::TrayIconId;
     use tray_icon::dpi::PhysicalPosition;
+
+    fn song(playing: bool, artist: &str, title: &str) -> QueueSnapshot {
+        use banana_core::track::PlainText;
+        let mut snapshot = crate::shell::tests::open(playing, 0);
+        let QueueSnapshot::Open {
+            current: Some(current),
+            ..
+        } = &mut snapshot
+        else {
+            unreachable!();
+        };
+        current.entry.track.artist = PlainText::sanitize(artist);
+        current.entry.track.title = PlainText::sanitize(title);
+        snapshot
+    }
+
+    #[test]
+    fn now_playing_line_reads_artist_dash_title_only_while_a_song_plays() {
+        assert_eq!(
+            now_playing_label(&song(true, "Loathe", "Is It Really You?")).as_deref(),
+            Some("Now Playing: Loathe - Is It Really You?")
+        );
+        // Paused, starting (Apple pending), stopped, locked: no line.
+        assert_eq!(
+            now_playing_label(&song(false, "Loathe", "Is It Really You?")),
+            None
+        );
+        let mut pending = song(false, "Loathe", "Is It Really You?");
+        let QueueSnapshot::Open { play_pending, .. } = &mut pending else {
+            unreachable!();
+        };
+        *play_pending = true;
+        assert_eq!(now_playing_label(&pending), None);
+        let mut empty = song(true, "Loathe", "Is It Really You?");
+        let QueueSnapshot::Open { current, .. } = &mut empty else {
+            unreachable!();
+        };
+        *current = None;
+        assert_eq!(now_playing_label(&empty), None);
+        assert_eq!(now_playing_label(&QueueSnapshot::Locked { rev: 4 }), None);
+    }
+
+    #[test]
+    fn now_playing_line_is_one_safe_menu_line() {
+        // Line and paragraph separators (which track text keeps) and runs of spaces collapse to one space.
+        assert_eq!(
+            now_playing_label(&song(
+                true,
+                "North\u{2028}Hall",
+                "Blue   Hour \u{2029}  (Live)"
+            ))
+            .as_deref(),
+            Some("Now Playing: North Hall - Blue Hour (Live)")
+        );
+        assert_eq!(one_line(" a\r\n\tb\u{0085}c  "), "a b c");
+        // A single & would underline the next letter in a Windows menu.
+        assert_eq!(
+            now_playing_label(&song(true, "Simon & Garfunkel", "Me & You")).as_deref(),
+            Some("Now Playing: Simon && Garfunkel - Me && You")
+        );
+        // No artist: the title alone. No title: no line.
+        assert_eq!(
+            now_playing_label(&song(true, "", "Untitled")).as_deref(),
+            Some("Now Playing: Untitled")
+        );
+        assert_eq!(now_playing_label(&song(true, "Someone", "")), None);
+        // A long line is cut on a character boundary and marked.
+        let long = now_playing_label(&song(true, "Artist", &"\u{00e9}".repeat(300))).unwrap();
+        assert!(long.ends_with("..."), "{long}");
+        assert!(long.chars().count() <= NOW_PLAYING_MAX_CHARS, "{long}");
+        assert!(long.starts_with("Now Playing: Artist - \u{00e9}"));
+    }
+
+    #[test]
+    fn now_playing_menu_changes_only_when_the_line_changes_and_retries_failures() {
+        let mut line = NowPlayingLine::default();
+        let mut log = Vec::new();
+        let mut step = |line: &mut NowPlayingLine, wanted: Option<&str>, fail: bool| {
+            line.apply(wanted.map(str::to_owned), |change| {
+                log.push(format!("{change:?}"));
+                if fail { Err("menu") } else { Ok(()) }
+            })
+        };
+        step(&mut line, None, false).unwrap();
+        step(&mut line, Some("Now Playing: A - One"), false).unwrap();
+        step(&mut line, Some("Now Playing: A - One"), false).unwrap();
+        step(&mut line, Some("Now Playing: B - Two"), false).unwrap();
+        // A failed hide keeps the line shown and is tried again.
+        assert_eq!(step(&mut line, None, true), Err("menu"));
+        step(&mut line, None, false).unwrap();
+        step(&mut line, None, false).unwrap();
+        // A failed show is tried again as a show, never as a retitle.
+        assert_eq!(
+            step(&mut line, Some("Now Playing: C - Three"), true),
+            Err("menu")
+        );
+        step(&mut line, Some("Now Playing: C - Three"), false).unwrap();
+        assert_eq!(
+            log,
+            [
+                r#"Show("Now Playing: A - One")"#,
+                r#"Retitle("Now Playing: B - Two")"#,
+                "Hide",
+                "Hide",
+                r#"Show("Now Playing: C - Three")"#,
+                r#"Show("Now Playing: C - Three")"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn now_playing_item_maps_to_no_action() {
+        assert_eq!(tray_menu_id_to_action(NOW_PLAYING_ID), None);
+        assert!(menu_entries().all(|(id, _)| id != NOW_PLAYING_ID));
+    }
 
     #[test]
     fn tray_keeps_the_dark_icon_until_playback_is_confirmed_and_dedupes_updates() {
@@ -291,6 +534,7 @@ mod tests {
             (TrayAction::Next, TrayActionWire::Next),
             (TrayAction::Previous, TrayActionWire::Previous),
             (TrayAction::ToggleShuffle, TrayActionWire::ToggleShuffle),
+            (TrayAction::CycleRepeat, TrayActionWire::CycleRepeat),
             (TrayAction::Quit, TrayActionWire::Quit),
         ];
         for (action, wire) in cases {

@@ -332,10 +332,11 @@ mod desktop {
                         }
                     }
                     Outbound::Snapshot(snapshot) => {
+                        // The error is a fixed name; the Now Playing text never reaches the log.
                         if let Some(tray) = self.tray.as_mut()
-                            && tray.on_snapshot(snapshot).is_err()
+                            && let Err(error) = tray.on_snapshot(snapshot)
                         {
-                            self.log_shell_error("TrayIcon::set_icon");
+                            self.log_shell_error(error);
                         }
                         if let Some(toolbar) = &self.taskbar
                             && let Err(error) = self.taskbar_controls.on_snapshot(toolbar, snapshot)
