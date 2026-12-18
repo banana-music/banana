@@ -7,6 +7,7 @@ import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
 import {artArrived, artBroken, artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
+import {appleItemFields, appleItemText, arrangeList} from './logic/listTools.js';
 import {setSidebarApple} from './providers.js';
 import {backStack, focusView, fwdStack, go, route, setRoute} from './router.js';
 import {APPLE_SAVED_KEY, Lib, S, save, store} from './state.js';
@@ -1149,11 +1150,14 @@ const cardOrigin = (entry, item) => entry && item
  ? {key: entry.key, view: entry.view, detail: entry.detail || null, kind: 'card', item} : null;
 
 /* ---------- Actions ---------- */
-const playableIds = entry => entry.items.filter(it => it.kind === 'song' && it.availability === 'playable').map(it => it.sid);
+/* The table's visible order follows the per-list sort and filter; card/sidebar Play and Add to queue keep the whole
+   loaded collection in source order, while page Play/Shuffle and row Play follow what is on screen. */
+const arrangedItems = entry => arrangeList(entry.key, entry.items, store.listSort, {textOf: appleItemText, fieldsOf: appleItemFields}).items;
+const playableIdsFrom = items => items.filter(it => it.kind === 'song' && it.availability === 'playable').map(it => it.sid);
 /* The row's place among the playable rows, by occurrence: a song listed twice starts from the row that was picked. */
-function rowStartOf(entry, item) {
+function rowStartOf(entry, item, items = entry.items) {
  let n = 0;
- for (const r of entry.items) {
+ for (const r of items) {
   if (r.kind !== 'song' || r.availability !== 'playable') continue;
   if (r === item) return n;
   n++;
@@ -1162,8 +1166,8 @@ function rowStartOf(entry, item) {
 }
 /* Play or queue the loaded songs of a collection. Only rows the host gave as playable go: an upload or unavailable row is
    never sent. A collection with a further page says so, so a partial queue is never presented as the whole playlist. */
-function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0} = {}) {
- const ids = playableIds(entry);
+function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0, view = false} = {}) {
+ const ids = view ? playableIdsFrom(arrangedItems(entry)) : playableIdsFrom(entry.items);
  if (!ids.length) { toast(BROWSE_LINES.nothingPlayable(title)); return false; }
  if (queue) { A.addToQueue(ids); return true; }
  const start = Math.min(Math.max(0, at), ids.length - 1);
@@ -1413,12 +1417,12 @@ export function browseAct(act, el) {
   }
   case 'applePlayRow': {
    if (!x || !x.item || x.item.availability !== 'playable' || !x.entry) return true;
-   const at = rowStartOf(x.entry, x.item);
-   if (at >= 0) playLoadedNow(x.entry, x.title, {at});
+   const at = rowStartOf(x.entry, x.item, arrangedItems(x.entry));
+   if (at >= 0) playLoadedNow(x.entry, x.title, {at, view: true});
    return true;
   }
   case 'appleSeeAll': if (x && x.see) openList(x.see.view, x.see.ref, x.see.title, null, x.see.owner || null); return true;
-  case 'appleListPlay': case 'appleListShuffle': if (x && x.entry) playLoaded(x.entry, x.title, {shuffle: act === 'appleListShuffle'}); return true;
+  case 'appleListPlay': case 'appleListShuffle': if (x && x.entry) playLoaded(x.entry, x.title, {shuffle: act === 'appleListShuffle', view: true}); return true;
   case 'appleLoadMore': if (x && x.entry && request(x.entry, 'more')) renderView({keepFocus: true}); return true;
   case 'browseRetry': {
    const entries = x && x.entries ? x.entries : [];
