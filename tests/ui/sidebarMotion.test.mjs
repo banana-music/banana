@@ -238,11 +238,12 @@ function fakeList(count, pitch = 54, top = 100) {
   classList: { add: c => listClasses.add(c), remove: c => listClasses.delete(c), contains: c => listClasses.has(c) },
   addEventListener(t, f) { if (!handlers.has(t)) handlers.set(t, []); handlers.get(t).push(f); },
   getBoundingClientRect: () => ({ top, bottom: top + 300, left: 0, right: 240, height: 300, width: 240 }),
+  contains: el => list.children.includes(el),
   querySelectorAll: () => list.children
  };
  for (let i = 0; i < count; i++) {
   const cls = new Set(['plr']);
-  const row = { dataset: { id: 'r' + i }, style: { transform: '' }, cls, parentElement: list,
+  const row = { dataset: { id: 'r' + i }, style: { transform: '' }, cls, parentElement: list, matches: sel => sel === '.plr',
    classList: { add: (...c) => c.forEach(x => cls.add(x)), remove: (...c) => c.forEach(x => cls.delete(x)), contains: c => cls.has(c) },
    getBoundingClientRect: () => ({ top: top + i * pitch, height: 52 }) };
   const button = { closest: sel => sel === '.plrow' ? button : sel === '.plr' ? row : null };
