@@ -1085,14 +1085,16 @@ test('each Apple reason shows its text with Skip and Retry on the current item a
     notInStorefront: 'Not available in your Apple Music region',
     subscriptionInactive: 'Your Apple Music subscription isn\'t active',
     authorizationExpired: 'Apple Music needs you to sign in again',
-    restricted: 'Apple Music\'s web player blocked this song for your account. Turn off Content Restrictions at music.apple.com, then sign out and back in to Apple Music in Settings and restart Banana.',
+    restricted: 'Apple Music on the web wouldn\'t play this song for this account. If Content Restrictions are on at music.apple.com, turning them off, then signing out and back in to Apple Music in Settings and restarting Banana may help.',
     connection: 'Couldn\'t reach Apple Music'
   };
   // The web player's own restrictions flag decides (saved at sign in); device Screen Time does not, so it is not named, and
   // the line never claims the listener's settings block explicit songs.
   assert.doesNotMatch(wanted.restricted, /Screen Time/);
-  assert.match(wanted.restricted, /sign out and back in to Apple Music in Settings and restart Banana/);
-  assert.match(wanted.restricted, /Turn off Content Restrictions at music\.apple\.com/);
+  // The listener's settings are offered as a condition, never named as the cause: Nate's restrictions allow Explicit.
+  assert.match(wanted.restricted, /^Apple Music on the web wouldn't play this song for this account\. If Content Restrictions are on at music\.apple\.com/);
+  assert.match(wanted.restricted, /signing out and back in to Apple Music in Settings and restarting Banana may help\.$/);
+  assert.doesNotMatch(wanted.restricted, /parental|your settings|blocked by your|content settings/i);
   assert.doesNotMatch(wanted.restricted, /explicit/i, 'CONTENT_RESTRICTED is not only about explicit ratings');
   assert.equal(reasonShort('restricted'), 'Blocked by Apple');
   assert.deepEqual(Object.keys(wanted).sort(), [...wire.QUEUE_REASONS].sort());
