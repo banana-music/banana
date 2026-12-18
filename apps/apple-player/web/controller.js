@@ -49,11 +49,9 @@
   }
 
   // A playback failure for the host: MusicKit's reason first, so the host classifies the code rather than guessing from
-  // free text, then the message. A CONTENT_RESTRICTED also says whether MusicKit's web restrictions flag is on for this
-  // sign in (restrictedEnabled): with it on, MusicKit removes explicit songs from the queue itself, before Apple is asked.
-  // Only a boolean is read; no token or account data. `guessKept` marks a flag that is MusicKit's storefront guess, kept
-  // because Apple's answer cannot be read in this page any more (see alignRestrictions).
-  function playbackMessage(e, music, guessKept) {
+  // free text, then the message. A CONTENT_RESTRICTED also says whether MusicKit's web restrictions flag is still on for
+  // this sign in (restrictedEnabled). Only a boolean is read; no token or account data.
+  function playbackMessage(e, music) {
     var reason = errorReason(e);
     var text = safeMessage(e);
     var out = reason && text.indexOf(reason) !== 0 ? reason + ': ' + text : text;
@@ -64,9 +62,7 @@
       } catch (_) {
         flag = null;
       }
-      var note = flag === true
-        ? guessKept ? ' [web restrictions flag on, storefront default]' : ' [web restrictions flag on]'
-        : flag === false ? ' [web restrictions flag off]' : '';
+      var note = flag === true ? ' [web restrictions flag on]' : flag === false ? ' [web restrictions flag off]' : '';
       out = out.slice(0, 200 - note.length) + note;
     }
     return out.slice(0, 200);
@@ -222,45 +218,22 @@
     var staleQueue = false;
     var queueSeq = 0;
 
-    // MusicKit's explicit content flag (restrictedEnabled). While it is on, MusicKit removes every explicit song from a queue
-    // before Apple is asked and fails an emptied queue with CONTENT_RESTRICTED. Apple's sign-in answer sets it, and MusicKit
-    // saves that answer. Without a saved answer MusicKit guesses from the storefront, and it guesses on for br, ch, gt, hu,
-    // id, in, it, kr, la, lt, my, ru, sg and tr, whatever the account allows. Banana keeps Apple's own answer, on or off,
-    // and replaces only that guess, so Apple's servers decide as they do for Apple's own apps: a song they refuse still
-    // fails as restricted. restrictionAnswer() gives Apple's saved answer ('1' or '0') or null; nothing else is read.
-    // Once the flag is set from outside, MusicKit ignores any later sign-in answer in this page. So after a sign-out here the
-    // guess is kept, never cleared, until the helper starts again: an answer Banana cannot read is never overridden.
-    var restrictionAnswer = typeof deps.restrictionAnswer === 'function' ? deps.restrictionAnswer : function () { return null; };
-    var guessCleared = false;
-    var answerHidden = false;
-    var guessKept = false;
-    function alignRestrictions() {
-      guessKept = false;
-      if (!music || !music.isAuthorized) return;
-      var answer = null;
+    // MusicKit's explicit content flag (restrictedEnabled). While it is on, MusicKit removes every explicit song from a
+    // queue before Apple is asked and fails an emptied queue with CONTENT_RESTRICTED. Cider forces the flag off: current
+    // Cider sets MusicKit's storekit._restrictedEnabled = false after configure, and Cider 1 called
+    // overrideRestrictEnabled(false). Banana does the same after configure, after authorization and before every setQueue,
+    // so explicit songs are not filtered client-side and Apple's server decides; a server refusal is still reported
+    // honestly as CONTENT_RESTRICTED. Nothing is read from or written to storage, and no token is touched.
+    function forceRestrictionsOff() {
+      if (!music) return;
       try {
-        answer = restrictionAnswer();
-      } catch (_) {
-        answer = null;
-      }
-      if (answer === '1' || answer === '0') return;
-      var on = null;
+        var storekit = music.services && music.services.apiManager && music.services.apiManager.store && music.services.apiManager.store.storekit;
+        if (storekit) storekit._restrictedEnabled = false;
+      } catch (_) {}
       try {
-        on = music.restrictedEnabled;
-      } catch (_) {
-        return;
-      }
-      if (on !== true) return;
-      if (answerHidden) {
-        guessKept = true;
-        return;
-      }
-      try {
-        music.restrictedEnabled = false;
-        guessCleared = true;
-      } catch (_) {
-        guessKept = true;
-      }
+        // Public fallback for a MusicKit instance without the storekit path Cider uses.
+        if (music.restrictedEnabled !== false) music.restrictedEnabled = false;
+      } catch (_) {}
     }
 
     function authState(reason) {
@@ -338,7 +311,7 @@
         sendAuth();
       });
       on('mediaPlaybackError', function (e) {
-        send('error', { code: 'playback-failed', message: playbackMessage(e, music, guessKept) });
+        send('error', { code: 'playback-failed', message: playbackMessage(e, music) });
       });
     }
 
@@ -457,7 +430,7 @@
             }
             music = instance || MK.getInstance();
             attach();
-            alignRestrictions();
+            forceRestrictionsOff();
             sendAuth();
             sendState();
             return;
@@ -467,7 +440,7 @@
             sendAuth('authorizing');
             try {
               await openAuthorize();
-              alignRestrictions();
+              forceRestrictionsOff();
               sendAuth(undefined, undefined, id);
             } catch (e) {
               sendAuth('failed', 'unknown', id);
@@ -477,9 +450,6 @@
           case 'signOut':
             if (!needMusic(id)) return;
             await music.unauthorize();
-            // MusicKit ignores the next sign-in's answer in this page now: keep its own flag from here on.
-            if (guessCleared) answerHidden = true;
-            guessCleared = false;
             sendAuth();
             return;
           case 'setQueue': {
@@ -489,8 +459,8 @@
             // nor close it for a newer queue that failed.
             var seq = ++queueSeq;
             staleQueue = true;
-            // MusicKit reads the flag here, and a reset inside MusicKit can bring its guess back: check before every load.
-            alignRestrictions();
+            // Force the flag off right before every load, even after a reset or a new stored answer.
+            forceRestrictionsOff();
             await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
             if (seq !== queueSeq) return;
             staleQueue = false;
@@ -561,7 +531,7 @@
             send('error', { code: 'unknown-op', message: 'unsupported command' }, id);
         }
       } catch (e) {
-        send('error', { code: 'playback-failed', message: playbackMessage(e, music, guessKept) }, id);
+        send('error', { code: 'playback-failed', message: playbackMessage(e, music) }, id);
       }
     }
 

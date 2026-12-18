@@ -15,24 +15,6 @@
       return window.MusicKit;
     },
     send: send,
-    // Apple's own saved answer to whether this sign-in restricts explicit content: MusicKit keeps it under
-    // `music.<team>.itre` as "1" or "0". Only key names are scanned and only that one value is read; nothing is written and
-    // no other stored value (the sign-in itself among them) is ever read. null when Apple sent no answer.
-    restrictionAnswer: function () {
-      try {
-        var store = window.localStorage;
-        for (var i = 0; i < store.length; i++) {
-          var key = store.key(i);
-          if (typeof key === 'string' && /^music\.[0-9a-z]{1,32}\.itre$/.test(key)) {
-            var value = store.getItem(key);
-            return value === '1' || value === '0' ? value : null;
-          }
-        }
-      } catch (_) {
-        return null;
-      }
-      return null;
-    },
   });
 
   bridge.onCommand(function (cmd) {
