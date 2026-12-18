@@ -149,7 +149,7 @@ export function openContextMenuFor(el, at, opts = {}) {
   const unavailable = songEl.dataset.unavailable === 'true' || !!(songEl.classList && songEl.classList.contains('off'));
   const playlist = route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
   const tr = typeof songEl.closest === 'function' ? songEl.closest('.tt tbody tr') : null;
-  const index = tr && tr.dataset ? Number(tr.dataset.i) : NaN;
+  const index = tr && tr.dataset ? Number(tr.dataset.playlistIndex !== undefined ? tr.dataset.playlistIndex : tr.dataset.i) : NaN;
   const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
    ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0} : null;
   const songOpts = {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl};

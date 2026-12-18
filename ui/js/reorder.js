@@ -57,10 +57,14 @@ export function isReorderRow(row) {
  const p = localPlaylist();
  return !!(p && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]'));
 }
-const slotsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined).map(r => +r.dataset.i);
+const rowsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
+/* dataset.i is the visible row number used by playback and focus; a sorted or filtered playlist also records the
+   track's slot in the stored list, which is what reordering writes back. Test rows without that field fall back to i. */
+const slotOf = r => r.dataset.playlistIndex !== undefined ? +r.dataset.playlistIndex : +r.dataset.i;
+const slotsOf = box => rowsOf(box).map(slotOf);
 const groupOf = (box, base) => {
  const g = new Set();
- for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r.dataset.song)) g.add(base.indexOf(+r.dataset.i));
+ for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r.dataset.song)) g.add(base.indexOf(slotOf(r)));
  return g;
 };
 /* Writes the new order of the tracks that are drawn (`order` lists their old indices in the new order) back into the playlist. */
@@ -75,7 +79,7 @@ export function dropTrack(box, info) {
  const p = localPlaylist(); if (!p) return;
  const base = slotsOf(box);
  if (!base.length) return;
- const row = [...box.children].find(r => r.dataset.i === String(base[info.from]));
+ const row = rowsOf(box)[info.from];
  const group = row && isSelected(row.dataset.song) ? groupOf(box, base) : null;
  // Dropped where it was: nothing moves, unless it is one of several selected tracks, which still gather there.
  if (info.from === info.to && !(group && group.size > 1)) return;
@@ -86,13 +90,13 @@ export function dropTrack(box, info) {
 }
 function stepTrack(row, delta) {
  const p = localPlaylist(), box = row.parentElement; if (!p || !box) return false;
- const base = slotsOf(box), from = base.indexOf(+row.dataset.i);
+ const base = slotsOf(box), from = base.indexOf(slotOf(row));
  if (from < 0) return false;
  const group = isSelected(row.dataset.song) ? groupOf(box, base) : null;
  const r = stepItems(base, from, delta, group);
  if (!r) return false;
  applyOrder(p, base, r.list);
- const again = $('#view .tt tbody tr[data-i="' + base[r.at[0]] + '"]');
+ const again = $$('#view .tt tbody tr').find(tr => tr.dataset && slotOf(tr) === base[r.at[0]]);
  if (again) again.focus();
  const s = song(p.songIds[base[r.at[0]]]);
  announce((group && group.size > 1 ? group.size + ' songs' : s ? s.title : 'Song') + ' moved to position ' + (r.at[0] + 1) + ' of ' + base.length);

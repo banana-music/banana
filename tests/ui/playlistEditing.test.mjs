@@ -108,7 +108,7 @@ test('local playlist pages show edit controls, description, folder chip, remove 
  const removeButtons = [...page.matchAll(/<button class="rowremove"[^>]*data-act="removeFromPlaylist"[^>]*>/g)].map(m => m[0]);
  assert.equal(removeButtons.length, 3);
  assert.match(removeButtons[0], /data-id="c001" data-playlist="local\.pl\.road-trip" data-index="0" aria-label="Remove Low Tide from Road trip"/);
- assert.match(page, /<tr tabindex="0" data-song="c001" data-i="0" aria-keyshortcuts="Alt\+ArrowUp Alt\+ArrowDown">/);
+ assert.match(page, /<tr tabindex="0" data-song="c001" data-i="0" data-playlist-index="0" aria-keyshortcuts="Alt\+ArrowUp Alt\+ArrowDown">/);
  assert.match(page, /<td class="lk"><div class="rowacts"><button class="heart /);
  // Provider and imported playlists stay read-only: no edit controls, remove buttons or folder chip.
  loadLibrary({ ...DEMO, playlists: [{ id: 'pl.readonly', title: 'Read only mix', cover: ['orb', '#111111', '#222222', '#333333'], songIds: ['c001', 'c002'] }] });
