@@ -276,8 +276,11 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.svc-stack \.svc-dot\{[^}]*width:16px;height:16px;border-radius:50%;background:var\(--side-bg\)/);
  assert.match(css, /\.svc-stack \.svc-dot\+\.svc-dot\{margin-left:-6px\}/);
  assert.match(css, /\.svc-stack \.svc-dot:nth-child\(2\)\{z-index:1\}/);
- assert.match(css, /\.plrow:hover \.svc-stack \.svc-dot\{background:linear-gradient\(var\(--hover\),var\(--hover\)\),var\(--side-bg\)\}/);
- assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--s5\)\}/);
+ assert.match(css, /\.plrow:hover \.svc-stack \.svc-dot\{background:linear-gradient\(var\(--row-hover\),var\(--row-hover\)\),var\(--side-bg\)\}/);
+ assert.match(css, /\.plrow\[aria-current="page"\] \.svc-stack \.svc-dot\{background:var\(--nav-on\)\}/);
+ // Rows sit 54px apart as in the references: 52px rows with 2px gaps, in the merged list and inside service groups.
+ assert.match(css, /\.plrow\{[^}]*height:52px;padding:0 8px;border-radius:10px/);
+ assert.match(css, /\.pllist\{[^}]*gap:2px/);
  assert.match(css, /\.svc-stack\.lg \.svc-dot \.svc-logo\{width:14px;height:14px;color:#A39C8A\}/);
  // The playlist list scrolls inside the fixed sidebar with a visible 4px cue so lower rows and a
  // short-window sync card stay reachable above the player.

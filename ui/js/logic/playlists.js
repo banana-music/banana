@@ -73,8 +73,11 @@ export function playlistFooter(p, lookup) {
  return null;
 }
 
-export const playlistSongCount = p => Array.isArray(p && p.songIds) ? p.songIds.length : 0;
-export const songCountLabel = p => playlistSongCount(p) + (playlistSongCount(p) === 1 ? ' song' : ' songs');
+/* A Banana playlist counts its songs. A provider row without song ids (an Apple Music library playlist in the sidebar)
+   has a count only when the service supplied one; otherwise the count is unknown and its line says Playlist. */
+export const knownSongCount = p => Array.isArray(p && p.songIds) ? p.songIds.length : p && Number.isInteger(p.trackCount) && p.trackCount >= 0 ? p.trackCount : null;
+export const playlistSongCount = p => knownSongCount(p) ?? 0;
+export const songCountLabel = p => { const n = knownSongCount(p); return n === null ? 'Playlist' : n + (n === 1 ? ' song' : ' songs'); };
 
 /* Services to show next to a row: only connected services, and only when the list really spans services. */
 export function visibleRowServices(p, opts = {}) {
@@ -86,15 +89,20 @@ export function visibleRowServices(p, opts = {}) {
 export function rowSrLabel(p, opts = {}) {
  const services = visibleRowServices(p, opts);
  if (!services.length) return '';
- return joinWords(services.map(s => SERVICE_NAMES[s])) + ', ' + songCountLabel(p);
+ return joinWords(services.map(s => SERVICE_NAMES[s])) + ', ' + (knownSongCount(p) === null ? 'playlist' : songCountLabel(p));
 }
 
+/* Recently played: newest play first; rows never played keep their service's own order (order), then the title. Most songs
+   puts rows with an unknown count after every known count. */
 export function sortPlaylists(list, sort, played) {
  const out = list.slice();
  const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
+ const pos = p => Number.isInteger(p && p.order) ? p.order : Infinity;
+ const byOrder = (a, b) => (pos(a) === pos(b) ? 0 : pos(a) < pos(b) ? -1 : 1) || byTitle(a, b);
+ const count = p => knownSongCount(p) ?? -1;
  if (sort === 'name') out.sort(byTitle);
- else if (sort === 'songs') out.sort((a, b) => playlistSongCount(b) - playlistSongCount(a) || byTitle(a, b));
- else out.sort((a, b) => ((played && played[b.id]) || 0) - ((played && played[a.id]) || 0) || byTitle(a, b));
+ else if (sort === 'songs') out.sort((a, b) => count(b) - count(a) || byTitle(a, b));
+ else out.sort((a, b) => ((played && played[b.id]) || 0) - ((played && played[a.id]) || 0) || byOrder(a, b));
  return out;
 }
 export function filterByService(list, service, lookup) {

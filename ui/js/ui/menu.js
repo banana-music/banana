@@ -28,6 +28,8 @@ export function openMenu(btn, items, opts = {}) {
  if (opts.title) m.setAttribute('aria-labelledby', 'menuTitle'); else m.removeAttribute('aria-labelledby');
  m.hidden = false; m._items = items; m._onPick = opts.onPick;
  const r = opts.at ? {left: opts.at.x, bottom: opts.at.y, right: opts.at.x, top: opts.at.y} : btn.getBoundingClientRect();
+ // The sidebar's sort and filter menu sits under the Playlists header at the rows' width, with its own item size (18).
+ if (opts.align === 'side') m.dataset.kind = 'side'; else delete m.dataset.kind;
  const mw = m.offsetWidth, mh = m.offsetHeight;
  let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + 6);
  if (opts.align === 'side') { x = 16; y = r.bottom + 8; m.style.width = (240 - 32) + 'px'; } else m.style.width = '';

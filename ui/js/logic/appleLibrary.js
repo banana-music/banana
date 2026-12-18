@@ -1,16 +1,17 @@
 /* Pure model for Apple Music on Library and Liked songs: which source and section is on screen, what a collection
-   header may say from the values Apple really sent, where Favorites stands, and the one Apple Music playlists row
-   the sidebar shows. No page state lives here. */
+   header may say from the values Apple really sent, where Favorites stands, and the sidebar rows of the account's
+   library playlists. No page state lives here. */
 import {fallbackCover} from './color.js';
 import {plural} from './util.js';
 import {LIBRARY_LINES as W} from './appleText.js';
+import {refKey} from './appleWire.js';
 
 export const LIB_SOURCES = ['pc', 'apple'];
 export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
 export const LIKED_FILTERS = ['all', 'pc', 'apple'];
 export const SECTION_VIEWS = {songs: 'librarySongs', albums: 'libraryAlbums', artists: 'libraryArtists', playlists: 'libraryPlaylists'};
-/* The one row the sidebar adds for Apple Music. It opens Library at Apple Music playlists; the full library stays there. */
-export const APPLE_PLAYLISTS_ROW = 'apple.library.playlists';
+/* Sidebar rows of Apple Music library playlists carry this id prefix; they are never library playlists of their own. */
+export const APPLE_ROW_PREFIX = 'apple:';
 
 export const cleanLibSource = v => v === 'apple' ? 'apple' : 'pc';
 export const cleanLibSection = v => LIB_SECTIONS.includes(v) ? v : 'songs';
@@ -85,11 +86,32 @@ export function detailMeta(route, entry) {
 /* The deterministic cover of an album or playlist detail: the same seed the card used, so the artwork matches. */
 export const detailCover = route => ({cover: fallbackCover(String(route && route.title || '') + '\u0000' + String(route && route.sub || ''))});
 
-/* The one Apple Music row the sidebar adds: only while an account is connected and the playlists read is on (or the
-   browse state has not arrived yet). A verified count may be supplied later; today the page stays neutral. */
-export function sidebarAppleRow(snap) {
- if (!snap || !snap.on || !snap.connected) return null;
- if (snap.enabled !== null && snap.enabled !== undefined && snap.enabled.libraryPlaylists !== true) return null;
- const count = snap.state === 'done' && typeof snap.count === 'number' ? snap.count : null;
- return {id: APPLE_PLAYLISTS_ROW, title: W.sidebarShortcut, source: 'apple', shortcut: true, count};
+/* ---------- Sidebar rows for Apple Music library playlists ----------
+   Each playlist card of the account's libraryPlaylists read becomes one sidebar row, in Apple's order. A row is a view of
+   the live account only: it is built again from the loaded cards on every change, never stored with the library or in the
+   page's saved state. Its id names the host reference of this account generation; its played key (title and subtitle)
+   survives a refreshed reference within the same run so Recently played keeps its order. The placeholder cover uses the
+   same seed as the Library card and the detail header, so all three draw the same picture until the real cover arrives.
+   trackCount is kept only when Apple supplied it; a missing count stays unknown and is never made up. */
+export const appleRowId = ref => APPLE_ROW_PREFIX + refKey(ref);
+export const applePlayedKey = card => String(card && card.title || '') + '\u0000' + String(card && card.subtitle || '');
+export function sidebarAppleRows(items, played) {
+ const out = [], seen = new Set();
+ for (const it of Array.isArray(items) ? items : []) {
+  if (!it || it.kind !== 'card' || !it.ref || it.ref.kind !== 'playlist' || typeof it.title !== 'string' || !it.title) continue;
+  const id = appleRowId(it.ref);
+  if (seen.has(id)) continue;
+  seen.add(id);
+  const sub = typeof it.subtitle === 'string' ? it.subtitle : '';
+  const at = played && typeof played.get === 'function' ? played.get(applePlayedKey(it)) : undefined;
+  out.push({
+   id, title: it.title, sub, source: 'apple', ref: it.ref, order: out.length,
+   trackCount: Number.isInteger(it.trackCount) && it.trackCount > 0 ? it.trackCount : null,
+   cover: fallbackCover(it.title + '\u0000' + sub), art: typeof it.art === 'string' ? it.art : undefined,
+   played: Number.isFinite(at) ? at : 0
+  });
+ }
+ return out;
 }
+/* True when a route is the Apple playlist page of this sidebar row. */
+export const appleRowOpen = (route, row) => !!(route && row && row.ref && route.name === 'appleList' && route.view === 'playlistTracks' && route.ref && refKey(route.ref) === refKey(row.ref));

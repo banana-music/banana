@@ -130,7 +130,6 @@ export const LIBRARY_LINES = {
  kindAlbum: 'Album',
  kindPlaylist: 'Playlist',
  kindCollection: 'Collection',
- sidebarShortcut: 'Apple Music playlists',
  play: 'Play',
  playLoaded: 'Play loaded songs',
  shuffle: 'Shuffle',
