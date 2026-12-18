@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {installEnv} from './env.mjs';
-import {search,cardsPerRow} from '../../ui/js/logic/searchRanking.js';
+import {search,cardsPerRow,textScore} from '../../ui/js/logic/searchRanking.js';
 
 const env=installEnv();
 const {resultsHtml,searchKeys} = await import('../../ui/js/views/search.js');
@@ -18,6 +18,36 @@ test('search follows all board results, source-specific hits, accents and widths
  }
  for(const [width,n] of expected.cardsPerRow) assert.equal(cardsPerRow(width),n);
  assert.equal(cardsPerRow(90),1);
+});
+test('multi-word queries match across title, artist and album in any word order or with extra words',()=>{
+ const fixture={
+  songs:[
+   {id:'runaway',title:'Runaway (feat. Pusha T)',artist:'Kanye West & Pusha T',album:'My Beautiful Dark Twisted Fantasy',time:'4:16',src:'apple',pop:30},
+   {id:'cover',title:'Kanye West (Runaway)',artist:'Nikita Kondrashev',album:'Kanye West (Runaway) - Single',time:'4:16',src:'apple',pop:28},
+   {id:'aurora',title:'Runaway',artist:'AURORA',album:'All My Demons Greeting Me as a Friend',time:'3:48',src:'apple',pop:10},
+  ],
+  artists:[{id:'kanye',name:'Kanye West',srcs:['apple'],pop:30},{id:'nikita',name:'Nikita Kondrashev',srcs:['apple'],pop:20}],
+  albums:[{id:'mbdtf',title:'My Beautiful Dark Twisted Fantasy',artist:'Kanye West',src:'apple',pop:30},{id:'coverAlbum',title:'Kanye West (Runaway) - Single',artist:'Nikita Kondrashev',src:'apple',pop:20}],
+  playlists:[{id:'kw',name:'Kanye West Essentials',owner:'Apple Music',songs:[],total:null,src:'apple',pop:24}],
+ };
+ for(const query of ['Runaway Kanye','kanye runaway','Runaway Kanye clean']){
+  const r=search(fixture,query,'all');
+  assert.equal(r.top && r.top.kind+':'+r.top.id,'song:runaway',query);
+  assert.deepEqual(r.songs.map(s=>s.id),['runaway','cover','aurora'],query+' ranks the intended song above the cover');
+  assert.ok(r.counts.songs>0&&r.counts.artists>0&&r.counts.albums>0&&r.counts.playlists>0,query+' populates every tab');
+ }
+ assert.equal(search(fixture,'Runaway Kanye','spotify').counts.songs,0,'source filters still exclude items from other services');
+ assert.ok(textScore('Runaway Kanye','kanye runaway')>0,'reordered words match inside one name');
+});
+test('His World ranks the Apple-first Sonic original above exact-title covers',()=>{
+ const r=search(data,'His World','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:s1');
+ assert.equal(r.songs[0].id,'s1');
+ const ids=r.songs.map(s=>s.id);
+ for(const cover of ['s2','s3','s6','s11']){
+  assert.ok(ids.includes(cover),cover+' is still found');
+  assert.ok(ids.indexOf('s1')<ids.indexOf(cover),cover+' stays below the intended Sonic version');
+ }
 });
 test('All removes top from rows, links details and exposes queue actions',()=>{
  const html=resultsHtml('His World',data,6);
@@ -124,8 +154,56 @@ test('expanded Apple search scopes covers and actions to a generation and keeps 
  assert.match(html,/data-tab="songs"[^>]*>Songs<span>1</);
  const ai=[...AB.reg].find(([,x])=>x.ref?.kind==='album')[0];
  searchAction('findOpen',{dataset:{ai}});
+ assert.equal(searchAction('findOpen',{dataset:{ai}}),true);
  assert.equal(calls.at(-1).view,'albumTracks');
  assert.equal(calls.at(-1).detail.id,'d2');
  emit('appleStatus',{state:'signedOut'});
  assert.equal(colOf(view),null);
+});
+
+test('recent searches can be removed individually and cleared without starting a search',async t=>{
+ const {onBridge}=await import('../../ui/js/host.js');
+ const {setRoute}=await import('../../ui/js/router.js');
+ const {loadLibrary}=await import('../../ui/js/state.js');
+ const {DEMO}=await import('../../ui/js/demo.js');
+ const {onSearchInput,searchAction}=await import('../../ui/js/views/search.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ loadLibrary(DEMO);
+ env.el('#q').value='';
+ setRoute({name:'search',q:''});
+ onBridge({op:'appleStatus',payload:{state:'connected'}});
+ onBridge({op:'appleBrowseState',payload:{generation:9,provider:'appleMusic',enabled:{search:true}}});
+ // Start from an empty list even if an earlier test left recent searches behind.
+ searchAction('findRecentClear',{dataset:{}});
+ env.take();
+ for(const term of ['first query','second query','third query']){
+  onSearchInput(term);
+  t.mock.timers.tick(800);
+ }
+ env.el('#q').value='';
+ onSearchInput('');
+ env.take();
+ const requests=()=>env.calls.filter(([op])=>op==='search'||op==='appleBrowse'||op==='appleSearch');
+ let html=env.el('#view').innerHTML;
+ assert.match(html,/<h2 id="recentHeading">Recent searches<\/h2>/);
+ assert.match(html,/data-act="findRecentClear"[^>]*aria-label="Clear all recent searches"/);
+ assert.match(html,/data-act="findRecent" data-id="third query"/);
+ assert.match(html,/data-act="findRecentRemove" data-id="third query"[^>]*aria-label="Remove third query from recent searches"/);
+ assert.equal(requests().length,0,'showing and editing recent searches sends no search or Apple request');
+ assert.equal(searchAction('findRecentRemove',{dataset:{id:'second query'}}),true);
+ html=env.el('#view').innerHTML;
+ assert.doesNotMatch(html,/data-id="second query"/);
+ assert.match(html,/data-id="third query"/);
+ assert.match(html,/data-id="first query"/);
+ assert.equal(env.el('#q').value,'');
+ assert.equal(requests().length,0,'removing a recent search never starts a search');
+ assert.equal(searchAction('findRecentRemove',{dataset:{id:'not there'}}),true);
+ assert.equal(requests().length,0);
+ assert.equal(searchAction('findRecentClear',{dataset:{}}),true);
+ html=env.el('#view').innerHTML;
+ assert.doesNotMatch(html,/Recent searches/);
+ assert.doesNotMatch(html,/findRecent/);
+ assert.equal(env.el('#q').value,'');
+ assert.equal(requests().length,0,'clearing all recent searches never starts a search');
+ onBridge({op:'appleStatus',payload:{state:'signedOut'}});
 });
