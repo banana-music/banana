@@ -1,0 +1,70 @@
+.topbar .search{width:480px;height:44px;border-radius:22px;min-width:0}
+#qClear{position:absolute;right:8px;width:28px;height:28px;border-radius:50%;background:var(--hover2);font-size:20px;text-align:center}
+.find{container-type:inline-size;padding-top:2px}
+.find h1{font-size:40px;line-height:1.2;overflow-wrap:anywhere}
+.find h2{font-size:24px;line-height:30px}
+.findFilters,.findRecent,.findFilters [role=tablist]{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.findFilters,.findRecent{margin:22px 0 32px}
+.findFilters button,.findRecent button{display:flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;height:36px;border-radius:18px;background:var(--hover);font-weight:600;font-size:13px}
+.findRecent button{height:40px;max-width:100%;overflow:hidden;overflow-wrap:anywhere}
+.findFilters button:hover:enabled,.findRecent button:hover{background:var(--hover2)}
+.findFilters button:disabled{opacity:.4}
+.findFilters button span{color:var(--faint);font-size:12px}
+.findFilters button[aria-selected=true]:enabled{background:var(--text);color:var(--bg)}
+.findFilters button[aria-selected=true] span{color:var(--circle-off)}
+.findFilters>button{margin-left:auto}
+.findPair{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px}
+.find>section+section,.findPair+section{margin-top:44px}
+.findHeading{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.findHeading button{font-weight:600;color:var(--text2);font-size:13px}
+.findHeading button:hover{text-decoration:underline}
+.findGrid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:28px 24px}
+.findCard{position:relative;min-width:0}
+.findOpen{display:block;width:100%;border-radius:12px}
+.findArt,.findTiles{position:relative;display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:12px}
+.findTiles{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.findTrack .art svg,.findTrack .art img,.findArt .art,.findArt svg,.findArt img{display:block;width:100%;height:100%;border-radius:0;object-fit:cover}
+.findArt>b,.findMeta>b{border-radius:20px;background:var(--hover2);padding:4px 10px;font-size:12px;color:var(--text)}
+.findArt>b{position:absolute;top:10px;left:10px;background:#14120f;color:#ffd23f}
+.findCard.artist .findArt{max-width:156px;border-radius:50%;margin:auto}
+.findCard.artist:not(.findTop){text-align:center}
+.findCard.artist:not(.findTop) .findMeta{justify-content:center}
+.findOpen strong{display:block;font-size:15px;margin:14px 0 4px;font-weight:600}
+.findMeta,.findMatch{display:flex;gap:6px;align-items:center;color:var(--text2);font-size:13px}
+.findMatch{margin-top:4px;color:var(--faint)}
+.findMatch.own{color:var(--accent-text)}
+.menu:has([data-mi="soundcloud"]){width:240px}
+@media(prefers-reduced-motion:no-preference){
+ .app:has(.find):not(.no-np) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
+ @keyframes findPanel{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+}
+.findPlay{position:absolute;right:12px;top:calc(100cqw - 58px);width:46px;height:46px;border-radius:50%;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s}
+.findGrid .findCard{container-type:inline-size}
+.findPlay svg{width:23px;height:23px}
+.findCard:hover .findPlay,.findCard:focus-within .findPlay,.findTop .findPlay{opacity:1;transform:none}
+.findCard:not(.findTop):hover .findArt{opacity:.85}
+.findTop{height:256px;border-radius:18px;border:1px solid var(--b2);background:linear-gradient(135deg,var(--glow,transparent),transparent 70%),var(--s4)}
+.findTop .findOpen{height:100%;padding:24px 92px 24px 24px;text-align:left}
+.findTop .findArt{width:112px;margin:0!important}
+.findTop strong{font:700 32px/1.2 var(--display);margin:18px 0 8px}
+.findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}
+.findCard .findPlay:hover{transform:scale(1.06)}
+.findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 24px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:13px}
+.full .findRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px 24px}
+.findRow:not(.findHead):hover{background:var(--hover)}
+.findRow.playing{background:var(--accent-soft)}
+.findTrack{display:flex;align-items:center;gap:14px;min-width:0}
+.findTrack .art{display:block;width:44px;height:44px;flex:none;border-radius:6px;overflow:hidden}
+.findTrack>div{min-width:0}
+.findTrack>div>button{display:block;max-width:100%;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
+.findNum,.findHead>span:first-child{display:grid;place-items:center;height:100%}
+.findNum svg,.findNum i,.playing .findNum span,.findRow:hover .findNum span{display:none}
+.findRow:hover .findNum svg{display:block;width:16px;color:var(--text)}
+.playing:not(:hover) .findNum i{display:block;font-style:normal;font-size:10px}
+.playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
+.findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0}
+.findEmpty{text-align:center;margin-top:120px;color:var(--text2);overflow-wrap:anywhere}
+.findEmpty h2{font-size:26px;color:var(--text);margin-bottom:12px}
+@container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.findFilters>button{margin-left:0}.find h1{font-size:32px}}
+@container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 24px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters button{padding:0 10px}.findTop strong{font-size:24px}}
+@media(prefers-reduced-motion:reduce){.findPlay{transition:none}}

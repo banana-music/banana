@@ -24,7 +24,7 @@ import {icon} from './ui/icons.js';
 import {closeMenu, menuOpener, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
-import {onSearchInput} from './views/search.js';
+import {onSearchInput, searchAction, searchKeys} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
@@ -53,6 +53,7 @@ document.addEventListener('click', e => {
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
+ if (searchAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
@@ -168,6 +169,7 @@ document.addEventListener('focusout', e => {
 });
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener('keydown', e => {
+ if (searchKeys(e)) return;
  const t = e.target, settingsOpen = $('#settings').open;
  if (e.key === 'Escape') {
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
@@ -227,6 +229,7 @@ try {
 $('#plSearchBtn').innerHTML = icon('search'); $('#plSortBtn').innerHTML = icon('sort'); $('#plNewBtn').innerHTML = icon('plus');
 $('#settingsBtn').innerHTML = icon('settings', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
+$('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); });
 $('#searchIcon').outerHTML = icon('search');
 loadLibrary(DEMO);
 renderDemoNote();
