@@ -5,6 +5,7 @@ import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, sto
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits} from './ui/links.js';
+import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {copySongField, openSongInfo, shareSong, songInfo} from './songInfo.js';
@@ -25,26 +26,46 @@ export function songMenuItems(id, opts = {}) {
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
  if (!s.sc) {
-  if (playable) items.push({id: 'play', label: 'Play now'}, {id: 'next', label: 'Play next'}, {id: 'queue', label: 'Add to queue'});
+  if (playable) {
+   items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+   // Local songs start a scored local radio. Apple catalog songs whose host credits named a credited artist can build
+   // Banana's documented Similar artists mix; SoundCloud rows keep only info, copy and share below.
+   if (apple) {
+    if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) items.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
+   } else {
+    items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
+   }
+  }
   // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
   // unresolved Apple row is left without a like item rather than storing a transient id.
-  if (!apple || catalog) items.push({id: 'like', label: isLikedSong(id) ? 'Unlike song' : 'Like song'});
-  if (!apple && !isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
+  if (!apple || catalog) {
+   const liked = isLikedSong(id);
+   items.push({id: 'like', label: liked ? 'Unlike song' : 'Like song', icon: liked ? icon('heart').replace('fill="none"', 'fill="currentColor"') : icon('heart')});
+  }
+  if (!apple && !isLocal()) {
+   const inLib = store.library.has(id);
+   items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
+  }
   const mine = apple ? [] : localPlaylists();
   if (mine.length) {
-   if (items.length) items.push('-');
-   for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title});
+   items.push('-');
+   for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
   }
   const nav = [];
-  if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
-  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
-  addBlock(items, nav);
+  if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+  if (nav.length) items.push('-', ...nav);
  }
  const model = songInfo(id, s);
- const extra = [{id: 'info', label: 'Song info and credits'}, {id: 'copyInfo', label: 'Copy song info'}, {id: 'copyTitle', label: 'Copy title'}, {id: 'copyArtistTitle', label: 'Copy artist and title'}];
- if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path'});
- if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link'});
- extra.push({id: 'share', label: 'Share'});
+ const extra = [
+  {id: 'info', label: 'Song info and credits', icon: icon('info')},
+  {id: 'copyInfo', label: 'Copy song info', icon: icon('copy')},
+  {id: 'copyTitle', label: 'Copy title', icon: icon('copy')},
+  {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')}
+ ];
+ if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
+ if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
+ extra.push({id: 'share', label: 'Share', icon: icon('share')});
  addBlock(items, extra);
  return items;
 }
@@ -84,7 +105,9 @@ export function runSongPick(id, pick, opts = {}) {
 export function openSongContextMenu(id, at, opts = {}) {
  const items = songMenuItems(id, opts);
  if (!items.length) return false;
- openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: pick => runSongPick(id, pick, opts)});
+ const choose = pick => runSongPick(id, pick, opts);
+ if (opts.btn) openMenu(opts.btn, items, {align: 'right', returnTo: opts.returnTo || opts.btn, onPick: choose});
+ else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;
 }
 /* Older callers keep the same song menu at a pointer position. */

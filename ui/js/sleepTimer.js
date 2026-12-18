@@ -64,8 +64,8 @@ function tickUpdate() {
 }
 
 /* Reloads the persisted active timer, dropping anything expired or malformed. Tracks restored for end-of-track wait for the
-   first snapshot with a current entry and then treat a non-playing snapshot as stopped, so a closed app never leaves a stale
-   timer armed. */
+   first snapshot with a current entry and then stay armed while that entry is playing or paused, ending only when the entry
+   changes or playback rests at its end, so a closed app never leaves a stale timer armed. */
 export function restoreSleepTimer(now = Date.now()) {
  stop();
  try {
@@ -170,12 +170,16 @@ export function tickSleep(now = Date.now()) {
   return false;
  }
  if (cur.key !== SLEEP.trackKey || cur.song !== SLEEP.trackId) { finish(true, 'track-changed'); return true; }
- const dur = Number(song(cur.song)?.durationMs) || 0;
+ const curSong = song(cur.song);
+ const dur = Number(curSong?.durationMs) || 0;
  const manualSeek = seekMarker.count !== SLEEP.lastSeek;
  if (manualSeek) SLEEP.lastSeek = seekMarker.count;
  // Repeat one restarts the same entry at 0 while still playing, so the entry id never changes. A manual seek back carries
  // seekMarker, so it is not an end. The same jump without a seek while stopped is a host resetting an ended track.
- const wrapped = !manualSeek && dur > 0 && SLEEP.lastPos >= dur / 2 && pos + 1000 < SLEEP.lastPos;
+ // Requiring the old position to be near the known end keeps a host-side Previous seek from reading as a track end.
+ // A SoundCloud item with no duration still restarts at 0: its monotonic clock falling from above a second is the end.
+ const nearEnd = dur > 0 ? SLEEP.lastPos >= dur - 2000 : !!(curSong && curSong.sc) && SLEEP.lastPos >= 1000;
+ const wrapped = !manualSeek && nearEnd && pos + 1000 < SLEEP.lastPos;
  if (wrapped) { finish(S.playing, 'track-ended'); return true; }
  if (S.playing) {
   SLEEP.sawPlaying = true;

@@ -331,6 +331,21 @@ test('end of track pauses a Repeat one restart of the same entry, but ignores a 
  assert.deepEqual(env.take(), [['togglePlay', undefined]], 'the restarted song is paused once');
  assert.equal(sleep.sleepStatus().active, false);
  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
+ // A SoundCloud item has no known duration; its restart at 0 still counts as the track end under Repeat one.
+ reset();
+ const sc = {id: 'sc.radio', title: 'Cloud Song', sc: {link: 'https://soundcloud.com/a/b'}, durationMs: 0, identity: {soundcloud: 'https://soundcloud.com/a/b'}};
+ Lib.songs.set(sc.id, sc);
+ S.cur = {key: 602, song: sc.id}; S.playing = true; S.repeat = 'one'; S.posMs = 0; S.at = performance.now();
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ assert.equal(sleep.tickSleep(), false);
+ S.posMs = 5000; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), false);
+ S.posMs = 0; S.at = performance.now();
+ env.take();
+ assert.equal(sleep.tickSleep(), true, 'a SoundCloud restart without a duration ends the track timer');
+ assert.deepEqual(env.take(), [['togglePlay', undefined]]);
+ assert.equal(sleep.sleepStatus().active, false);
+ Lib.songs.delete(sc.id);
 });
 
 test('end of track clears quietly when playback finishes on the same entry', () => {

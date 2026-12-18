@@ -1,20 +1,29 @@
 import {A} from './host.js';
-import {appleContextTarget, openApplePlaylistContextMenu} from './appleBrowse.js';
+import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
+import {keyOk} from './logic/availability.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
-import {Lib, song} from './state.js';
+import {Lib, S, song} from './state.js';
+import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 
 /* ---------- Context menus for rows that are not Apple browse rows ----------
-   Songs reuse the shared song menu in actions.js. Local playlists offer Play, Shuffle, Add to queue when at least one
-   song can play, and Open unless that playlist is already on screen. Apple playlist cards, headers and sidebar rows are
-   resolved by appleBrowse.js. Text fields, search inputs and contenteditable titles keep the browser's own menu. */
+   Songs reuse the shared song menu in actions.js. Queue rows use the host's working jump/remove/skip/retry actions. Local
+   playlists offer Play, Shuffle, Add to queue when at least one song can play, and Open unless that playlist is already on
+   screen. Apple album/artist/playlist cards, headers and sidebar rows are resolved by appleBrowse.js. Text fields, search
+   inputs and contenteditable titles keep the browser's own menu. */
 export function isNativeContextTarget(t) {
  if (!t) return false;
  if (t.isContentEditable) return true;
  if (typeof t.closest !== 'function') return false;
  return !!t.closest('input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]');
+}
+
+/* A menu opened from a visible More button anchors under/right of that button; a right-click menu opens at the pointer. */
+function openAt(btn, at, items, onPick, returnTo) {
+ if (btn) openMenu(btn, items, {align: 'right', returnTo: returnTo || btn, onPick});
+ else openMenu(null, items, {at, returnTo: returnTo || null, onPick});
 }
 
 export function localPlaylistTarget(el) {
@@ -43,8 +52,8 @@ export function localPlaylistMenuItems(id, opts = {}) {
  const playable = view.playableIds.length > 0;
  const current = opts.current === undefined ? route.name === 'playlist' && route.id === id : !!opts.current;
  const items = [];
- if (playable) items.push({id: 'play', label: 'Play'}, {id: 'shuffle', label: 'Shuffle'}, {id: 'queue', label: 'Add to queue'});
- if (!current) items.push({id: 'open', label: 'Open'});
+ if (playable) items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'shuffle', label: 'Shuffle', icon: icon('shuffle')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+ if (!current) items.push({id: 'open', label: 'Open', icon: icon('right')});
  return items;
 }
 
@@ -63,26 +72,79 @@ export function runLocalPlaylistPick(id, pick) {
 export function openLocalPlaylistContextMenu(id, at, opts = {}) {
  const items = localPlaylistMenuItems(id, opts);
  if (!items.length) return false;
- openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: pick => runLocalPlaylistPick(id, pick)});
+ openAt(opts.btn || null, at, items, pick => runLocalPlaylistPick(id, pick), opts.returnTo || null);
  return true;
 }
 
-/* Opens the right menu for a right-click or Shift+F10/Menu key on `el`; false means native behaviour stays. */
+/* ---------- Up next queue rows ----------
+   A queued entry can be jumped to, removed, or (when unavailable) skipped or retried. Entries without a safe host key
+   have no working action yet, so they offer no custom menu and keep the native one. */
+function queueButtonFor(row) {
+ return row && typeof row.querySelector === 'function' ? row.querySelector('[data-act="rowMore"][data-key]') : null;
+}
+export function queueMenuTarget(el) {
+ const row = el && typeof el.closest === 'function' ? el.closest('.uprow') : null;
+ if (!row) return null;
+ const own = el.dataset && el.dataset.key !== undefined ? el : null;
+ const btn = queueButtonFor(row);
+ const source = own || btn;
+ if (!source || !source.dataset) return null;
+ const raw = Number(source.dataset.key);
+ if (!Number.isSafeInteger(raw) || raw < 0) return null;
+ const fallback = {key: raw, song: row.dataset && row.dataset.song, unavailable: source.dataset.unavailable === 'true' ? true : undefined};
+ const entry = S.up.find(e => e.key === raw) || fallback;
+ const unavailable = !!entry.unavailable || source.dataset.unavailable === 'true';
+ return {key: raw, songId: entry.song || (row.dataset && row.dataset.song) || '', title: (song(entry.song || (row.dataset && row.dataset.song)) || {}).title || '', unavailable, anchor: btn || row, entry};
+}
+export function queueMenuItems(entry) {
+ if (!entry || !keyOk(entry.key)) return [];
+ const items = [];
+ if (entry.unavailable) items.push({id: 'skip', label: 'Skip', icon: icon('next')}, {id: 'retry', label: 'Retry', icon: icon('repeat')});
+ else items.push({id: 'play', label: 'Play now', icon: icon('play')});
+ items.push({id: 'remove', label: 'Remove from queue', icon: icon('minus')});
+ return items;
+}
+export function runQueuePick(entry, pick) {
+ if (!entry || !keyOk(entry.key)) return false;
+ if (pick === 'play') { if (entry.unavailable) return false; A.jump(entry.key); return true; }
+ if (pick === 'skip') { if (!entry.unavailable) return false; A.skipUnavailable(entry.key); return true; }
+ if (pick === 'retry') { if (!entry.unavailable) return false; A.retry(entry.key); return true; }
+ if (pick === 'remove') { A.remove(entry.key); return true; }
+ return false;
+}
+export function openQueueContextMenu(entry, at, opts = {}) {
+ const items = queueMenuItems(entry);
+ if (!items.length) return false;
+ openAt(opts.btn || null, at, items, pick => runQueuePick(entry, pick), opts.returnTo || (opts.btn ? null : entry.anchor || null));
+ return true;
+}
+
+/* Opens the right menu for a right-click, Shift+F10/Menu key or visible More button on `el`; false means native. */
 export function openContextMenuFor(el, at, opts = {}) {
  if (!el || isNativeContextTarget(el)) return false;
+ const btn = opts.btn || null;
+ const wantedReturn = opts.returnTo || null;
  const apple = appleContextTarget(el);
  if (apple) {
-  if (apple.kind === 'song') return openSongContextMenu(apple.id, at, {playable: apple.playable, returnTo: opts.returnTo || apple.anchor});
-  if (apple.kind === 'playlist') return openApplePlaylistContextMenu(apple, at, {returnTo: opts.returnTo || apple.anchor});
+  const back = wantedReturn || btn || apple.anchor || null;
+  if (apple.kind === 'song') return openSongContextMenu(apple.id, at, {playable: apple.playable, btn, returnTo: back});
+  if (apple.kind === 'playlist') return openApplePlaylistContextMenu(apple, at, {btn, returnTo: back});
+  if (apple.kind === 'album') return openAppleAlbumContextMenu(apple, at, {btn, returnTo: back});
+  if (apple.kind === 'artist') return openAppleArtistContextMenu(apple, at, {btn, returnTo: back});
+ }
+ const queueRow = typeof el.closest === 'function' ? el.closest('.uprow') : null;
+ if (queueRow) {
+  const queue = queueMenuTarget(el);
+  return queue ? openQueueContextMenu(queue, at, {btn, returnTo: wantedReturn || btn || queue.anchor}) : false;
  }
  const songEl = typeof el.closest === 'function' ? el.closest('[data-song]') : null;
  if (songEl) {
   const id = songEl.dataset.song;
   if (!id || !song(id)) return false;
   const unavailable = songEl.dataset.unavailable === 'true' || !!(songEl.classList && songEl.classList.contains('off'));
-  return openSongContextMenu(id, at, {playable: !unavailable, returnTo: opts.returnTo || songEl});
+  return openSongContextMenu(id, at, {playable: !unavailable, btn, returnTo: wantedReturn || btn || songEl});
  }
  const list = localPlaylistTarget(el);
- if (list) return openLocalPlaylistContextMenu(list.id, at, {returnTo: opts.returnTo || list.anchor});
+ if (list) return openLocalPlaylistContextMenu(list.id, at, {btn, returnTo: wantedReturn || btn || list.anchor});
  return false;
 }
