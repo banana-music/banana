@@ -1,8 +1,4 @@
-import {
-  COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover,
-  cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong,
-  removePlaylistSongAt, uniqueFolderId
-} from './logic/playlistEditing.js';
+import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, loadLibrary, save, store} from './state.js';
@@ -45,8 +41,10 @@ export function removePlaylistTrack(playlistId, index, songId) {
   const p = localRecord(playlistId);
   if (!p) return {ok: false};
   const ids = Array.isArray(p.songIds) ? p.songIds : [];
-  const i = Number.isInteger(index) && index >= 0 && index < ids.length && (!songId || ids[index] === songId)
-    ? index : (typeof songId === 'string' ? ids.indexOf(songId) : -1);
+  let i = -1;
+  if (Number.isInteger(index) && index >= 0) {
+    if (index < ids.length && (!songId || ids[index] === songId)) i = index;
+  } else if (typeof songId === 'string') i = ids.indexOf(songId);
   if (i < 0) return {ok: false};
   const removedId = ids[i];
   const next = removePlaylistSongAt(ids, i);

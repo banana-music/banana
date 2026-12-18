@@ -11,6 +11,7 @@ import {likedRoute, libRoute} from './logic/appleLibrary.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
+import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, duplicatePlaylist, movePlaylistTrack, openPlaylistEditor, removePlaylistTrack, savePlaylistEditor, selectPlaylistCoverKind, togglePlaylistFolder, updatePlaylistCoverPreview} from './playlistEditing.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
@@ -47,9 +48,16 @@ function providerAccountAction(service, action, trusted) {
  send('providerAction', {service, action});
 }
 /* ---------- Events ---------- */
+let plRename = null;
+document.addEventListener('focusin', e => {
+ const t = e.target;
+ if (!t || t.id !== 'plTitle') return;
+ const p = store.playlists.find(x => x.id === t.dataset.id);
+ plRename = {id: t.dataset.id, title: p ? p.title : String(t.textContent || ''), cancelled: false};
+});
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function') backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -92,13 +100,34 @@ document.addEventListener('click', e => {
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
    const kind = b.dataset.kind;
    if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next'}, {id: 'artist', label: 'Go to artist'}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
-   else { const p = Lib.playlists.get(id); const items = [{id: 'next', label: 'Play next'}]; if (p.local) items.push({id: 'rename', label: 'Rename'}, {id: 'delete', label: 'Delete playlist'}); openMenu(b, items, {align: 'right', onPick: mi => {
-    if (mi === 'next') A.queueNext(p.songIds, p);
-    else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
-    else if (mi === 'delete') { const i = store.playlists.findIndex(x => x.id === id); if (i >= 0) { const [gone] = store.playlists.splice(i, 1); save(); loadLibrary(Lib.data); go({name: 'home'}, {replace: true}); toast('Deleted ' + gone.title, () => { store.playlists.splice(i, 0, gone); save(); loadLibrary(Lib.data); renderPlaylists(); }); } }
-   }}); }
+   else {
+    const p = Lib.playlists.get(id);
+    const items = [{id: 'next', label: 'Play next'}];
+    if (p && p.local) items.push({id: 'edit', label: 'Edit details'}, {id: 'rename', label: 'Rename'}, {id: 'duplicate', label: 'Duplicate'}, {id: 'delete', label: 'Delete playlist'});
+    openMenu(b, items, {align: 'right', onPick: mi => {
+     if (!p) return;
+     if (mi === 'next') A.queueNext(p.songIds, p);
+     else if (mi === 'edit') openPlaylistEditor(id);
+     else if (mi === 'duplicate') duplicatePlaylist(id);
+     else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
+     else if (mi === 'delete') deletePlaylistRecord(id);
+    }});
+   }
    break;
   }
+  case 'removeFromPlaylist': {
+   const tr = b.closest ? b.closest('tr') : null;
+   const playlistId = b.dataset.playlist || (route.name === 'playlist' ? route.id : '');
+   const idx = b.dataset.index != null ? +b.dataset.index : (tr ? +tr.dataset.i : -1);
+   removePlaylistTrack(playlistId, Number.isInteger(idx) ? idx : -1, id);
+   break;
+  }
+  case 'plEditOpen': if (id) openPlaylistEditor(id); break;
+  case 'plEditSave': savePlaylistEditor(); break;
+  case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'plCoverKind': selectPlaylistCoverKind(b.dataset.kind); break;
+  case 'plCoverAuto': autoPlaylistCoverInEditor(); break;
+  case 'plToggleFolder': togglePlaylistFolder(b.dataset.folderId); break;
   case 'plSearch': PLS.open = !PLS.open; if (!PLS.open) PLS.filter = ''; renderPlSearch(); renderPlaylists(); if (PLS.open) $('#plq').focus(); break;
   case 'plSearchClose': PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); break;
   case 'plSort': if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; } openMenu(b, playlistMenuItems(), {align: 'side', onPick: v => { if (applyPlaylistMenuChoice(v) && route.name === 'home') renderView({keepFocus: true}); }}); break;
@@ -157,6 +186,7 @@ document.addEventListener('input', e => {
  const t = e.target;
  if (t.id === 'q') { onSearchInput(t.value); return; }
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
+ if (t.matches && t.matches('input[data-plcover-color]')) { updatePlaylistCoverPreview(); return; }
  if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
 });
 document.addEventListener('change', e => {
@@ -165,7 +195,18 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('focusout', e => {
  const t = e.target;
- if (t.id === 'plTitle') { const p = store.playlists.find(x => x.id === t.dataset.id); const v = t.textContent.replace(/\s+/g, ' ').trim().slice(0, 100); if (p && v && v !== p.title) { p.title = v; save(); loadLibrary(Lib.data); renderPlaylists(); } else if (p) t.textContent = p.title; }
+ if (t.id === 'plTitle') {
+  const p = store.playlists.find(x => x.id === t.dataset.id);
+  if (plRename && plRename.id === t.dataset.id && plRename.cancelled) {
+   // Escape cancelled the rename: restore the old title and never save the edited text.
+   if (p) t.textContent = p.title;
+   plRename = null;
+  } else {
+   const v = t.textContent.replace(/\s+/g, ' ').trim().slice(0, 100);
+   if (p && v && v !== p.title) { p.title = v; save(); loadLibrary(Lib.data); renderPlaylists(); } else if (p) t.textContent = p.title;
+   plRename = null;
+  }
+ }
 });
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 document.addEventListener('keydown', e => {
@@ -175,7 +216,16 @@ document.addEventListener('keydown', e => {
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
-  if (t.id === 'plTitle') { e.preventDefault(); t.blur(); return; }
+  if (t.id === 'plTitle') {
+   e.preventDefault();
+   const p = store.playlists.find(x => x.id === t.dataset.id);
+   const oldTitle = plRename && plRename.id === t.dataset.id ? plRename.title : (p ? p.title : String(t.textContent || ''));
+   if (!plRename) plRename = {id: t.dataset.id, title: oldTitle, cancelled: false};
+   plRename.cancelled = true;
+   t.textContent = p ? p.title : oldTitle;
+   t.blur();
+   return;
+  }
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);
@@ -195,9 +245,15 @@ document.addEventListener('keydown', e => {
   const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + dir + items.length) % items.length; items[n].focus(); items[n].click(); return;
  }
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open) return;
+ if (settingsOpen || $('#keep').open || $('#plEdit').open) return;
+ if (t.matches && t.matches('.tt tbody tr') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && route.name === 'playlist') {
+  e.preventDefault();
+  const idx = +t.dataset.i;
+  if (Number.isInteger(idx)) movePlaylistTrack(route.id, idx, idx + (e.key === 'ArrowUp' ? -1 : 1));
+  return;
+ }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
- if (t.matches && t.matches('.tt tbody tr') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
+ if (t.matches && t.matches('.tt tbody tr') && !e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); const n = e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling; if (n) n.focus(); return; }
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
   if (!t || isNativeContextTarget(t)) return;
   const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};

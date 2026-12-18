@@ -1,6 +1,7 @@
 import {A} from './host.js';
 import {appleContextTarget, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
+import {duplicatePlaylist, openPlaylistEditor} from './playlistEditing.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
 import {isSc} from './soundcloud.js';
@@ -46,6 +47,7 @@ export function localPlaylistMenuItems(id, opts = {}) {
  const items = [];
  if (playable) items.push({id: 'play', label: 'Play'}, {id: 'shuffle', label: 'Shuffle'}, {id: 'queue', label: 'Add to queue'});
  if (!current) items.push({id: 'open', label: 'Open'});
+ if (p.local) items.push('-', {id: 'edit', label: 'Edit details'}, {id: 'duplicate', label: 'Duplicate'});
  return items;
 }
 
@@ -58,6 +60,8 @@ export function runLocalPlaylistPick(id, pick) {
  }
  if (pick === 'queue') { A.queueNext(p.songIds, p); return true; }
  if (pick === 'open') { go({name: 'playlist', id}); return true; }
+ if (pick === 'duplicate' && p.local) { duplicatePlaylist(id); return true; }
+ if (pick === 'edit' && p.local) { openPlaylistEditor(id); return true; }
  return false;
 }
 
@@ -81,7 +85,12 @@ export function openContextMenuFor(el, at, opts = {}) {
   const id = songEl.dataset.song;
   if (!id || isSc(id) || !song(id)) return false;
   const unavailable = songEl.dataset.unavailable === 'true' || !!(songEl.classList && songEl.classList.contains('off'));
-  return openSongContextMenu(id, at, {playable: !unavailable, returnTo: opts.returnTo || songEl});
+  const playlist = route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
+  const tr = typeof songEl.closest === 'function' ? songEl.closest('.tt tbody tr') : null;
+  const index = tr && tr.dataset ? Number(tr.dataset.i) : NaN;
+  const playlistEdit = playlist && playlist.local && tr && Number.isInteger(index) && index >= 0
+   ? {id: playlist.id, title: playlist.title, index, count: Array.isArray(playlist.songIds) ? playlist.songIds.length : 0} : null;
+  return openSongContextMenu(id, at, playlistEdit ? {playable: !unavailable, returnTo: opts.returnTo || songEl, playlistEdit} : {playable: !unavailable, returnTo: opts.returnTo || songEl});
  }
  const list = localPlaylistTarget(el);
  if (list) return openLocalPlaylistContextMenu(list.id, at, {returnTo: opts.returnTo || list.anchor});

@@ -5,6 +5,7 @@ import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, sto
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits} from './ui/links.js';
+import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -36,6 +37,13 @@ export function songMenuItems(id, opts = {}) {
  if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
  if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
  if (nav.length) items.push('-', ...nav);
+ const edit = opts.playlistEdit;
+ if (edit) {
+  if (items.length) items.push('-');
+  if (Number.isInteger(edit.index) && edit.index > 0) items.push({id: 'plmoveup', label: 'Move up'});
+  if (Number.isInteger(edit.index) && edit.index < edit.count - 1) items.push({id: 'plmovedown', label: 'Move down'});
+  items.push({id: 'plremove', label: 'Remove from ' + edit.title});
+ }
  return items;
 }
 export function runSongPick(id, pick, opts = {}) {
@@ -43,6 +51,11 @@ export function runSongPick(id, pick, opts = {}) {
  if (!s) return false;
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next' || pick === 'queue') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (opts.playlistEdit && (pick === 'plmoveup' || pick === 'plmovedown' || pick === 'plremove')) {
+  const e = opts.playlistEdit;
+  if (pick === 'plremove') return removePlaylistTrack(e.id, e.index, id).ok;
+  return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
+ }
  if (pick === 'like') { toggleLike(id); return true; }
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);

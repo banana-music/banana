@@ -19,6 +19,7 @@ export function heartBtn(id, extra = '') {
 }
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;
+ const edit = opts.playlistEdit && typeof opts.playlistEdit.id === 'string' ? opts.playlistEdit : null;
  const rows = ids.map((id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = S.cur && S.cur.song === id;
@@ -30,11 +31,14 @@ export function trackTable(ids, ctx, opts = {}) {
   const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
   const sub = mark + artist + hint;
   const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
-  return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
+  const heart = opts.likes === false ? '' : heartBtn(id);
+  const remove = edit ? '<button class="rowremove" data-act="removeFromPlaylist" data-id="' + esc(id) + '" data-playlist="' + esc(edit.id) + '" data-index="' + i + '" aria-label="Remove ' + esc(s.title) + ' from ' + esc(edit.title) + '" title="Remove from playlist">' + icon('x', 2) + '</button>' : '';
+  const last = edit ? '<div class="rowacts">' + heart + remove + '</div>' : heart;
+  return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
-   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + (opts.likes === false ? '' : heartBtn(id)) + '</td></tr>';
+   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + last + '</td></tr>';
  }).join('');
  ctxs.set(ctx.key, ctx);
  return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk">' + (opts.likes === false ? '' : '<span class="sr">Liked</span>') + '</th></tr></thead><tbody>' + rows + '</tbody></table>';
