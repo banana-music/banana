@@ -88,6 +88,12 @@ struct Answers {
     artist_too_large: Vec<String>,
     /// The `views` of every artist read, in order.
     artist_views_sent: Vec<String>,
+    /// The optional extras read carries editorial banner and wordmark artwork.
+    artist_editorial: bool,
+    /// The status an artist read that carries `extend=editorialArtwork` answers with, when Apple refuses it.
+    artist_editorial_status: Option<u16>,
+    /// Library artist cards carry catalog relationship artwork when not None.
+    browse_artist_art: Art,
     /// The answer to the optional views read waits until a test lets it go.
     hold_extras: bool,
     /// The latest release of the page comes without artwork.
@@ -115,6 +121,10 @@ struct Answers {
     storefront: Option<&'static str>,
     /// Artwork templates for browse fixtures; defaults to none so older browse tests see keyless items.
     browse_art: Art,
+    /// Apple's optional `meta.total` added to browse fixtures.
+    browse_total: Option<u32>,
+    /// A count read of the Road trip playlist fixture also returns two music videos after its three songs.
+    browse_playlist_videos: bool,
     /// When nonzero, the recommendations fixture returns this many shelves of ten nested playlists each.
     browse_shelves: usize,
 }
@@ -152,6 +162,15 @@ fn thumb_url(id: &str, art: Art) -> String {
         .replace("{h}", "300")
         .replace("{c}", "bb")
         .replace("{f}", "jpg")
+}
+
+/// The address an editorial banner or logo is fetched from at its own wide or transparent rendition.
+fn editorial_url(id: &str, width: u16, height: u16, png: bool) -> String {
+    template(id, Art::Own)
+        .expect("an editorial template")
+        .replace("{w}", &width.to_string())
+        .replace("{h}", &height.to_string())
+        .replace("{f}", if png { "png" } else { "jpg" })
 }
 
 /// The playback URL the helper sends for a template with `{c}`: it fills w, h and f but leaves `{c}` as sent.
@@ -236,7 +255,7 @@ fn browse_album_value(id: &str, name: &str, artist: &str, count: Option<u32>, ar
 }
 
 /// Synthetic typed page data for one fake browse read.
-fn browse_data(request: &BrowseRequest, art: Art, shelves: usize) -> Value {
+fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usize) -> Value {
     match request {
         BrowseRequest::Recommendations(page) if page.offset == 0 && shelves > 0 => {
             let data: Vec<Value> = (0..shelves)
@@ -311,13 +330,19 @@ fn browse_data(request: &BrowseRequest, art: Art, shelves: usize) -> Value {
                 browse_album_value("l.three", "Library Album Three", "Third Artist", None, art)
             ]
         }),
-        BrowseRequest::LibraryArtists(page) if page.offset == 0 => json!({
-            "next": "/v1/me/library/artists?offset=25&limit=25",
-            "data": [
-                {"id": "r.one", "type": "library-artists", "attributes": {"name": "Library Artist One", "inFavorites": true}},
-                {"id": "r.two", "type": "library-artists", "attributes": {"name": "Library Artist Two"}}
-            ]
-        }),
+        BrowseRequest::LibraryArtists(page) if page.offset == 0 => {
+            let mut one = json!({"id": "r.one", "type": "library-artists", "attributes": {"name": "Library Artist One", "inFavorites": true}});
+            if let Some(url) = template("browse-artist-one", artist_art) {
+                one["relationships"] = json!({"catalog": {"data": [{"id": "9000", "type": "artists", "attributes": {"name": "Library Artist One", "artwork": {"url": url}}}]}});
+            }
+            json!({
+                "next": "/v1/me/library/artists?offset=25&limit=25",
+                "data": [
+                    one,
+                    {"id": "r.two", "type": "library-artists", "attributes": {"name": "Library Artist Two"}}
+                ]
+            })
+        }
         BrowseRequest::LibraryArtists(_) => json!({
             "data": [
                 {"id": "r.three", "type": "library-artists", "attributes": {"name": "Library Artist Three"}}
@@ -466,11 +491,25 @@ impl HelperLink for Link {
                 a.browse_sent.push((kind.to_owned(), limit, offset));
                 let reply = a.browse_replies.pop_front().unwrap_or(BrowseReply::Ok);
                 let notice = match reply {
-                    BrowseReply::Ok => answer(
-                        id,
-                        None,
-                        browse_data(request, a.browse_art, a.browse_shelves),
-                    ),
+                    BrowseReply::Ok => {
+                        let mut data = browse_data(
+                            request,
+                            a.browse_art,
+                            a.browse_artist_art,
+                            a.browse_shelves,
+                        );
+                        if let Some(total) = a.browse_total {
+                            data["meta"] = json!({"total": total});
+                        }
+                        if a.browse_playlist_videos
+                            && matches!(request, BrowseRequest::LibraryPlaylistTracks { id, .. } if id == "p.lib1")
+                            && let Some(items) = data.get_mut("data").and_then(Value::as_array_mut)
+                        {
+                            items.push(json!({"id": "i.v1", "type": "library-music-videos", "attributes": {"name": "Video one"}}));
+                            items.push(json!({"id": "i.v2", "type": "library-music-videos", "attributes": {"name": "Video two"}}));
+                        }
+                        answer(id, None, data)
+                    }
                     BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
                     BrowseReply::Malformed => answer(id, None, json!({"data": "not a page"})),
                 };
@@ -586,6 +625,19 @@ impl HelperLink for Link {
                 .artist_answers_as
                 .clone()
                 .unwrap_or_else(|| artist.to_owned());
+            if a.artist_editorial
+                && params.get("extend").is_some()
+                && let (Some(banner), Some(logo)) = (
+                    template("artist-banner", a.artist_art),
+                    template("artist-logo", a.artist_art),
+                )
+            {
+                attributes["editorialArtwork"] = json!({
+                    "centeredFullscreenBackground": {"url": banner},
+                    "artistLogo": {"url": template("artist-ignored", a.artist_art)},
+                    "musicContentColorLogoTrimmed": {"dictionary": {"url": logo}}
+                });
+            }
             // Only the views that were asked for come back, as Apple does.
             let asked = match params.get("views") {
                 Some(ParamValue::Text(views)) => views.clone(),
@@ -603,7 +655,12 @@ impl HelperLink for Link {
                     views.insert(name.to_owned(), json!({"data": data}));
                 }
             }
-            if a.artist_too_large
+            let editorial_refused =
+                params.get("extend").is_some() && a.artist_editorial_status.is_some();
+            if editorial_refused {
+                answer(id, a.artist_editorial_status, Value::Null)
+            } else if a
+                .artist_too_large
                 .iter()
                 .any(|big| asked.split(',').any(|view| view == big))
             {
@@ -1323,7 +1380,7 @@ fn only_the_first_results_get_a_thumbnail_and_only_a_few_download_at_once() {
 fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
     let mut rig = new_rig(&[]);
     let mut out = Vec::new();
-    let all: Vec<Vec<String>> = (0..4)
+    let all: Vec<Vec<String>> = (0..14)
         .map(|q| numbered(&format!("{q}-"), MAX_THUMBS))
         .collect();
     for (q, ids) in all.iter().enumerate() {
@@ -1854,14 +1911,14 @@ fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
     let fetcher = Arc::clone(&rig.fetcher);
     rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 1);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
-    // New background work fills all four slots and the 60-source queue with 35 older browse sources and 25 search.
+    // New background work fills all four slots and the bounded queue with older browse sources and search covers.
     rig.fetcher.delay.store(800, Ordering::SeqCst);
     let collection = CollectionScope {
         provider: ResourceProvider::AppleMusic,
         key: "c9".into(),
         revision: 1,
     };
-    let browse_refs: Vec<BrowseArtRef> = (0..64)
+    let browse_refs: Vec<BrowseArtRef> = (0..MAX_BACKGROUND_ART_QUEUE + 10)
         .map(|n| BrowseArtRef {
             art_key: AppleBrowseArtKey::new(format!("b9-{n}")).unwrap(),
             resource_id: format!("r-{n}"),
@@ -1875,7 +1932,10 @@ fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
     rig.worker
         .queue_browse_art(1, collection.clone(), 9, &browse_refs, &mut out);
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(rig.worker.art_queue.len(), 56);
+    assert_eq!(
+        rig.worker.art_queue.len(),
+        MAX_BACKGROUND_ART_QUEUE - MAX_BACKGROUND_ART_DOWNLOADS
+    );
     let search_ids = numbered("s-", MAX_THUMBS);
     rig.worker
         .queue_thumbs(2, &songs_with_art(&search_ids, Art::Own), &mut out);
@@ -1896,7 +1956,7 @@ fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
     assert_eq!(
         rig.worker.art_queue.len(),
         MAX_BACKGROUND_ART_QUEUE,
-        "stale requeue is trimmed to the 60-source cap"
+        "stale requeue is trimmed to the bounded source cap"
     );
     let queued: Vec<&ArtworkUrl> = rig.worker.art_queue.iter().collect();
     assert!(
@@ -1918,10 +1978,10 @@ fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
         ))
     };
     assert!(
-        !queue_keys.contains(&browse_key(29)),
+        !queue_keys.contains(&browse_key(35)),
         "oldest queued browse source dropped first"
     );
-    assert!(queue_keys.contains(&browse_key(30)));
+    assert!(queue_keys.contains(&browse_key(36)));
     assert!(queue_keys.contains(&browse_key(63)));
     assert!(rig.worker.art_waiters.contains_key(&source_key(&fresh_url)));
 }
@@ -2962,6 +3022,10 @@ fn evidence_after_sign_in(
 // ---------- Apple Music Home and Library browse (slice 2) ----------
 
 fn new_rig_with_timeout(playable: &[&'static str], timeout: Duration) -> Rig {
+    new_rig_with_config(playable, 4, timeout)
+}
+
+fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout: Duration) -> Rig {
     use crate::apple::catalog::CatalogConfig;
     let link = Link::default();
     link.0.lock().unwrap().playable = playable.to_vec();
@@ -2969,7 +3033,7 @@ fn new_rig_with_timeout(playable: &[&'static str], timeout: Duration) -> Rig {
         link.clone(),
         |_| {},
         CatalogConfig {
-            max_in_flight: 4,
+            max_in_flight,
             timeout,
         },
     )
@@ -3027,6 +3091,7 @@ fn pages(out: &[WorkerOut]) -> Vec<PageEvent> {
                 request,
                 items,
                 next_cursor,
+                total: _,
             } => Some((
                 *id,
                 *generation,
@@ -4728,7 +4793,7 @@ fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
 }
 
 #[test]
-fn browse_and_search_queue_shares_the_sixty_source_cap_with_search_priority() {
+fn browse_and_search_queue_shares_the_bounded_source_cap_with_search_priority() {
     let collection = CollectionScope {
         provider: ResourceProvider::AppleMusic,
         key: "c9".into(),
@@ -4760,7 +4825,7 @@ fn browse_and_search_queue_shares_the_sixty_source_cap_with_search_priority() {
     // queued search work the user is waiting on.
     let mut rig = new_rig(&[]);
     let mut out = Vec::new();
-    for q in 0..4 {
+    for q in 0..14 {
         rig.worker.queue_thumbs(
             q + 1,
             &songs_with_art(&numbered(&format!("{q}-"), MAX_THUMBS), Art::Own),
@@ -4804,7 +4869,7 @@ fn browse_and_search_queue_shares_the_sixty_source_cap_with_search_priority() {
     // sources, and a later browse load again drops browse sources before touching queued search work.
     let mut rig = new_rig(&[]);
     let mut out = Vec::new();
-    let refs = browse_refs("b", 70, 0);
+    let refs = browse_refs("b", MAX_BACKGROUND_ART_QUEUE + 10, 0);
     rig.worker
         .queue_browse_art(1, collection.clone(), 10, &refs, &mut out);
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
@@ -5339,7 +5404,14 @@ fn background_reads_stop_at_two_slots_and_a_playback_lookup_keeps_priority() {
             .all(|id| seen_pages.iter().any(|page| page.0 == *id))
     });
     assert_eq!(pages(&out).len(), 3);
-    assert_eq!(rig.browse_sent().len(), 3);
+    assert_eq!(
+        rig.browse_sent()
+            .iter()
+            .filter(|(kind, ..)| kind != "libraryPlaylistTracks")
+            .count(),
+        3,
+        "three page reads plus at most a background playlist count"
+    );
 }
 
 #[test]
@@ -7421,4 +7493,673 @@ fn only_the_newest_waiting_large_cover_is_kept_behind_the_running_one() {
         1,
         "one large download at a time"
     );
+}
+
+#[test]
+fn home_covers_survive_a_followed_sidebar_playlist_cover_burst() {
+    let collection = CollectionScope {
+        provider: ResourceProvider::AppleMusic,
+        key: "home".into(),
+        revision: 1,
+    };
+    let refs = |prefix: &str, count: usize| -> Vec<BrowseArtRef> {
+        (0..count)
+            .map(|n| BrowseArtRef {
+                art_key: AppleBrowseArtKey::new(format!("b9-{prefix}{n}")).unwrap(),
+                resource_id: format!("r-{prefix}{n}"),
+                source: ArtworkUrl::parse(&format!(
+                    "https://is1-ssl.mzstatic.com/image/thumb/{prefix}-{n}/300x300bb.jpg"
+                ))
+                .unwrap(),
+            })
+            .collect()
+    };
+    let mut rig = new_rig(&[]);
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    let mut out = Vec::new();
+    let home = refs("home", MAX_BROWSE_ART_REFS);
+    let sidebar = refs("side", 200);
+    rig.worker
+        .queue_browse_art(1, collection.clone(), 9, &home, &mut out);
+    rig.worker
+        .queue_browse_art(1, collection, 10, &sidebar, &mut out);
+    let home_key = source_key(
+        ArtworkUrl::parse("https://is1-ssl.mzstatic.com/image/thumb/home-0/300x300bb.jpg")
+            .unwrap()
+            .as_str(),
+    );
+    assert!(
+        rig.worker.art_waiters.contains_key(&home_key),
+        "home covers are not evicted by the followed sidebar pages"
+    );
+    assert_eq!(
+        rig.worker.art_waiters.len(),
+        MAX_BROWSE_ART_REFS + 200,
+        "every Home and first sidebar cover keeps a waiter"
+    );
+    let fetcher = Arc::clone(&rig.fetcher);
+    rig.until(|_| fetcher.count.load(Ordering::SeqCst) == MAX_BROWSE_ART_REFS + 200);
+    let urls = fetched(&rig);
+    assert_eq!(urls.len(), MAX_BROWSE_ART_REFS + 200);
+    assert!(urls.iter().any(|url| url.contains("/home-0/")));
+    assert!(urls.iter().any(|url| url.contains("/home-35/")));
+    rig.drain(Duration::from_millis(20));
+    assert!(rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_running.is_empty());
+}
+
+#[test]
+fn library_playlist_missing_counts_are_read_completely_and_reported_once() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::BrowseMeta { .. }))
+    });
+    let page = page_for(&out, 201).expect("library playlists page");
+    let (card, meta) = page
+        .4
+        .iter()
+        .find_map(|item| match item {
+            AppleBrowseItem::Card(card) if card.title == "Road trip" => Some(card),
+            _ => None,
+        })
+        .and_then(|card| {
+            let meta = events(&out).into_iter().find_map(|event| match event {
+                AppleEvent::BrowseMeta {
+                    generation: g,
+                    collection,
+                    resource_id,
+                    track_count,
+                    ..
+                } if *g == generation && *resource_id == card.reference.id => {
+                    Some((collection.clone(), resource_id.clone(), *track_count))
+                }
+                _ => None,
+            })?;
+            Some((card, meta))
+        })
+        .expect("Road trip metadata");
+    assert_eq!(meta.0.provider, ResourceProvider::AppleMusic);
+    assert_eq!(
+        meta.2, 3,
+        "three tracks were counted across the complete read"
+    );
+    assert_eq!(meta.1, card.reference.id);
+    assert_eq!(
+        events(&out)
+            .iter()
+            .filter(|event| matches!(event, AppleEvent::BrowseMeta { .. }))
+            .count(),
+        1,
+        "Focus already had Apple's count and needs no lookup"
+    );
+    assert_eq!(
+        rig.browse_sent()
+            .iter()
+            .filter(|(kind, limit, offset)| kind == "libraryPlaylistTracks"
+                && *limit == 100
+                && *offset == 0)
+            .count(),
+        1
+    );
+    let cached = rig
+        .worker
+        .browse
+        .collections
+        .values()
+        .flat_map(|collection| &collection.pages)
+        .flat_map(|page| &page.items)
+        .find_map(|item| match item {
+            AppleBrowseItem::Card(card) if card.title == "Road trip" => Some(card),
+            _ => None,
+        })
+        .and_then(|card| card.track_count);
+    assert_eq!(
+        cached,
+        Some(3),
+        "the cached page carries the real count for revisits"
+    );
+}
+
+fn live_count_job(generation: u64, scope: u64, n: usize) -> PlaylistCountJob {
+    PlaylistCountJob {
+        generation,
+        scope,
+        collection: CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c1".into(),
+            revision: 1,
+        },
+        resource_id: format!("dz{n}"),
+        playlist_id: LibraryId::new(format!("p.proof{n}")).unwrap(),
+        offset: 0,
+        pages: 0,
+        count: 0,
+        attempt: 0,
+        pending: None,
+    }
+}
+
+fn count_reads(rig: &Rig) -> usize {
+    rig.browse_sent()
+        .iter()
+        .filter(|(kind, ..)| kind == "libraryPlaylistTracks")
+        .count()
+}
+
+fn counted_metas(out: &[WorkerOut]) -> usize {
+    events(out)
+        .iter()
+        .filter(|event| matches!(event, AppleEvent::BrowseMeta { .. }))
+        .count()
+}
+
+#[test]
+fn count_refusals_clear_or_pause_the_whole_queue() {
+    for status in [401u16, 403] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        let generation = sign_in_browse(&mut rig);
+        rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 201));
+        let scope = page_for(&out, 201).expect("page").2;
+        rig.drain(Duration::from_millis(30));
+        rig.worker.browse.counts.clear();
+        rig.worker.browse.count_seen.clear();
+        rig.worker.browse.count_values.clear();
+        rig.script_browse((0..120).map(|_| BrowseReply::Status(status)));
+        let before = count_reads(&rig);
+        for n in 0..100 {
+            rig.worker
+                .browse
+                .counts
+                .push(live_count_job(generation, scope, n));
+        }
+        let out = rig.drain(Duration::from_millis(300));
+        assert_eq!(
+            count_reads(&rig) - before,
+            1,
+            "{status}: one refusal clears the queue"
+        );
+        assert!(
+            rig.worker.browse.counts.is_empty(),
+            "{status}: no queued job stays"
+        );
+        assert_eq!(counted_metas(&out), 0, "{status}: no count is invented");
+    }
+    for status in [429u16, 500] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        let generation = sign_in_browse(&mut rig);
+        rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 201));
+        let scope = page_for(&out, 201).expect("page").2;
+        rig.drain(Duration::from_millis(30));
+        rig.worker.browse.counts.clear();
+        rig.worker.browse.count_seen.clear();
+        rig.worker.browse.count_values.clear();
+        rig.script_browse((0..300).map(|_| BrowseReply::Status(status)));
+        let before = count_reads(&rig);
+        for n in 0..100 {
+            rig.worker
+                .browse
+                .counts
+                .push(live_count_job(generation, scope, n));
+        }
+        let out = rig.drain(Duration::from_millis(1_200));
+        let reads = count_reads(&rig) - before;
+        assert!(
+            (1..20).contains(&reads),
+            "{status}: a paused queue sends a handful of reads, not 100 (sent {reads})"
+        );
+        assert!(
+            rig.worker.browse.counts.len() >= 90,
+            "{status}: most jobs wait for the backoff, {} left",
+            rig.worker.browse.counts.len()
+        );
+        assert_eq!(counted_metas(&out), 0, "{status}: no count is invented");
+    }
+}
+
+#[test]
+fn count_jobs_for_a_page_that_is_not_live_are_dropped_before_any_read() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    for n in 0..20 {
+        rig.worker
+            .browse
+            .counts
+            .push(live_count_job(generation, 999_999, n));
+    }
+    let out = rig.drain(Duration::from_millis(300));
+    assert_eq!(
+        count_reads(&rig),
+        0,
+        "a retired or replaced page never reads a count"
+    );
+    assert!(rig.worker.browse.counts.is_empty());
+    assert_eq!(counted_metas(&out), 0);
+}
+
+#[test]
+fn a_refreshed_library_playlist_page_reuses_its_known_count_without_another_read() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+    rig.until(|seen| {
+        pages(seen).iter().any(|page| page.0 == 201)
+            && events(seen)
+                .iter()
+                .any(|event| matches!(event, AppleEvent::BrowseMeta { .. }))
+    });
+    assert_eq!(count_reads(&rig), 1);
+    for round in 0..4u32 {
+        let id = 210 + round;
+        let mut request = req(AppleBrowseView::LibraryPlaylists);
+        request.refresh = true;
+        rig.send(browse_msg(id, request));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        let page = page_for(&out, id).expect("refreshed page");
+        let road_trip = page
+            .4
+            .iter()
+            .find_map(|item| match item {
+                AppleBrowseItem::Card(card) if card.title == "Road trip" => Some(card),
+                _ => None,
+            })
+            .expect("Road trip card");
+        assert_eq!(
+            road_trip.track_count,
+            Some(3),
+            "round {round}: the refreshed handle carries the real count already learned"
+        );
+    }
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(
+        count_reads(&rig),
+        1,
+        "the same library playlist is read once per generation"
+    );
+    assert!(rig.worker.browse.counts.is_empty());
+}
+
+#[test]
+fn a_playlist_count_with_music_videos_stays_neutral_instead_of_undercounting_songs() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_playlist_videos = true;
+    rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 201));
+    let out2 = rig.drain(Duration::from_millis(250));
+    assert_eq!(count_reads(&rig), 1, "the missing count was read once");
+    assert_eq!(
+        counted_metas(&out) + counted_metas(&out2),
+        0,
+        "3 songs + 2 videos is not reported as 3 songs"
+    );
+    let cached = rig
+        .worker
+        .browse
+        .collections
+        .values()
+        .flat_map(|collection| &collection.pages)
+        .flat_map(|page| &page.items)
+        .find_map(|item| match item {
+            AppleBrowseItem::Card(card) if card.title == "Road trip" => Some(card.track_count),
+            _ => None,
+        })
+        .flatten();
+    assert_eq!(cached, None, "the card keeps a neutral unknown count");
+    assert!(rig.worker.browse.counts.is_empty());
+}
+#[test]
+fn library_artist_catalog_artwork_becomes_a_real_card_avatar() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_artist_art = Art::Own;
+    rig.send(browse_msg(202, req(AppleBrowseView::LibraryArtists)));
+    let out = rig
+        .until(|seen| pages(seen).iter().any(|page| page.0 == 202) && browse_arts(seen).len() == 1);
+    let page = page_for(&out, 202).expect("library artists page");
+    let AppleBrowseItem::Card(first) = &page.4[0] else {
+        panic!("artist card expected");
+    };
+    let AppleBrowseItem::Card(second) = &page.4[1] else {
+        panic!("artist card expected");
+    };
+    assert_eq!(
+        first.art_key.as_ref().map(AppleBrowseArtKey::as_str),
+        Some(format!("b{:x}-0", page.2).as_str())
+    );
+    assert_eq!(
+        second.art_key, None,
+        "an artist without artwork stays a placeholder"
+    );
+    let art = browse_arts(&out);
+    assert_eq!(art.len(), 1);
+    assert_eq!(art[0].3.as_str(), first.art_key.as_ref().unwrap().as_str());
+    assert_eq!(art[0].4, first.reference.id);
+    assert_eq!(fetched(&rig), [thumb_url("browse-artist-one", Art::Own)]);
+}
+
+#[test]
+fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().artist_art = Art::Own;
+    rig.link.0.lock().unwrap().artist_editorial = true;
+    rig.send(artist_request(203, "5765"));
+    let out = rig.until(|seen| {
+        let kinds: Vec<ArtistArtKind> = events(seen)
+            .iter()
+            .filter_map(|event| match event {
+                AppleEvent::ArtistArt { kind, id, .. } if id.as_str() == "5765" => Some(*kind),
+                _ => None,
+            })
+            .collect();
+        kinds.contains(&ArtistArtKind::Banner) && kinds.contains(&ArtistArtKind::Logo)
+    });
+    let page_at = events(&out)
+        .iter()
+        .position(|event| matches!(event, AppleEvent::ArtistPage { .. }))
+        .expect("page");
+    let first_art = events(&out)
+        .iter()
+        .position(|event| matches!(event, AppleEvent::ArtistArt { .. }))
+        .expect("art");
+    assert!(
+        page_at < first_art,
+        "the page still goes out before its pictures"
+    );
+    let fetched_urls = fetched(&rig);
+    assert!(fetched_urls.contains(&editorial_url("artist-banner", 1200, 420, false)));
+    assert!(fetched_urls.contains(&editorial_url("artist-logo", 800, 240, true)));
+    assert!(
+        !fetched_urls.contains(&thumb_url("artist-banner", Art::Own))
+            && !fetched_urls.contains(&thumb_url("artist-logo", Art::Own)),
+        "editorial art is never fetched as a 300 px JPEG square"
+    );
+    assert!(
+        events(&out).iter().any(|event| matches!(
+            event,
+            AppleEvent::ArtistArt {
+                kind: ArtistArtKind::Banner,
+                ..
+            }
+        )) && events(&out).iter().any(|event| matches!(
+            event,
+            AppleEvent::ArtistArt {
+                kind: ArtistArtKind::Logo,
+                ..
+            }
+        ))
+    );
+}
+
+#[test]
+fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_editorial = true;
+        a.artist_editorial_status = Some(403);
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = Some("399".into());
+        a.artist_similar = vec!["5801".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::ArtistPage { .. }))
+    });
+    let AppleEvent::ArtistPage {
+        latest, similar, ..
+    } = page_event(&out)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        latest.as_ref().map(|a| a.id.as_str()),
+        Some("399"),
+        "the latest release survives an editorialArtwork refusal"
+    );
+    assert_eq!(
+        similar.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["5801"],
+        "similar artists survive an editorialArtwork refusal"
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        [
+            "top-songs,full-albums",
+            "latest-release,similar-artists",
+            "latest-release,similar-artists"
+        ],
+        "one plain retry of the optional views after the refused editorial read"
+    );
+    let late = rig.drain(Duration::from_millis(100));
+    assert!(
+        !events(&out)
+            .iter()
+            .chain(events(&late).iter())
+            .any(|event| matches!(
+                event,
+                AppleEvent::ArtistArt {
+                    kind: ArtistArtKind::Banner | ArtistArtKind::Logo,
+                    ..
+                }
+            )),
+        "only the banner and wordmark are lost"
+    );
+    assert_eq!(artist_traffic(&late), 0, "the page is reported once");
+}
+
+#[test]
+fn artist_extras_wait_for_a_busy_catalog_instead_of_being_skipped() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.send(browse_msg(301, req(AppleBrowseView::LibrarySongs)));
+    rig.send(browse_msg(302, req(AppleBrowseView::LibraryPlaylists)));
+    for _ in 0..100 {
+        rig.drain(Duration::from_millis(5));
+        if rig.worker.catalog.in_flight() >= 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        rig.worker.catalog.in_flight(),
+        2,
+        "two held browse reads fill the background catalog room"
+    );
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = Some("399".into());
+        a.artist_similar = vec!["5801".into()];
+    }
+    rig.send(artist_request(9, "5765"));
+    let mut early = Vec::new();
+    for _ in 0..200 {
+        early.extend(rig.drain(Duration::from_millis(5)));
+        if rig.worker.queued_artist_extras.len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        rig.worker.queued_artist_extras.len(),
+        1,
+        "the optional views wait in the bounded queue while the catalog is busy"
+    );
+    assert!(
+        !events(&early)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::ArtistPage { .. })),
+        "the core page waits inside its budget instead of shipping without extras"
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums"],
+        "no optional read started while the catalog was full"
+    );
+    rig.release_all_browse();
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::ArtistPage { .. }))
+    });
+    let AppleEvent::ArtistPage {
+        songs,
+        latest,
+        similar,
+        ..
+    } = page_event(&out)
+    else {
+        unreachable!()
+    };
+    assert_eq!(songs.len(), 2);
+    assert_eq!(latest.as_ref().map(|a| a.id.as_str()), Some("399"));
+    assert_eq!(
+        similar.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["5801"]
+    );
+    assert_eq!(
+        rig.link.0.lock().unwrap().artist_views_sent,
+        ["top-songs,full-albums", "latest-release,similar-artists"],
+        "the deferred optional read starts once the browse reads free their slots"
+    );
+}
+
+#[test]
+fn editorial_art_templates_that_cannot_derive_a_wide_or_png_rendition_are_refused() {
+    let fixed = ArtworkTemplate::parse(
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/fixed/300x300bb.jpg",
+    )
+    .expect("valid template");
+    assert!(editorial_source(Some(&fixed), EDITORIAL_BANNER_BOX, false).is_none());
+    assert!(editorial_source(Some(&fixed), EDITORIAL_LOGO_BOX, true).is_none());
+    let jpg_only =
+        ArtworkTemplate::parse("https://is1-ssl.mzstatic.com/image/thumb/Music/x/{w}x{h}bb.jpg")
+            .expect("valid template");
+    assert!(editorial_source(Some(&jpg_only), EDITORIAL_BANNER_BOX, false).is_some());
+    assert!(
+        editorial_source(Some(&jpg_only), EDITORIAL_LOGO_BOX, true).is_none(),
+        "a JPEG-only wordmark cannot keep transparency"
+    );
+}
+
+#[test]
+fn apple_meta_total_is_forwarded_on_library_pages() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_total = Some(1245);
+    rig.send(browse_msg(205, req(AppleBrowseView::LibrarySongs)));
+    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 205));
+    assert!(
+        events(&out).iter().any(|event| matches!(
+            event,
+            AppleEvent::BrowsePage {
+                id: 205,
+                total: Some(1245),
+                ..
+            }
+        )),
+        "the library page carries Apple's own total: {out:?}"
+    );
+}
+
+#[test]
+fn a_playback_lookup_waits_for_a_catalog_slot_instead_of_being_dropped() {
+    let mut rig = new_rig(&["901"]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    rig.hold_browse();
+    rig.link.0.lock().unwrap().hold_lookup = true;
+    rig.send(browse_msg(210, req(AppleBrowseView::Recent)));
+    rig.send(browse_msg(211, req(AppleBrowseView::LibrarySongs)));
+    rig.drain(Duration::from_millis(30));
+    assert_eq!(rig.worker.catalog.in_flight(), 2);
+    let storefront = StorefrontId::new(FAKE_STOREFRONT).unwrap();
+    let ids = vec![CatalogId::new("880").unwrap()];
+    let _held_one = rig.worker.catalog.songs(&storefront, &ids).expect("first");
+    let _held_two = rig.worker.catalog.songs(&storefront, &ids).expect("second");
+    assert_eq!(rig.worker.catalog.in_flight(), 4);
+    let out = rig.send(load(None, [Some(slot(1, "901")), None]));
+    assert!(
+        logs(&out).is_empty(),
+        "no dropped lookup log while a slot is busy: {out:?}"
+    );
+    assert_eq!(
+        rig.worker.deferred_lookups.len(),
+        1,
+        "the lookup waits instead of failing"
+    );
+    rig.link.0.lock().unwrap().hold_lookup = false;
+    release(&rig);
+    let out = rig.until(|seen| {
+        events(seen).iter().any(|event| match event {
+            AppleEvent::Tracks(tracks) => tracks
+                .iter()
+                .any(|track| matches!(&track.identity, TrackIdentity::Catalog(id) if id.as_str() == "901")),
+            _ => false,
+        })
+    });
+    assert!(rig.worker.deferred_lookups.is_empty());
+    assert!(
+        events(&out)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::Tracks(_))),
+        "the deferred lookup completes once a slot frees"
+    );
+}
+
+#[test]
+fn deferred_lookups_do_not_spin_when_the_catalog_slot_limit_is_tighter_than_four() {
+    let mut rig = new_rig_with_config(&[], 1, Duration::from_secs(1));
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().hold_lookup = true;
+    rig.worker.storefront = Some(StorefrontId::new(FAKE_STOREFRONT).unwrap());
+    for n in 1..=3u64 {
+        rig.worker.deferred_lookups.push_back((
+            rig.worker.account_gen,
+            WindowRev(n),
+            vec![(EntryId::from_raw(n), "901".into())],
+        ));
+    }
+    let mut out = Vec::new();
+    rig.worker.drive_deferred_lookups(&mut out);
+    assert_eq!(
+        rig.worker.catalog.in_flight(),
+        1,
+        "the catalog's configured maximum is one request"
+    );
+    assert_eq!(
+        rig.worker.deferred_lookups.len(),
+        2,
+        "one lookup starts and the rest stay queued"
+    );
+    assert!(
+        logs(&out).is_empty(),
+        "no lookup is failed or logged while the slot is full: {out:?}"
+    );
+    let sent_after_one = rig.sent().len();
+    rig.worker.drive_deferred_lookups(&mut out);
+    assert_eq!(
+        rig.worker.deferred_lookups.len(),
+        2,
+        "a later poll leaves the queued lookups untouched while the slot is full"
+    );
+    assert_eq!(rig.sent().len(), sent_after_one);
 }

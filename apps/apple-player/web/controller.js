@@ -137,6 +137,7 @@
         break;
       case 'libraryArtists':
         path = '/v1/me/library/artists';
+        params.include = 'catalog';
         break;
       case 'libraryPlaylists':
         path = '/v1/me/library/playlists';
@@ -185,6 +186,10 @@
     var music = null;
     var lastTimeSent = 0;
     var lastTimeValue = -1;
+    // A queue load is stale from the moment it starts until the latest load confirms it. MusicKit keeps its previous
+    // queue loaded while a new load is pending or after it fails, so play must never start it before a confirmation.
+    var staleQueue = false;
+    var queueSeq = 0;
 
     function authState(reason) {
       var authorized = !!(music && music.isAuthorized);
@@ -400,15 +405,27 @@
             await music.unauthorize();
             sendAuth();
             return;
-          case 'setQueue':
+          case 'setQueue': {
             if (!needMusic(id)) return;
+            // Every load is its own sequence. Mark stale before awaiting, and let only the newest sequence clear it: a
+            // load that hangs past the command timeout, fails late or succeeds late can neither open the guard early
+            // nor close it for a newer queue that failed.
+            var seq = ++queueSeq;
+            staleQueue = true;
             await music.setQueue({ songs: p.ids, startWith: p.startIndex || 0, startPlaying: false });
+            if (seq !== queueSeq) return;
+            staleQueue = false;
             sendQueue();
             sendNowPlaying();
             sendState();
             return;
+          }
           case 'play':
             if (!needMusic(id)) return;
+            if (staleQueue) {
+              send('error', { code: 'player-load-failed', message: 'queue not loaded' }, id);
+              return;
+            }
             await music.play();
             return;
           case 'pause':

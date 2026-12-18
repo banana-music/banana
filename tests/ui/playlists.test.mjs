@@ -241,8 +241,9 @@ test('one connected service keeps today\'s single-service look and the legacy pa
  fixture('single');
  const html = listHtml();
  assert.deepEqual(rowIds(html), ['pl.golden-hour', 'pl.everything-i-love', 'pl.heavy-rotation', 'pl.sunday-slow', 'pl.deep-focus']);
- assert.doesNotMatch(html, /svc-logo|svc-stack|<span class="sr">/);
- assert.match(html, /Golden Hour[\s\S]*?9 songs/);
+ assert.equal((html.match(/<svg class="svc-logo sm"/g) || []).length, 5, 'each provider row keeps the tiny grey logo with one service');
+ assert.doesNotMatch(html, /svc-stack/);
+ assert.match(html, /Golden Hour[\s\S]*?<span class="sr">Apple Music, 9 songs<\/span>/);
  const items = playlistMenuItems();
  assert.deepEqual(items.map(i => i.id || i.heading), ['Sort by', 'sort:recent', 'sort:name', 'sort:songs']);
  assert.ok(!items.some(i => i.id === 'show:spotify' || i.id === 'group:service'));
@@ -446,9 +447,9 @@ test('grouped mode shows one section per service, drops service logos inside ser
  assert.match(apple, /<div class="plgroup-rows" id="plgroup-apple" role="group" aria-label="Apple Music">/);
  assert.match(apple, /<svg class="svc-logo lg muted"/);
  assert.doesNotMatch(apple, /class="svc-stack/);
- assert.ok(!/plrow"[\s\S]*?svc-logo/.test(apple), 'single service group rows drop the logo');
+ assert.equal((apple.slice(apple.indexOf('plgroup-rows')).match(/<svg class="svc-logo sm"/g) || []).length, 4, 'grouped rows keep the provider mark');
  assert.equal((apple.match(/class="plrow"/g) || []).length, 4);
- assert.doesNotMatch(apple, /<span class="sr">Apple Music/);
+ assert.match(apple, /<span class="sr">Apple Music, /);
  assert.match(spotify, /<span class="plgroup-name">Spotify<\/span>/);
  assert.match(soundcloud, /<span class="plgroup-name">SoundCloud<\/span>/);
  const mixedHead = /<button class="plgroup-head"[^]*?<\/button>/.exec(mixed)[0];
@@ -660,7 +661,7 @@ test('service liked songs feed Banana\'s Liked songs page and are not playlists'
 
 test('Settings Accounts shows each service state and saves playlist controls as you go', () => {
  assert.ok(SECTIONS.some(([id, label]) => id === 'accounts' && label === 'Accounts'));
- assert.equal(DEFAULT_SETTINGS.showService, true);
+ assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'showService'), false, 'provider rows always show their mark, so there is no toggle');
  assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
  fixture('all');
  setSettingsTab('accounts');
@@ -680,8 +681,7 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana will go back to the service they came from\. Syncing arrives in a later update\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
  assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="true"/);
- assert.match(html, /id="lbl-showService">Show which service each playlist is from<\/div><div class="ld" id="dsc-showService">Only appears when two or more services are connected\.<\/div>/);
- assert.match(html, /class="switch" role="switch" data-set="showService" aria-checked="true"/);
+ assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
  // Failed sync and disconnected rows use the other two states.
  fixture('spotify-failed');
  html = section('accounts');
@@ -696,18 +696,16 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  // Changes save at once and the controls reflect them.
  fixture('all');
  setSetting('syncPlaylists', 'hourly');
- setSetting('showService', false);
  const stored = JSON.parse(localStorage.getItem(KEY));
  assert.equal(stored.settings.syncPlaylists, 'hourly');
- assert.equal(stored.settings.showService, false);
  html = section('accounts');
  assert.match(html, /data-set="syncPlaylists" data-val="hourly" aria-checked="true"/);
  assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="false"/);
- assert.match(html, /data-set="showService" aria-checked="false"/);
- // Turning off "Show which service" removes row marks and service text, keeping the playlists.
- const hidden = listHtml();
- assert.ok(rowIds(hidden).length === 15);
- assert.doesNotMatch(hidden, /svc-logo|svc-stack|<span class="sr">/);
+ // Provider rows always keep their logo mark and accessible service name, whatever was saved earlier.
+ const current = listHtml();
+ assert.ok(rowIds(current).length === 15);
+ assert.match(current, /svc-logo sm/, 'the provider logo stays on provider rows');
+ assert.match(current, /svc-stack sm/, 'mixed rows keep their stack');
  // Disconnect and reconnect move a fixture account between states.
  assert.equal(applyProviderAction('apple', 'disconnect'), true);
  assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
@@ -736,17 +734,17 @@ test('refreshing Settings restores panel or control focus without scrolling or s
   querySelector: selector => selector === '.sbody' ? panel : null,
   set innerHTML(html) {
    assert.match(html, /id="setPanel" role="tabpanel" tabindex="0"/);
-   assert.match(html, /data-set="showService"/);
+   assert.match(html, /data-set="syncPlaylists"/);
    document.activeElement = outside;
    panel = focusable({}, () => panel);
-   control = focusable({set: 'showService'}, () => panel);
+   control = focusable({set: 'syncPlaylists'}, () => panel);
   }
  };
  const querySelector = document.querySelector;
  t.mock.method(document, 'querySelector', selector => {
   if (selector === '#settings') return dialog;
   if (selector === '#setPanel') return panel;
-  if (selector === '#settings .sbody [data-set="showService"]') return control;
+  if (selector === '#settings .sbody [data-set="syncPlaylists"]') return control;
   return querySelector(selector);
  });
  const oldFocus = document.activeElement;

@@ -1685,6 +1685,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
             }),
         ],
         next_cursor: Some("k14".into()),
+        total: None,
     };
     assert_eq!(
         serde_json::to_value(&page).unwrap(),
@@ -1745,6 +1746,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
         collection,
         items: Vec::new(),
         next_cursor: None,
+        total: None,
     };
     assert_eq!(
         serde_json::to_value(&scoped).unwrap(),
@@ -1925,6 +1927,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
         },
         items: rows,
         next_cursor: Some("k15".into()),
+        total: None,
     };
     let encoded = encode(&full).expect("a full bounded page fits one frame");
     assert!(encoded.len() <= MAX_FRAME_BYTES + 4);

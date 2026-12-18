@@ -278,7 +278,14 @@ button.byline:hover{background:var(--hover)}
 .banner .over{position:absolute;left:40px;bottom:32px;right:40px}
 .banner h1{font-size:72px;line-height:1;color:#F5F1E6;margin-bottom:17px;text-shadow:0 2px 24px rgba(0,0,0,.25)}
 .banner .roundbtn:not(.play),.banner .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.25)}
-.arthead{display:flex;flex-direction:column;align-items:center;padding-top:16px}
+.arthead{position:relative;display:flex;flex-direction:column;align-items:center;padding-top:16px}
+.arthead>*:not(.artistbanner){position:relative;z-index:1}
+.arthead .artistbanner{position:absolute;inset:-16px 0 auto;height:280px;z-index:0;overflow:hidden;border-radius:16px;opacity:.58;pointer-events:none}
+.arthead .artistbanner img{width:100%;height:100%;object-fit:cover}
+.arthead .wordmark{display:inline-flex;align-items:center;justify-content:center;max-width:min(520px,80vw)}
+.arthead .wordmark img{display:block;max-width:100%;max-height:110px;object-fit:contain}
+.arthead .wordmark .art{background:none}
+.arthead .wordmark .art img{background:none}
 .arthead .avatar{width:232px;height:232px;border-radius:50%;box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center;max-width:100%;overflow-wrap:anywhere}
 .artacts{display:flex;align-items:center;gap:12px}

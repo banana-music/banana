@@ -52,10 +52,10 @@ function loadingHtml(section) {
 }
 
 const artistSeed = it => (it.title || '') + '\u0000' + (it.subtitle || '');
-const artistCoverOf = it => ({cover: ['avatar', ...fallbackCover(artistSeed(it)).slice(1)]});
-/* Library artists are circles, never square album cards; the documented library artist carries only a name, so the
-   circle uses Banana's deterministic avatar placeholder. A library artist opens its albums list when the host advertises
-   artistAlbums; without that verified read it stays plain artwork with no button that would do nothing. */
+const artistCoverOf = it => ({cover: ['avatar', ...fallbackCover(artistSeed(it)).slice(1)], art: it.art});
+/* Library artists are circles, never square album cards; Apple's real avatar is used when supplied and the deterministic
+   placeholder stays as fallback. A library artist opens its albums list when the host advertises artistAlbums; without
+   that verified read it stays plain artwork with no button that would do nothing. */
 function artistCirclesHtml(entry) {
  const cards = entry.items.filter(it => it.kind === 'card' && it.ref.kind === 'artist');
  if (!cards.length) return '';
@@ -107,8 +107,7 @@ export function favoritesInfo() {
 export function appleFavoritesMeta() {
  const {state, entry} = favoritesInfo();
  if (state !== 'done' || !entry) return '';
- const n = entry.items.length;
- return n ? plural(n, 'song', 'songs') + ' shown' : '';
+ return sectionMeta('songs', entry);
 }
 /* Play and Shuffle for the Apple Music Favorites group or filter page, through the same Apple queue path as Home. */
 export function appleFavoritesActionButtons(entry, group = false) {

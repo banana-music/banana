@@ -90,6 +90,7 @@ const skeletonShelf = (id, title) => '<section class="sec" aria-labelledby="' + 
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
  if (kind === 'expired') return '<div class="amsg"><p role="status">' + esc(W.reconnect) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
+ if (kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button></div>';
  // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
  // with no Retry loop.
  if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';

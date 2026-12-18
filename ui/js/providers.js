@@ -129,7 +129,6 @@ export function applyProviderFixture(name) {
  store.plService = fx.prefs.plService || 'all';
  store.plGroup = fx.prefs.plGroup === true;
  store.plCollapsed = {...(fx.prefs.plCollapsed || {})};
- store.settings.showService = fx.prefs.showService !== false;
  store.settings.syncPlaylists = fx.prefs.syncPlaylists || 'launch';
  return fx;
 }
@@ -158,7 +157,6 @@ export function connectedServices() {
  return orderServices([...found]);
 }
 export const multiService = () => connectedServices().length >= 2;
-export const providerShowService = () => multiService() && store.settings.showService !== false;
 
 export function providerLikedIds() {
  if (!P.active) return [];

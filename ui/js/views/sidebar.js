@@ -1,6 +1,6 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
 import {SERVICES, SERVICE_NAMES, filterByService, groupPlaylists, joinWords, playlistServices, playlistSource, rowSrLabel, searchPlaylists, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
-import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, providerShowService, savedAppleRows, scheduleSyncRetries} from '../providers.js';
+import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
@@ -105,11 +105,12 @@ function playlistRow(p, opts) {
  const apple = playlistSource(p) === 'apple' && (!!p.ref || isSavedAppleId(p.id));
  const count = songCountLabel(p);
  const fullServices = playlistServices(p, lookup);
- const visible = opts.multi && opts.showService ? visibleRowServices(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : [];
+ // Every provider row carries its tiny grey logo even with one connected service; mixed playlists keep the stack and
+ // only connected providers are named. Screen readers get the same service name on the count.
+ const services = visibleRowServices(p, {multi: true, showService: true, connected: opts.connected, lookup});
  const activeServices = fullServices.filter(s => opts.connected.includes(s));
  const unavailable = providerActive() && fullServices.length > 0 && activeServices.length === 0 && !SERVICES.includes(playlistSource(p));
- const sr = opts.multi && opts.showService && opts.showLogo && !unavailable ? rowSrLabel(p, {multi: opts.multi, showService: opts.showService, connected: opts.connected, lookup}) : '';
- const services = opts.showLogo && opts.multi && opts.showService ? visible : [];
+ const sr = services.length && !unavailable ? rowSrLabel(p, {multi: true, showService: true, connected: opts.connected, lookup}) : '';
  let mark = '';
  if (services.length === 1) mark = serviceIcon(services[0], 'sm');
  else if (services.length > 1) mark = serviceStack(services, 'sm');
@@ -165,7 +166,7 @@ function filterPill(multi, chosen) {
 }
 
 export function renderPlaylists() {
- const multi = multiService(), connected = connectedServices(), showService = providerShowService();
+ const multi = multiService(), connected = connectedServices();
  const chosen = effectiveServiceFilter(), grouped = multi && store.plGroup === true;
  // The live Apple Music read has its own card; a provider account state for Apple would only say the same thing twice.
  const appleFail = appleFailed() && (chosen === 'all' || chosen === 'apple');
@@ -194,13 +195,13 @@ export function renderPlaylists() {
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
    const card = g.id === 'apple' && appleFail ? appleFailedCard() : fail ? syncFailedCard(g.id) : '';
    const wait = g.id === 'apple' && appleWait;
-   const rows = g.playlists.map(p => playlistRow(p, {multi, showService, showLogo: g.id === 'mixed', connected})).join('') + (wait ? appleSkeleton(3) : '');
+   const rows = g.playlists.map(p => playlistRow(p, {multi, showLogo: g.id === 'mixed', connected})).join('') + (wait ? appleSkeleton(3) : '');
    return '<section class="plgroup" aria-label="' + esc(g.label) + '"' + (wait ? ' aria-busy="true"' : '') + '><button class="plgroup-head" data-act="plToggleGroup" data-group="' + g.id + '" data-fk="plg:' + g.id + '" aria-expanded="' + (!collapsed) + '"' + (collapsed ? '' : ' aria-controls="plgroup-' + g.id + '"') + '>' + mark + '<span class="plgroup-name">' + esc(g.label) + '</span><span class="plgroup-count">' + (wait && !g.playlists.length ? '' : g.playlists.length) + '</span>' + icon(collapsed ? 'right' : 'down', 2) + '</button>' + card + (collapsed ? '' : '<div class="plgroup-rows" id="plgroup-' + g.id + '" role="group" aria-label="' + esc(g.label) + '">' + rows + '</div>') + '</section>';
   }).join('') : '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  } else {
   if (appleFail) html += appleFailedCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
-  if (list.length) html += list.map(p => playlistRow(p, {multi, showService, showLogo: true, connected})).join('');
+  if (list.length) html += list.map(p => playlistRow(p, {multi, showLogo: true, connected})).join('');
   if (appleWait) html += appleSkeleton(list.length ? 2 : 4);
   else if (!list.length && (hasQuery || (!failed.length && !appleFail))) html += '<div class="plempty">' + (hasQuery ? 'No playlists match.' : 'No playlists yet.') + '</div>';
  }

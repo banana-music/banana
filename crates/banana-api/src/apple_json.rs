@@ -153,6 +153,30 @@ impl ArtworkTemplate {
             .replace("{f}", "jpg");
         (url.len() <= MAX_ARTWORK_URL_BYTES).then_some(url)
     }
+
+    /// A concrete URL for editorial artwork at an explicit box and format (`png` for transparent wordmarks, otherwise
+    /// jpg). Only templates carrying both `{w}` and `{h}` can be resized safely; a fixed thumbnail is refused instead
+    /// of being stretched. A PNG request also needs `{f}` or a literal `.png` target.
+    pub fn resolve_editorial(&self, width: u16, height: u16, png: bool) -> Option<String> {
+        if width == 0 || height == 0 || width > MAX_ARTWORK_EDGE || height > MAX_ARTWORK_EDGE {
+            return None;
+        }
+        if !self.0.contains("{w}") || !self.0.contains("{h}") {
+            return None;
+        }
+        if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
+            return None;
+        }
+        let width = width.to_string();
+        let height = height.to_string();
+        let url = self
+            .0
+            .replace("{w}", &width)
+            .replace("{h}", &height)
+            .replace("{c}", "bb")
+            .replace("{f}", if png { "png" } else { "jpg" });
+        (url.len() <= MAX_ARTWORK_URL_BYTES).then_some(url)
+    }
 }
 
 /// One playable catalog song.
@@ -233,6 +257,10 @@ pub struct AppleArtist {
     pub id: CatalogId,
     pub name: PlainText,
     pub artwork: Option<ArtworkTemplate>,
+    /// An optional editorial banner from `editorialArtwork` (Apple may withhold the extension).
+    pub banner: Option<ArtworkTemplate>,
+    /// An optional artist wordmark/logo from `editorialArtwork` (Apple may withhold the extension).
+    pub logo: Option<ArtworkTemplate>,
     /// At most [`MAX_ARTIST_SONGS`], in Apple's order. Their `artist` is this artist when the response named none.
     pub songs: Vec<AppleSong>,
     /// At most [`MAX_ARTIST_ALBUMS`], in Apple's order.
@@ -374,10 +402,13 @@ pub fn parse_artist_page(value: &Value) -> Result<AppleArtist, AppleJsonError> {
             similar.push(other);
         }
     }
+    let editorial = editorial_artwork_of(attrs);
     let mut artist = AppleArtist {
         id,
         name,
         artwork: artwork_of(attrs),
+        banner: editorial.banner,
+        logo: editorial.logo,
         songs,
         albums,
         latest,
@@ -938,6 +969,8 @@ pub struct LibraryArtist {
     pub name: PlainText,
     /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
     pub in_favorites: Option<bool>,
+    /// Artwork Apple supplied directly or on the included catalog artist, when present.
+    pub artwork: Option<ArtworkTemplate>,
 }
 
 /// One library playlist card. Optional flags stay `None` when Apple omits them; a missing `canEdit` is never treated as false.
@@ -1025,6 +1058,7 @@ pub struct LibrarySongsPage {
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
+    pub total: Option<u32>,
 }
 
 /// One page of the listener's library albums.
@@ -1034,6 +1068,7 @@ pub struct LibraryAlbumsPage {
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
+    pub total: Option<u32>,
 }
 
 /// One page of the listener's library artists.
@@ -1043,6 +1078,7 @@ pub struct LibraryArtistsPage {
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
+    pub total: Option<u32>,
 }
 
 /// One page of the listener's library playlists.
@@ -1052,6 +1088,7 @@ pub struct LibraryPlaylistsPage {
     pub unsupported: usize,
     pub malformed: usize,
     pub next_offset: Option<u32>,
+    pub total: Option<u32>,
 }
 
 /// One Apple catalog genre.
@@ -1123,6 +1160,24 @@ fn optional_count(attrs: &Map<String, Value>, key: &str) -> Result<Option<u32>, 
     }
 }
 
+/// A count for an optional library card field: a missing, null, non-integral or out-of-range value becomes `None` rather
+/// than discarding the card. An integer or decimal integer string is kept.
+fn optional_count_lenient(attrs: &Map<String, Value>, key: &str) -> Option<u32> {
+    match attrs.get(key)? {
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|v| v.fract() == 0.0 && *v >= 0.0)
+                    .map(|v| v as u64)
+            })
+            .filter(|v| *v <= 1_000_000)
+            .and_then(|v| u32::try_from(v).ok()),
+        Value::String(s) => s.trim().parse::<u32>().ok().filter(|v| *v <= 1_000_000),
+        _ => None,
+    }
+}
+
 fn optional_duration(attrs: &Map<String, Value>) -> Result<Option<u32>, ()> {
     match attrs.get("durationInMillis") {
         None | Some(Value::Null) => Ok(None),
@@ -1144,6 +1199,53 @@ fn artwork_of(attrs: &Map<String, Value>) -> Option<ArtworkTemplate> {
         .and_then(|a| a.get("url"))
         .and_then(Value::as_str)
         .and_then(ArtworkTemplate::parse)
+}
+
+/// Optional editorial banner and wordmark artwork. Cider's public renderer tries the banner keys in this order.
+/// An unrecognised or malformed entry is ignored, never made into a URL.
+#[derive(Default)]
+struct EditorialArtwork {
+    banner: Option<ArtworkTemplate>,
+    logo: Option<ArtworkTemplate>,
+}
+
+fn editorial_url(value: &Value) -> Option<ArtworkTemplate> {
+    let obj = value.as_object()?;
+    obj.get("url")
+        .or_else(|| {
+            obj.get("dictionary")
+                .and_then(Value::as_object)
+                .and_then(|d| d.get("url"))
+        })
+        .and_then(Value::as_str)
+        .and_then(ArtworkTemplate::parse)
+}
+
+fn editorial_artwork_of(attrs: &Map<String, Value>) -> EditorialArtwork {
+    let Some(editorial) = attrs.get("editorialArtwork").and_then(Value::as_object) else {
+        return EditorialArtwork::default();
+    };
+    let banner = [
+        "centeredFullscreenBackground",
+        "bannerUber",
+        "subscriptionHero",
+    ]
+    .iter()
+    .find_map(|key| editorial.get(*key).and_then(editorial_url));
+    let logo = editorial
+        .get("musicContentColorLogoTrimmed")
+        .and_then(editorial_url);
+    EditorialArtwork { banner, logo }
+}
+
+/// The optional `meta.total` count several library responses carry. Missing or malformed stays `None`.
+fn meta_total(root: &Map<String, Value>) -> Option<u32> {
+    root.get("meta")
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("total"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= 1_000_000)
+        .and_then(|n| u32::try_from(n).ok())
 }
 
 fn resource_types(attrs: &Map<String, Value>) -> Result<Vec<String>, ()> {
@@ -1250,8 +1352,10 @@ fn library_album_from(obj: &Map<String, Value>) -> Option<LibraryAlbum> {
     let library_id = LibraryId::new(id).ok()?;
     let attrs = obj.get("attributes").and_then(Value::as_object)?;
     let title = clean_required(attrs, "name")?;
-    let artist = clean_optional(attrs, "artistName").ok()?;
-    let track_count = optional_count(attrs, "trackCount").ok()?;
+    // Optional fields Apple omits or varies between responses never discard a named album; only its id and name are
+    // required. `releaseDate`, `genreNames`, `playParams` and other present fields are not needed for its card.
+    let artist = clean_optional(attrs, "artistName").ok().flatten();
+    let track_count = optional_count_lenient(attrs, "trackCount");
     Some(LibraryAlbum {
         library_id,
         title,
@@ -1288,11 +1392,29 @@ fn library_artist_from(obj: &Map<String, Value>) -> Option<LibraryArtist> {
     let library_id = LibraryId::new(id).ok()?;
     let attrs = obj.get("attributes").and_then(Value::as_object)?;
     let name = clean_required(attrs, "name")?;
-    let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;
+    let in_favorites = optional_bool_field(attrs, "inFavorites").ok().flatten();
+    // Library artists usually carry no artwork. Some responses include a catalog artist relationship; take its artwork
+    // when present, or an ordinary artwork field if Apple sends one.
+    let artwork = artwork_of(attrs).or_else(|| {
+        obj.get("relationships")
+            .and_then(Value::as_object)
+            .and_then(|r| r.get("catalog"))
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("data"))
+            .and_then(Value::as_array)
+            .and_then(|data| {
+                data.iter().find_map(|item| {
+                    item.get("attributes")
+                        .and_then(Value::as_object)
+                        .and_then(artwork_of)
+                })
+            })
+    });
     Some(LibraryArtist {
         library_id,
         name,
         in_favorites,
+        artwork,
     })
 }
 
@@ -1393,6 +1515,8 @@ struct NextFilters<'a> {
     /// Requested chart genre, when this shape has an optional genre filter (`genre_filter` true for charts).
     genre: Option<&'a str>,
     genre_filter: bool,
+    /// Library artists are read with `include=catalog`; an echoed `include` is accepted only then and must be catalog.
+    include_catalog: bool,
 }
 
 fn hex_digit(b: u8) -> Option<u8> {
@@ -1479,6 +1603,7 @@ fn next_filter_matches(key: &str, raw_value: &str, filters: &NextFilters<'_>) ->
             // Without a requested language Apple may echo its default tag; it still has to be a valid one.
             None => is_language_tag(&decoded),
         },
+        "include" => filters.include_catalog && decoded == "catalog",
         _ => false,
     }
 }
@@ -1880,6 +2005,7 @@ pub fn parse_library_songs(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: meta_total(root),
     };
     for item in data {
         match typed_other(item) {
@@ -1936,6 +2062,7 @@ fn parse_library_albums_at(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: meta_total(root),
     };
     for item in data {
         match typed_other(item) {
@@ -1961,6 +2088,7 @@ pub fn parse_library_artists(
     let filters = NextFilters {
         limit: Some(limit),
         language,
+        include_catalog: true,
         ..NextFilters::default()
     };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
@@ -1976,6 +2104,7 @@ pub fn parse_library_artists(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: meta_total(root),
     };
     for item in data {
         match typed_other(item) {
@@ -1990,7 +2119,7 @@ pub fn parse_library_artists(
     page.next_offset = page_next(
         root,
         "/v1/me/library/artists",
-        &["limit", "l"],
+        &["limit", "l", "include"],
         offset,
         &filters,
     );
@@ -2035,6 +2164,7 @@ pub fn parse_library_playlists(
         unsupported: 0,
         malformed: 0,
         next_offset: None,
+        total: meta_total(root),
     };
     for item in data {
         match typed_other(item) {
@@ -2201,6 +2331,7 @@ pub fn parse_charts(
         chart: Some(CHART_NAME),
         genre,
         genre_filter: true,
+        ..NextFilters::default()
     };
     let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
     let results = root
