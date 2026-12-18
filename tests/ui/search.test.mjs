@@ -8,6 +8,8 @@ const env=installEnv();
 const {resultsHtml,searchKeys} = await import('../../ui/js/views/search.js');
 const load = name => JSON.parse(readFileSync(new URL('./search/'+name+'.json',import.meta.url)));
 const data=load('demo-catalog'), expected=load('expected-results');
+const S=(id,title,artist,album,pop=0,src='apple')=>({id,title,artist,album,time:'3:00',pop,src});
+const CAT=(songs,artists=[],albums=[],playlists=[])=>({songs,artists,albums,playlists});
 
 test('search follows all board results, source-specific hits, accents and widths',()=>{
  for(const {query,source,top,counts,...lists} of expected.cases){
@@ -49,6 +51,73 @@ test('His World ranks the Apple-first Sonic original above exact-title covers',(
   assert.ok(ids.indexOf('s1')<ids.indexOf(cover),cover+' stays below the intended Sonic version');
  }
 });
+test('artist-name queries rank every song by that artist above partial title matches, regardless of plays',()=>{
+ const floyd=CAT([
+  S('Time','Time','Pink Floyd','The Dark Side of the Moon',0,'local'),
+  S('Money','Money','Pink Floyd','The Dark Side of the Moon',0,'local'),
+  S('PinkPony','Pink Pony Club','Chappell Roan','Midwest Princess',30,'local'),
+  S('WestCoast','West Coast','Lana Del Rey','Ultraviolence',30,'apple'),
+ ], [{id:'floyd',name:'Pink Floyd',srcs:['local'],pop:5},{id:'kanye',name:'Kanye West',srcs:['apple'],pop:30}]);
+ let r=search(floyd,'Pink Floyd','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:floyd');
+ assert.deepEqual(r.songs.map(s=>s.id),['Time','Money','PinkPony'],'full artist matches beat a higher-played partial title match');
+ r=search(floyd,'Kanye West','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:kanye');
+ assert.deepEqual(r.songs.map(s=>s.id),['WestCoast'],'West Coast only matches one of the two words');
+ const kanye=CAT([
+  S('Stronger','Stronger','Kanye West','Graduation',0),
+  S('Heartless','Heartless','Kanye West','808s & Heartbreak',0),
+  S('WestCoast','West Coast','Lana Del Rey','Ultraviolence',30),
+ ], [{id:'kanye',name:'Kanye West',srcs:['apple'],pop:30}]);
+ r=search(kanye,'Kanye West','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'artist:kanye');
+ assert.deepEqual(r.songs.map(s=>s.id),['Stronger','Heartless','WestCoast'],'Kanye\'s own songs rank above a higher-played partial title match');
+});
+
+test('short stop words and mid-word substrings never qualify an item on their own',()=>{
+ const songs=[
+  S('InTheEnd','In the End','Linkin Park','Hybrid Theory',0,'local'),
+  S('Billie','Billie Jean','Michael Jackson','Thriller',0,'local'),
+  S('Runaway','Runaway','AURORA','Friend',0,'local'),
+  S('Something','Something','The Beatles','Abbey Road',0,'local'),
+  S('Viking','Viking','Other','X',0,'local'),
+ ];
+ const c=CAT([...songs,S('Want','I Want It That Way','Backstreet Boys','Millennium',0,'local'),S('Stairs','Stairway','Led Zeppelin','IV',0,'local')],
+  [],[],[{id:'Training',name:'Training',src:'library',songs:[],pop:30}]);
+ let r=search(c,'In the End','all');
+ assert.deepEqual(r.songs.map(s=>s.id),['InTheEnd'],'only the real title matches; in/end inside other words and a Training playlist do not');
+ assert.equal(r.others.length,0,'stop words alone never qualify the Training playlist');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:InTheEnd');
+ r=search(c,'I want it','all');
+ assert.deepEqual(r.songs.map(s=>s.id),['Want'],'Billie Jean and Stairway are not matches for short words');
+ assert.equal(textScore('Viking','in'),0);
+ assert.equal(textScore('Friend','end'),0);
+ assert.equal(textScore('Training','in'),0);
+});
+
+test('an album holding a matching song still keeps its own title and artist score',()=>{
+ const c=CAT([S('song','Runaway','Kanye West','Runaway - Single',30)], [], [
+  {id:'rightAlbum',title:'Runaway - Single',artist:'Kanye West',src:'apple',pop:30},
+  {id:'wrongAlbum',title:'Runaway Train',artist:'Soul Asylum',src:'apple',pop:28},
+ ]);
+ const r=search(c,'Runaway Kanye','all');
+ assert.equal(r.top&&r.top.kind+':'+r.top.id,'song:song');
+ assert.deepEqual(r.albums.map(a=>a.id),['rightAlbum','wrongAlbum'],'the album whose title and artist cover both words beats Runaway Train');
+});
+
+test('local exact titles beat higher-played prefix titles while Apple keeps its shelf-order tie',()=>{
+ const local=CAT([S('exact','Hello','Adele','25',0,'local'),S('prefix','Hello Kitty','Avril Lavigne','AL',5,'local')]);
+ assert.deepEqual(search(local,'Hello','all').songs.map(s=>s.id),['exact','prefix']);
+ const apple=CAT([S('hello','Hello','Adele','25',0,'apple'),S('kitty','Hello Kitty','Avril Lavigne','AL',5,'apple')]);
+ assert.deepEqual(search(apple,'Hello','all').songs.map(s=>s.id),['kitty','hello'],'Apple shelf order still breaks a near-exact tie');
+});
+
+test('focused recent-search chip and remove controls draw an inset ring inside the clipped chip row',()=>{
+ const css=readFileSync(new URL('../../ui/styles/search.css',import.meta.url),'utf8');
+ assert.match(css,/\.findRecent \.findRecentChip:focus-visible\{[^}]*outline:2px solid var\(--text\);outline-offset:-2px/);
+ assert.match(css,/\.findRecent \.findRecentRemove:focus-visible\{[^}]*outline:2px solid var\(--text\);outline-offset:-2px/);
+});
+
 test('All removes top from rows, links details and exposes queue actions',()=>{
  const html=resultsHtml('His World',data,6);
  assert.equal(html.split('data-fk="find-song-s2-false"').length,2);

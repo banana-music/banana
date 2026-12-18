@@ -18,6 +18,9 @@
 .findRecent .findRecentRemove{width:32px;height:40px;flex:none;padding:0;color:var(--text2)}
 .findRecent .findRecentRemove:hover{color:var(--text)}
 .findRecent .findRecentRemove svg{width:13px;height:13px}
+/* The chip container clips its children, so focused chip and remove controls draw the ring just inside their own edge. */
+.findRecent .findRecentChip:focus-visible{border-radius:20px 0 0 20px;outline:2px solid var(--text);outline-offset:-2px}
+.findRecent .findRecentRemove:focus-visible{border-radius:0 20px 20px 0;outline:2px solid var(--text);outline-offset:-2px}
 .findFilters button:hover:enabled{background:var(--hover2)}
 .findFilters button:disabled{opacity:.4}
 .findFilters button span{color:var(--faint);font-size:12px}
