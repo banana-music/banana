@@ -2,8 +2,10 @@ import {applyAccent} from '../appearance.js';
 import {live} from '../host.js';
 import {keyOk, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
+import {motionReduced} from '../motion.js';
 import {curFixButtons, renderBar} from './bar.js';
 import {coverInSidebar, flyCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
+import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -43,9 +45,21 @@ export function markPlaying() {
  $$('[data-song]').forEach(el => { const on = el.dataset.song === id; el.classList.toggle('playing', on); });
  $$('.bars').forEach(b => b.classList.toggle('paused', !S.playing));
 }
-export let lastNPKey = '', lastApple = false;
+export let lastNPKey = '', lastApple = false, lastShownSong = null;
 export function onPlayerChange() {
  const s = curSong(), side = coverInSidebar();
+ const songId = s ? s.id : null, prevSongId = lastShownSong;
+ const changed = !!(prevSongId && songId && prevSongId !== songId);
+ // The pending direction is consumed on every change so a Prev that only restarted the same song never leaks
+ // into a later auto-advance.
+ const direction = takeSongDirection(prevSongId, S.up && S.up[0] ? S.up[0].song : null);
+ const reduced = changed && motionReduced();
+ let capture = null;
+ if (changed) {
+  // Snapshot the on-screen covers before any redraw, including a half-finished fast skip, then drop old ghosts.
+  if (!reduced) capture = captureSongTransitionPlaces();
+  settleSongTransitions();
+ } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
  const key = JSON.stringify([s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, s.art, s.appleArtistId] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
@@ -53,6 +67,9 @@ export function onPlayerChange() {
  const appleNow = !!(s && s.apple);
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
  renderBar(); markPlaying(); applyAccent(); renderSideCover();
+ if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
+ else if (!changed && songId) resumeSongTransitionPlaces(songId);
+ lastShownSong = songId;
  document.title = s ? s.title + ' · ' + artistName(s) : 'Banana';
 }
 export function resetNPKey() { lastNPKey = ''; }
@@ -65,6 +82,8 @@ export function toggleCoverInSidebar(open, opts = {}) {
  const next = open === undefined ? !was : !!open;
  if (next === was) return was;
  if (next && !s) { renderSideCover(); return false; }
+ // Moving the cover is instant: stop running song animations and drop every old-cover copy before measuring.
+ settleSongTransitions();
  const from = rectOf($(next ? '#barNow .barcover' : '#sideCover'));
  rememberCover(next);
  resetNPKey();
