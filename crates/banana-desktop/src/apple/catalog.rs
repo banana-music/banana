@@ -23,8 +23,8 @@
 
 use banana_api::apple_json::{
     self, AppleArtist, AppleJsonError, BrowsePage, GenresPage, LibraryAlbumsPage,
-    LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SongList,
-    TrackPage, is_catalog_song_id, is_storefront_code,
+    LibraryArtistsPage, LibraryPlaylistsPage, LibrarySongsPage, RecommendationsPage, SearchPage,
+    SongList, TrackPage, is_catalog_song_id, is_storefront_code,
 };
 use banana_apple::protocol::{
     ApiResult, BrowseRequest, Command, ErrorCode, Event, PageRequest, ParamValue,
@@ -359,6 +359,35 @@ impl Catalog {
             ("offset".to_owned(), ParamValue::Number(f64::from(offset))),
         ]);
         self.submit(path, params, apple_json::parse_search_songs)
+    }
+
+    /// One catalog search across songs, artists, albums and playlists
+    /// (`GET /v1/catalog/<storefront>/search?types=songs,artists,albums,playlists`). `limit` (1 to [`MAX_SEARCH_LIMIT`])
+    /// applies to each kind. The same term rules as [`Catalog::search_songs`].
+    pub fn search_catalog(
+        &self,
+        storefront: &StorefrontId,
+        term: &str,
+        limit: u8,
+    ) -> Result<Pending<SearchPage>, CatalogError> {
+        let term = term.trim();
+        if term.is_empty()
+            || term.len() > MAX_TERM_BYTES
+            || term.chars().any(char::is_control)
+            || !(1..=MAX_SEARCH_LIMIT).contains(&limit)
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "search")?;
+        let params = BTreeMap::from([
+            (
+                "types".to_owned(),
+                ParamValue::Text(apple_json::SEARCH_TYPES.to_owned()),
+            ),
+            ("term".to_owned(), ParamValue::Text(term.to_owned())),
+            ("limit".to_owned(), ParamValue::Number(f64::from(limit))),
+        ]);
+        self.submit(path, params, apple_json::parse_search_all)
     }
 
     /// Several songs by catalog id (`GET /v1/catalog/<storefront>/songs?ids=...`). A song the storefront does not have is

@@ -595,6 +595,57 @@ fn a_request_the_helper_would_refuse_is_never_sent() {
 }
 
 #[test]
+fn a_catalog_search_asks_for_all_four_kinds_and_refuses_what_the_helper_would() {
+    let (catalog, link, _) = plain();
+    let invalid =
+        |r: Result<Pending<_>, CatalogError>| matches!(r, Err(CatalogError::InvalidRequest));
+    let long_term = "x".repeat(MAX_TERM_BYTES + 1);
+    for term in ["", "   ", "a\u{0}b", "a\nb", long_term.as_str()] {
+        assert!(invalid(catalog.search_catalog(&us(), term, 15)), "{term:?}");
+    }
+    assert!(invalid(catalog.search_catalog(&us(), "x", 0)));
+    assert!(invalid(catalog.search_catalog(
+        &us(),
+        "x",
+        MAX_SEARCH_LIMIT + 1
+    )));
+    let sf = StorefrontId::new("us/..").expect("accepted by the id type");
+    assert!(invalid(catalog.search_catalog(&sf, "x", 15)));
+    assert_eq!(link.sent_count(), 0, "nothing reached the link");
+
+    let pending = catalog
+        .search_catalog(&us(), "  his world ", 15)
+        .expect("sent");
+    sent_at_least(&link, 1);
+    {
+        let s = link.script();
+        let (_, path, params) = &s.sent[0];
+        assert_eq!(path, "/v1/catalog/us/search");
+        assert_eq!(
+            params.get("types"),
+            Some(&ParamValue::Text("songs,artists,albums,playlists".into()))
+        );
+        assert_eq!(
+            params.get("term"),
+            Some(&ParamValue::Text("his world".into()))
+        );
+        assert_eq!(params.get("limit"), Some(&ParamValue::Number(15.0)));
+        assert_eq!(params.len(), 3, "no offset: one page per kind");
+    }
+    link.push(answer_ok(
+        link.id_of(0),
+        serde_json::json!({"results": {
+            "songs": search_data(&["His World"])["results"]["songs"].clone(),
+            "artists": {"data": [{"id": "4466387", "type": "artists", "attributes": {"name": "Crush 40"}}]}
+        }}),
+    ));
+    let page = settle(pending).expect("a page");
+    assert_eq!(page.songs.len(), 1);
+    assert_eq!(page.artists.len(), 1);
+    assert!(page.albums.is_empty() && page.playlists.is_empty());
+}
+
+#[test]
 fn a_long_list_of_long_ids_is_refused_by_the_parameter_limit() {
     let (catalog, link, _) = plain();
     let long: Vec<CatalogId> = (0..MAX_LOOKUP_IDS)

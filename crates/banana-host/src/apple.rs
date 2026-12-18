@@ -796,7 +796,7 @@ impl Router {
                 {
                     return Vec::new();
                 }
-                let items = bounded_browse_items(items);
+                let items = bounded_browse_items(request.view, items);
                 let Some((items, next_cursor)) = fit_browse_page(
                     id,
                     generation,
@@ -1440,13 +1440,23 @@ fn valid_browse_art_key(key: Option<AppleBrowseArtKey>) -> Option<AppleBrowseArt
 
 /// The most rows a page handed to the page carries, nested shelf items included per shelf, with row and card text
 /// clamped so the encoded message stays inside one transport frame.
-fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
+///
+/// A search page is a few typed shelves of up to [`MAX_APPLE_SEARCH_SHELF_ITEMS`] each; its catalog artist, album and
+/// playlist cards keep Apple's catalog id (the page opens an artist by it and merges results by it), and album cards a
+/// plausible year. Cards of every other view keep a catalog id only on catalog playlists and never a year.
+///
+/// [`MAX_APPLE_SEARCH_SHELF_ITEMS`]: banana_ipc::MAX_APPLE_SEARCH_SHELF_ITEMS
+fn bounded_browse_items(
+    view: AppleBrowseView,
+    items: Vec<AppleBrowseItem>,
+) -> Vec<AppleBrowseItem> {
     use banana_core::track::PlainText;
     use banana_ipc::{
         AppleRowAvailability, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
-        MAX_APPLE_ROW_TEXT_BYTES, MAX_APPLE_SHELF_ITEMS,
+        MAX_APPLE_ROW_TEXT_BYTES, MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS,
     };
-    fn bound_item(item: AppleBrowseItem) -> AppleBrowseItem {
+    let search = view == AppleBrowseView::Search;
+    fn bound_item(search: bool, item: AppleBrowseItem) -> AppleBrowseItem {
         match item {
             AppleBrowseItem::Song(mut row) => {
                 let clip = |text: &PlainText| {
@@ -1471,19 +1481,32 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
                 card.subtitle = card
                     .subtitle
                     .map(|text| clip_text(&text, MAX_APPLE_CARD_TEXT_BYTES));
-                card.catalog_id = card.catalog_id.filter(|id| {
-                    card.reference.provider == ResourceProvider::AppleMusic
-                        && card.reference.namespace == ResourceNamespace::Catalog
-                        && card.reference.kind == ResourceKind::Playlist
-                        && banana_ipc::is_apple_path_id(id)
+                let catalog = card.reference.provider == ResourceProvider::AppleMusic
+                    && card.reference.namespace == ResourceNamespace::Catalog;
+                let kind = card.reference.kind;
+                let carries_id = kind == ResourceKind::Playlist
+                    || (search && matches!(kind, ResourceKind::Artist | ResourceKind::Album));
+                card.catalog_id = card
+                    .catalog_id
+                    .filter(|id| catalog && carries_id && banana_ipc::is_apple_path_id(id));
+                card.year = card.year.filter(|year| {
+                    search && catalog && kind == ResourceKind::Album && (1000..=2999).contains(year)
                 });
                 card.art_key = valid_browse_art_key(card.art_key);
                 AppleBrowseItem::Card(card)
             }
             AppleBrowseItem::Shelf(mut shelf) => {
                 shelf.title = clip_text(&shelf.title, MAX_APPLE_CARD_TEXT_BYTES);
-                shelf.items.truncate(MAX_APPLE_SHELF_ITEMS);
-                shelf.items = shelf.items.into_iter().map(bound_item).collect();
+                shelf.items.truncate(if search {
+                    MAX_APPLE_SEARCH_SHELF_ITEMS
+                } else {
+                    MAX_APPLE_SHELF_ITEMS
+                });
+                shelf.items = shelf
+                    .items
+                    .into_iter()
+                    .map(|item| bound_item(search, item))
+                    .collect();
                 AppleBrowseItem::Shelf(shelf)
             }
         }
@@ -1491,7 +1514,7 @@ fn bounded_browse_items(items: Vec<AppleBrowseItem>) -> Vec<AppleBrowseItem> {
     items
         .into_iter()
         .take(MAX_APPLE_BROWSE_ROWS)
-        .map(bound_item)
+        .map(|item| bound_item(search, item))
         .collect()
 }
 
@@ -4202,6 +4225,7 @@ mod tests {
             detail: None,
             cursor: None,
             refresh: false,
+            query: None,
         }
     }
 
@@ -4312,7 +4336,7 @@ mod tests {
                         "recommendations": true, "recent": true, "librarySongs": true,
                         "libraryAlbums": true, "libraryArtists": true, "favorites": false,
                         "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                        "artistAlbums": true
+                        "artistAlbums": true, "search": true
                     }
                 }
             }])
@@ -4391,6 +4415,7 @@ mod tests {
                 track_count: Some(9),
                 catalog_id: None,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d5"),
@@ -4399,6 +4424,7 @@ mod tests {
                 track_count: None,
                 catalog_id: Some("pl.5".into()),
                 art_key: None,
+                year: None,
             }),
         ];
         let out = router.apple_event(AppleEvent::BrowsePage {
@@ -4433,6 +4459,154 @@ mod tests {
     }
 
     #[test]
+    fn a_search_page_keeps_typed_shelves_catalog_ids_and_years_and_its_songs_play() {
+        let card = |kind, handle: &str, catalog: &str, year| {
+            AppleBrowseItem::Card(AppleBrowseCard {
+                reference: apple_ref(ResourceNamespace::Catalog, kind, handle),
+                title: format!("{handle} title"),
+                subtitle: Some("Someone".into()),
+                track_count: None,
+                catalog_id: Some(catalog.into()),
+                art_key: None,
+                year,
+            })
+        };
+        let shelf = |handle: &str, title: &str, items| {
+            AppleBrowseItem::Shelf(AppleBrowseShelf {
+                reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, handle),
+                title: title.into(),
+                items,
+            })
+        };
+        // Fifteen songs: more than a recommendations shelf keeps, fewer than a search shelf's bound.
+        let songs: Vec<AppleBrowseItem> = (0..15u32)
+            .map(|i| {
+                AppleBrowseItem::Song(AppleBrowseSongRow {
+                    occurrence_key: format!("w1-70-{i}"),
+                    position: i,
+                    track: apple(&format!("90{i}"), "Found"),
+                    availability: AppleRowAvailability::Playable,
+                    art_key: None,
+                })
+            })
+            .collect();
+        let items = vec![
+            shelf("d1", "Songs", songs),
+            shelf(
+                "d2",
+                "Artists",
+                vec![card(ResourceKind::Artist, "d3", "4466387", Some(1999))],
+            ),
+            shelf(
+                "d4",
+                "Albums",
+                vec![
+                    card(ResourceKind::Album, "d5", "1105573547", Some(2016)),
+                    card(ResourceKind::Album, "d6", "1105573548", Some(3016)),
+                    card(ResourceKind::Album, "d7", "../x", Some(2016)),
+                ],
+            ),
+            shelf(
+                "d8",
+                "Playlists",
+                vec![card(
+                    ResourceKind::Playlist,
+                    "d9",
+                    "pl.2b0e6e332fdf4b7a91164da3162127b5",
+                    Some(2020),
+                )],
+            ),
+        ];
+        let relay = |view: AppleBrowseView, items: Vec<AppleBrowseItem>| {
+            let (mut router, _) = router();
+            browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+            let request = AppleBrowseRequest {
+                query: (view == AppleBrowseView::Search).then(|| "his world".into()),
+                ..browse_request(view)
+            };
+            assert!(
+                router
+                    .relay_with_id(70, Inbound::AppleBrowse(request.clone()))
+                    .is_empty()
+            );
+            assert!(matches!(
+                router.take_apple_requests().as_slice(),
+                [AppleRequest::Browse { id: 70, request: sent }] if *sent == request
+            ));
+            let out = router.apple_event(AppleEvent::BrowsePage {
+                id: 70,
+                generation: 1,
+                scope: 70,
+                collection: browse_collection(1),
+                request,
+                items,
+                next_cursor: None,
+                total: None,
+            });
+            let items = match out.as_slice() {
+                [Outbound::AppleBrowsePage { items, .. }] => items.clone(),
+                other => panic!("{other:?}"),
+            };
+            (router, items)
+        };
+        let shelf_items = |items: &[AppleBrowseItem], at: usize| match &items[at] {
+            AppleBrowseItem::Shelf(shelf) => shelf.items.clone(),
+            other => panic!("{other:?}"),
+        };
+        let card_fields = |item: &AppleBrowseItem| match item {
+            AppleBrowseItem::Card(card) => (card.catalog_id.clone(), card.year),
+            other => panic!("{other:?}"),
+        };
+        let (mut router, found) = relay(AppleBrowseView::Search, items.clone());
+        assert_eq!(
+            shelf_items(&found, 0).len(),
+            15,
+            "a search shelf is not cut to ten"
+        );
+        // Artist and album cards keep their catalog id in a search; only an album keeps a plausible year.
+        assert_eq!(
+            card_fields(&shelf_items(&found, 1)[0]),
+            (Some("4466387".into()), None)
+        );
+        assert_eq!(
+            shelf_items(&found, 2)
+                .iter()
+                .map(card_fields)
+                .collect::<Vec<_>>(),
+            [
+                (Some("1105573547".into()), Some(2016)),
+                (Some("1105573548".into()), None),
+                (None, Some(2016)),
+            ]
+        );
+        assert_eq!(
+            card_fields(&shelf_items(&found, 3)[0]),
+            (Some("pl.2b0e6e332fdf4b7a91164da3162127b5".into()), None)
+        );
+        // Found songs join the play allowlist like any browse row.
+        let window = {
+            play_now(&mut router, apple("9014", "Found"));
+            apple_window(&mut router)
+        };
+        assert_eq!(
+            window.current.expect("current").track.title.as_str(),
+            "Found"
+        );
+        // Outside a search the old rules hold: ten per shelf, catalog ids on playlists only, no year.
+        let (_, browsed) = relay(AppleBrowseView::Recommendations, items);
+        assert_eq!(
+            shelf_items(&browsed, 0).len(),
+            banana_ipc::MAX_APPLE_SHELF_ITEMS
+        );
+        assert_eq!(card_fields(&shelf_items(&browsed, 1)[0]), (None, None));
+        assert_eq!(card_fields(&shelf_items(&browsed, 2)[0]), (None, None));
+        assert_eq!(
+            card_fields(&shelf_items(&browsed, 3)[0]),
+            (Some("pl.2b0e6e332fdf4b7a91164da3162127b5".into()), None)
+        );
+    }
+
+    #[test]
     fn browse_art_forwards_only_matching_live_scope_keys_and_retires_with_the_scope() {
         let (mut router, _) = router();
         browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
@@ -4455,6 +4629,7 @@ mod tests {
                 track_count: None,
                 catalog_id: None,
                 art_key: Some(key("b3c-1")),
+                year: None,
             }),
             AppleBrowseItem::Shelf(AppleBrowseShelf {
                 reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d8"),
@@ -4467,6 +4642,7 @@ mod tests {
                         track_count: None,
                         catalog_id: None,
                         art_key: Some(key("b3c-2")),
+                        year: None,
                     }),
                     AppleBrowseItem::Song(AppleBrowseSongRow {
                         occurrence_key: "w1-60-1".into(),
@@ -4768,6 +4944,7 @@ mod tests {
                     track_count: Some(10),
                     catalog_id: None,
                     art_key: Some(key),
+                    year: None,
                 }));
             }
             items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
@@ -4909,7 +5086,7 @@ mod tests {
                     "recommendations": true, "recent": true, "librarySongs": true,
                     "libraryAlbums": true, "libraryArtists": true, "favorites": false,
                     "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                    "artistAlbums": true
+                    "artistAlbums": true, "search": true
                 }
             })
         );
@@ -5064,6 +5241,7 @@ mod tests {
             detail: Some(artist_ref.clone()),
             cursor: None,
             refresh: false,
+            query: None,
         };
         assert!(
             router
@@ -5106,6 +5284,7 @@ mod tests {
             track_count: Some(9),
             catalog_id: None,
             art_key: None,
+            year: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
             id: 110,
@@ -5142,6 +5321,7 @@ mod tests {
             track_count: None,
             catalog_id: None,
             art_key: None,
+            year: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
             id: 111,
@@ -5165,6 +5345,7 @@ mod tests {
             track_count: None,
             catalog_id: None,
             art_key: None,
+            year: None,
         });
         let out = router.apple_event(AppleEvent::BrowsePage {
             id: 112,
@@ -5259,6 +5440,7 @@ mod tests {
             track_count: None,
             catalog_id: None,
             art_key: None,
+            year: None,
         }));
         items.push(AppleBrowseItem::Shelf(AppleBrowseShelf {
             reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Shelf, "d2"),
@@ -5331,6 +5513,7 @@ mod tests {
                     track_count: Some(10),
                     catalog_id: None,
                     art_key: None,
+                    year: None,
                 }));
             }
             cards.push(row(shelf));
@@ -5439,6 +5622,7 @@ mod tests {
                     track_count: Some(10),
                     catalog_id: None,
                     art_key: None,
+                    year: None,
                 }));
             }
             let song_id = format!("75{shelf}");
@@ -5690,6 +5874,7 @@ mod tests {
             )),
             cursor: None,
             refresh: false,
+            query: None,
         };
         router.relay_with_id(90, Inbound::AppleBrowse(request.clone()));
         assert_eq!(
@@ -5806,6 +5991,7 @@ mod tests {
                     detail: Some(detail),
                     cursor: None,
                     refresh: false,
+                    query: None,
                 }),
             );
             assert_eq!(
@@ -5824,6 +6010,7 @@ mod tests {
                 detail: Some(apple_detail.clone()),
                 cursor: None,
                 refresh: false,
+                query: None,
             }),
         );
         assert!(out.is_empty());
@@ -5836,6 +6023,7 @@ mod tests {
                     detail: Some(apple_detail),
                     cursor: None,
                     refresh: false,
+                    query: None,
                 },
             }]
         );
@@ -5953,6 +6141,7 @@ mod tests {
                 track_count: None,
                 catalog_id: None,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple_ref(ResourceNamespace::Library, ResourceKind::Album, "d8"),
@@ -5961,6 +6150,7 @@ mod tests {
                 track_count: None,
                 catalog_id: None,
                 art_key: None,
+                year: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple_ref(ResourceNamespace::Catalog, ResourceKind::Playlist, "d9"),
@@ -5969,6 +6159,7 @@ mod tests {
                 track_count: None,
                 catalog_id: None,
                 art_key: None,
+                year: None,
             }),
         ];
         let page = router.apple_event(AppleEvent::BrowsePage {
