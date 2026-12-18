@@ -4,8 +4,7 @@ import {artHtml, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
-import {heartBtn} from '../views/shared.js';
-import {likeable} from './bar.js';
+import {heartBtn, likeableSong} from '../views/shared.js';
 import {closeFullscreen, fsOpen} from './fullscreen.js';
 import {ctrlsHtml, progHtml, syncTransport} from './transport.js';
 
@@ -30,7 +29,7 @@ export function shellHtml() {
 }
 export function headHtml(s) {
  if (!s) return '<div class="mini-ti"><div class="mini-title">Nothing playing</div><div class="mini-by">Pick a song to start listening.</div></div>';
- return '<div class="mini-ti"><div class="mini-title ellipsis">' + esc(s.title) + '</div><div class="mini-by ellipsis">' + esc(artistName(s)) + '</div></div>' + (likeable(s) ? heartBtn(s.id, 'miniheart') : '');
+ return '<div class="mini-ti"><div class="mini-title ellipsis">' + esc(s.title) + '</div><div class="mini-by ellipsis">' + esc(artistName(s)) + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'miniheart') : '');
 }
 export function winHtml() {
  const can = miniCanPin(), on = miniPinned() && can;

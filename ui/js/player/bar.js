@@ -6,7 +6,7 @@ import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
-import {heartBtn} from '../views/shared.js';
+import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
 import {barCoverHtml, coverInSidebar} from './cover.js';
@@ -77,9 +77,8 @@ function warnBar(r) {
  if (short === full) return '<span class="warn">' + esc(full) + '</span>';
  return '<span class="warn" title="' + esc(full) + '"><span aria-hidden="true">' + esc(short) + '</span><span class="sr">' + esc(full) + '</span></span>';
 }
-/* The play bar heart: shown for every song that can be liked in Banana (local songs and Apple catalog songs); a SoundCloud
-   item or an Apple upload without a catalog id has no like. */
-export const likeable = s => !!s && !s.sc && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
+/* The play bar heart follows the shared like rule: local songs and Apple catalog songs; a SoundCloud item or an Apple
+   upload without a catalog id has no like. */
 export function nowHtml(s) {
  if (!s) return '<div class="now" id="barNow"><span class="art nowblank"><span class="nowmark">' + MARK + '</span></span><div class="ar">Nothing playing</div></div>';
  const un = S.cur && S.cur.unavailable;
@@ -90,7 +89,7 @@ export function nowHtml(s) {
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
  const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
- const heart = likeable(s) ? heartBtn(s.id) : '';
+ const heart = likeableSong(s) ? heartBtn(s.id) : '';
  const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;
  const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogo(workLink(s), logoLabel(s), 'sclogo-bar') : '') + '</div>';

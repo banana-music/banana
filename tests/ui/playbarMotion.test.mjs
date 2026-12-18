@@ -400,8 +400,8 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
  const makers = files.filter(f => /class="heart/.test(read(f)));
  assert.deepEqual(makers, ['ui/js/views/shared.js'], 'heartBtn is the one place that writes a heart');
  const users = files.filter(f => /heartBtn\(/.test(read(f))).sort();
- // The play bar, the full-screen Now playing view and the mini player all draw the current song's heart with it.
-  assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/fullscreen.js', 'ui/js/player/mini.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
+  // The play bar, the full-screen Now playing view and the mini player all draw the current song's heart with it.
+  assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/fullscreen.js', 'ui/js/player/mini.js', 'ui/js/views/appleArtist.js', 'ui/js/views/appleBrowse.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
  // A click on any heart (a row, the bar, a search card) goes through one handler that animates every matching heart.
  assert.match(read('ui/js/actions.js'), /popHeart\(b, on\)/);
  assert.match(read('ui/js/main.js'), /case 'like': toggleLike\(id\); break;/);

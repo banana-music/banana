@@ -9,8 +9,8 @@ import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {scCredit} from '../soundcloud.js';
-import {heartBtn} from '../views/shared.js';
-import {curFixButtons, likeable} from './bar.js';
+import {heartBtn, likeableSong} from '../views/shared.js';
+import {curFixButtons} from './bar.js';
 import {bigCoverArt} from './cover.js';
 import {UP_NEXT_CAP, restoreUpRowFocus, upFocusSpec, upRowHtml} from './nowplaying.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
@@ -109,7 +109,7 @@ export function artHtml(s, shown = true) {
 export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2><div class="fs-by">Pick a song to start listening.</div></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
- return '<div class="fs-ti"><h2 class="fs-title ellipsis">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeable(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');

@@ -21,6 +21,7 @@ const sliders = await import('../../ui/js/player/sliders.js');
 const transport = await import('../../ui/js/player/transport.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
 const mini = await import('../../ui/js/player/mini.js');
+const { likeableSong } = await import('../../ui/js/views/shared.js');
 const { shortcutGroups, resolveShortcut } = await import('../../ui/js/shortcuts.js');
 
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
@@ -80,10 +81,10 @@ test('the heart in both views is the one shared heart; a song that cannot be lik
  const head = fs.headHtml(s);
  assert.match(head, /<button class="heart fsheart" data-act="like" data-id="[^"]+" aria-pressed="(?:true|false)" aria-label="[^"]+"><svg[^>]*>.*<\/svg><span class="hburst" aria-hidden="true">(?:<i><\/i>){6}<\/span><\/button>/);
  assert.match(mini.headHtml(s), /<button class="heart miniheart" data-act="like" data-id="/);
- assert.equal(bar.likeable(s), true);
+ assert.equal(likeableSong(s), true);
  const sc = { id: 'sc.x', title: 'S', artistName: 'U', sc: { sound: 's', link: 'https://soundcloud.com/a/b' } };
  const upload = { id: 'ap.up', title: 'Up', artistName: 'A', apple: true };
- assert.equal(bar.likeable(sc), false); assert.equal(bar.likeable(upload), false);
+ assert.equal(likeableSong(sc), false); assert.equal(likeableSong(upload), false);
  assert.doesNotMatch(fs.headHtml(upload), /class="heart/);
  assert.doesNotMatch(mini.headHtml(upload), /class="heart/);
  assert.match(fs.headHtml(null), /Nothing playing/);
