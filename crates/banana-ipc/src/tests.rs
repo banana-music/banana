@@ -665,6 +665,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestLibrary,
         OpName::RequestSettings,
         OpName::SetSetting,
+        OpName::WindowTheme,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -688,7 +689,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 36);
+    assert_eq!(actual.len(), 37);
     assert_eq!(
         actual
             .into_iter()
@@ -833,6 +834,38 @@ fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
                 sender
             )
             .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
+    let set = |sender, payload| input(&envelope(sender, "windowTheme", payload));
+    for light in [true, false] {
+        assert!(matches!(
+            decode(&set("ui", json!({"light": light})), Sender::Ui),
+            Ok((7, Inbound::WindowTheme { light: got })) if got == light
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"light": 1}),
+        json!({"light": "true"}),
+        json!({"light": null}),
+        json!({"light": true, "extra": 1}),
+        json!([]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&set(name, json!({"light": true})), sender).unwrap_err(),
             IpcError::NotAllowed
         );
     }

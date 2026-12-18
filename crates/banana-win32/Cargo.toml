@@ -12,6 +12,7 @@ zeroize.workspace = true
 tao.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_System_JobObjects",

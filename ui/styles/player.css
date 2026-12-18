@@ -1,5 +1,5 @@
 /* Now playing panel */
-.np{grid-area:np;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 23px 0 24px}
+.np{grid-area:np;position:relative;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 23px 0 24px}
 .nphead{display:flex;align-items:center;justify-content:space-between;height:82px;flex:none}
 .nphead h2{font:500 14px/1 var(--ui);color:var(--text2)}
 .np .iconbtn{color:var(--text2)}

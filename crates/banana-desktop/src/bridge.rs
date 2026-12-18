@@ -1,5 +1,8 @@
 use crate::core_thread::{CoreHandle, CoreMsg};
-use banana_ipc::{IpcError, RateLimiter, Reject, Sender, admit};
+use banana_ipc::{
+    IpcError, MAX_FRAME_BYTES, OpName, PROTOCOL_VERSION, RateLimiter, Reject, Sender, admit,
+};
+use serde::Deserialize;
 use std::{
     collections::VecDeque,
     sync::{
@@ -17,6 +20,42 @@ pub fn is_delivery_url(url: &str) -> bool {
 
 pub fn guard_delivery_script(script: &str) -> String {
     format!(r#"if (window.location.href === "{DELIVERY_URL}") {{ {script} }}"#)
+}
+
+/// The local `windowTheme` payload: the page's current light/dark choice for the native window frame. It never goes
+/// to the host. Only the exact UI envelope with one boolean `light` field is accepted; anything else is not local and
+/// falls through to the normal IPC path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WindowThemeEnvelope {
+    v: u16,
+    id: u32,
+    sender: Sender,
+    op: OpName,
+    payload: WindowThemePayload,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowThemePayload {
+    light: bool,
+}
+
+/// Returns the requested light theme when `body` is a well-formed `windowTheme` frame from the UI; `None` for every
+/// other message or a malformed one, which keeps its ordinary IPC handling.
+pub fn window_theme(body: &str) -> Option<bool> {
+    if body.len() > MAX_FRAME_BYTES || !body.contains("\"windowTheme\"") {
+        return None;
+    }
+    let envelope: WindowThemeEnvelope = serde_json::from_str(body).ok()?;
+    if envelope.v != PROTOCOL_VERSION
+        || envelope.sender != Sender::Ui
+        || envelope.op != OpName::WindowTheme
+        || envelope.id == 0
+    {
+        return None;
+    }
+    Some(envelope.payload.light)
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +80,18 @@ impl IpcBridge {
     }
 
     pub fn receive(&self, source_uri: &str, body: &str, core: &CoreHandle) {
+        self.receive_with(source_uri, body, core, |_| {});
+    }
+
+    /// Admits one UI frame exactly like [`IpcBridge::receive`], then routes a valid local `windowTheme` message to
+    /// `on_theme` instead of the core thread; every other frame goes to the core unchanged.
+    pub fn receive_with<F: FnOnce(bool)>(
+        &self,
+        source_uri: &str,
+        body: &str,
+        core: &CoreHandle,
+        on_theme: F,
+    ) {
         let now_ms = self
             .clock
             .elapsed()
@@ -49,7 +100,11 @@ impl IpcBridge {
             .unwrap_or(u64::MAX);
         match self.admit_at(source_uri, body, now_ms) {
             Ok(frame) => {
-                let _ = core.send(frame);
+                if let Some(light) = window_theme(body) {
+                    on_theme(light);
+                } else {
+                    let _ = core.send(frame);
+                }
             }
             Err(Reject::TooLarge) => {
                 let _ = core.send(CoreMsg::ReplyError(IpcError::TooLarge));

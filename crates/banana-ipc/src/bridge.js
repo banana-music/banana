@@ -10,7 +10,7 @@
         "move", "remove", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "setSetting", "addFolder", "removeFolder", "rescan", "clearArtCache",
+        "requestSettings", "setSetting", "windowTheme", "addFolder", "removeFolder", "rescan", "clearArtCache",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleBrowse"
     ];
     const emptyOps = new Set([

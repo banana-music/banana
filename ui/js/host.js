@@ -4,6 +4,7 @@ import {cleanSettings} from './logic/settingsModel.js';
 import {clamp, field, plural, shuffleArr} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
+import {hintSongDirection, noteSongDirection} from './player/songTransition.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, song, songFromMeta, songPlays, store} from './state.js';
 import {$, esc} from './ui/dom.js';
@@ -34,20 +35,21 @@ export const Sim = {
  hist: [], list: [], key: 0,
  entry(id) { return {key: ++this.key, song: id}; },
  // Like the host: unshuffled runs forward from the start; shuffled plays the start, then every other song.
- start(ids, at, src) { if (!ids.length) return; this.list = ids.slice(); const order = S.shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
- now(id) { if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(id); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(id); },
+ start(ids, at, src) { if (!ids.length) return; noteSongDirection('next'); this.list = ids.slice(); const order = S.shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
+ now(id) { noteSongDirection('next'); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(id); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(id); },
  next(ids) { S.up = ids.map(id => this.entry(id)).concat(S.up); this.sync(); },
  toggle() { if (!S.cur) { const r = store.recent[0]; if (r && song(r)) this.now(r); return; } S.posMs = position(); S.at = performance.now(); S.playing = !S.playing; this.sync(); },
  skip(auto) {
+  noteSongDirection('next');
   if (auto && S.repeat === 'one' && S.cur) { S.posMs = 0; S.at = performance.now(); this.sync(); return; }
   if (!S.up.length && S.repeat === 'all' && this.list.length) { S.up = (S.shuffle ? shuffleArr(this.list) : this.list).map(id => this.entry(id)); }
   if (!S.up.length) { if (S.cur) { S.posMs = 0; S.playing = false; S.at = performance.now(); this.sync(); } return; }
   if (S.cur) this.hist.push(S.cur.song);
   S.cur = S.up.shift(); S.posMs = 0; S.at = performance.now(); if (!auto) S.playing = true; this.sync(); played(S.cur.song);
  },
- prev() { if (position() > 3000 || !this.hist.length) { S.posMs = 0; S.at = performance.now(); this.sync(); return; } if (S.cur) S.up.unshift(S.cur); S.cur = this.entry(this.hist.pop()); S.posMs = 0; S.at = performance.now(); S.playing = true; this.sync(); },
+ prev() { noteSongDirection('prev'); if (position() > 3000 || !this.hist.length) { S.posMs = 0; S.at = performance.now(); this.sync(); return; } if (S.cur) S.up.unshift(S.cur); S.cur = this.entry(this.hist.pop()); S.posMs = 0; S.at = performance.now(); S.playing = true; this.sync(); },
  seek(ms) { S.posMs = ms; S.at = performance.now(); this.sync(); },
- jump(key) { const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
+ jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
  remove(key) { S.up = S.up.filter(e => e.key !== key); this.sync(); },
  clear() { S.up = []; this.sync(); },
  setShuffle(on) { S.shuffle = on; if (on) S.up = shuffleArr(S.up); this.sync(); },
@@ -79,6 +81,7 @@ export const A = {
    playable.push(id);
   }
   if (!playable.length || (pick && pickedAt < 0)) return;
+  noteSongDirection('next');
   // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
@@ -117,6 +120,7 @@ export const A = {
    const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);
    if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true);
   }
+  noteSongDirection('next');
   if (!live) return Sim.now(id);
   const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'});
  },
@@ -136,12 +140,12 @@ export const A = {
   }
  },
  toggle() { if (live) send('togglePlay'); else Sim.toggle(); },
- next() { if (live) send('next'); else Sim.skip(false); },
- prev() { if (live) send('previous'); else Sim.prev(); },
+ next() { noteSongDirection('next'); if (live) send('next'); else Sim.skip(false); },
+ prev() { noteSongDirection('prev'); if (live) send('previous'); else Sim.prev(); },
  seekPreview(ms) { if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
  seek(ms) { ms = Math.round(ms); if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },
- jump(key) { if (live) send('jump', {entry: key}); else Sim.jump(key); },
+ jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
  clear() { if (!S.up.length) return; if (!live) { Sim.clear(); return; } quiet(Math.min(S.up.length, 100), 'removed', 'Up next cleared'); for (const e of S.up.slice(0, 100)) send('remove', {entry: e.key}); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
@@ -153,7 +157,7 @@ export const A = {
   if (live) send('setVolume', {percent: S.volume, muted: S.muted});
   renderVolume();
  },
- skipUnavailable(key) { if (live) send('skipUnavailable', {entry: key}); },
+ skipUnavailable(key) { noteSongDirection('next'); if (live) send('skipUnavailable', {entry: key}); },
  retry(key) { if (live) send('retryEntry', {entry: key}); }
 };
 
@@ -174,12 +178,17 @@ export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
  const prevKey = S.cur && S.cur.key;
  const prevSong = curSong();
+ const prevSongId = prevSong ? prevSong.id : null;
  const prevPlaying = S.playing, prevPending = S.playPending;
  const heldPos = position();
  S.locked = !open;
  beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
  S.up = open ? (p.picks || []).concat(p.lane || []).map(entryOf).filter(Boolean) : [];
+ // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
+ // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
+ // that changes the song (those default to Next).
+ if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
  const artChanged = endQueueArt();
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;

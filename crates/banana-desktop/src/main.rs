@@ -52,6 +52,7 @@ mod desktop {
     use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
+    use banana_win32::window_chrome;
     use std::{
         borrow::Cow,
         cell::{Cell, OnceCell},
@@ -78,7 +79,7 @@ mod desktop {
         WebViewBuilderExtWindows,
     };
 
-    const BACKGROUND: (u8, u8, u8, u8) = (14, 13, 11, 255);
+    const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;
@@ -100,6 +101,10 @@ mod desktop {
         Settings {
             keep_in_tray: bool,
             media_keys: bool,
+        },
+        /// The page switched between its dark and light theme; paint the native frame and window brush to match.
+        WindowTheme {
+            light: bool,
         },
         /// Open the folder picker; carries the saved folders to check the pick against.
         PickFolder(Vec<String>),
@@ -170,6 +175,8 @@ mod desktop {
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
         art: Arc<ArtReader>,
+        /// The page's current theme, so a rebuilt webview starts with the matching background.
+        light: bool,
     }
 
     fn ui_response(
@@ -191,10 +198,12 @@ mod desktop {
             let active_generation = Rc::clone(&self.generation);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
+            let theme_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
             let link_proxy = self.proxy.clone();
+            let background = window_chrome::for_theme(self.light).background;
             let webview = WebViewBuilder::new_with_web_context(&mut self.context)
-                .with_background_color(BACKGROUND)
+                .with_background_color(background)
                 .with_incognito(true)
                 .with_devtools(false)
                 .with_browser_accelerator_keys(false)
@@ -237,7 +246,15 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
-                        ipc.receive(&request.uri().to_string(), request.body(), &core);
+                        let theme_proxy = theme_proxy.clone();
+                        ipc.receive_with(
+                            &request.uri().to_string(),
+                            request.body(),
+                            &core,
+                            move |light| {
+                                let _ = theme_proxy.send_event(UserEvent::WindowTheme { light });
+                            },
+                        );
                     }
                 })
                 .with_initialization_script(BRIDGE_INIT_SCRIPT)
@@ -261,6 +278,18 @@ mod desktop {
         fn resize(&self, size: PhysicalSize<u32>) {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_bounds(view_bounds(size));
+            }
+        }
+
+        /// Paints the native caption/frame, rounded corners and window/webview brush with the page's theme, so no
+        /// mismatched strip shows around the edges in either theme.
+        fn apply_window_theme(&mut self, light: bool) {
+            self.light = light;
+            let background = window_chrome::for_theme(light).background;
+            window_chrome::apply(&self.window, light);
+            self.window.set_background_color(Some(background));
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_background_color(background);
             }
         }
 
@@ -477,6 +506,9 @@ mod desktop {
             .with_visible(false)
             .build(&event_loop)
             .map_err(|_| StartupError::Setup("window"))?;
+        // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
+        // is ever shown; the page sends its saved theme once loaded.
+        window_chrome::apply(&window, false);
 
         // Subclass the still-hidden window before Explorer creates its first taskbar button.
         let taskbar_proxy = proxy.clone();
@@ -593,6 +625,7 @@ mod desktop {
             core,
             proxy,
             art: Arc::new(art),
+            light: false,
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
@@ -701,6 +734,9 @@ mod desktop {
                     if let Some(media) = view.media.as_mut() {
                         media.set_keys_enabled(media_keys);
                     }
+                }
+                Event::UserEvent(UserEvent::WindowTheme { light }) => {
+                    view.apply_window_theme(light);
                 }
                 Event::UserEvent(UserEvent::PickFolder(roots)) => {
                     // The dialog is modal over the window; it ends before the next event.
