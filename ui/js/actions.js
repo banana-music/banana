@@ -8,6 +8,7 @@ import {appleCredits} from './ui/links.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
+import {startRadio} from './radio.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
@@ -23,7 +24,16 @@ export function songMenuItems(id, opts = {}) {
  const apple = !!s.apple;
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- if (playable) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+ if (playable) {
+  items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+  // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
+  // Similar artists mix. SoundCloud rows never reach this menu, so they never offer radio either.
+  if (apple) {
+   if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) items.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
+  } else {
+   items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
+  }
+ }
  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
  // unresolved Apple row is left without a like item rather than storing a transient id.
  if (!apple || catalog) {
@@ -48,6 +58,7 @@ export function songMenuItems(id, opts = {}) {
 export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
+ if (pick === 'radio') { if (opts.playable === false) return false; return startRadio(id); }
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
  if (pick === 'queue') { if (opts.playable !== false) A.addToQueue([id]); return true; }
