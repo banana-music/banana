@@ -1,0 +1,17 @@
+/* Banana Sonic easter egg. Generated from the same source as the design board. */
+.bn-brand { position: relative; display: inline-flex; --bn-blue: #3D7BFF; }
+.bn-brand__layer { display: flex; align-items: center; gap: 10px; }
+.bn-brand__word { color: #F5F1E6; }
+.bn-brand__layer--blue { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+.bn-brand__layer--blue svg g { fill: var(--bn-blue); }
+.bn-brand__layer--blue .bn-brand__word { color: var(--bn-blue); }
+.bn-brand__mark { overflow: visible; }
+.bn-brand__mark rect { transform-box: fill-box; transform-origin: center; }
+.bn-streak { position: absolute; left: 0; top: 50%; width: 96px; height: 34px; margin-top: -17px; pointer-events: none; opacity: 0; }
+.bn-streak__core { position: absolute; left: 0; right: 15px; top: 11px; height: 12px; border-radius: 999px; background: linear-gradient(90deg, rgba(61,123,255,0) 0%, rgba(61,123,255,.55) 55%, #8FB4FF 88%, #FFFFFF 100%); filter: blur(.6px); }
+.bn-streak__line { position: absolute; height: 2px; border-radius: 2px; background: linear-gradient(90deg, rgba(143,180,255,0), rgba(143,180,255,.9)); }
+.bn-streak__line--a { top: 6px; right: 19px; width: 52px; }
+.bn-streak__line--b { bottom: 6px; right: 27px; width: 38px; }
+.bn-streak__ball { position: absolute; right: 0; top: 2px; width: 30px; height: 30px; border-radius: 50%; overflow: hidden; background: radial-gradient(circle at 34% 30%, #EAF2FF 0%, #8FB4FF 22%, #3D7BFF 52%, #1E43C4 100%); box-shadow: 0 0 10px 2px rgba(61,123,255,.65), 0 0 22px 6px rgba(61,123,255,.25); }
+.bn-streak__sheen { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(rgba(234,242,255,0) 0deg, rgba(234,242,255,.7) 40deg, rgba(234,242,255,0) 110deg, rgba(234,242,255,0) 180deg, rgba(234,242,255,.45) 220deg, rgba(234,242,255,0) 290deg); animation: bn-spin 220ms linear infinite; }
+@keyframes bn-spin { to { transform: rotate(360deg); } }

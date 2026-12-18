@@ -253,15 +253,13 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.match(css['components.css'], /\.bn-np\{overflow:visible\}/);
   assert.match(css['components.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
   assert.match(css['components.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
-  assert.equal(find('.brand svg', 'width'), '34px');
-  assert.equal(find('.brand svg', 'height'), '27.2px');
-  assert.match(css['components.css'], /\.brand \.bn-np g\{fill:#FFD23F\}/);
-  assert.match(css['components.css'], /:root\.light \.brand \.bn-np g\{fill:#1A1813\}/);
+  assert.match(css['sonic-mode.css'], /\.bn-brand__mark \{ overflow: visible; \}/);
+  assert.match(css['components.css'], /:root\.light \.brand \.bn-np g\{fill:var\(--text\)\}/);
   assert.doesNotMatch(css['motion.css'], /\.bars|@keyframes wave/);
   assert.doesNotMatch(css['components.css'], /\.bars/);
   const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
   assert.match(html, /<link rel="stylesheet" href="\/styles\/now-playing-mark\.css">/);
-  assert.match(html, /class="bn-np bn-np--m brand-mark" width="170" height="136\.0" viewBox="10 12 100 80"/);
+  assert.match(html, /class="bn-brand__mark bn-np bn-np--m brand-mark" width="34" height="22" viewBox="13 24 98 66"/);
 });
 
 test('the player bar times sit at the ends of the seek bar, like the HANDOFF', () => {
@@ -495,5 +493,4 @@ test('selected nav icons are filled and the Library bookshelf animates only when
   assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^@]*\*,\*::before,\*::after\{animation:none!important;transition:none!important\}/);
   // The brand SVG is the supplied medium 7-bar cut, replacing the old two static marks.
   assert.doesNotMatch(readFileSync(join(ROOT, 'ui/index.html'), 'utf8'), /mark-yellow|mark-dark/);
-  assert.match(css['components.css'], /\.brand \.bn-np\{overflow:visible\}/);
 });
