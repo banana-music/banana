@@ -1,0 +1,99 @@
+/* Full-screen Now playing and the mini player (backlog item 42). Both are views of the play bar's player: their controls reuse the
+   bar's classes (.ctl, .ctl.big, .ctl.tg, .prog, .seek, .vol, .heart in playbar.css, player.css and components.css), so the morph,
+   the dots, the slider wake-up, the heart pop and the burst are the handoff's and are not redefined here. Motion below (the rise
+   of the view, the queue drawer, the slider cover on a song change) is removed by the one reduced-motion rule in motion.css
+   (the Reduce animations setting and the OS preference both set .reduce-motion on <html>). */
+
+/* The same slider tokens the bar defines (playbar.css), for the two views that reuse the bar's sliders. */
+.fs,.mini{--pb-track:#3A352C;--pb-knob:#F5F1E6;--pb-bub-bg:#F5F1E6;--pb-bub-fg:#1A1813}
+:root.light .fs,:root.light .mini{--pb-track:var(--track-off);--pb-bub-bg:#1A1813;--pb-bub-fg:#F5F1E6}
+
+/* ---------- Full screen ---------- */
+.fs{--fs-art:clamp(160px,calc(var(--ui-view-h) - 400px),520px);position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:var(--bg);color:var(--text);overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
+.fs[hidden]{display:none}
+.fs.in{opacity:1;transform:none}
+/* The cover's colour glows from the top left, as the page's own tint does (views/shared.js setTint). */
+.fs::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 60% at 28% 0%,var(--fs-tint,transparent),transparent 100%);pointer-events:none}
+.fs-top{position:relative;z-index:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;height:64px;padding:0 24px;flex:none}
+.fs-from{text-align:center;font:500 13px var(--ui);color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fs-tools{display:flex;gap:4px}
+.fs .iconbtn,.mini .iconbtn{color:var(--text2)}
+.fs .iconbtn:hover,.mini .iconbtn:hover{color:var(--text)}
+.fs .iconbtn[aria-pressed="true"],.mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}
+.fs .iconbtn:focus-visible,.fs .ctl:focus-visible,.fs [role="slider"]:focus-visible,.mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fs-body{position:relative;z-index:1;flex:1;min-height:0;display:flex}
+.fs-main{flex:1;min-width:0;overflow-y:auto;container:fsmain/inline-size;padding:0 40px 32px}
+.fs-grid{min-height:100%;max-width:1100px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;justify-items:center;gap:28px}
+.fs-art{width:min(100%,var(--fs-art));aspect-ratio:1;position:relative}
+.fs-art .art,.fs-art .fsart{width:100%;height:100%;border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.5)}
+.fs-art .blank{display:grid;place-items:center;background:var(--s4)}
+.fs-art .blank svg{width:96px;height:58px;opacity:.5}
+.fs-side{width:100%;max-width:520px;display:flex;flex-direction:column;gap:18px;min-width:0}
+.fs-head{display:flex;align-items:flex-start;gap:12px}
+.fs-ti{flex:1;min-width:0}
+.fs-title{font:700 clamp(24px,3.4vw,34px)/1.15 var(--display);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fs-by{font-size:16px;color:var(--text2);margin-top:6px}
+.fs-head .heart{flex:none;width:44px;height:44px}
+.fs-head .heart svg{width:24px;height:24px}
+.fs-head .npwarn{flex-basis:100%}
+.fs .prog{margin-top:6px}
+.fs .ctrls{justify-content:center;gap:24px}
+.fs .ctl{width:44px;height:44px}
+.fs .ctl svg{width:22px;height:22px}
+.fs .ctl.big{width:64px;height:64px}
+.fs .ctl.big .pmbox{width:28px;height:28px}
+.volrow{display:flex;align-items:center;justify-content:center;gap:8px}
+.volrow .vol{width:160px}
+.fs-slots{display:grid;gap:12px;margin-top:6px}
+.fs-slot{background:var(--hover);border-radius:12px;padding:14px 16px}
+.fs-slot h3{font:600 12px/1 var(--ui);letter-spacing:.06em;text-transform:uppercase;color:var(--text2);margin-bottom:10px}
+.fs-dl div{display:flex;gap:12px;padding:3px 0;font-size:14px;min-width:0}
+.fs-dl dt{flex:none;width:64px;color:var(--text2)}
+.fs-dl dd{min-width:0;overflow-wrap:anywhere}
+/* The queue drawer: the panel's own rows (player.css .uprow) in a 360px column; under 900px it floats over the view. */
+.fs-queue{width:360px;flex:none;display:flex;flex-direction:column;min-height:0;padding:0 20px 20px;background:var(--np-bg);border-left:1px solid var(--b1);animation:fsQueueIn .22s var(--ease)}
+.fs-queue[hidden]{display:none}
+.fs-qhead{display:flex;align-items:center;gap:8px;height:48px;flex:none}
+.fs-qhead h3{flex:1;font:600 14px/1 var(--ui);color:var(--text2)}
+.fs-uplist{flex:1}
+@keyframes fsQueueIn{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:none}}
+@container fsmain (min-width:820px){
+ .fs-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);justify-items:stretch;gap:56px}
+ .fs-art{justify-self:end;width:min(100%,clamp(220px,calc(var(--ui-view-h) - 200px),560px))}
+ .fs-side{justify-self:start;align-self:center}
+}
+@media (max-width:900px){.fs-queue{position:absolute;right:0;top:0;bottom:0;z-index:2;width:min(360px,100%);box-shadow:var(--shadow)}}
+@media (max-height:640px){.fs-top{height:52px}.fs-main{padding:0 24px 20px}.fs-grid{gap:18px}.fs .ctl.big{width:56px;height:56px}}
+
+/* ---------- Mini player ---------- */
+/* The window keeps its own size (the shell sets it), so the page ignores the Appearance zoom here and fills the window. */
+html.mini-mode{zoom:1!important}
+html.mini-mode .app>:not(.mini){display:none!important}
+.mini{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;justify-content:center;gap:6px;padding:10px 14px;background:var(--bar-bg);color:var(--text);overflow:hidden}
+html.mini-mode .mini:not([hidden]){display:flex}
+.mini-row{display:flex;align-items:center;gap:12px;min-width:0}
+.mini-art{flex:none;width:56px;height:56px}
+.mini-art .art{width:56px;height:56px;border-radius:6px}
+.mini-art .blank{display:grid;place-items:center;background:var(--s4)}
+.mini-art .blank svg{width:30px;height:18px;opacity:.5}
+.mini-head{display:flex;align-items:center;gap:4px;flex:1;min-width:0}
+.mini-ti{flex:1;min-width:0}
+.mini-title{font:600 15px/20px var(--ui)}
+.mini-by{font-size:13px;line-height:18px;color:var(--text2)}
+.mini-head .heart{flex:none;width:36px;height:36px}
+.mini-head .heart svg{width:19px;height:19px}
+.mini .prog{margin:0}
+.mini-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mini .ctrls{gap:6px}
+.mini .ctl{width:34px;height:34px}
+.mini .ctl svg{width:18px;height:18px}
+.mini .ctl.big{width:44px;height:44px}
+.mini .ctl.big .pmbox{width:20px;height:20px}
+.mini-win{display:flex;gap:2px;flex:none}
+.mini-win .iconbtn[disabled]{opacity:.4}
+@media (max-width:340px){.mini [data-ctl="shuffle"],.mini [data-ctl="repeat"]{display:none}}
+@media (min-width:520px){.mini{padding:16px calc(50% - 240px)}}
+
+/* Reduced motion (the setting or the OS): nothing in either view animates or transitions, and every control keeps working. */
+.reduce-motion .fs,.reduce-motion .fs *,.reduce-motion .fs *::before,.reduce-motion .fs *::after,.reduce-motion .mini *,.reduce-motion .mini *::before,.reduce-motion .mini *::after{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){.fs,.fs *,.fs *::before,.fs *::after,.mini *,.mini *::before,.mini *::after{animation:none!important;transition:none!important}}

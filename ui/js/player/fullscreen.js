@@ -1,0 +1,205 @@
+import {motionReduced, whenMotionReduced} from '../motion.js';
+import {S, album, albumTitle, artistName, curSong} from '../state.js';
+import {serviceName} from '../logic/playlists.js';
+import {fmt} from '../logic/util.js';
+import {artKey, coverTint, songCover} from '../ui/art.js';
+import {reasonText} from '../logic/availability.js';
+import {parseColor, rgba} from '../logic/color.js';
+import {$, $$, esc} from '../ui/dom.js';
+import {MARK, icon} from '../ui/icons.js';
+import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
+import {scCredit} from '../soundcloud.js';
+import {heartBtn} from '../views/shared.js';
+import {curFixButtons, likeable} from './bar.js';
+import {bigCoverArt} from './cover.js';
+import {UP_NEXT_CAP, restoreUpRowFocus, upFocusSpec, upRowHtml} from './nowplaying.js';
+import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
+import {miniActive} from './mini.js';
+
+/* ---------- Full-screen Now playing (backlog item 42) ----------
+   One large, focused screen over the whole app: the big cover, the title and artist, the shared heart, the seek slider, the full
+   transport, the volume and the queue. It is a view of the player, not a second player: every control carries the play bar's own
+   data-act (transport.js), the sliders are the bar's sliders (player/sliders.js), the heart is views/shared.js heartBtn, the queue
+   rows are the Now playing panel's (nowplaying.js upRowHtml), and the song-change motion is the shared song transition
+   (songTransition.js, the 'fs' place). Nothing here talks to the host.
+   Opening: the Full screen buttons (bar, Now playing panel) or F. Closing: Esc, the close button or F; focus goes back to what
+   opened it. While it is open the shell behind it is inert, so Tab stays inside. Reduced motion (the setting or the OS) shows and
+   hides it at once. It is drawn only while open: onPlayerChange calls renderFullscreen, which returns at once when closed.
+
+   Hooks for more of the song (lyrics, credits, Song info, a sleep timer):
+   - registerNowPlayingSlot(id, {title, order, render(song)}) adds a titled card under the controls. render returns an HTML string
+     (escape what you print) or '' to hide the card for that song. The built-in "Credits" card (order 10) is one of them.
+   - registerNowPlayingAction({id, label, icon, run(song)}) adds an icon button to the top bar.
+   Both can be called at any time; an open view redraws. With none registered nothing extra shows. */
+
+/* ---------- Slots and actions ---------- */
+const slots = new Map(), actions = new Map();
+export function registerNowPlayingSlot(id, def) {
+ if (typeof id !== 'string' || !id || !def || typeof def.render !== 'function') return false;
+ slots.set(id, {id, title: String(def.title || ''), order: Number.isFinite(def.order) ? def.order : 100, render: def.render});
+ redrawHooks();
+ return true;
+}
+export function unregisterNowPlayingSlot(id) { const had = slots.delete(id); redrawHooks(); return had; }
+export function registerNowPlayingAction(def) {
+ if (!def || typeof def.id !== 'string' || !def.id || typeof def.run !== 'function') return false;
+ actions.set(def.id, {id: def.id, label: String(def.label || def.id), icon: String(def.icon || 'info'), run: def.run});
+ redrawHooks();
+ return true;
+}
+export function unregisterNowPlayingAction(id) { const had = actions.delete(id); redrawHooks(); return had; }
+export function runNowPlayingAction(id) { const a = actions.get(id); if (!a) return false; try { a.run(curSong()); } catch { /* a hook must not break the player */ } return true; }
+function redrawHooks() { if (open) { cache.slots = cache.tools = undefined; renderFullscreen(); } }
+
+const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This PC';
+/* The built-in card: what Banana itself knows about the song. Only rows with a value are drawn. */
+export function creditsHtml(s) {
+ const al = album(s.albumId), albumName = albumTitle(s);
+ const rows = [['Artist', artistLinkHtml(s)],
+  ['Album', albumName ? (al ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(al.id) + '">' + esc(al.title) + '</button>' : esc(albumName)) : ''],
+  ['Length', s.durationMs ? fmt(s.durationMs) : ''], ['From', esc(sourceLabel(s))]].filter(r => r[1]);
+ return '<dl class="fs-dl">' + rows.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + v + '</dd></div>').join('') + '</dl>' + (s.sc ? scCredit(s) : '');
+}
+slots.set('credits', {id: 'credits', title: 'Credits', order: 10, render: creditsHtml});
+export function slotsHtml(s) {
+ if (!s) return '';
+ return [...slots.values()].sort((a, b) => a.order - b.order).map(slot => {
+  let body = '';
+  try { body = slot.render(s) || ''; } catch { body = ''; }
+  return body ? '<section class="fs-slot" data-slot="' + esc(slot.id) + '">' + (slot.title ? '<h3>' + esc(slot.title) + '</h3>' : '') + body + '</section>' : '';
+ }).join('');
+}
+
+/* ---------- Markup ---------- */
+export function shellHtml() {
+ return '<div class="fs-top"><button class="iconbtn fs-close" data-act="closeFS" aria-label="Close full screen Now playing" title="Close (Esc)">' + icon('down', 2) + '</button>' +
+  '<div class="fs-from" data-fs="from"></div><div class="fs-tools" data-fs="tools"></div></div>' +
+  '<div class="fs-body"><div class="fs-main" data-fs="main"><div class="fs-grid"><div class="fs-art" data-fs="art"></div><div class="fs-side">' +
+  '<div class="fs-head" data-fs="head"></div>' + progHtml() + ctrlsHtml() + volumeHtml() + '<div class="fs-slots" data-fs="slots"></div></div></div></div>' +
+  '<aside class="fs-queue" data-fs="queue" id="fsQueue" aria-label="Up next"></aside></div>';
+}
+export function artHtml(s, shown = true) {
+ return s ? bigCoverArt(s, 'fsart', shown) : '<div class="art fsart blank">' + MARK + '</div>';
+}
+export function headHtml(s) {
+ if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2><div class="fs-by">Pick a song to start listening.</div></div>';
+ const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + (albumTitle(s) ? ' · ' + esc(albumTitle(s)) : '') + '</div></div>' + (likeable(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+}
+export function toolsHtml() {
+ const own = [...actions.values()].map(a => '<button class="iconbtn" data-act="fsAction" data-id="' + esc(a.id) + '" aria-label="' + esc(a.label) + '" title="' + esc(a.label) + '">' + icon(a.icon, 2) + '</button>').join('');
+ return own + '<button class="iconbtn" data-act="fsQueue" id="fsQueueBtn" aria-controls="fsQueue" aria-pressed="' + queueOpen + '" aria-label="Up next" title="Up next">' + icon('queue', 2) + '</button>' +
+  '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>';
+}
+export function queueHtml() {
+ const up = S.up.slice(0, UP_NEXT_CAP);
+ return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
+  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>') + '</div>';
+}
+const fromText = () => S.cur && S.source && S.source.title ? 'Playing from ' + S.source.title : S.cur ? '' : 'Nothing playing';
+
+/* ---------- State ---------- */
+let open = false, queueOpen = false, trigger = null, closeTimer = 0;
+const cache = {};
+export const fsOpen = () => open;
+export const fsQueueOpen = () => queueOpen;
+const root = () => $('#fs');
+const part = name => { const r = root(); return r && typeof r.querySelector === 'function' ? r.querySelector('[data-fs="' + name + '"]') : null; };
+/* Everything behind the view stops taking focus and clicks while it is open. */
+const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle';
+function setInert(on) { for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); } }
+
+function tint(s) {
+ const r = root(); if (!r || !r.style) return;
+ const rgb = s ? parseColor(coverTint(songCover(s.id))) : null;
+ const light = document.documentElement.classList.contains('light');
+ r.style.setProperty('--fs-tint', rgb ? rgba(rgb, light ? .3 : .5) : 'transparent');
+}
+const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : '', s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
+
+/* Redraws what changed. Called by onPlayerChange with every player change; cheap and silent while closed. */
+export function renderFullscreen() {
+ if (!open) return;
+ const r = root(); if (!r) return;
+ const s = curSong();
+ const key = songKey(s);
+ if (cache.song !== key) {
+  cache.song = key;
+  const art = part('art'), head = part('head');
+  if (art) art.innerHTML = artHtml(s);
+  if (head) head.innerHTML = headHtml(s);
+  cache.slots = undefined;
+  tint(s);
+ }
+ if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
+ if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }
+ const from = fromText();
+ if (cache.from !== from) { cache.from = from; const el = part('from'); if (el) el.textContent = from; }
+ const q = part('queue');
+ if (q) {
+  q.hidden = !queueOpen;
+  if (queueOpen) {
+   const qk = JSON.stringify(S.up.slice(0, UP_NEXT_CAP).map(e => [e.key, e.song, e.unavailable || '', e.zone || '']));
+   if (cache.queue !== qk) { cache.queue = qk; const spec = upFocusSpec(q); q.innerHTML = queueHtml(); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+  }
+ }
+ syncTransport(r, cache);
+}
+
+export function openFullscreen(opts = {}) {
+ const r = root();
+ if (!r || open || miniActive()) return false;
+ open = true;
+ trigger = opts.from || (typeof document !== 'undefined' ? document.activeElement : null);
+ clearTimeout(closeTimer); closeTimer = 0;
+ for (const k of Object.keys(cache)) delete cache[k];
+ r.innerHTML = shellHtml();
+ r.hidden = false;
+ if (r.classList) { r.classList.remove('in'); r.classList.toggle('q-open', queueOpen); }
+ setInert(true);
+ renderFullscreen();
+ // Forcing a layout between hidden=false and .in lets the fade and rise run; reduced motion skips them in CSS.
+ void r.offsetWidth;
+ if (r.classList) r.classList.add('in');
+ const close = typeof r.querySelector === 'function' ? r.querySelector('.fs-close') : null;
+ if (close && typeof close.focus === 'function') close.focus({preventScroll: true});
+ return true;
+}
+function finishClose() {
+ clearTimeout(closeTimer); closeTimer = 0;
+ const r = root(); if (!r || open) return;
+ r.hidden = true; r.innerHTML = '';
+}
+export function closeFullscreen(opts = {}) {
+ const r = root();
+ if (!r || !open) return false;
+ open = false;
+ if (r.classList) r.classList.remove('in');
+ setInert(false);
+ if (motionReduced()) finishClose(); else { clearTimeout(closeTimer); closeTimer = setTimeout(finishClose, 260); if (closeTimer && typeof closeTimer.unref === 'function') closeTimer.unref(); }
+ const back = trigger; trigger = null;
+ if (opts.restoreFocus !== false) {
+  const live = back && typeof back.focus === 'function' && typeof document !== 'undefined' && document.body && document.body.contains(back) ? back : $('#fsBtn') || $('#playBtn');
+  if (live && typeof live.focus === 'function') live.focus({preventScroll: true});
+ }
+ return true;
+}
+export function toggleFullscreen(opts) { return open ? closeFullscreen(opts) : openFullscreen(opts); }
+export function toggleFsQueue(on) {
+ queueOpen = on === undefined ? !queueOpen : !!on;
+ const r = root();
+ if (r && r.classList) r.classList.toggle('q-open', queueOpen);
+ cache.tools = undefined; cache.queue = undefined;
+ renderFullscreen();
+ const btn = $('#fsQueueBtn');
+ if (btn && typeof btn.focus === 'function' && !queueOpen) btn.focus({preventScroll: true});
+ else if (queueOpen) { const first = $('#fsQueue .upbtn') || $('#fsQueue [data-act="fsQueue"]'); if (first && typeof first.focus === 'function') first.focus({preventScroll: true}); }
+ return queueOpen;
+}
+/* Esc closes the view (the drawer first when focus is inside it); F toggles it. Returns whether the key was used. */
+export function fullscreenKeys(e) {
+ if (!open) return false;
+ if (e.key === 'Escape') { e.preventDefault(); if (queueOpen && typeof e.target?.closest === 'function' && e.target.closest('#fsQueue')) toggleFsQueue(false); else closeFullscreen(); return true; }
+ return false;
+}
+whenMotionReduced(() => { if (closeTimer) finishClose(); });

@@ -688,6 +688,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestSettings,
         OpName::SetSetting,
         OpName::WindowTheme,
+        OpName::WindowMode,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -712,7 +713,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 41);
+    assert_eq!(actual.len(), 42);
     assert_eq!(
         actual
             .into_iter()
@@ -967,6 +968,40 @@ fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
                 sender
             )
             .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn window_mode_accepts_only_the_two_booleans_from_the_ui() {
+    let set = |sender, payload| input(&envelope(sender, "windowMode", payload));
+    for (mini, on_top) in [(true, true), (true, false), (false, false), (false, true)] {
+        assert!(matches!(
+            decode(&set("ui", json!({"mini": mini, "onTop": on_top})), Sender::Ui),
+            Ok((7, Inbound::WindowMode { mini: m, on_top: t })) if m == mini && t == on_top
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"mini": true}),
+        json!({"onTop": true}),
+        json!({"mini": 1, "onTop": true}),
+        json!({"mini": true, "onTop": "yes"}),
+        json!({"mini": true, "onTop": true, "extra": 1}),
+        json!({"mini": true, "on_top": true}),
+        json!([]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(&set(name, json!({"mini": true, "onTop": true})), sender).unwrap_err(),
             IpcError::NotAllowed
         );
     }

@@ -17,6 +17,8 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {closeFullscreen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
+import {enterMini, exitMini, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
@@ -138,6 +140,14 @@ document.addEventListener('click', e => {
   case 'mute': toggleMute(); break;
   case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
   case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
+  // Full-screen Now playing and the mini player (player/fullscreen.js, player/mini.js).
+  case 'openFS': openFullscreen({from: b}); break;
+  case 'closeFS': closeFullscreen(); break;
+  case 'fsQueue': toggleFsQueue(); break;
+  case 'fsAction': runNowPlayingAction(id); break;
+  case 'openMini': enterMini(); break;
+  case 'closeMini': exitMini(); break;
+  case 'miniPin': setMiniPinned(!miniPinned()); break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
   case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
@@ -214,6 +224,7 @@ function runShortcut(action, target) {
   case 'shuffle': A.shuffle(); return true;
   case 'repeat': A.repeat(); return true;
   case 'like': likeCurrentShortcut(); return true;
+  case 'fullscreen': toggleFullscreen({from: target}); return true;
   case 'back': back(); return true;
   case 'fwd': fwd(); return true;
   case 'togglePanel': {
@@ -246,6 +257,7 @@ document.addEventListener('keydown', e => {
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
+  if (!settingsOpen && !$('#keep').open && !$('#clearQ').open && (fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
   if (t.id === 'plTitle') { e.preventDefault(); t.blur(); return; }

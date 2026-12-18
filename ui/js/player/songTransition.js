@@ -1,8 +1,8 @@
 import {$} from '../ui/dom.js';
 
 /* Song-change transition. Every value lives in SONG_TRANSITION, shared by the reusable
-   createSongTransition({slot, cover, title, artist}) helper and the three app places painted by
-   onPlayerChange: player bar, Now playing panel and the big sidebar cover. A future lyrics header can
+   createSongTransition({slot, cover, title, artist}) helper and the app places painted by
+   onPlayerChange: player bar, Now playing panel, the big sidebar cover and, while it is open, the full-screen Now playing view. A future lyrics header can
    use createSongTransition with cover:null/slot:null and only title and artist. */
 
 export const SONG_TRANSITION = {
@@ -279,6 +279,7 @@ function scheduleCleanup(key, st, elapsed) {
 function placeRoot(key) {
  if (key === 'bar') return $('#barNow');
  if (key === 'np') return $('#np');
+ if (key === 'fs') return $('#fs');
  return $('#sideCover');
 }
 const placeShown = key => isLayoutShown(placeRoot(key));
@@ -296,6 +297,12 @@ function nodesFor(key) {
   title: $('#np .nptitle h3'),
   artist: $('#np .nptitle .sub')
  };
+ if (key === 'fs') return {
+  slot: $('#fs .fs-art'),
+  cover: $('#fs .fs-art .art:not(.song-ghost):not(.blank)'),
+  title: $('#fs .fs-title'),
+  artist: $('#fs .fs-by')
+ };
  return {
   slot: $('#sideCover'),
   cover: $('#sideCover .art:not(.song-ghost)'),
@@ -310,7 +317,9 @@ export function captureSongTransitionPlaces() {
  return {
   bar: null,   // the bar slides the new song in; it has no old-cover copy
   np: placeShown('np') ? cloneCover($('#np .bigart:not(.song-ghost):not(.blank):not(.coverfold)')) : null,
-  side: placeShown('side') ? cloneCover($('#sideCover .art:not(.song-ghost)')) : null
+  side: placeShown('side') ? cloneCover($('#sideCover .art:not(.song-ghost)')) : null,
+  // The full-screen Now playing view (player/fullscreen.js) is a place too while it is open.
+  fs: placeShown('fs') ? cloneCover($('#fs .fs-art .art:not(.song-ghost):not(.blank)')) : null
  };
 }
 
@@ -329,7 +338,7 @@ function runPlace(key, nodes, ghostTemplate, direction, songId) {
 
 /* Call after writing the new song DOM: starts or continues the transition on every visible place. */
 export function runSongTransitionPlaces({capture, direction, reduced = false, songId}) {
- for (const key of ['bar', 'np', 'side']) {
+ for (const key of ['bar', 'np', 'side', 'fs']) {
   if (reduced || !placeShown(key)) { clearPlace(key); continue; }
   runPlace(key, nodesFor(key), capture ? capture[key] : null, direction, songId);
  }
@@ -338,7 +347,7 @@ export function runSongTransitionPlaces({capture, direction, reduced = false, so
 /* A non-song-change redraw (for example a playPending update replacing the bar) keeps the running
    transition going on the replacement nodes at the same point in time instead of cutting or restarting it. */
 export function resumeSongTransitionPlaces(songId) {
- for (const key of ['bar', 'np', 'side']) {
+ for (const key of ['bar', 'np', 'side', 'fs']) {
   const st = placeStates.get(key);
   if (!st || st.songId !== songId) continue;
   if (!placeShown(key)) { clearPlace(key); continue; }

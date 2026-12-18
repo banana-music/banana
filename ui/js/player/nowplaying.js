@@ -5,6 +5,8 @@ import {fmt} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
+import {renderFullscreen} from './fullscreen.js';
+import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
@@ -99,7 +101,7 @@ function upMoveOk(list, index, step) {
  return !a || !b || !a.zone || !b.zone || a.zone === b.zone;
 }
 
-function upRowHtml(e, i, list) {
+export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
  const title = esc(u.title);
@@ -116,7 +118,7 @@ export function focusHideOnQueueClear() { focusHideAfterClear = true; }
 
 /* Replacing the panel markup drops the clicked queue button. Put focus back on the moved row's same control, or on the
    row that took the removed row's place; an emptied queue falls back to the panel's hide button. */
-function restoreUpRowFocus(np, spec) {
+export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
  const find = sel => typeof np.querySelector === 'function' ? np.querySelector(sel) : null;
  const key = typeof spec.key === 'string' && /^\d+$/.test(spec.key) ? spec.key : null;
  let target = key && spec.act !== 'removeQ' ? find('[data-act="' + spec.act + '"][data-key="' + key + '"]') : null;
@@ -124,13 +126,26 @@ function restoreUpRowFocus(np, spec) {
   const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="removeQ"]') : [];
   if (rows.length) target = rows[Math.min(spec.row, rows.length - 1)];
  }
- if (!target) target = find('[data-act="hideNP"]');
+ if (!target) target = find(fallback);
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
+}
+
+/* The Up next control that has focus inside `root` (its action and queue key, or its row for a removed one), so a redraw of the
+   list can put focus back on the same control. Shared by the panel and the full-screen view's queue. */
+export function upFocusSpec(root) {
+ const active = typeof document !== 'undefined' ? document.activeElement : null;
+ if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
+ const act = active.dataset.act;
+ if (act !== 'removeQ' && act !== 'moveUp' && act !== 'moveDown' && act !== 'clearQ') return null;
+ const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
+ const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
+ return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
 
 export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar();
- const head = '<div class="nphead"><h2>Now playing</h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></div>';
+ // Full screen and the mini player open from here too; the panel's own hide button stays last.
+ const head = '<div class="nphead"><h2>Now playing</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
  else {
@@ -148,16 +163,7 @@ export function renderNP() {
  const up = S.up.slice(0, UP_NEXT_CAP);
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
  cancelWithin(np);
- const active = typeof document !== 'undefined' ? document.activeElement : null;
- let focusSpec = null;
- if (active && typeof np.contains === 'function' && np.contains(active) && active.dataset) {
-  const act = active.dataset.act;
-  if (act === 'removeQ' || act === 'moveUp' || act === 'moveDown' || act === 'clearQ') {
-   const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
-   const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
-   focusSpec = {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
-  }
- }
+ const focusSpec = upFocusSpec(np);
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
@@ -213,7 +219,7 @@ export function onPlayerChange(opts = {}) {
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
  if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
  else if (!changed && songId) resumeSongTransitionPlaces(songId);
  lastShownSong = songId;

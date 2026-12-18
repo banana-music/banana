@@ -32,7 +32,10 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
         art::{self, ArtReader, ArtSources, MemoryArt},
-        bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
+        bridge::{
+            IpcBridge, LocalFrame, Probe, ProbeAction, WindowMode, guard_delivery_script,
+            is_delivery_url,
+        },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg},
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
@@ -106,6 +109,8 @@ mod desktop {
         WindowTheme {
             light: bool,
         },
+        /// The page entered or left the compact mini player, or changed whether it stays on top.
+        WindowMode(WindowMode),
         /// Open the folder picker; carries the saved folders to check the pick against.
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
@@ -177,6 +182,26 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
+        /// The window as it was before the mini player shrank it; `Some` while the mini player is on.
+        normal: Option<NormalWindow>,
+        /// Where the mini player last sat, so it comes back to the same spot.
+        mini_at: Option<PhysicalPosition<i32>>,
+    }
+
+    /// The mini player's inner size, its smallest size, and the normal window's smallest size (the same 720 by 560 the window
+    /// is built with). All logical pixels.
+    const MINI_SIZE: (f64, f64) = (380.0, 176.0);
+    const MINI_MIN: (f64, f64) = (300.0, 140.0);
+    const NORMAL_MIN: (f64, f64) = (720.0, 560.0);
+    /// The gap the mini player keeps from the screen's right and bottom edges the first time it opens (the bottom one clears
+    /// the taskbar).
+    const MINI_MARGIN: (f64, f64) = (24.0, 72.0);
+
+    /// What leaving the mini player puts back.
+    struct NormalWindow {
+        size: PhysicalSize<u32>,
+        position: Option<PhysicalPosition<i32>>,
+        maximized: bool,
     }
 
     fn ui_response(
@@ -198,7 +223,7 @@ mod desktop {
             let active_generation = Rc::clone(&self.generation);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
-            let theme_proxy = self.proxy.clone();
+            let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
@@ -246,13 +271,16 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
-                        let theme_proxy = theme_proxy.clone();
-                        ipc.receive_with(
+                        let local_proxy = local_proxy.clone();
+                        ipc.receive_local(
                             &request.uri().to_string(),
                             request.body(),
                             &core,
-                            move |light| {
-                                let _ = theme_proxy.send_event(UserEvent::WindowTheme { light });
+                            move |frame| {
+                                let _ = local_proxy.send_event(match frame {
+                                    LocalFrame::Theme(light) => UserEvent::WindowTheme { light },
+                                    LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
+                                });
                             },
                         );
                     }
@@ -291,6 +319,61 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
             }
+        }
+
+        /// Shrinks the window into the compact mini player (and keeps it above other windows when asked), or puts the normal
+        /// window back exactly as it was: size, place and maximized state. Playback is not touched: the page stays loaded.
+        fn apply_window_mode(&mut self, mode: WindowMode) {
+            if mode.mini {
+                if self.normal.is_none() {
+                    // Take the window out of the maximized state first: the size to come back to is the restored one.
+                    let maximized = self.window.is_maximized();
+                    if maximized {
+                        self.window.set_maximized(false);
+                    }
+                    self.normal = Some(NormalWindow {
+                        size: self.window.inner_size(),
+                        position: self.window.outer_position().ok(),
+                        maximized,
+                    });
+                    // The smallest size goes down before the size does, so the window can reach the mini size.
+                    self.window
+                        .set_min_inner_size(Some(LogicalSize::new(MINI_MIN.0, MINI_MIN.1)));
+                    self.window
+                        .set_inner_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1));
+                    if let Some(at) = self.mini_at.or_else(|| self.corner()) {
+                        self.window.set_outer_position(at);
+                    }
+                }
+                self.window.set_always_on_top(mode.on_top);
+            } else if let Some(normal) = self.normal.take() {
+                self.mini_at = self.window.outer_position().ok();
+                self.window.set_always_on_top(false);
+                // The smallest size goes back up first, then the old size, place and state.
+                self.window
+                    .set_min_inner_size(Some(LogicalSize::new(NORMAL_MIN.0, NORMAL_MIN.1)));
+                self.window.set_inner_size(normal.size);
+                if let Some(at) = normal.position {
+                    self.window.set_outer_position(at);
+                }
+                if normal.maximized {
+                    self.window.set_maximized(true);
+                }
+            }
+        }
+
+        /// The bottom right corner of the screen the window is on, for the mini player's first place.
+        fn corner(&self) -> Option<PhysicalPosition<i32>> {
+            let monitor = self.window.current_monitor()?;
+            let (at, area) = (monitor.position(), monitor.size());
+            let (size, scale) = (self.window.outer_size(), self.window.scale_factor());
+            let x = at.x + i32::try_from(area.width).ok()?
+                - i32::try_from(size.width).ok()?
+                - (MINI_MARGIN.0 * scale) as i32;
+            let y = at.y + i32::try_from(area.height).ok()?
+                - i32::try_from(size.height).ok()?
+                - (MINI_MARGIN.1 * scale) as i32;
+            Some(PhysicalPosition::new(x.max(at.x), y.max(at.y)))
         }
 
         fn deliver(&self, messages: Vec<Outbound>) {
@@ -627,6 +710,8 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             light: false,
+            normal: None,
+            mini_at: None,
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
@@ -711,6 +796,12 @@ mod desktop {
                     ready = finished;
                     if ready {
                         probe.page_loaded(generation);
+                        // A page that loads again (a rebuilt web view) starts in the normal window, so a window left
+                        // small by the old page's mini player is put back.
+                        view.apply_window_mode(WindowMode {
+                            mini: false,
+                            on_top: false,
+                        });
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
                             view.window.set_visible(true);
@@ -739,6 +830,7 @@ mod desktop {
                 Event::UserEvent(UserEvent::WindowTheme { light }) => {
                     view.apply_window_theme(light);
                 }
+                Event::UserEvent(UserEvent::WindowMode(mode)) => view.apply_window_mode(mode),
                 Event::UserEvent(UserEvent::PickFolder(roots)) => {
                     // The dialog is modal over the window; it ends before the next event.
                     if let Some(picked) = pick_folder(&view.window) {

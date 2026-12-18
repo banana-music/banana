@@ -97,7 +97,7 @@ test('SoundCloud credit markup reuses no layout class', () => {
   const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'upacts', 'upact', 'nptitle', 'sub', 'bigart', 'npwarn', 'open', 'barcover', 'coverarrow', 'up']);
   const markup = [env.el('#np').innerHTML, nowHtml(song(S.cur.song)), sc.linkPanel(TRACK)].join('');
   const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/)).filter(Boolean));
-  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
+  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'nphbtns', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
   assert.deepEqual(odd, []);
   assert.ok(!used.has('bar') && !used.has('row'), 'no player-bar or row class on credit markup');
 });
