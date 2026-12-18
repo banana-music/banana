@@ -16,7 +16,7 @@ Object.assign(globalThis, { ResizeObserver: class { observe() {} }, addEventList
 try { await import('../../ui/js/main.js'); }
 finally { document.addEventListener = realAdd; document.querySelector = realQuery; Object.assign(globalThis, savedGlobals); }
 
-const { onBridge, quiet } = await import('../../ui/js/host.js');
+const { A, onBridge, quiet } = await import('../../ui/js/host.js');
 const { Lib, S, song, store, loadLibrary, flushSave } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
@@ -44,7 +44,8 @@ const button = (dataset, attrs = {}) => {
 };
 const reset = () => {
  quiet(0, 'added', ''); sleep.cancelSleep(); resetProviderState(); setRoute({ name: 'home' }); loadLibrary(DEMO);
- S.up = []; S.cur = null; S.playing = false; S.locked = false; menu.hidden = true; toastEl.hidden = true; env.take();
+ S.up = []; S.cur = null; S.playing = false; S.locked = false; menu.hidden = true; toastEl.hidden = true;
+ const status = env.el('#songInfoStatus'); status.innerHTML = ''; status.hidden = true; env.take();
 };
 const localSong = () => { onBridge({ op: 'library', payload: localLibrary([{ id: 'al.info', size: 2, title: 'Info Album' }]) }); return localId(1); };
 const withNavigator = async (value, fn) => {
@@ -68,7 +69,8 @@ test('local song info shows known metadata, optional credits and file fields, an
  m = info.songInfo(id);
  assert.equal(m.format, 'FLAC'); assert.equal(m.bitrate, '1000 kbps'); assert.equal(m.sampleRate, '48000 Hz'); assert.equal(m.filePath, 'C:\\Music\\Song 1.flac');
  assert.equal(m.label, 'Test Label'); assert.equal(m.writers, 'Writer A, Writer B'); assert.equal(m.producers, 'Producer P'); assert.equal(m.composers, 'Composer C');
- assert.equal(m.copy.path, 'C:\\Music\\Song 1.flac'); assert.match(m.copy.info, /Label: Test Label\nWriters: Writer A, Writer B\nProducers: Producer P\nComposers: Composer C\nFormat: FLAC\nBitrate: 1000 kbps\nSample rate: 48000 Hz\nFile: C:\\Music\\Song 1\.flac/);
+ assert.equal(m.copy.path, 'C:\\Music\\Song 1.flac'); assert.match(m.copy.info, /Label: Test Label\nWriters: Writer A, Writer B\nProducers: Producer P\nComposers: Composer C\nFormat: FLAC\nBitrate: 1000 kbps\nSample rate: 48000 Hz$/);
+ assert.doesNotMatch(m.copy.info, /File:|C:\\Music\\Song 1\.flac/, 'shared song info leaves out the local file path');
  assert.equal(runSongPick(id, 'info'), true);
  assert.equal(dialog.open, true);
  for (const text of ['Song 1', 'Artist One', 'Info Album', '2020', '3:00', 'FLAC', '1000 kbps', '48000 Hz', 'C:\\Music\\Song 1.flac', 'Test Label', 'Writer A, Writer B', 'Producer P', 'Composer C', 'Copy file path']) assert.ok(dialog.innerHTML.includes(text), text);
@@ -148,6 +150,7 @@ test('Copy actions report success and failure through the clipboard, and Share p
  await withNavigator({ clipboard: { writeText: async text => { copied = text; } } }, async () => {
   assert.equal(await info.copySongField(id, 'copyInfo'), true);
   assert.equal(copied, info.songInfo(id).copy.info);
+  assert.doesNotMatch(copied, /File:|C:\\Music\\Song 1\.flac/, 'Copy song info omits the local file path');
   assert.match(toastEl.innerHTML, /Copied song info/);
   assert.equal(await info.copySongField(id, 'copyTitle'), true); assert.equal(copied, 'Song 1'); assert.match(toastEl.innerHTML, /Copied title/);
   assert.equal(await info.copySongField(id, 'copyArtistTitle'), true); assert.equal(copied, 'Artist One - Song 1'); assert.match(toastEl.innerHTML, /Copied artist and title/);
@@ -157,19 +160,32 @@ test('Copy actions report success and failure through the clipboard, and Share p
   assert.equal(await info.copySongField(id, 'copyTitle'), false);
   assert.ok(toastEl.innerHTML.includes('Couldn&#39;t copy to clipboard.'));
  });
- // Menu copy action through main.js click wiring reaches the clipboard.
+ // While Song info is open, confirmations show in the dialog instead of the page toast behind its backdrop.
+ assert.equal(info.openSongInfo(id), true);
+ toastEl.hidden = true; env.el('#songInfoStatus').hidden = true; env.el('#songInfoStatus').innerHTML = '';
+ await withNavigator({ clipboard: { writeText: async text => { copied = text; } } }, async () => {
+  assert.equal(await info.copySongField(id, 'copyTitle'), true);
+  assert.equal(copied, 'Song 1');
+  assert.equal(env.el('#songInfoStatus').hidden, false);
+  assert.match(env.el('#songInfoStatus').innerHTML, /Copied title/);
+  assert.equal(toastEl.hidden, true, 'the page toast stays hidden while the dialog shows the confirmation');
+ });
+ info.closeSongInfo();
+ // Menu copy action through main.js click wiring reaches the clipboard with the dialog closed (page toast).
  copied = null;
  await withNavigator({ clipboard: { writeText: async text => { copied = text; } } }, async () => {
   fire('click', { target: button({ act: 'copyArtistTitle', id }) });
   await new Promise(r => setTimeout(r, 0));
   assert.equal(copied, 'Artist One - Song 1');
+  assert.match(toastEl.innerHTML, /Copied artist and title/);
  });
- // System share is used when available and receives the same copy text.
+ // System share is used when available and receives the same copy text, also without the local file path.
  let shared = null;
  await withNavigator({ share: async payload => { shared = payload; }, clipboard: { writeText: async () => { throw new Error('must not copy'); } } }, async () => {
   assert.equal(await info.shareSong(id), true);
   assert.equal(shared.title, 'Song 1');
   assert.equal(shared.text, info.songInfo(id).copy.info);
+  assert.doesNotMatch(shared.text, /File:|C:\\Music\\Song 1\.flac/, 'Share never reveals the local file path');
   assert.match(toastEl.innerHTML, /Shared/);
  });
  // Without system share, Share falls back to copying song info.
@@ -267,35 +283,80 @@ test('an expired minute timer clears first and pauses only if music is playing',
  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
 });
 
-test('end of track clears and pauses the next song at the track boundary, and ends when playback stops', () => {
+test('end of track clears and pauses the next song at the track boundary, and stays armed while the same entry is paused', () => {
  reset();
- S.cur = { key: 501, song: 'a' }; S.playing = true;
+ const id = localSong();
+ S.cur = { key: 501, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
  assert.equal(sleep.setSleepEndOfTrack(), true);
- assert.deepEqual(JSON.parse(localStorage.getItem(sleep.SLEEP_KEY)), { mode: 'track', trackKey: 501, trackId: 'a' });
+ assert.deepEqual(JSON.parse(localStorage.getItem(sleep.SLEEP_KEY)), { mode: 'track', trackKey: 501, trackId: id });
  assert.equal(sleep.sleepStatus().buttonText, 'End of track');
  assert.equal(sleep.sleepButtonLabel(), 'Sleep timer: pause at end of track. Open sleep timer options.');
  assert.equal(sleep.tickSleep(), false, 'same entry still playing stays armed');
  env.take();
- S.cur = { key: 502, song: 'b' }; S.playing = true;
+ // Pausing the same entry does not cancel the timer; resuming keeps it armed for the next entry.
+ S.playing = false; S.posMs = 500; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), false, 'pausing the same entry leaves End of track armed');
+ assert.equal(sleep.sleepStatus().active, true);
+ assert.ok(localStorage.getItem(sleep.SLEEP_KEY), 'the armed timer stays persisted while paused');
+ S.playing = true; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), false, 'resuming the same entry stays armed');
+ S.cur = { key: 502, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
  assert.equal(sleep.tickSleep(), true, 'next entry started at the track boundary');
  assert.deepEqual(env.take(), [['togglePlay', undefined]], 'the newly started next track is paused at once');
- assert.equal(sleep.sleepStatus().active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
- // Playback stopping while the same entry stays current ends the timer without sending a play or pause toggle.
- reset();
- S.cur = { key: 503, song: 'c' }; S.playing = true;
- sleep.setSleepEndOfTrack();
- sleep.tickSleep();
- S.playing = false;
- env.take();
- assert.equal(sleep.tickSleep(), true);
- assert.deepEqual(env.take(), []);
  assert.equal(sleep.sleepStatus().active, false);
  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
  // End of track cannot be armed with no current song.
  reset();
  assert.equal(sleep.setSleepEndOfTrack(), false);
  assert.equal(sleep.sleepStatus().active, false);
+});
+
+test('end of track pauses a Repeat one restart of the same entry, but ignores a manual seek back to the start', () => {
+ reset();
+ const id = localSong();
+ S.cur = { key: 601, song: id }; S.playing = true; S.repeat = 'one'; S.posMs = 170000; S.at = performance.now();
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ assert.equal(sleep.tickSleep(), false);
+ // A manual seek back to the start is a user jump, not the end of the track.
+ A.seek(0);
+ env.take();
+ assert.equal(sleep.tickSleep(), false, 'a manual seek to the start does not count as track end');
+ assert.equal(sleep.sleepStatus().active, true, 'Repeat one stays armed after a manual seek back');
+ assert.deepEqual(env.take(), [], 'no pause is sent for a manual seek');
+ // Playing on to the end and the host restarting the same entry at 0 is the track boundary.
+ S.posMs = 179600; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), false);
+ S.posMs = 0; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), true, 'Repeat one restarted the same entry at 0');
+ assert.deepEqual(env.take(), [['togglePlay', undefined]], 'the restarted song is paused once');
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
+});
+
+test('end of track clears quietly when playback finishes on the same entry', () => {
+ reset();
+ const id = localSong();
+ S.cur = { key: 603, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
+ assert.equal(sleep.setSleepEndOfTrack(), true);
+ assert.equal(sleep.tickSleep(), false);
+ env.take();
+ S.playing = false; S.posMs = 180000; S.at = performance.now();
+ assert.equal(sleep.tickSleep(), true, 'an entry resting at its ended position ends the timer');
+ assert.deepEqual(env.take(), [], 'already stopped: no toggle is sent');
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
+ // A host that resets an ended track to 0 while stopped also clears quietly rather than toggling playback on.
+ reset();
+ const other = localSong();
+ S.cur = { key: 604, song: other }; S.playing = true; S.posMs = 179600; S.at = performance.now();
+ sleep.setSleepEndOfTrack();
+ assert.equal(sleep.tickSleep(), false);
+ S.playing = false; S.posMs = 0; S.at = performance.now();
+ env.take();
+ assert.equal(sleep.tickSleep(), true);
+ assert.deepEqual(env.take(), []);
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
 });
 
 test('sleep timer persistence restores only a valid active timer and clears expired or stale ones', () => {

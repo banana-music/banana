@@ -1,4 +1,4 @@
-import {S} from './state.js';
+import {S, position, seekMarker, song} from './state.js';
 
 /* ---------- Sleep timer ----------
    A UI-owned timer with three fixed lengths and an end-of-track mode. Minute timers count wall-clock time and persist in
@@ -8,7 +8,7 @@ import {S} from './state.js';
    started. Settings changes come through callbacks bound by main.js, keeping this module free of host or view imports. */
 export const SLEEP_KEY = 'banana.sleepTimer.v1';
 export const SLEEP_CHOICES = [15, 30, 60];
-export const SLEEP = {mode: null, endsAt: 0, trackKey: null, trackId: null, sawPlaying: false, seenCurrent: false, initialized: false};
+export const SLEEP = {mode: null, endsAt: 0, trackKey: null, trackId: null, sawPlaying: false, seenCurrent: false, lastPos: 0, lastSeek: 0, initialized: false};
 let pausePlayback = () => {};
 let stateListener = () => {};
 let tickListener = () => {};
@@ -44,7 +44,7 @@ export function sleepMenuItems(status = sleepStatus()) {
 
 function stop() {
  SLEEP.mode = null; SLEEP.endsAt = 0; SLEEP.trackKey = null; SLEEP.trackId = null;
- SLEEP.sawPlaying = false; SLEEP.seenCurrent = false;
+ SLEEP.sawPlaying = false; SLEEP.seenCurrent = false; SLEEP.lastPos = 0; SLEEP.lastSeek = 0;
  lastTickKey = '';
 }
 function persist() {
@@ -110,6 +110,7 @@ export function setSleepEndOfTrack() {
  if (!S.cur) return false;
  stop();
  SLEEP.mode = 'track'; SLEEP.trackKey = S.cur.key; SLEEP.trackId = S.cur.song; SLEEP.seenCurrent = true; SLEEP.sawPlaying = !!S.playing;
+ SLEEP.lastPos = position(); SLEEP.lastSeek = seekMarker.count;
  arm(sleepStatus());
  return true;
 }
@@ -159,16 +160,32 @@ export function tickSleep(now = Date.now()) {
   tickUpdate();
   return false;
  }
+ const pos = position();
  if (!SLEEP.seenCurrent) {
   SLEEP.seenCurrent = true;
+  SLEEP.lastPos = pos; SLEEP.lastSeek = seekMarker.count;
   if (cur.key !== SLEEP.trackKey || cur.song !== SLEEP.trackId) { finish(true, 'track-changed'); return true; }
-  if (S.playing) { SLEEP.sawPlaying = true; tickUpdate(); return false; }
-  finish(false, 'stopped');
-  return true;
+  if (S.playing) SLEEP.sawPlaying = true;
+  tickUpdate();
+  return false;
  }
  if (cur.key !== SLEEP.trackKey || cur.song !== SLEEP.trackId) { finish(true, 'track-changed'); return true; }
- if (S.playing) { SLEEP.sawPlaying = true; tickUpdate(); return false; }
- if (SLEEP.sawPlaying) { finish(false, 'stopped'); return true; }
+ const dur = Number(song(cur.song)?.durationMs) || 0;
+ const manualSeek = seekMarker.count !== SLEEP.lastSeek;
+ if (manualSeek) SLEEP.lastSeek = seekMarker.count;
+ // Repeat one restarts the same entry at 0 while still playing, so the entry id never changes. A manual seek back carries
+ // seekMarker, so it is not an end. The same jump without a seek while stopped is a host resetting an ended track.
+ const wrapped = !manualSeek && dur > 0 && SLEEP.lastPos >= dur / 2 && pos + 1000 < SLEEP.lastPos;
+ if (wrapped) { finish(S.playing, 'track-ended'); return true; }
+ if (S.playing) {
+  SLEEP.sawPlaying = true;
+  SLEEP.lastPos = pos;
+  tickUpdate();
+  return false;
+ }
+ // A user pause on the same entry stays armed; only an entry resting at its ended position clears quietly.
+ if (dur > 0 && pos >= dur - 250) { finish(false, 'track-ended'); return true; }
+ SLEEP.lastPos = pos;
  tickUpdate();
  return false;
 }

@@ -9,8 +9,9 @@ import {toast} from './ui/toast.js';
    duration; optional label/credit and file fields are shown when a future host supplies them and stay "Not provided" when
    they do not. Apple catalog songs add the credited artist names Apple returned, but this page never receives an Apple
    storefront, so an Apple Music link is offered only if a storefront was genuinely supplied; none is invented. SoundCloud
-   rows carry their canonical public permalink and can copy it. Local rows never get a link, and a file path is copyable
-   only when the row actually has one. */
+   rows carry their canonical public permalink and can copy it. Local rows never get a link, and a file path is shown and
+   separately copyable only when the row actually has one; Share and Copy song info omit it because a local path can reveal
+   the account name. */
 export const NOT_PROVIDED = 'Not provided';
 const str = v => typeof v === 'string' ? v.trim() : '';
 const list = v => Array.isArray(v) ? v.map(str).filter(Boolean).join(', ') : str(v);
@@ -103,7 +104,6 @@ export function songInfo(id, s = song(id)) {
  if (m.format) lines.push('Format: ' + m.format);
  if (m.bitrate) lines.push('Bitrate: ' + m.bitrate);
  if (m.sampleRate) lines.push('Sample rate: ' + m.sampleRate);
- if (m.filePath) lines.push('File: ' + m.filePath);
  if (m.link) lines.push('Link: ' + m.link.url);
  m.copy.info = lines.join('\n');
  return m;
@@ -117,6 +117,7 @@ export function songInfoHtml(id, s = song(id)) {
  if (!m) return '';
  const linkValue = m.link ? '<a class="textlink" href="' + esc(m.link.url) + '" target="_blank" rel="noopener noreferrer">' + esc(m.link.url) + '</a>' : '';
  let html = '<div class="prompt songinfo" role="document"><h2 id="songInfoTitle">Song info</h2>' +
+  '<p class="infoStatus" id="songInfoStatus" role="status" aria-live="polite" hidden></p>' +
   '<dl class="infoRows" aria-label="Song details">' +
   textRow('Title', m.title) + textRow('Artists', m.artists) + textRow('Album', m.album) + textRow('Year', m.year) + textRow('Duration', m.duration) + textRow('Source', m.source) +
   ((m.apple || m.sc) ? row('Link', linkValue) : '') + '</dl>' +
@@ -144,6 +145,8 @@ export function openSongInfo(id) {
  if (!d) return false;
  d.innerHTML = songInfoHtml(target, s);
  d.dataset.id = String(target);
+ const status = $('#songInfoStatus');
+ if (status) { status.innerHTML = ''; status.hidden = true; }
  if (!d.open) d.showModal();
  return true;
 }
