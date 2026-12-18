@@ -1457,9 +1457,10 @@ fn apple_browse_payload_is_exact_and_bounded() {
 #[test]
 fn apple_browse_outbound_messages_have_exact_json() {
     use crate::{
-        AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem,
-        AppleBrowseSongRow, AppleRowAvailability, CollectionScope, MAX_APPLE_BROWSE_ROWS,
-        MAX_FRAME_BYTES, Outbound, ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+        AppleBrowseArtKey, AppleBrowseCard, AppleBrowseEnabled, AppleBrowseFailure,
+        AppleBrowseItem, AppleBrowseSongRow, AppleRowAvailability, CollectionScope,
+        MAX_APPLE_BROWSE_ROWS, MAX_FRAME_BYTES, Outbound, ResourceKind, ResourceNamespace,
+        ResourceProvider, ResourceRef,
     };
     use banana_core::ids::{CatalogId, TrackIdentity};
     use banana_core::track::{PlainText, TrackMeta};
@@ -1526,19 +1527,21 @@ fn apple_browse_outbound_messages_have_exact_json() {
                 position: 0,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
+                art_key: AppleBrowseArtKey::new("b7-0"),
             }),
             AppleBrowseItem::Song(AppleBrowseSongRow {
                 occurrence_key: "w3-7-1".into(),
                 position: 1,
                 track: track.clone(),
                 availability: AppleRowAvailability::Playable,
+                art_key: None,
             }),
             AppleBrowseItem::Card(AppleBrowseCard {
                 reference: apple(ResourceNamespace::Library, ResourceKind::Playlist, "d9"),
                 title: "Road trip".into(),
                 subtitle: Some("Made for You".into()),
                 track_count: Some(12),
-                art_key: None,
+                art_key: AppleBrowseArtKey::new("b7-2"),
             }),
         ],
         next_cursor: Some("k14".into()),
@@ -1559,7 +1562,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                         "occurrenceKey": "w3-7-0",
                         "position": 0,
                         "track": serde_json::to_value(&track).unwrap(),
-                        "availability": "playable"
+                        "availability": "playable",
+                        "artKey": "b7-0"
                     },
                     {
                         "kind": "song",
@@ -1573,7 +1577,8 @@ fn apple_browse_outbound_messages_have_exact_json() {
                         "reference": {"provider": "appleMusic", "namespace": "library", "kind": "playlist", "id": "d9"},
                         "title": "Road trip",
                         "subtitle": "Made for You",
-                        "trackCount": 12
+                        "trackCount": 12,
+                        "artKey": "b7-2"
                     }
                 ],
                 "next_cursor": "k14"
@@ -1670,7 +1675,62 @@ fn apple_browse_outbound_messages_have_exact_json() {
             "payload": {"id": 5, "provider": "appleMusic", "generation": 0, "view": "favorites", "code": "favoritesUnavailable"}
         })
     );
-    // A full bounded page still fits the transport frame.
+    // The browse art event: exact snake_case payload fields, typed key, collection scope and local route path.
+    let art = Outbound::AppleBrowseArt {
+        provider: ResourceProvider::AppleMusic,
+        generation: 3,
+        collection: CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c7".into(),
+            revision: 2,
+        },
+        art_key: AppleBrowseArtKey::new("b1e-4").unwrap(),
+        resource_id: "w3-1e-4".into(),
+        art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&art).unwrap(),
+        json!({
+            "op": "appleBrowseArt",
+            "payload": {
+                "provider": "appleMusic",
+                "generation": 3,
+                "collection": {"provider": "appleMusic", "key": "c7", "revision": 2},
+                "art_key": "b1e-4",
+                "resource_id": "w3-1e-4",
+                "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"
+            }
+        })
+    );
+    // Art keys are strictly bounded opaque handles: no URL, path, empty text or over-long value.
+    let longest_key = "k".repeat(crate::MAX_APPLE_BROWSE_ART_KEY_BYTES);
+    for valid in ["b1e-4", "A_b-9", longest_key.as_str()] {
+        assert_eq!(
+            AppleBrowseArtKey::new(valid).expect("valid key").as_str(),
+            valid
+        );
+        assert_eq!(
+            serde_json::to_value(AppleBrowseArtKey::new(valid).unwrap()).unwrap(),
+            json!(valid)
+        );
+    }
+    let overlong_key = "k".repeat(crate::MAX_APPLE_BROWSE_ART_KEY_BYTES + 1);
+    for bad in [
+        "",
+        "a b",
+        "a/b",
+        "/art/0123456789abcdef0123456789abcdef.jpg",
+        "https://example.test/x",
+        "a.b",
+        overlong_key.as_str(),
+    ] {
+        assert!(AppleBrowseArtKey::new(bad).is_none(), "{bad:?}");
+        assert!(
+            serde_json::from_value::<AppleBrowseArtKey>(json!(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    // A full bounded page with keys on every row still fits the transport frame.
     let rows: Vec<AppleBrowseItem> = (0..MAX_APPLE_BROWSE_ROWS)
         .map(|n| {
             AppleBrowseItem::Song(AppleBrowseSongRow {
@@ -1685,6 +1745,7 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     ..track.clone()
                 },
                 availability: AppleRowAvailability::Playable,
+                art_key: AppleBrowseArtKey::new(format!("b7-{n}")),
             })
         })
         .collect();

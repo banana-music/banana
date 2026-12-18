@@ -450,6 +450,242 @@ fn thumbnails_are_served_capped_apart_and_never_push_out_the_main_list() {
 }
 
 #[test]
+fn the_main_and_shared_cover_lists_enforce_count_and_byte_budgets_separately() {
+    assert_eq!(MEMORY_ART_CAP, 64);
+    assert_eq!(MEMORY_ART_MAX_BYTES, 16 * 1024 * 1024);
+    assert_eq!(THUMB_ART_CAP, 150);
+    assert_eq!(THUMB_ART_MAX_BYTES, 16 * 1024 * 1024);
+    let memory = MemoryArt::default();
+    // Main list: 16 MiB total. Three 6 MiB images evict the oldest, leaving two.
+    let six_mib = vec![1u8; 6 * 1024 * 1024];
+    for n in 0..3 {
+        memory.insert(
+            &format!("https://is1.mzstatic.com/main-{n}.jpg"),
+            ArtKind::Jpeg,
+            six_mib.clone(),
+        );
+    }
+    assert_eq!(memory.len(), 2);
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/main-0.jpg"),
+        None
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/main-1.jpg")
+            .is_some()
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/main-2.jpg")
+            .is_some()
+    );
+
+    // Cover list: 16 MiB total. Three 6 MiB covers evict the oldest cover, without touching the main list.
+    let six_mib = vec![2u8; 6 * 1024 * 1024];
+    for n in 0..3 {
+        memory.insert_thumb(
+            &format!("https://is1.mzstatic.com/cover-{n}.jpg"),
+            ArtKind::Jpeg,
+            six_mib.clone(),
+        );
+    }
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/cover-0.jpg"),
+        None
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/cover-1.jpg")
+            .is_some()
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/cover-2.jpg")
+            .is_some()
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/main-2.jpg")
+            .is_some()
+    );
+
+    // Count caps still hold under the byte caps.
+    let covers_before = memory.len();
+    for n in 3..3 + THUMB_ART_CAP {
+        memory.insert_thumb(
+            &format!("https://is1.mzstatic.com/small-{n}.jpg"),
+            ArtKind::Jpeg,
+            vec![1],
+        );
+    }
+    assert_eq!(
+        memory.len(),
+        covers_before - 2 + THUMB_ART_CAP,
+        "the two larger covers left as the small ones filled the cap"
+    );
+    let main_before = memory.len();
+    for n in 0..MEMORY_ART_CAP {
+        memory.insert(
+            &format!("https://is1.mzstatic.com/main-small-{n}.jpg"),
+            ArtKind::Jpeg,
+            vec![1],
+        );
+    }
+    assert_eq!(
+        memory.len(),
+        main_before - 2 + MEMORY_ART_CAP,
+        "the main count cap evicted the two earlier images, not the cover list"
+    );
+}
+
+#[test]
+fn artwork_fetches_started_before_clear_thumbs_cannot_insert_after_the_purge() {
+    let memory = MemoryArt::default();
+    let old_epoch = memory.epoch();
+    let old = memory
+        .insert_thumb_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-cover.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        )
+        .expect("current epoch inserts");
+    assert!(old.starts_with("/art/"));
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/old-cover.jpg")
+            .is_some()
+    );
+    memory.clear_thumbs();
+    assert!(memory.is_empty());
+    assert_ne!(memory.epoch(), old_epoch);
+    assert_eq!(
+        memory.insert_thumb_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-cover.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        ),
+        None,
+        "a cover fetch from before the purge cannot repopulate the shared list"
+    );
+    assert_eq!(
+        memory.insert_at(
+            old_epoch,
+            "https://is1.mzstatic.com/old-playing.jpg",
+            ArtKind::Jpeg,
+            b"old".to_vec(),
+        ),
+        None,
+        "a playing fetch from before the purge cannot repopulate the main list"
+    );
+    assert!(memory.is_empty());
+    let fresh_epoch = memory.epoch();
+    let fresh = memory
+        .insert_thumb_at(
+            fresh_epoch,
+            "https://is1.mzstatic.com/new-cover.jpg",
+            ArtKind::Jpeg,
+            b"new".to_vec(),
+        )
+        .expect("new epoch inserts");
+    assert!(fresh.starts_with("/art/"));
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/new-cover.jpg"),
+        Some(fresh)
+    );
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/old-cover.jpg")
+            .is_none()
+    );
+}
+
+#[test]
+fn clearing_shared_covers_keeps_the_main_list() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let main = memory.insert(
+        "https://is1.mzstatic.com/playing.jpg",
+        ArtKind::Jpeg,
+        b"playing".to_vec(),
+    );
+    let browse_cover = memory.insert_thumb(
+        "https://is1.mzstatic.com/browse-1.jpg",
+        ArtKind::Jpeg,
+        b"browse".to_vec(),
+    );
+    let other_cover = memory.insert_thumb(
+        "https://is1.mzstatic.com/search-1.jpg",
+        ArtKind::Jpeg,
+        b"search".to_vec(),
+    );
+    let uri = |route: &str| format!("banana://localhost{route}");
+    assert!(serve_art(&sources, "GET", &uri(&browse_cover)).is_some());
+    assert!(serve_art(&sources, "GET", &uri(&other_cover)).is_some());
+    memory.clear_thumbs();
+    assert!(serve_art(&sources, "GET", &uri(&browse_cover)).is_none());
+    assert!(serve_art(&sources, "GET", &uri(&other_cover)).is_none());
+    assert!(serve_art(&sources, "GET", &uri(&main)).is_some());
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/browse-1.jpg"),
+        None
+    );
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/search-1.jpg"),
+        None
+    );
+    assert_eq!(
+        memory.find_source("https://is1.mzstatic.com/playing.jpg"),
+        Some(main)
+    );
+    assert_eq!(memory.len(), 1);
+}
+
+#[test]
+fn adopting_a_cover_keeps_the_cover_copy_and_respects_the_main_byte_budget() {
+    let memory = MemoryArt::default();
+    let six_mib = |fill: u8| vec![fill; 6 * 1024 * 1024];
+    // Two main images fit (12 MiB of 16 MiB).
+    memory.insert("https://is1.mzstatic.com/a.jpg", ArtKind::Jpeg, six_mib(1));
+    memory.insert("https://is1.mzstatic.com/b.jpg", ArtKind::Jpeg, six_mib(2));
+    let shared = "https://is1.mzstatic.com/shared.jpg";
+    let cover = memory.insert_thumb(shared, ArtKind::Jpeg, six_mib(3));
+    assert_eq!(memory.find_source(shared), Some(cover.clone()));
+    // Adopting adds a 6 MiB main copy: 12 + 6 > 16 evicts the oldest main image, not the cover.
+    let adopted = memory.adopt(shared).expect("adopted");
+    assert_ne!(adopted, cover);
+    assert_eq!(memory.find_source("https://is1.mzstatic.com/a.jpg"), None);
+    assert!(
+        memory
+            .find_source("https://is1.mzstatic.com/b.jpg")
+            .is_some()
+    );
+    assert_eq!(memory.find_source(shared), Some(adopted.clone()));
+    assert_eq!(memory.len(), 3, "two main images and the kept cover copy");
+    // A held oversized image is judged by the single cover byte rule.
+    memory.insert(
+        "https://is1.mzstatic.com/big-cover.jpg",
+        ArtKind::Jpeg,
+        vec![4u8; 256 * 1024 + 1],
+    );
+    assert_eq!(
+        memory.held_within("https://is1.mzstatic.com/big-cover.jpg", 256 * 1024),
+        Held::TooBig
+    );
+    memory.insert(
+        "https://is1.mzstatic.com/small-cover.jpg",
+        ArtKind::Jpeg,
+        vec![4u8; 256 * 1024],
+    );
+    assert!(matches!(
+        memory.held_within("https://is1.mzstatic.com/small-cover.jpg", 256 * 1024),
+        Held::Path(_)
+    ));
+}
+
+#[test]
 fn a_held_image_is_found_by_its_source_and_a_thumbnail_can_be_adopted_into_the_main_list() {
     let memory = MemoryArt::default();
     let source = "https://is1.mzstatic.com/shared.png";

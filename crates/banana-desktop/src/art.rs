@@ -133,14 +133,19 @@ pub trait ArtSource: Send + Sync {
 
 /// How many remote artwork images stay in memory. The oldest goes first.
 pub const MEMORY_ART_CAP: usize = 64;
+/// Total bytes the main artwork list may hold. The oldest images go first.
+pub const MEMORY_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// How many Apple search thumbnails stay in memory, in a list of their own. A burst of searches pushes out older
-/// thumbnails only, never the SoundCloud or now playing artwork in the [`MEMORY_ART_CAP`] list.
-pub const THUMB_ART_CAP: usize = 50;
+/// How many Apple covers stay in the shared cover list, kept apart from the main list. Search, artist and browse
+/// covers share it, so a burst of covers pushes out older covers only, never the SoundCloud or now playing artwork in
+/// the [`MEMORY_ART_CAP`] list. 150 entries fit a full search plus several visible Home/Library pages.
+pub const THUMB_ART_CAP: usize = 150;
+/// Total bytes the shared cover list may hold. The oldest covers go first.
+pub const THUMB_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Artwork the host downloaded for a SoundCloud link or an Apple item, kept in memory only:
-/// never written to disk, bounded by [`MEMORY_ART_CAP`] images of at most
-/// `banana_api::soundcloud::MAX_ARTWORK_BYTES` each, plus [`THUMB_ART_CAP`] search thumbnails.
+/// never written to disk, bounded by [`MEMORY_ART_CAP`] images and [`MEMORY_ART_MAX_BYTES`] bytes in the main list,
+/// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes.
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
@@ -150,8 +155,17 @@ pub struct MemoryArt {
 struct MemoryArtState {
     next: u64,
     entries: std::collections::VecDeque<MemoryArtEntry>,
-    /// Apple search thumbnails, oldest first.
+    /// Shared Apple search, artist and browse covers, oldest first.
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
+    /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
+    /// insert their bytes after it.
+    epoch: u64,
+}
+
+fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
+    entries.iter().fold(0usize, |total, entry| {
+        total.saturating_add(entry.bytes.len())
+    })
 }
 
 struct MemoryArtEntry {
@@ -186,17 +200,61 @@ impl MemoryArt {
         self.insert_main(&mut state, source, kind, bytes.into())
     }
 
-    /// Like [`MemoryArt::insert`], for an Apple search thumbnail: it goes in the thumbnail list, which is capped at
-    /// [`THUMB_ART_CAP`] and leaves the other list alone. An image already held under the same `source` in either list
-    /// keeps its key.
+    /// The current cleanup epoch. A fetch captures this before it starts and passes it to [`MemoryArt::insert_at`] or
+    /// [`MemoryArt::insert_thumb_at`], so bytes fetched for an account that has since signed out are discarded.
+    pub fn epoch(&self) -> u64 {
+        self.state.read().unwrap_or_else(|e| e.into_inner()).epoch
+    }
+
+    /// Like [`MemoryArt::insert`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
+    pub fn insert_at(
+        &self,
+        epoch: u64,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        (state.epoch == epoch).then(|| self.insert_main(&mut state, source, kind, bytes.into()))
+    }
+
+    /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
     pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = Self::find(&state, source, Some(kind)) {
+        self.insert_thumb_locked(&mut state, source, kind, bytes)
+    }
+
+    /// Like [`MemoryArt::insert_thumb`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
+    pub fn insert_thumb_at(
+        &self,
+        epoch: u64,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        (state.epoch == epoch).then(|| self.insert_thumb_locked(&mut state, source, kind, bytes))
+    }
+
+    fn insert_thumb_locked(
+        &self,
+        state: &mut MemoryArtState,
+        source: &str,
+        kind: ArtKind,
+        bytes: Vec<u8>,
+    ) -> String {
+        if let Some(found) = Self::find(state, source, Some(kind)) {
             return route_path(&found.key, kind);
         }
-        let key = self.fresh_key(&mut state);
-        if state.thumbs.len() >= THUMB_ART_CAP {
-            state.thumbs.pop_front();
+        let key = self.fresh_key(state);
+        let mut total = list_bytes(&state.thumbs);
+        while !state.thumbs.is_empty()
+            && (state.thumbs.len() >= THUMB_ART_CAP
+                || total.saturating_add(bytes.len()) > THUMB_ART_MAX_BYTES)
+        {
+            if let Some(old) = state.thumbs.pop_front() {
+                total = total.saturating_sub(old.bytes.len());
+            }
         }
         state.thumbs.push_back(MemoryArtEntry {
             key,
@@ -211,6 +269,14 @@ impl MemoryArt {
     pub fn find_source(&self, source: &str) -> Option<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
+    }
+
+    /// Drops every shared search, artist and browse cover and bumps the cleanup epoch atomically, leaving the main list
+    /// alone. Fetches that started before this reset can no longer insert their bytes when they complete.
+    pub fn clear_thumbs(&self) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.thumbs.clear();
+        state.epoch = state.epoch.wrapping_add(1);
     }
 
     /// What is held under `source`, judged for a search thumbnail: `Held::Path` only when the image is within `max_bytes`.
@@ -276,8 +342,14 @@ impl MemoryArt {
             return route_path(&found.key, kind);
         }
         let key = self.fresh_key(state);
-        if state.entries.len() >= MEMORY_ART_CAP {
-            state.entries.pop_front();
+        let mut total = list_bytes(&state.entries);
+        while !state.entries.is_empty()
+            && (state.entries.len() >= MEMORY_ART_CAP
+                || total.saturating_add(bytes.len()) > MEMORY_ART_MAX_BYTES)
+        {
+            if let Some(old) = state.entries.pop_front() {
+                total = total.saturating_sub(old.bytes.len());
+            }
         }
         state.entries.push_back(MemoryArtEntry {
             key,
