@@ -17,6 +17,7 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
 import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
@@ -71,6 +72,7 @@ document.addEventListener('click', e => {
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
+ if (listToolsAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
@@ -192,9 +194,14 @@ document.addEventListener('contextmenu', e => {
 });
 document.addEventListener('input', e => {
  const t = e.target;
+ if (t.dataset && typeof t.dataset.listFilter === 'string') { onListFilterEvent(e); return; }
  if (t.id === 'q') { onSearchInput(t.value); return; }
  if (t.id === 'plq') { PLS.filter = t.value; renderPlaylists(); return; }
  if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
+});
+document.addEventListener('compositionend', e => {
+ const t = e.target;
+ if (t && t.dataset && typeof t.dataset.listFilter === 'string') onListFilterEvent(e);
 });
 document.addEventListener('change', e => {
  const t = e.target;
@@ -257,6 +264,7 @@ function moveRowFocus(rows, current, key) {
 document.addEventListener('keydown', e => {
  if (searchKeys(e)) return;
  const t = e.target, settingsOpen = $('#settings').open, shortcutsOpen = $('#shortcuts').open;
+ if (listFilterKey(e, t)) return;
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
@@ -303,9 +311,14 @@ document.addEventListener('keydown', e => {
  }
  if (isTypingTarget(t)) return;
  // Slider keys ([role=slider] for seek and volume) are left to player/sliders.js; shortcuts.js decides app chords.
+ // Resolve those app-wide shortcuts (M, L, ?, / and chords) before track-row type-ahead so they work on a focused row;
+ // ordinary printable keys still fall through to type-ahead when no shortcut claims them.
  const action = resolveShortcut(e, shortcutContext(t, {dialogOpen: !!document.querySelector('dialog[open]'), menuOpen: !$('#menu').hidden}));
- if (!action) return;
- if (runShortcut(action, t)) e.preventDefault();
+ if (action) {
+  if (runShortcut(action, t)) e.preventDefault();
+  return;
+ }
+ if (rowTypeAheadKey(t, e)) return;
 });
 document.addEventListener('mouseup', e => { if (e.button === 3) { e.preventDefault(); back(); } else if (e.button === 4) { e.preventDefault(); fwd(); } });
 bindSettingsDialog();
