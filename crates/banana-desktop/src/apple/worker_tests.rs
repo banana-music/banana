@@ -4058,45 +4058,117 @@ fn a_search_started_before_sign_out_cannot_repopulate_the_allowlist_afterwards()
 }
 
 #[test]
-fn the_cache_keeps_four_pages_per_collection_eight_collections_and_a_byte_budget() {
+fn the_cache_keeps_eight_pages_per_collection_and_evicts_the_oldest_on_page_nine() {
     let mut rig = new_rig(&[]);
     quick_browse(&mut rig);
-    let generation = sign_in_browse(&mut rig);
+    sign_in_browse(&mut rig);
 
-    // Five pages of one collection: the oldest page and its bindings go, four remain.
+    // Eight pages of one collection are 200 rows, the page's list cap: all eight records, cursors and scopes stay
+    // live until a ninth page is stored.
     let mut cursor: Option<String> = None;
     let mut scopes = Vec::new();
     let mut retired_scopes = Vec::new();
-    for n in 0..5 {
-        let request = AppleBrowseRequest {
-            view: AppleBrowseView::LibrarySongs,
-            detail: None,
-            cursor: cursor.clone(),
-            refresh: false,
-        };
+    for n in 0..8u32 {
         let id = 100 + n;
-        rig.send(browse_msg(id, request));
-        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                view: AppleBrowseView::LibrarySongs,
+                detail: None,
+                cursor: cursor.take(),
+                refresh: false,
+            },
+        );
         retired_scopes.extend(retired(&out));
-        let page = page_for(&out, id).expect("page in chain");
+        let page = page_for(&out, id).unwrap_or_else(|| panic!("page {n} failed: {out:?}"));
         scopes.push(page.2);
         cursor = page.5;
     }
-    assert_eq!(scopes.len(), 5);
-    assert_eq!(retired_scopes, [scopes[0]], "oldest page scope retired");
+    assert_eq!(scopes.len(), 8);
+    assert!(
+        retired_scopes.is_empty(),
+        "eight pages are all usable without scope retirement"
+    );
     let songs = rig
         .worker
         .browse
         .collections
         .get(&BrowseCollectionKey::LibrarySongs)
         .expect("library songs collection");
-    assert_eq!(songs.pages.len(), 4);
-    let live_cursor = cursor.expect("cursor from the newest page");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [0, 25, 50, 75, 100, 125, 150, 175]
+    );
+    assert_eq!(songs.pages.len(), MAX_BROWSE_PAGES_PER_COLLECTION);
+    assert!(rig.worker.browse.total_bytes <= BROWSE_CACHE_BYTES);
+    let live_cursor = cursor.expect("cursor from the eighth page");
     assert!(rig.worker.browse.cursors.contains_key(&live_cursor));
+    // The first page is still cached too: a warm visit serves it without a new upstream read.
+    let sent_before = rig.browse_sent().len();
+    let cached = page_for(&rig.browse(198, req(AppleBrowseView::LibrarySongs)), 198)
+        .expect("cached first page");
+    assert_eq!(cached.2, scopes[0]);
+    assert_eq!(
+        rig.browse_sent().len(),
+        sent_before,
+        "eight cached pages stay usable"
+    );
 
-    // Seed eight shelf references inside this generation, then fetch them: the least recently used collection
-    // (library songs) is evicted together with its pending cursor.
-    for n in 0..8 {
+    // Page nine fits in the same eight-record cache only by evicting page one and retiring its host scope; the
+    // newest eight pages remain cached.
+    let out = rig.browse(
+        150,
+        AppleBrowseRequest {
+            view: AppleBrowseView::LibrarySongs,
+            detail: None,
+            cursor: Some(live_cursor.clone()),
+            refresh: false,
+        },
+    );
+    let page = page_for(&out, 150).expect("page nine");
+    assert_eq!(
+        retired(&out),
+        [scopes[0]],
+        "page nine evicts only the oldest page"
+    );
+    assert_eq!(page.4.len(), 1);
+    assert!(page.5.is_none(), "the fixture's ninth page is its last");
+    let songs = rig
+        .worker
+        .browse
+        .collections
+        .get(&BrowseCollectionKey::LibrarySongs)
+        .expect("library songs collection");
+    assert_eq!(
+        songs
+            .pages
+            .iter()
+            .map(|page| page.offset)
+            .collect::<Vec<_>>(),
+        [25, 50, 75, 100, 125, 150, 175, 200]
+    );
+    assert_eq!(songs.pages.len(), MAX_BROWSE_PAGES_PER_COLLECTION);
+    assert!(!rig.worker.browse.cursors.contains_key(&live_cursor));
+}
+
+#[test]
+fn live_collections_survive_detail_opens_and_evict_only_past_sixteen() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    assert_eq!(MAX_BROWSE_COLLECTIONS, 16);
+
+    // One live feed with a pending continuation cursor stays cached while fifteen detail collections open: the
+    // sixteen slots cover Home's feeds, the Library feeds and their opened details.
+    let first = page_for(&rig.browse(100, req(AppleBrowseView::LibrarySongs)), 100)
+        .expect("songs feed first page");
+    let songs_scope = first.2;
+    let songs_cursor = first.5.clone().expect("songs feed next cursor");
+    for n in 0..=MAX_BROWSE_COLLECTIONS - 1 {
         rig.worker.browse.detail_refs.insert(
             format!("s{n}"),
             DetailRefRecord {
@@ -4107,57 +4179,77 @@ fn the_cache_keeps_four_pages_per_collection_eight_collections_and_a_byte_budget
             },
         );
     }
+    let shelf = |n: usize| AppleBrowseRequest {
+        view: AppleBrowseView::Recommendations,
+        detail: Some(detail_ref(
+            ResourceNamespace::Catalog,
+            ResourceKind::Shelf,
+            &format!("s{n}"),
+        )),
+        cursor: None,
+        refresh: false,
+    };
     let mut eviction_retired = Vec::new();
-    for n in 0..8 {
-        let id = 120 + n;
-        rig.send(browse_msg(
-            id,
-            AppleBrowseRequest {
-                view: AppleBrowseView::Recommendations,
-                detail: Some(detail_ref(
-                    ResourceNamespace::Catalog,
-                    ResourceKind::Shelf,
-                    &format!("s{n}"),
-                )),
-                cursor: None,
-                refresh: false,
-            },
-        ));
-        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == id));
+    for n in 0..MAX_BROWSE_COLLECTIONS - 1 {
+        let out = rig.browse(120 + n as u32, shelf(n));
+        assert!(page_for(&out, 120 + n as u32).is_some(), "shelf {n} opened");
         eviction_retired.extend(retired(&out));
     }
-    assert!(rig.worker.browse.collections.len() <= MAX_BROWSE_COLLECTIONS);
+    assert_eq!(rig.worker.browse.collections.len(), MAX_BROWSE_COLLECTIONS);
+    assert!(
+        rig.worker
+            .browse
+            .collections
+            .contains_key(&BrowseCollectionKey::LibrarySongs),
+        "the live feed survives fifteen detail opens"
+    );
+    assert!(
+        eviction_retired.is_empty(),
+        "nothing is evicted while the cache is at the sixteen-collection cap"
+    );
+    assert!(rig.worker.browse.cursors.contains_key(&songs_cursor));
+
+    // The seventeenth collection evicts the least recently used one (the untouched songs feed) with its pending
+    // cursor, retiring its host scope so stale rows can no longer play.
+    let extra = MAX_BROWSE_COLLECTIONS - 1;
+    let out = rig.browse(140, shelf(extra));
+    assert!(
+        page_for(&out, 140).is_some(),
+        "seventeenth collection opened"
+    );
+    assert_eq!(rig.worker.browse.collections.len(), MAX_BROWSE_COLLECTIONS);
     assert!(
         !rig.worker
             .browse
             .collections
             .contains_key(&BrowseCollectionKey::LibrarySongs),
-        "the least recently used collection was evicted"
+        "the least recently used collection was evicted past the cap"
     );
-    assert_eq!(eviction_retired, scopes[1..5].to_vec());
-    assert!(!rig.worker.browse.cursors.contains_key(&live_cursor));
+    assert_eq!(retired(&out), [songs_scope]);
+    assert!(!rig.worker.browse.cursors.contains_key(&songs_cursor));
     let refused_out = rig.browse(
-        130,
+        141,
         AppleBrowseRequest {
-            cursor: Some(live_cursor),
+            cursor: Some(songs_cursor),
             ..req(AppleBrowseView::LibrarySongs)
         },
     );
     assert_eq!(
-        failure_for(&refused_out, 130)
+        failure_for(&refused_out, 141)
             .expect("evicted cursor refused")
             .4,
         AppleBrowseFailure::InvalidRequest
     );
     let sent_before = rig.browse_sent().len();
-    rig.send(browse_msg(131, req(AppleBrowseView::LibrarySongs)));
-    rig.until(|seen| pages(seen).iter().any(|page| page.0 == 131));
+    let reread = rig.browse(142, req(AppleBrowseView::LibrarySongs));
+    assert!(page_for(&reread, 142).is_some());
     assert!(
         rig.browse_sent().len() > sent_before,
         "evicted first page is fetched again"
     );
 
-    // Byte budget (white-box): give every cached page a large byte weight, then add one more collection.
+    // The shared byte budget still caps every cached page regardless of the larger record counts: give every cached
+    // page a large weight and add one more collection; eviction retires scopes until the total is back under budget.
     {
         let browse = &mut rig.worker.browse;
         let mut total = 0usize;
@@ -4172,28 +4264,28 @@ fn the_cache_keeps_four_pages_per_collection_eight_collections_and_a_byte_budget
         assert!(total > BROWSE_CACHE_BYTES);
     }
     rig.worker.browse.detail_refs.insert(
-        "s8".into(),
+        format!("s{extra}1"),
         DetailRefRecord {
-            target: DetailTarget::RecommendationGroup("rec.g8".into()),
+            target: DetailTarget::RecommendationGroup(format!("rec.g{extra}1")),
             generation,
             owner: BrowseCollectionKey::Recommendations,
             owner_scope: 0,
         },
     );
-    rig.send(browse_msg(
-        132,
+    let out = rig.browse(
+        143,
         AppleBrowseRequest {
             view: AppleBrowseView::Recommendations,
             detail: Some(detail_ref(
                 ResourceNamespace::Catalog,
                 ResourceKind::Shelf,
-                "s8",
+                &format!("s{extra}1"),
             )),
             cursor: None,
             refresh: false,
         },
-    ));
-    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 132));
+    );
+    assert!(page_for(&out, 143).is_some());
     assert!(rig.worker.browse.total_bytes <= BROWSE_CACHE_BYTES);
     assert!(rig.worker.browse.collections.len() <= MAX_BROWSE_COLLECTIONS);
     assert!(
@@ -4358,8 +4450,8 @@ fn returned_cursors_keep_working_past_page_eviction_and_on_revisits() {
             .iter()
             .map(|page| page.offset)
             .collect::<Vec<_>>(),
-        [125, 150, 175, 200],
-        "only the newest four page records stay cached"
+        [25, 50, 75, 100, 125, 150, 175, 200],
+        "only the newest eight page records stay cached"
     );
 
     // Revisit the first page after it was evicted: it is fetched again and its new chain keeps working.
@@ -4483,7 +4575,8 @@ fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_evi
         .expect("replacement handle");
     assert!(rig.worker.browse.cursors.contains_key(&warm_again));
     let mut cursor = c2;
-    for id in [709u32, 710, 711] {
+    // Six more pages fill offsets 50 through 175; the page at 200 is the fixture's last and is fetched just after.
+    for id in [709u32, 710, 711, 712, 713, 714] {
         let out = rig.browse(
             id,
             AppleBrowseRequest {
@@ -4496,6 +4589,16 @@ fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_evi
             .5
             .unwrap_or_else(|| panic!("page {id} should have a next cursor"));
     }
+    let last = rig.browse(
+        715,
+        AppleBrowseRequest {
+            cursor: Some(cursor),
+            ..req(AppleBrowseView::LibrarySongs)
+        },
+    );
+    let last_page = page_for(&last, 715).expect("last page");
+    assert!(last_page.5.is_none(), "the last page ends the chain");
+    assert_eq!(retired(&last), [first.2], "page nine evicts page one");
     let songs = rig
         .worker
         .browse
@@ -4508,7 +4611,7 @@ fn repeated_warm_first_page_visits_reuse_one_tracked_continuation_until_page_evi
             .iter()
             .map(|page| page.offset)
             .collect::<Vec<_>>(),
-        [25, 50, 75, 100]
+        [25, 50, 75, 100, 125, 150, 175, 200]
     );
     assert!(
         !rig.worker.browse.cursors.contains_key(&warm_again),
@@ -4972,11 +5075,11 @@ fn coalesced_reads_bound_waiters_and_jobs_with_correlated_busy() {
 }
 
 #[test]
-fn refreshing_distinct_collections_stays_within_the_eight_collection_cap() {
+fn refreshing_distinct_collections_stays_within_the_sixteen_collection_cap() {
     let mut rig = new_rig(&[]);
     quick_browse(&mut rig);
     let generation = sign_in_browse(&mut rig);
-    for n in 0..9 {
+    for n in 0..MAX_BROWSE_COLLECTIONS + 1 {
         rig.worker.browse.detail_refs.insert(
             format!("q{n}"),
             DetailRefRecord {
@@ -4988,7 +5091,7 @@ fn refreshing_distinct_collections_stays_within_the_eight_collection_cap() {
         );
     }
     let mut retired_scopes = Vec::new();
-    for n in 0..9 {
+    for n in 0..MAX_BROWSE_COLLECTIONS + 1 {
         let id = 740 + n as u32;
         let request = AppleBrowseRequest {
             view: AppleBrowseView::Recommendations,
@@ -5007,13 +5110,13 @@ fn refreshing_distinct_collections_stays_within_the_eight_collection_cap() {
     assert_eq!(
         rig.worker.browse.collections.len(),
         MAX_BROWSE_COLLECTIONS,
-        "nine distinct refreshes keep at most eight collections"
+        "seventeen distinct refreshes keep at most sixteen collections"
     );
     assert!(
         rig.worker
             .browse
             .collections
-            .contains_key(&BrowseCollectionKey::RecommendationShelf("rec.q8".into()))
+            .contains_key(&BrowseCollectionKey::RecommendationShelf("rec.q16".into()))
     );
     assert!(
         !rig.worker

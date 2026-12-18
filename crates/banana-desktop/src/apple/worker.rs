@@ -194,10 +194,10 @@ enum AfterStorefront {
 
 // ---------- Apple Music Home and Library browse (slice 2) ----------
 
-/// Initial memory-only budgets. At most eight collections, four page records per collection, and a byte budget shared
-/// across all cached pages.
-pub(crate) const MAX_BROWSE_COLLECTIONS: usize = 8;
-pub(crate) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = 4;
+/// Memory-only budgets. At most sixteen collections, eight page records per collection (200 rows, matching the page's
+/// list cap), and one byte budget shared across all cached pages regardless of how many page records they fill.
+pub(crate) const MAX_BROWSE_COLLECTIONS: usize = 16;
+pub(crate) const MAX_BROWSE_PAGES_PER_COLLECTION: usize = 8;
 pub(crate) const BROWSE_CACHE_BYTES: usize = 512 * 1024;
 /// Background collection reads use at most two of the four shared catalog slots.
 pub(crate) const MAX_BROWSE_IN_FLIGHT: usize = 2;
@@ -2057,7 +2057,7 @@ impl<P: HelperPort> Worker<P> {
         true
     }
 
-    /// Makes room for `keep` as a new collection under the shared eight-collection cap, evicting the least recently
+    /// Makes room for `keep` as a new collection under the shared sixteen-collection cap, evicting the least recently
     /// used other collections (with their scopes, cursors and bindings) first.
     fn make_room_for_collection(&mut self, keep: &BrowseCollectionKey, out: &mut Vec<WorkerOut>) {
         while self.browse.collections.len() >= MAX_BROWSE_COLLECTIONS {
@@ -2457,7 +2457,7 @@ impl<P: HelperPort> Worker<P> {
         self.browse.total_bytes += bytes;
         self.browse.touch(&job.key);
 
-        // At most four page records per collection: the oldest page and its cursor and bindings go first.
+        // At most eight page records per collection: the oldest page and its cursor and bindings go first.
         loop {
             let overflow = self
                 .browse
