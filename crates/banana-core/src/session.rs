@@ -58,6 +58,14 @@ pub enum Command {
         entry: EntryId,
         direction: MoveDirection,
     },
+    /// Drag reorder in one step: `entry` lands just before `before`, or at the end of its own source run when `before` is
+    /// absent. Both must sit in the same group and share a source, or the whole command is refused. One Undo step and one
+    /// notice, however far the entry travels.
+    MoveTo {
+        entry: EntryId,
+        #[serde(default)]
+        before: Option<EntryId>,
+    },
     Remove {
         entry: EntryId,
     },
@@ -378,6 +386,17 @@ impl Session {
                     return Err(CoreError::CrossGroupMove);
                 }
             }
+            MoveTo { entry, before } => {
+                let (group, index) = self.queue.find(*entry).ok_or(CoreError::UnknownEntry)?;
+                if let Some(before) = before {
+                    let (before_group, at) =
+                        self.queue.find(*before).ok_or(CoreError::UnknownEntry)?;
+                    let items = self.queue.group(group);
+                    if before_group != group || items[at].source() != items[index].source() {
+                        return Err(CoreError::CrossGroupMove);
+                    }
+                }
+            }
             Remove { entry } | Jump { entry } | SkipUnavailable { entry }
                 if self.queue.find(*entry).is_none() =>
             {
@@ -544,6 +563,7 @@ impl Session {
                 }
             }
             Command::Move { entry, direction } => self.move_entry(entry, direction, changes),
+            Command::MoveTo { entry, before } => self.move_entry_to(entry, before, changes),
             Command::Remove { entry } => self.remove_entry(entry, false, changes),
             Command::SkipUnavailable { entry } => {
                 if self.entry(entry).is_some_and(|entry| {
@@ -792,6 +812,35 @@ impl Session {
             },
             undo,
         );
+    }
+
+    /// The drag reorder: one move, one Undo record that puts the entry back before the neighbour it had, one notice.
+    fn move_entry_to(&mut self, id: EntryId, before: Option<EntryId>, changes: &mut Changes) {
+        let Some((group, index, _)) = self.queue.move_target(id, before) else {
+            return;
+        };
+        let items = self.queue.group(group);
+        let source = items[index].source();
+        let title = items[index].track.title.clone();
+        let back = items
+            .get(index + 1)
+            .filter(|next| next.source() == source)
+            .map(|next| next.id);
+        let Some((group, dest)) = self.queue.move_before(id, before) else {
+            return;
+        };
+        let position = (self.queue.group_offset(group) + dest + 1) as u32;
+        let undo = self.record(
+            UndoLabel::Move {
+                title: title.clone(),
+            },
+            UndoAction::MoveBack {
+                entry: id,
+                before: back,
+            },
+        );
+        changes.load();
+        changes.say(NoticeKind::Moved { title, position }, undo);
     }
 
     fn remove_entry(&mut self, id: EntryId, skip: bool, changes: &mut Changes) {
