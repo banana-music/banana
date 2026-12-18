@@ -18,13 +18,15 @@ import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
+import {initSleepTimer, pickSleepOption, sleepMenuItems, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, looksLikeSoundCloud} from './soundcloud.js';
+import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {Lib, S, album, flushSave, isLocal, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -140,6 +142,18 @@ document.addEventListener('click', e => {
   case 'mute': toggleMute(); break;
   case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
   case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
+  case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
+  case 'closeInfo': closeSongInfo(); break;
+  case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
+  case 'share': shareSong(id || (S.cur && S.cur.song)); break;
+  case 'sleepMenu': {
+   if (b.getAttribute && b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
+   openMenu(b, sleepMenuItems(), {align: 'right', onPick: pick => {
+    if (pick === 'sleep:track' && !S.cur) { toast('Start a song before choosing End of track.'); return; }
+    pickSleepOption(pick);
+   }});
+   break;
+  }
   case 'jump': A.jump(+b.dataset.key); break;
   case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
   case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
@@ -278,7 +292,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#clearQ').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open) return;
  if (batchKeys(e)) return;
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -355,6 +369,7 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
 applySettings();
 renderView({keepFocus: true});
 mountSonicBrand();
+initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {
  connectHost();
@@ -364,6 +379,7 @@ if (live) {
  [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
+setInterval(() => tickSleep(), 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 } finally {
  // The shell stays hidden until now (layout.css), so the first painted frame is the built page.
