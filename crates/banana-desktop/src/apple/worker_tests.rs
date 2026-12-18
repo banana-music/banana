@@ -1918,7 +1918,7 @@ fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
         key: "c9".into(),
         revision: 1,
     };
-    let browse_refs: Vec<BrowseArtRef> = (0..MAX_BACKGROUND_ART_QUEUE as usize + 10)
+    let browse_refs: Vec<BrowseArtRef> = (0..MAX_BACKGROUND_ART_QUEUE + 10)
         .map(|n| BrowseArtRef {
             art_key: AppleBrowseArtKey::new(format!("b9-{n}")).unwrap(),
             resource_id: format!("r-{n}"),
@@ -4869,7 +4869,7 @@ fn browse_and_search_queue_shares_the_bounded_source_cap_with_search_priority() 
     // sources, and a later browse load again drops browse sources before touching queued search work.
     let mut rig = new_rig(&[]);
     let mut out = Vec::new();
-    let refs = browse_refs("b", MAX_BACKGROUND_ART_QUEUE as usize + 10, 0);
+    let refs = browse_refs("b", MAX_BACKGROUND_ART_QUEUE + 10, 0);
     rig.worker
         .queue_browse_art(1, collection.clone(), 10, &refs, &mut out);
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
@@ -7524,10 +7524,9 @@ fn home_covers_survive_a_followed_sidebar_playlist_cover_burst() {
     rig.worker
         .queue_browse_art(1, collection, 10, &sidebar, &mut out);
     let home_key = source_key(
-        &ArtworkUrl::parse("https://is1-ssl.mzstatic.com/image/thumb/home-0/300x300bb.jpg")
+        ArtworkUrl::parse("https://is1-ssl.mzstatic.com/image/thumb/home-0/300x300bb.jpg")
             .unwrap()
-            .as_str()
-            .to_owned(),
+            .as_str(),
     );
     assert!(
         rig.worker.art_waiters.contains_key(&home_key),
@@ -7714,7 +7713,7 @@ fn count_refusals_clear_or_pause_the_whole_queue() {
         let out = rig.drain(Duration::from_millis(1_200));
         let reads = count_reads(&rig) - before;
         assert!(
-            reads >= 1 && reads < 20,
+            (1..20).contains(&reads),
             "{status}: a paused queue sends a handful of reads, not 100 (sent {reads})"
         );
         assert!(

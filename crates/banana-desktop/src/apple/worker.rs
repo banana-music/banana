@@ -255,6 +255,9 @@ const ARTIST_REF_RESERVE: usize = 2;
 /// Bounded queue of artist pages whose optional extras could not start because the catalog was busy.
 const MAX_QUEUED_ARTIST_EXTRAS: usize = 8;
 
+/// One playback lookup waiting for a shared catalog slot: account generation, window revision and entry/queries.
+type DeferredLookup = (u32, WindowRev, Vec<(EntryId, String)>);
+
 /// One artist core page waiting for a free optional-views read. `plain` asks for the extras without the editorial
 /// artwork extension after Apple refused it, keeping latest release and similar artists.
 struct QueuedArtistExtras {
@@ -847,7 +850,7 @@ pub(crate) struct Worker<P: HelperPort> {
     /// Artist pages waiting for a catalog slot to read their optional views; cleared with the account.
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
     /// Playback lookups waiting for a shared catalog slot instead of failing when background work fills all four.
-    deferred_lookups: VecDeque<(u32, WindowRev, Vec<(EntryId, String)>)>,
+    deferred_lookups: VecDeque<DeferredLookup>,
     /// Changes whenever the account may have changed (sign out, a new sign-in, an expired authorization, a helper
     /// replacement). Playback lookups, storefront evidence reads, searches, artist pages and browse state all carry
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
@@ -3692,8 +3695,8 @@ impl<P: HelperPort> Worker<P> {
                         }
                         job.offset = next;
                         self.browse.counts.push(job);
-                    } else if let Some(count) = u32::try_from(job.count).ok() {
-                        self.playlist_count_ready(&job, count, out);
+                    } else {
+                        self.playlist_count_ready(&job, job.count, out);
                     }
                 }
                 Err(CatalogError::Unauthorized | CatalogError::Forbidden) => {
