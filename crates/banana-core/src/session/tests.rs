@@ -1298,3 +1298,145 @@ fn an_unshuffled_collection_still_runs_forward_from_the_start() {
     assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "C");
     assert_eq!(titles(&s.queue.lane), ["D", "E"]);
 }
+
+#[test]
+fn add_to_end_appends_after_picks_and_lane_in_order_and_undo_removes_it() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    pick(&mut s, "P");
+    let effects = command(&mut s, Command::AddToEnd { track: track("Z") });
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "Added Z \u{b7} At the end of the queue"
+    );
+    assert!(notice(&effects).undo.is_some());
+    command(&mut s, Command::AddToEnd { track: track("W") });
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(titles(&s.queue.tail), ["Z", "W"]);
+    let QueueSnapshot::Open {
+        picks,
+        lane,
+        tail,
+        upcoming_count,
+        ..
+    } = s.snapshot()
+    else {
+        panic!("active session is open");
+    };
+    let order: Vec<_> = picks
+        .iter()
+        .chain(&lane)
+        .chain(&tail)
+        .map(|view| view.entry.track.title.as_str())
+        .collect();
+    assert_eq!(order, ["P", "B", "C", "Z", "W"]);
+    assert_eq!(upcoming_count, 5);
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(titles(&s.queue.tail), ["Z"]);
+    for expected in ["P", "B", "C", "Z"] {
+        command(&mut s, Command::Next);
+        assert_eq!(
+            s.queue.current.as_ref().unwrap().track.title.as_str(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn clear_queue_keeps_current_and_one_undo_restores_picks_lane_and_tail() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    pick(&mut s, "P");
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    let effects = command(&mut s, Command::ClearQueue);
+    assert_eq!(notice(&effects).kind, NoticeKind::Cleared { count: 4 });
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "Cleared 4 songs from Up next."
+    );
+    assert!(notice(&effects).undo.is_some());
+    assert!(s.queue.picks.is_empty() && s.queue.lane.is_empty() && s.queue.tail.is_empty());
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "A");
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "4 cleared songs are back in Up next."
+    );
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+    assert_eq!(titles(&s.queue.tail), ["Z"]);
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "A");
+    // Clearing an empty queue is a no-op and records no Undo step.
+    let again = command(&mut s, Command::ClearQueue);
+    assert!(notice(&again).undo.is_some());
+    assert_eq!(s.undo.len(), 3, "pick, add to end and the second clear");
+    assert!(command(&mut s, Command::ClearQueue).is_empty());
+    assert_eq!(s.undo.len(), 3, "the empty clear added no Undo step");
+}
+
+#[test]
+fn tail_entries_move_remove_jump_and_undo_with_absolute_positions() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "P");
+    for name in ["X", "Y", "Z"] {
+        command(&mut s, Command::AddToEnd { track: track(name) });
+    }
+    let x = s.queue.tail[0].id;
+    let y = s.queue.tail[1].id;
+    let z = s.queue.tail[2].id;
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B"]);
+    assert_eq!(titles(&s.queue.tail), ["X", "Y", "Z"]);
+    assert_eq!(
+        s.validate(&Command::Move {
+            entry: y,
+            direction: MoveDirection::Up
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        s.validate(&Command::Move {
+            entry: z,
+            direction: MoveDirection::Down
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    let b = s.queue.lane[0].id;
+    assert_eq!(
+        s.validate(&Command::Move {
+            entry: b,
+            direction: MoveDirection::Down
+        }),
+        Err(CoreError::CrossGroupMove)
+    );
+    let effects = command(
+        &mut s,
+        Command::Move {
+            entry: y,
+            direction: MoveDirection::Up,
+        },
+    );
+    assert_eq!(notice(&effects).kind.text(), "Y moved to 3");
+    assert_eq!(titles(&s.queue.tail), ["Y", "X", "Z"]);
+    command(&mut s, Command::Remove { entry: x });
+    assert_eq!(titles(&s.queue.tail), ["Y", "Z"]);
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(titles(&s.queue.tail), ["Y", "X", "Z"]);
+    let effects = command(&mut s, Command::Jump { entry: z });
+    assert_eq!(notice(&effects).kind.text(), "Jumped to Z");
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "Z");
+    assert!(s.queue.picks.is_empty() && s.queue.lane.is_empty() && s.queue.tail.is_empty());
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_eq!(
+        notice(&effects).kind.text(),
+        "4 skipped songs are back in Up next."
+    );
+    assert_eq!(titles(&s.queue.picks), ["P"]);
+    assert_eq!(titles(&s.queue.lane), ["B"]);
+    assert_eq!(titles(&s.queue.tail), ["Y", "X"]);
+}

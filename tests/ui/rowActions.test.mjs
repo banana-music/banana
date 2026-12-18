@@ -72,7 +72,7 @@ test('a local song context menu lists working actions and each pick runs', () =>
  assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['playNext', metaOf(id).identity]]);
  env.take();
  runSongPick(id, 'queue');
- assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['playNext', metaOf(id).identity]]);
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['addToEnd', metaOf(id).identity]], 'Add to queue appends at the end instead of using Play next');
  runSongPick(id, 'like');
  assert.equal(store.likes.has(id), true);
  assert.equal(songMenuItems(id).find(x => x.id === 'like').label, 'Unlike song');
@@ -187,7 +187,7 @@ test('local playlist context menus offer only working actions', () => {
  env.take();
  runLocalPlaylistPick('pl.night-drive', 'queue');
  calls = env.take();
- assert.ok(calls.length > 0 && calls.every(c => c[0] === 'playNext'), 'queueing adds the playlist songs to Up next');
+ assert.ok(calls.length > 0 && calls.every(c => c[0] === 'addToEnd'), 'Add to queue appends the playlist songs to the end of the queue');
  env.take();
  runLocalPlaylistPick('pl.night-drive', 'open');
  assert.deepEqual(router.route, { name: 'playlist', id: 'pl.night-drive' });

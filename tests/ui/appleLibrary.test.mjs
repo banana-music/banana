@@ -436,7 +436,7 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  browseAct('appleMore', el(/data-act="appleMore" data-ai="(a\d+)"[^>]*aria-label="More options for Song 3"/.exec(view())[1]));
  assert.equal(env.el('#menu')._onPick !== null, true);
  env.el('#menu')._onPick('queue');
- calls = env.take().filter(c => c[0] === 'playNext');
+ calls = env.take().filter(c => c[0] === 'addToEnd');
  assert.deepEqual(calls.map(c => c[1].track.title), ['Song 3']);
 });
 
@@ -1840,7 +1840,7 @@ test('an Apple playlist detail header shows only supplied values, labels partial
  env.el('#menu')._onPick('queue');
  let calls = env.take();
  assert.deepEqual(calls.filter(c => c[0] === 'appleBrowse'), [], 'the loaded list is reused');
- assert.deepEqual(calls.filter(c => c[0] === 'playNext').map(c => c[1].track.identity.catalog), ['c14', 'c13', 'c11', 'c11'], 'playNext is sent last first; the upload is skipped and the repeat is kept');
+ assert.deepEqual(calls.filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['c11', 'c11', 'c13', 'c14'], 'addToEnd is sent first to last; the upload is skipped and the repeat is kept');
  assert.deepEqual(calls.filter(c => c[0] === 'playNow'), [], 'Add to queue never interrupts current playback');
  // Row Play on the repeated occurrence starts at that occurrence.
  env.take();

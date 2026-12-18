@@ -30,6 +30,12 @@ pub enum Command {
     PlayNext {
         track: TrackMeta,
     },
+    /// Add to queue: the track plays after every pick and the whole collection lane.
+    AddToEnd {
+        track: TrackMeta,
+    },
+    /// Clear every upcoming entry. The current song keeps playing; one Undo step restores them.
+    ClearQueue,
     /// A link resolved by the native host. No UI payload can construct this command.
     QueueSoundCloud {
         track: TrackMeta,
@@ -151,6 +157,9 @@ pub enum QueueSnapshot {
         position_ms: u32,
         picks: Vec<EntryView>,
         lane: Vec<EntryView>,
+        /// Add to queue entries, after the picks and the collection lane.
+        #[serde(default)]
+        tail: Vec<EntryView>,
         lane_source: Option<SourceRef>,
         upcoming_count: u32,
         next_two_confirmed: bool,
@@ -392,7 +401,8 @@ impl Session {
             availability: self.availability(entry),
             art_url: None,
         };
-        let upcoming_count = (self.queue.picks.len() + self.queue.lane.len()) as u32;
+        let upcoming_count =
+            (self.queue.picks.len() + self.queue.lane.len() + self.queue.tail.len()) as u32;
         let next_two_confirmed = self
             .queue
             .upcoming()
@@ -416,6 +426,7 @@ impl Session {
                 .map_or(self.position_ms, |preview| preview.position_ms),
             picks: self.queue.picks.iter().map(view).collect(),
             lane: self.queue.lane.iter().map(view).collect(),
+            tail: self.queue.tail.iter().map(view).collect(),
             lane_source: self.queue.lane_source.clone(),
             upcoming_count,
             next_two_confirmed,
@@ -458,7 +469,7 @@ impl Session {
                     lane_seq: self.lane_seq,
                 }
             }
-            origin @ (Origin::Pick | Origin::SoundCloud { .. }) => origin,
+            origin @ (Origin::Pick | Origin::Queued | Origin::SoundCloud { .. }) => origin,
         };
         Entry {
             id: EntryId::from_raw(self.last_id),
@@ -472,6 +483,8 @@ impl Session {
     fn command(&mut self, command: Command, changes: &mut Changes) {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
+            Command::AddToEnd { track } => self.queue_add_to_end(track, changes),
+            Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
                 track,
                 thumbnail_url,
@@ -619,7 +632,7 @@ impl Session {
             source: pending.source.clone(),
             total: pending.tracks.len() as u32,
             already_queued,
-            surviving_picks: self.queue.picks.len() as u32,
+            surviving_picks: (self.queue.picks.len() + self.queue.tail.len()) as u32,
             only_new_enabled: pending
                 .tracks
                 .iter()
@@ -753,10 +766,10 @@ impl Session {
         let neighbor = items[other].id;
         let title = items[index].track.title.clone();
         items.swap(index, other);
-        let offset = if group == Group::Lane {
-            self.queue.picks.len()
-        } else {
-            0
+        let offset = match group {
+            Group::Picks => 0,
+            Group::Lane => self.queue.picks.len(),
+            Group::Tail => self.queue.picks.len() + self.queue.lane.len(),
         };
         let undo = self.record(
             UndoLabel::Move {
@@ -811,14 +824,21 @@ impl Session {
         let Some((group, index)) = self.queue.find(id) else {
             return;
         };
-        let (picks, lane) = match group {
+        let (picks, lane, tail) = match group {
             Group::Picks => (
                 self.queue.picks.drain(..index).collect::<Vec<_>>(),
+                Vec::new(),
                 Vec::new(),
             ),
             Group::Lane => (
                 std::mem::take(&mut self.queue.picks),
                 self.queue.lane.drain(..index).collect(),
+                Vec::new(),
+            ),
+            Group::Tail => (
+                std::mem::take(&mut self.queue.picks),
+                std::mem::take(&mut self.queue.lane),
+                self.queue.tail.drain(..index).collect(),
             ),
         };
         let Some(target) = self.queue.remove(id) else {
@@ -828,7 +848,7 @@ impl Session {
             self.history
                 .push(current, self.config.history_cap.min(HISTORY_CAP));
         }
-        for entry in picks.iter().chain(&lane) {
+        for entry in picks.iter().chain(&lane).chain(&tail) {
             self.history
                 .push(entry.clone(), self.config.history_cap.min(HISTORY_CAP));
         }
@@ -838,15 +858,48 @@ impl Session {
         let label = picks
             .first()
             .or_else(|| lane.first())
+            .or_else(|| tail.first())
             .map(|first| UndoLabel::Jump {
-                skipped: (picks.len() + lane.len()) as u32,
+                skipped: (picks.len() + lane.len() + tail.len()) as u32,
                 first_title: first.track.title.clone(),
             });
-        let undo =
-            label.and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane }));
+        let undo = label
+            .and_then(|label| self.record(label, UndoAction::RestoreSkipped { picks, lane, tail }));
         let title = target.track.title.clone();
         self.start(target, true, changes);
         changes.say(NoticeKind::Jumped { title }, undo);
+    }
+
+    fn queue_add_to_end(&mut self, track: TrackMeta, changes: &mut Changes) {
+        let entry = self.new_entry(track, Origin::Queued);
+        let title = entry.track.title.clone();
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: vec![entry.id],
+            },
+        );
+        self.queue.tail.push(entry);
+        changes.load();
+        changes.say(NoticeKind::AddedAtEnd { title }, undo);
+    }
+
+    fn clear_queue(&mut self, changes: &mut Changes) {
+        let picks = std::mem::take(&mut self.queue.picks);
+        let lane = std::mem::take(&mut self.queue.lane);
+        let tail = std::mem::take(&mut self.queue.tail);
+        let count = (picks.len() + lane.len() + tail.len()) as u32;
+        if count == 0 {
+            return;
+        }
+        let undo = self.record(
+            UndoLabel::Clear { cleared: count },
+            UndoAction::RestoreSkipped { picks, lane, tail },
+        );
+        changes.load();
+        changes.say(NoticeKind::Cleared { count }, undo);
     }
 }
 

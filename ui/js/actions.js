@@ -41,7 +41,8 @@ export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
  if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
- if (pick === 'next' || pick === 'queue') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
+ if (pick === 'queue') { if (opts.playable !== false) A.addToQueue([id]); return true; }
  if (pick === 'like') { toggleLike(id); return true; }
  if (pick === 'lib' && !s.apple && !isLocal()) {
   if (store.library.has(id)) store.library.delete(id); else store.library.add(id);

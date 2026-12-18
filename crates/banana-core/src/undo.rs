@@ -48,6 +48,9 @@ pub enum UndoLabel {
     SkipUnavailable {
         title: PlainText,
     },
+    Clear {
+        cleared: u32,
+    },
 }
 
 /// Inverse actions keyed by EntryId. Never by title or index.
@@ -65,8 +68,12 @@ pub enum UndoAction {
     },
     /// Undo Move: swap back if both are still upcoming in the same group.
     Swap { a: EntryId, b: EntryId },
-    /// Undo Jump: put skipped occurrences back at the front of their groups.
-    RestoreSkipped { picks: Vec<Entry>, lane: Vec<Entry> },
+    /// Undo Jump or ClearQueue: put the skipped or cleared occurrences back at the front of their groups.
+    RestoreSkipped {
+        picks: Vec<Entry>,
+        lane: Vec<Entry>,
+        tail: Vec<Entry>,
+    },
     /// Undo StartInstead: remove every added entry still ahead (including one
     /// returned to the queue by Previous) and restore the old lane and source.
     RestoreSource {
@@ -140,16 +147,18 @@ impl UndoAction {
                     _ => Some(NoEffect),
                 }
             }
-            Self::RestoreSkipped { picks, lane } => {
+            Self::RestoreSkipped { picks, lane, tail } => {
                 if picks
                     .iter()
                     .chain(lane)
+                    .chain(tail)
                     .any(|entry| Self::can_restore(entry, state))
                 {
                     None
                 } else if picks
                     .iter()
                     .chain(lane)
+                    .chain(tail)
                     .any(|entry| state.played.contains(&entry.id))
                 {
                     Some(AlreadyPlayed)
@@ -217,11 +226,14 @@ impl UndoAction {
             Self::RestoreSkipped {
                 mut picks,
                 mut lane,
+                mut tail,
             } => {
                 picks.retain(|entry| Self::can_restore(entry, state));
                 lane.retain(|entry| Self::can_restore(entry, state));
+                tail.retain(|entry| Self::can_restore(entry, state));
                 state.picks.splice(..0, picks);
                 state.lane.splice(..0, lane);
+                state.tail.splice(..0, tail);
             }
             Self::RestoreSource {
                 added,
@@ -256,6 +268,7 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
+            Self::Clear { .. } => return PlainText::sanitize("Up next"),
         };
         title.clone()
     }

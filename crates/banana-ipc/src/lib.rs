@@ -34,12 +34,14 @@ pub enum OpName {
     // Ui
     Search,
     PlayNext,
+    AddToEnd,
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
     ResolveKeepQueue,
     Move,
     Remove,
+    ClearQueue,
     Jump,
     Next,
     Previous,
@@ -1034,12 +1036,14 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
             op,
             Search
                 | PlayNext
+                | AddToEnd
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection
                 | ResolveKeepQueue
                 | Move
                 | Remove
+                | ClearQueue
                 | Jump
                 | Next
                 | Previous
@@ -1382,7 +1386,11 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
     // empty payload separately before adding the trusted tag.
     if matches!(
         op,
-        OpName::Next | OpName::Previous | OpName::TogglePlay | OpName::SeekCancel
+        OpName::Next
+            | OpName::Previous
+            | OpName::TogglePlay
+            | OpName::SeekCancel
+            | OpName::ClearQueue
     ) && !payload.is_empty()
     {
         return Err(IpcError::Schema);
