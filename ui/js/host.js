@@ -172,22 +172,33 @@ export const A = {
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
- // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end), for the drag reorder. The host moves an entry
- // one place per command and only inside its zone (Play next picks, one collection source, the Add to queue tail), so a move
- // across zones is refused there and the next snapshot puts it back. A.move(key, 'up' | 'down') is the one-step row arrow.
- canMove() { return !live || hasOp('move'); },
+ // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end of its own zone), for the drag reorder and the
+ // keyboard step. The core moves entries only inside a zone (Play next picks, one collection source, the Add to queue tail). A live
+ // host with the moveTo op does the whole move in ONE command: one Undo step and one notice however far the song travels (a
+ // command per place would fill the five-step Undo stack and Undo would move it back one place). A move that would leave its
+ // zone is refused here, before anything is sent, so the page never shows an order the host will not have. A host without
+ // moveTo still takes the one-place step. A.move(key, 'up' | 'down') is the row arrow.
+ canMove() { return !live || hasOp('moveTo') || hasOp('move'); },
  reorder(key, beforeKey = null) {
   const from = S.up.findIndex(e => e.key === key);
   if (from < 0 || !A.canMove()) return false;
-  let to = beforeKey === null ? S.up.length - 1 : S.up.findIndex(e => e.key === beforeKey);
+  let before = beforeKey, to = before === null ? S.up.length - 1 : S.up.findIndex(e => e.key === before);
   if (to < 0) return false;
-  if (beforeKey !== null && from < to) to--;
+  const zone = S.up[from].zone;
+  if (live && zone) {
+   // The last entry of its own zone: "the end" and a drop on the edge of the next zone both mean just after it.
+   let last = from; S.up.forEach((e, i) => { if (e.zone === zone) last = i; });
+   if (before !== null && S.up[to].zone !== zone) { if (to === last + 1 && last > from) { before = null; to = last; } else return false; }
+   else if (before === null) to = last;
+  }
+  if (before !== null && from < to) to--;
   if (to === from) return false;
   if (!live) return Sim.moveTo(key, to);
-  const dir = to < from ? 'up' : 'down', steps = Math.min(Math.abs(to - from), 100);
+  if (!hasOp('moveTo') && Math.abs(to - from) !== 1) return false;
   // The page shows the new order at once; the host's next queue snapshot confirms it or puts the entry back.
   const [e] = S.up.splice(from, 1); S.up.splice(to, 0, e); onPlayerChange();
-  for (let i = 0; i < steps; i++) send('move', {entry: key, direction: dir});
+  if (hasOp('moveTo')) send('moveTo', {entry: key, before});
+  else send('move', {entry: key, direction: to < from ? 'up' : 'down'});
   return true;
  },
  // Adds songs to Up next. In the demo player they go to `at` (an index); a live host has no insert command, so they join the
