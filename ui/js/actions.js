@@ -4,6 +4,7 @@ import {go, route} from './router.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {appleCredits} from './ui/links.js';
+import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -21,19 +22,25 @@ export function songMenuItems(id, opts = {}) {
  const apple = !!s.apple;
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- if (playable) items.push({id: 'play', label: 'Play now'}, {id: 'next', label: 'Play next'}, {id: 'queue', label: 'Add to queue'});
+ if (playable) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
  // Apple Music has no rating write here. A catalog Apple song can still be liked in Banana on this PC; an upload or
  // unresolved Apple row is left without a like item rather than storing a transient id.
- if (!apple || catalog) items.push({id: 'like', label: isLikedSong(id) ? 'Unlike song' : 'Like song'});
- if (!apple && !isLocal()) items.push({id: 'lib', label: store.library.has(id) ? 'Remove from library' : 'Add to library'});
+ if (!apple || catalog) {
+  const liked = isLikedSong(id);
+  items.push({id: 'like', label: liked ? 'Unlike song' : 'Like song', icon: liked ? icon('heart').replace('fill="none"', 'fill="currentColor"') : icon('heart')});
+ }
+ if (!apple && !isLocal()) {
+  const inLib = store.library.has(id);
+  items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
+ }
  const mine = apple ? [] : localPlaylists();
  if (mine.length) {
   items.push('-');
-  for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title});
+  for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
  }
  const nav = [];
- if (s.albumId) nav.push({id: 'album', label: 'Go to album'});
- if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist'});
+ if (s.albumId) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
+ if (s.artistId || (apple && appleCredits(s).length > 0)) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
  if (nav.length) items.push('-', ...nav);
  return items;
 }
@@ -69,7 +76,9 @@ export function runSongPick(id, pick, opts = {}) {
 export function openSongContextMenu(id, at, opts = {}) {
  const items = songMenuItems(id, opts);
  if (!items.length) return false;
- openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: pick => runSongPick(id, pick, opts)});
+ const choose = pick => runSongPick(id, pick, opts);
+ if (opts.btn) openMenu(opts.btn, items, {align: 'right', returnTo: opts.returnTo || opts.btn, onPick: choose});
+ else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;
 }
 /* Older callers keep the same song menu at a pointer position. */

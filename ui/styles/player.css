@@ -45,6 +45,11 @@
 /* The credit sentence wraps; a long uploader name breaks rather than being cut off. */
 .sccredit .scby{white-space:normal;overflow-wrap:anywhere}
 .uprow .sclogo-row img{height:10px}
+.uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
+.uprow .iconbtn svg{width:15px;height:15px}
+.uprow:hover .iconbtn,.uprow:focus-within .iconbtn,.uprow .iconbtn[aria-expanded="true"],.uprow.hv .iconbtn{opacity:1}
+@media (hover:none){.uprow .iconbtn{opacity:1}}
+@media (max-width:760px){.uprow .iconbtn{opacity:1}}
 /* Bar: the logo sits under the uploader inside the text column, so the title and uploader keep the
    column's width at every bar tier. The column clips, so the focus ring is drawn inside the link. */
 .now .sctext{flex:1 1 auto}
