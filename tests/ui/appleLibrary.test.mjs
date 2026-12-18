@@ -840,7 +840,7 @@ test('a record without a stable id does not silently rebind after a reload, but 
  }
 });
 
-test('a stale saved row refreshes its owning feed instead of retrying the dead playlist reference', () => {
+test('a stale saved row refreshes its owning feed and retries with the rotated handle of the same catalog playlist', () => {
  const before = store.appleSaved;
  store.appleSaved = [];
  try {
@@ -862,9 +862,11 @@ test('a stale saved row refreshes its owning feed instead of retrying the dead p
   assert.deepEqual(browses(), [{ view: 'recommendations', refresh: true }], 'the owning recommendations feed is refreshed, not playlistTracks again');
   const refresh = lastId('recommendations');
   env.take(); sentLog.length = 0;
-  page(refresh, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rSaved', 'Saved feed list', 'Curated', { trackCount: 2, catalogId: 'pl.feed' })])]);
-  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'rSaved'), refresh: false }], 'the exact reference is opened again after the feed refresh');
-  page(lastId('playlistTracks'), 'playlistTracks', [songRow(611, { pos: 0, key: 'pr-1' })], { detail: ref('playlist', 'rSaved') });
+  // The refresh gives the same stable catalog playlist a new opaque handle.
+  page(refresh, 'recommendations', [shelf('g1', 'Top picks', [card('playlist', 'rFresh', 'Saved feed list', 'Curated', { trackCount: 2, catalogId: 'pl.feed' })])]);
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail: ref('playlist', 'rFresh'), refresh: false }], 'recovery opens the new handle, never the dead one');
+  assert.equal(router.route.ref.id, 'rFresh');
+  page(lastId('playlistTracks'), 'playlistTracks', [songRow(611, { pos: 0, key: 'pr-1' })], { detail: ref('playlist', 'rFresh') });
   assert.match(tableOf(view()), /Song 611/);
  } finally {
   store.appleSaved = before;
@@ -872,6 +874,26 @@ test('a stale saved row refreshes its owning feed instead of retrying the dead p
   browse.syncAppleSidebar();
  }
 });
+
+test('stale playlist recovery refuses a same-named card with a different or missing stable catalog id', () => {
+ openHome([shelf('g1', 'Made for you', [card('playlist', 'oldP', 'Catalog mix', 'Curated', { catalogId: 'pl.one' })])]);
+ browseAct('appleOpen', el(tok('appleOpen', 'Open Catalog mix')));
+ const first = lastId('playlistTracks');
+ assert.deepEqual(browses().slice(-1), [{ view: 'playlistTracks', detail: ref('playlist', 'oldP'), refresh: false }]);
+ env.take(); sentLog.length = 0;
+ failed(first, 'playlistTracks', 'notFound', { detail: ref('playlist', 'oldP') });
+ assert.deepEqual(browses(), [{ view: 'recommendations', refresh: true }]);
+ const refresh = lastId('recommendations');
+ env.take(); sentLog.length = 0;
+ // Same title/subtitle with another stable id and a new handle is not the same playlist.
+ page(refresh, 'recommendations', [shelf('g1', 'Made for you', [
+  card('playlist', 'otherP', 'Catalog mix', 'Curated', { catalogId: 'pl.two' }),
+  card('playlist', 'noIdP', 'Catalog mix', 'Curated')
+ ])]);
+ assert.deepEqual(browses(), [], 'metadata alone never opens a rotated playlist handle');
+ assert.match(view(), /could not be matched after the list changed/);
+});
+
 
 test('saved playlists clear on sign-out and on a new account generation, and do not reappear before new cards arrive', () => {
  const before = store.appleSaved;

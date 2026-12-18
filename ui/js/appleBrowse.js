@@ -484,6 +484,18 @@ const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTracks' :
 const cardStableKey = it => it && it.kind === 'card'
  ? 'card|' + it.ref.namespace + '|' + it.ref.kind + '|' + it.title + '|' + (it.subtitle || '') + '|' + (it.trackCount == null ? '' : it.trackCount)
  : '';
+/* A catalog playlist card with a stable catalog id names the same playlist when its title and subtitle also match, even
+   after a refresh gives it a new opaque handle. Other cards have no identity here beyond their reference: metadata alone
+   is never proof. */
+const sameCatalogPlaylist = (original, candidate) => !!(original && candidate
+ && original.kind === 'card' && candidate.kind === 'card'
+ && original.ref && candidate.ref
+ && original.ref.namespace === 'catalog' && original.ref.kind === 'playlist'
+ && candidate.ref.namespace === 'catalog' && candidate.ref.kind === 'playlist'
+ && isCatalogId(original.catalogId)
+ && candidate.catalogId === original.catalogId
+ && candidate.title === original.title
+ && (candidate.subtitle || '') === (original.subtitle || ''));
 /* Visits cards in a feed directly or inside nested recommendation shelves, and rows/tabs in list pages. */
 function eachFreshItem(entry, fn) {
  for (const it of entry.items) {
@@ -492,19 +504,24 @@ function eachFreshItem(entry, fn) {
  }
  return false;
 }
-/* Exact typed references win even when cards reorder. Metadata-only candidates are never used to open or play an item:
-   the wire cannot attest that a cursorless page is complete rather than trimmed, so the scan is exact-reference-only.
-   Two indistinguishable candidates still report ambiguity instead of picking by position. */
+/* Exact typed references win even when cards reorder. A catalog playlist card with the same stable catalog id and
+   matching title/subtitle is the same playlist even when its opaque handle changed, so it is an exact identity match
+   too. Metadata-only candidates are never used to open or play an item: the wire cannot attest that a cursorless page
+   is complete rather than trimmed, so without a stable catalog id the scan stays exact-reference-only. Two
+   indistinguishable candidates still report ambiguity instead of picking by position. */
 function matchFreshCard(entry, original) {
  const wantRef = cleanRef(original && original.ref), wantKey = cardStableKey(original);
- let exact = null; const candidates = [];
+ let exactRefCard = null, catalogCard = null; const candidates = [];
  eachFreshItem(entry, it => {
   if (!it || it.kind !== 'card') return false;
-  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exact = it; return true; }
+  if (wantRef && sameRef(cleanRef(it.ref), wantRef)) { exactRefCard = it; return true; }
+  if (!catalogCard && sameCatalogPlaylist(original, it)) catalogCard = it;
   if (wantKey && cardStableKey(it) === wantKey) candidates.push(it);
   return false;
  });
- return {exact, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
+ const exact = exactRefCard || catalogCard;
+ if (exact) return {exact, fallback: null, ambiguous: false};
+ return {exact: null, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
 function matchFreshShelf(entry, origin) {
  const wantRef = cleanRef(origin && origin.ref);
@@ -546,11 +563,12 @@ function ownerEntry(origin, child) {
  if (!parent) parent = newEntry(origin.view, origin.detail || null);
  return parent;
 }
-/* A refresh of the owning feed has arrived: look for the exact typed reference. When it is not on the loaded pages yet,
-   keep following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the
-   scan ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting
-   exhaustion. Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly
-   because staleTries is already one. */
+/* A refresh of the owning feed has arrived: look for the exact typed reference, or for a catalog playlist card with the
+   same stable catalog id and matching metadata when its handle rotated. When it is not on the loaded pages yet, keep
+   following the raw host cursor up to RECOVERY_MAX_PAGES. The display cursor is never used to decide whether the scan
+   ended: a duplicate-only page, the row cap or host frame trimming can clear it without the host attesting exhaustion.
+   Metadata-only matches are refused, and exhaustion, the page bound or a second refusal settles honestly because
+   staleTries is already one. */
 function makeRecoveryHandler(entry, origin, retryMode) {
  const handler = freshParent => {
   if (!appleConnected() || AB.gen === null || AB.cols.get(entry.key) !== entry) return;
