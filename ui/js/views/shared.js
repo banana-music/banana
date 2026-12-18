@@ -17,6 +17,9 @@ export function heartBtn(id, extra = '') {
  const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
  return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
+export function overflowBtn(label, extra = '') {
+ return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';
+}
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;
  const rows = ids.map((id, i) => {
@@ -30,11 +33,14 @@ export function trackTable(ids, ctx, opts = {}) {
   const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
   const sub = mark + artist + hint;
   const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
+  const like = opts.likes === false ? '' : heartBtn(id);
+  const more = s.sc ? '' : overflowBtn(s.title);
+  const acts = like || more ? '<span class="lkacts">' + like + more + '</span>' : '';
   return '<tr tabindex="' + (disconnected ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (disconnected ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (opts.trackNo ? i + 1 : i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (disconnected ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + (s.albumId ? '<button class="textlink" data-act="go" data-route="album" data-id="' + esc(s.albumId) + '">' + esc(albumTitle(s)) + '</button>' : esc(albumTitle(s))) + '</div></td>' : '') +
-   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + (opts.likes === false ? '' : heartBtn(id)) + '</td></tr>';
+   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
  }).join('');
  ctxs.set(ctx.key, ctx);
  return '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '" aria-label="' + esc(opts.label || 'Songs') + '"><thead><tr><th class="n" scope="col">#</th><th scope="col">Title</th>' + (showAlbum ? '<th class="al" scope="col">Album</th>' : '') + '<th class="tm" scope="col">Time</th><th class="lk">' + (opts.likes === false ? '' : '<span class="sr">Liked</span>') + '</th></tr></thead><tbody>' + rows + '</tbody></table>';
@@ -43,7 +49,7 @@ export const ctxs = new Map();
 export function songCard(id) {
  const s = song(id); if (!s) return '';
  const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button><span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + esc(artistName(s)) + '</span></div>';
 }
 export function albumCard(a, sub) {
  return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + esc(sub) + '</span></div>';
