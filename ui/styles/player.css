@@ -9,8 +9,6 @@
 .nptitle{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-top:21px}
 .nptitle h3{font-size:24px;line-height:30px}
 .nptitle .sub{font-size:14px;color:var(--text2);margin-top:3px}
-.nptitle .heart{flex:none;margin-top:3px;margin-right:5px}
-.nptitle .heart svg{width:14px;height:14px}
 .np .rule{flex:none;margin:18px 0 24px}
 .uphead{display:flex;align-items:center;justify-content:space-between;flex:none;margin-bottom:10px}
 .uphead h2{font:600 14px/1 var(--ui);color:var(--text2)}
@@ -71,6 +69,10 @@
 .now .ar .warn{font-size:12px}
 .now .starting{color:var(--accent-text);font-weight:600}
 .now .open{border-radius:6px}
+/* The play bar heart: the one like button for the current song. It sits right after the title and artist, never moves and
+   never shrinks; the shared heart (components.css) supplies the pop and burst. */
+.now>.heart,.nowin+.heart{flex:none;width:40px;height:40px;margin-left:4px}
+.now>.heart svg,.nowin+.heart svg{width:19px;height:19px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
    windows and just past the 960px and 1180px steps), title and reason stack beside the cover with Skip
    and Retry under them; under 170px the cover leaves too. Sized by .now itself, so every bar tier is
@@ -123,15 +125,13 @@
 .ctl:hover:not(:disabled),.ctl.hv:not(:disabled){background:var(--hover2)}
 .ctl:disabled{opacity:.4}
 .ctl[aria-pressed="true"],.ctl.on{color:var(--accent-text)}
-.ctl.big{width:48px;height:48px;background:var(--accent);color:var(--on-accent);margin:0}
+.ctl.big{width:52px;height:52px;background:var(--accent);color:var(--on-accent);margin:0}
 .ctl.big:hover:not(:disabled),.ctl.big.hv:not(:disabled){background:var(--accent);filter:brightness(1.06)}
-.ctl.big svg{width:20px;height:20px}
-.prog{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) minmax(40px,auto);align-items:center;width:100%}
+.prog{display:grid;grid-template-columns:minmax(40px,auto) minmax(0,1fr) minmax(40px,auto);align-items:center;column-gap:10px;width:100%}
 .prog .tm{font-size:12px;color:var(--text2);font-variant-numeric:tabular-nums}
 .prog .tm:last-child{text-align:right}
 .right{display:flex;align-items:center;justify-content:flex-end;gap:16px}
 .right .ctl svg{width:20px;height:20px}
-.vol{width:120px}
 
 /* Range inputs */
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:16px;background:transparent;margin:0;cursor:pointer;--p:0%;--fill:var(--accent)}
@@ -143,5 +143,3 @@ input[type=range]::-moz-range-thumb{width:12px;height:12px;border:0;border-radiu
 input[type=range]:focus-visible{outline:none}
 input[type=range]:focus-visible::-webkit-slider-thumb{outline:2px solid var(--text);outline-offset:2px}
 input[type=range]:disabled{cursor:default;--fill:var(--faint);opacity:.55}
-.vol input[type=range]{--fill:var(--text)}
-#seek::-webkit-slider-thumb{opacity:1}

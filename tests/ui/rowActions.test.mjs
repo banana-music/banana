@@ -150,14 +150,17 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
  assert.equal('ref' in raw.appleLikes['8001'], false);
  // The CSS gives the outline heart, filled accent, hover lift, click pop and reduced-motion fallback.
  const css = read('ui/styles/components.css');
- assert.match(css, /\.heart\{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var\(--text2\);transition:color var\(--t-fast\),transform var\(--t-fast\) var\(--ease\)\}/);
+ assert.match(css, /\.heart\{position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var\(--text2\);transition:color var\(--t-fast\),transform var\(--t-fast\) var\(--ease\)\}/);
  assert.match(css, /\.heart svg\{width:17px;height:17px;fill:none;transition:fill var\(--t-fast\) var\(--ease\),transform var\(--t-fast\) var\(--ease\)\}/);
  assert.match(css, /\.heart:hover,\.heart\.hv\{color:var\(--text\);transform:scale\(1\.06\)\}/);
- assert.match(css, /\.heart\.pop svg\{animation:heart-pop 280ms var\(--ease\)\}/);
- assert.match(css, /@keyframes heart-pop\{0%\{transform:scale\(1\)\}45%\{transform:scale\(1\.28\)\}100%\{transform:scale\(1\)\}\}/);
+ // The one shared heart animation, the play bar handoff's: pop .42s (1 > .7 > 1.25 > 1) and a six-dot burst after .08s.
+ assert.match(css, /\.heart\.pop svg\{animation:pbPop \.42s cubic-bezier\(\.3,\.7,\.2,1\)\}/);
+ assert.match(css, /@keyframes pbPop\{0%\{transform:scale\(1\)\}35%\{transform:scale\(\.7\)\}70%\{transform:scale\(1\.25\)\}100%\{transform:scale\(1\)\}\}/);
+ assert.match(css, /\.heart\.burst \.hburst i\{animation:pbBurst \.5s \.08s ease-out both\}/);
+ assert.match(css, /@keyframes pbBurst\{0%\{opacity:1;transform:translate\(0,0\) scale\(1\)\}100%\{opacity:0;transform:translate\(var\(--dx\),var\(--dy\)\) scale\(\.3\)\}\}/);
  assert.match(css, /\.heart\[aria-pressed="true"\] svg\{fill:currentColor\}/);
  const motion = read('ui/styles/motion.css');
- assert.match(motion, /\.reduce-motion \.heart:hover,\.reduce-motion \.heart\.pop svg\{transform:none;animation:none!important\}/);
+ assert.match(motion, /\.reduce-motion \.heart:hover,\.reduce-motion \.heart\.pop svg,\.reduce-motion \.heart\.burst \.hburst i\{transform:none;animation:none!important\}/);
  assert.match(motion, /@media \(prefers-reduced-motion:reduce\)\{[\s\S]*\*,\*::before,\*::after\{animation:none!important;transition:none!important\}/);
  // Unlike removes the Banana local like too.
  toggleLike(id);
@@ -491,19 +494,21 @@ test('heart pop animation restarts on every click through a forced reflow', () =
  const hearts = [makeHeart(), makeHeart()];
  const realQ = document.querySelectorAll;
  document.querySelectorAll = sel => sel === '.heart[data-like-key="apple:8202"]' ? hearts : [];
- const expected = ['remove:pop', 'reflow', 'add:pop', 'remove:pop', 'reflow', 'add:pop'];
+ // A like pops and bursts; an unlike only pops. The first click likes, the second unlikes, the third likes again.
+ const popOn = ['remove:pop', 'remove:burst', 'reflow', 'add:pop', 'add:burst'], popOff = ['remove:pop', 'remove:burst', 'reflow', 'add:pop'];
+ const expectedOn = [...popOn, ...popOn], expectedOff = [...popOff, ...popOff];
  try {
   toggleLike(id);
-  assert.deepEqual(events, expected, 'first click removes, reflows and adds pop on each heart');
+  assert.deepEqual(events, expectedOn, 'first click (a like) removes, reflows and adds pop and burst on each heart');
   assert.ok(hearts.every(h => h.cls.has('pop')));
   events.length = 0;
   toggleLike(id);
-  assert.deepEqual(events, expected, 'second click removes, reflows and adds pop again on each heart');
+  assert.deepEqual(events, expectedOff, 'second click (an unlike) removes, reflows and adds pop again, without the burst');
   assert.ok(hearts.every(h => h.cls.has('pop')), 'pop is present after the second click too');
   assert.ok(hearts.every(h => h.attrs['aria-pressed'] === 'false'));
   events.length = 0;
   toggleLike(id);
-  assert.deepEqual(events, expected, 'third click restarts once more');
+  assert.deepEqual(events, expectedOn, 'third click restarts once more, with the burst');
  } finally {
   document.querySelectorAll = realQ;
   for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];

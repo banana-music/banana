@@ -5,7 +5,7 @@ import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
 import {Lib, albumTitle, artistName, artistSongs, song, store} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
-import {$, esc} from '../ui/dom.js';
+import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {openMenu} from '../ui/menu.js';
@@ -36,6 +36,15 @@ export const allowsApple = () => source==='all' || source==='apple';
 let sourceVersion = 0;
 export let searchTimer = 0;
 
+function recentHtml() {
+ if (!recent.length) return '';
+ const items = recent.map(t => {
+  const id = esc(t);
+  return '<span class="findRecentItem"><button class="findRecentChip" data-act="findRecent" data-id="' + id + '" data-fk="find-recent:' + id + '"><span aria-hidden="true">◷</span>' + esc(t) + '</button><button class="findRecentRemove" data-act="findRecentRemove" data-id="' + id + '" data-fk="find-recent-remove:' + id + '" aria-label="Remove ' + esc(t) + ' from recent searches" title="Remove">' + icon('x', 2) + '</button></span>';
+ }).join('');
+ return '<section class="findRecentSec" aria-labelledby="recentHeading"><div class="findRecentHead"><h2 id="recentHeading">Recent searches</h2><button class="linkbtn" data-act="findRecentClear" data-fk="find-recent-clear" aria-label="Clear all recent searches">Clear all</button></div><div class="findRecent">' + items + '</div></section>';
+}
+
 function catalog(q) {
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
@@ -60,6 +69,7 @@ function catalog(q) {
   const catalogId = kind === 'song' ? it.track.identity.catalog : it.catalogId || it.ref?.id;
   if (!catalogId || seen.has(kind+':'+catalogId)) return;
   seen.add(kind+':'+catalogId);
+  // Apple's shelf order is a safe relevance proxy: earlier items rank higher. No popularity is invented.
   const pop = Math.max(0,30-2*index);
   if (kind === 'song') {
    const s = song(it.sid);
@@ -201,7 +211,7 @@ export function viewSearch(query) {
  const q = query.trim();
  if (last !== q) { tab='all'; last=q; }
  scheduleCatalog(q);
- if (!q) return '<div class="find"><h2>Recent searches</h2><div class="findRecent">'+recent.map(t=>`<button data-act="findRecent" data-id="${esc(t)}"><span aria-hidden="true">◷</span>${esc(t)}</button>`).join('')+'</div></div>';
+ if (!q) return '<div class="find">' + recentHtml() + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
  const status = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
@@ -212,6 +222,13 @@ function selectTab(t) {
  renderView({keepFocus:true});
  $('#main').scrollTop=0;
  $('.find [aria-selected="true"]')?.focus();
+}
+function focusRecentAfterRemove(index) {
+ const items = $$('.findRecentItem');
+ const item = items[Math.min(index, items.length - 1)];
+ const target = item && typeof item.querySelector === 'function' ? item.querySelector('[data-act="findRecentRemove"]') : null;
+ if (target && typeof target.focus === 'function') target.focus();
+ else $('#q').focus();
 }
 export function searchKeys(e) {
  if (e.target?.dataset?.act !== 'findTab' || !['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return false;
@@ -241,6 +258,25 @@ export function searchAction(act,b) {
   case 'clearQuery': case 'findRecent':
    $('#q').value = b.dataset.id || '';
    onSearchInput($('#q').value);
+   $('#q').focus();
+   break;
+  case 'findRecentRemove': {
+   const id = b && b.dataset ? b.dataset.id : '';
+   const index = recent.indexOf(id);
+   if (index >= 0) {
+    recent.splice(index, 1);
+    if (route.name === 'search' && !route.q) {
+     renderView({keepFocus:true});
+     focusRecentAfterRemove(index);
+    }
+   }
+   break;
+  }
+  case 'findRecentClear':
+   clearTimeout(rememberTimer);
+   rememberTimer = 0;
+   recent = [];
+   if (route.name === 'search' && !route.q) renderView({keepFocus:true});
    $('#q').focus();
    break;
   case 'findTab': selectTab(b.dataset.tab); break;

@@ -25,12 +25,8 @@
 .plhead .iconbtn svg{width:18px;height:18px}
 .iconbtn[aria-pressed="true"],.iconbtn[aria-expanded="true"]{background:var(--s5)}
 .iconbtn.on,.iconbtn[aria-pressed="true"]{color:var(--accent-text)}
-.plsearch{display:flex;align-items:center;gap:8px;height:38px;margin:12px 0 4px;padding:0 10px 0 12px;border:1px solid var(--accent);border-radius:10px;background:var(--s2)}
-.plsearch svg{width:15px;height:15px;color:var(--text2)}
-.plsearch input{flex:1;min-width:0;background:none;border:0;outline:0;font-size:14px}
-.plsearch input::placeholder{color:var(--faint)}
-.plsearch .iconbtn{width:22px;height:22px}
-.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:2px;margin-top:7px;margin-right:-4px;padding-bottom:6px;scroll-padding-block:32px}
+/* The playlist search field and the row folds live in sidebar-motion.css. */
+.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:0;margin-top:7px;margin-right:-4px;padding-bottom:6px;scroll-padding-block:32px}
 .pllist::-webkit-scrollbar{width:4px}
 .pllist::-webkit-scrollbar-track{background:transparent}
 .pllist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
@@ -241,11 +237,24 @@ button.byline:hover{background:var(--hover)}
 .tt .n{padding-right:16px}
 .textlink{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px}
 .textlink:hover{text-decoration:underline;color:var(--text)}
-.heart{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text2);transition:color var(--t-fast),transform var(--t-fast) var(--ease)}
+.heart{position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text2);transition:color var(--t-fast),transform var(--t-fast) var(--ease)}
 .heart svg{width:17px;height:17px;fill:none;transition:fill var(--t-fast) var(--ease),transform var(--t-fast) var(--ease)}
 .heart:hover,.heart.hv{color:var(--text);transform:scale(1.06)}
-.heart.pop svg{animation:heart-pop 280ms var(--ease)}
-@keyframes heart-pop{0%{transform:scale(1)}45%{transform:scale(1.28)}100%{transform:scale(1)}}
+/* The one heart animation (ui/heart.js, the play bar handoff): a like or unlike pops the heart, scale 1 > .7 > 1.25 > 1 over
+   .42s, and a like also bursts six 5px dots 16px from its centre, evenly round from the top, over .5s after .08s. Every heart
+   in Banana is drawn by heartBtn, so rows, search, headers and the play bar all share this. */
+.heart.pop svg{animation:pbPop .42s cubic-bezier(.3,.7,.2,1)}
+@keyframes pbPop{0%{transform:scale(1)}35%{transform:scale(.7)}70%{transform:scale(1.25)}100%{transform:scale(1)}}
+.hburst{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none}
+.hburst i{position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;border-radius:50%;background:currentColor;opacity:0}
+.hburst i:nth-child(1){--dx:0px;--dy:-16px}
+.hburst i:nth-child(2){--dx:14px;--dy:-8px}
+.hburst i:nth-child(3){--dx:14px;--dy:8px}
+.hburst i:nth-child(4){--dx:0px;--dy:16px}
+.hburst i:nth-child(5){--dx:-14px;--dy:8px}
+.hburst i:nth-child(6){--dx:-14px;--dy:-8px}
+.heart.burst .hburst i{animation:pbBurst .5s .08s ease-out both}
+@keyframes pbBurst{0%{opacity:1;transform:translate(0,0) scale(1)}100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.3)}}
 .heart[aria-pressed="true"]{color:var(--accent)}
 .heart[aria-pressed="true"] svg{fill:currentColor}
 :root.light .heart[aria-pressed="true"]{color:#C99A00}
@@ -446,7 +455,7 @@ button.byline:hover{background:var(--hover)}
 .plrow.off .t{color:var(--faint)}
 .plrow.off .art{opacity:.55;filter:grayscale(1)}
 .plrow .plsub .reconnect{font-size:11px;line-height:16px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.plgroup-rows{display:flex;flex-direction:column;gap:2px}
+.plgroup-rows{display:flex;flex-direction:column;gap:0}
 /* The sidebar's sort and filter menu, as in reference 18: flush with the window's left edge (so no line there), 223px
    wide with its right line, items 36px apart */
 .menu[data-kind="side"]{width:223px;max-width:100vw;border-left:0}

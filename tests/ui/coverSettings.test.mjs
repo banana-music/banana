@@ -273,7 +273,8 @@ test('the up arrow moves the cover to the sidebar, drops the panel cover and sho
  assert.doesNotMatch(np, /bigart/, 'the Now playing view drops its own big cover');
  assert.equal(upRows(), 11, 'Up next shows all eleven songs');
  assert.equal(env.el('#np').classList.contains('cover-side'), true);
- assert.match(np, /^<div class="nphead">.*?<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">Low Tide<\/h3><div class="sub ellipsis">.*?Shoreline.*?<\/div><\/div><button class="heart /, 'title, artist, album and the like button move to the top');
+ assert.match(np, /^<div class="nphead">.*?<div class="nptitle"><div class="ellipsis"><h3 class="ellipsis">Low Tide<\/h3><div class="sub ellipsis">.*?Shoreline.*?<\/div><\/div><\/div>/, 'title, artist and album move to the top');
+ assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart: the play bar heart is the one like button');
  assert.ok(np.indexOf('nptitle') < np.indexOf('class="rule"') && np.indexOf('class="rule"') < np.indexOf('class="uphead"'), 'title block sits above the rule and queue');
  assert.equal(find('.np.cover-side .nptitle', 'margin-top'), '0');
 
