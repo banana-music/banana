@@ -21,7 +21,7 @@
 .uplist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .uplist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
 @supports not selector(::-webkit-scrollbar){.uplist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
-.uprow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
+.uprow{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;row-gap:2px;min-height:52px;padding:4px 0;border-radius:8px;width:100%}
 .upbtn{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;border-radius:8px;padding:2px 0}
 .upbtn:hover .tl{text-decoration:underline}
 .uprow .art{width:40px;height:40px;border-radius:5px}
