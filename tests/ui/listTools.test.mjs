@@ -61,7 +61,7 @@ const waitQueued = async (ops, count, ms = 5000) => {
   await sleep(20);
  }
 };
-const queueOps = c => c[0] === 'playNow' || c[0] === 'playNext';
+const queueOps = c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'playNextRun';
 
 test('pure list sorting and filtering are stable, numeric for time and validated on load', () => {
  const rows = [
@@ -186,13 +186,14 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
   try { A.playList(ctx.ids, 0, ctx.src, shuffle); } finally { Math.random = realRandom; }
   const first = env.take().filter(queueOps);
   assert.equal(first.length, Math.min(ctx.ids.length, QUEUE_CAP + 1), 'the pick and the first batch go at once');
-  await waitQueued(['playNow', 'playNext'], ctx.ids.length - first.length);
+  await waitQueued(['playNow', 'playNextRun'], ctx.ids.length - first.length);
   const sent = first.concat(env.take().filter(queueOps));
   assert.equal(sent.length, ctx.ids.length, 'every visible song is queued');
   assert.equal(sent[0][0], 'playNow');
-  assert.ok(sent.slice(1).every(([op]) => op === 'playNext'));
+  assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'a list longer than one batch goes as one run');
+  assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, n) => n > 0));
   const played = sent[0][1].track.identity.local;
-  const rest = sent.slice(1).map(([, p]) => p.track.identity.local).reverse();
+  const rest = sent.slice(1).map(([, p]) => p.track.identity.local);
   if (shuffle) {
    assert.ok(ctx.ids.includes(played), 'Shuffle starts on a visible song');
    assert.equal(rest.length, ctx.ids.length - 1);
@@ -206,11 +207,11 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
   A.queueNext(ctx.ids);
   const first = env.take().filter(queueOps);
   assert.equal(first.length, Math.min(ctx.ids.length, QUEUE_CAP), 'Play next sends one batch at once');
-  assert.ok(first.every(([op]) => op === 'playNext'));
-  await waitQueued(['playNext'], ctx.ids.length - first.length);
+  assert.ok(first.every(([op]) => op === 'playNextRun'));
+  await waitQueued(['playNextRun'], ctx.ids.length - first.length);
   const sent = first.concat(env.take().filter(queueOps));
   assert.equal(sent.length, ctx.ids.length, 'every visible song is queued to play next');
-  assert.deepEqual(sent.map(([, p]) => p.track.identity.local).reverse(), ctx.ids, 'the visible order is kept across batches');
+  assert.deepEqual(sent.map(([, p]) => p.track.identity.local), ctx.ids, 'the visible order is kept across batches, nearest first');
  };
  loadBig();
  applyListSort('library', 'title');

@@ -38,19 +38,28 @@ export let Q = null;
 const quietGroups = [];
 // A bulk action sends many commands; fold the matching host notices into one message per action across every paced batch.
 export function quiet(n, kind, text) {
- if (!(n > 0)) { quietGroups.length = 0; Q = null; return; }
+ if (!(n > 0)) { quietGroups.length = 0; Q = null; return null; }
  const batches = Math.max(0, Math.ceil(n / QUEUE_CAP) - 1);
  const group = {left: n, kind, text, until: performance.now() + 4000 + batches * QUEUE_BATCH_MS};
  quietGroups.push(group);
  Q = group;
+ return group;
 }
-/* Host commands for a long list go QUEUE_CAP at a time, one batch per QUEUE_BATCH_MS. Jobs keep their own order: Play
-   next builds from the end of the list, Add to queue from the start. */
+/* Host commands for a long list go QUEUE_CAP at a time, one batch per QUEUE_BATCH_MS. Add to queue sends songs in list
+   order, each one joining the end. Play next puts the list at the front of Up next, nearest song first, in one of two ways:
+   - a list that fits one batch is sent last to first as plain Play next commands, all in one go, so no song can be played
+     between them;
+   - a longer list is sent first to last as one run (playNextRun): the first song starts the run at the front and every later
+     song, in this batch or a later one, lands right behind the last one sent and ahead of any older queue. So the nearest
+     songs are queued first and Next plays them in order while the rest of the list is still loading. */
 const queueJobs = [];
 let queueTimer = 0;
-function queueTracks(op, tracks, reverse) {
+function queueTracks(op, tracks, group = null) {
  if (!tracks.length) return;
- queueJobs.push({op, tracks, reverse, sent: 0});
+ const job = {op, tracks, group, sent: 0, reverse: false, atomic: false};
+ if (op === 'playNext' && tracks.length > QUEUE_CAP) job.op = 'playNextRun';
+ else if (op === 'playNext') { job.reverse = true; job.atomic = true; }
+ queueJobs.push(job);
  pumpQueueJobs();
 }
 function pumpQueueJobs() {
@@ -58,10 +67,12 @@ function pumpQueueJobs() {
  let budget = QUEUE_CAP;
  while (budget > 0 && queueJobs.length) {
   const job = queueJobs[0];
+  // A short Play next is never split across two batches: its songs would reach the queue in the wrong order.
+  if (job.atomic && job.sent === 0 && job.tracks.length > budget && budget < QUEUE_CAP) break;
   const take = Math.min(budget, job.tracks.length - job.sent);
   for (let n = 0; n < take; n++) {
-   const index = job.reverse ? job.tracks.length - 1 - job.sent : job.sent;
-   send(job.op, {track: job.tracks[index]});
+   const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
+   send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
    job.sent++;
   }
   budget -= take;
@@ -70,11 +81,25 @@ function pumpQueueJobs() {
  if (queueJobs.length) queueTimer = setTimeout(() => { queueTimer = 0; pumpQueueJobs(); }, QUEUE_BATCH_MS);
 }
 /* Starting playback or clearing the queue drops songs still waiting from an earlier bulk action, so they cannot land in
-   the new queue after the user already moved on. */
+   the new queue after the user already moved on. The folded toast of a dropped action no longer counts the songs that were
+   never sent, says nothing, and only waits briefly for the notices of the songs that did go out, so a later action's notices
+   and Undo are never swallowed by it. */
 function cancelQueueJobs() {
+ const now = performance.now();
+ for (const job of queueJobs) {
+  const g = job.group;
+  if (!g) continue;
+  g.left -= job.tracks.length - job.sent;
+  g.text = '';
+  g.until = Math.min(g.until, now + CANCELLED_QUIET_MS);
+  if (g.left <= 0) { const at = quietGroups.indexOf(g); if (at >= 0) quietGroups.splice(at, 1); }
+ }
+ if (Q && !quietGroups.includes(Q)) Q = quietGroups[quietGroups.length - 1] || null;
  queueJobs.length = 0;
  if (queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
 }
+// How long a dropped action keeps folding the notices of the songs it already sent.
+const CANCELLED_QUIET_MS = 1500;
 
 export const Sim = {
  hist: [], list: [], key: 0,
@@ -165,9 +190,9 @@ export const A = {
   // rest in order, in paced batches when it is longer than one batch.
   const rest = shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1);
   const tracks = rest.map(metaOf).filter(Boolean);
-  quiet(tracks.length, 'added', src ? 'Playing ' + src.title : '');
+  const group = quiet(tracks.length, 'added', src ? 'Playing ' + src.title : '');
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
-  queueTracks('playNext', tracks, true);
+  queueTracks('playNext', tracks, group);
  },
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
@@ -191,11 +216,11 @@ export const A = {
   }
   const tracks = ids.map(metaOf).filter(Boolean);
   if (!tracks.length) return;
-  if (tracks.length > 1) quiet(tracks.length, 'added', tracks.length + ' songs will play next');
-  queueTracks('playNext', tracks, true);
+  const group = tracks.length > 1 ? quiet(tracks.length, 'added', tracks.length + ' songs will play next') : null;
+  queueTracks('playNext', tracks, group);
  },
  /* Add to queue appends after every Play next pick and the collection lane. Host commands are sent in list order because each
-    one joins the end, unlike queueNext which sends last-first to build a front-inserted run. */
+    one joins the end. */
  addToQueue(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
@@ -206,8 +231,8 @@ export const A = {
   }
   const tracks = ids.map(metaOf).filter(Boolean);
   if (!tracks.length) return;
-  if (tracks.length > 1) quiet(tracks.length, 'addedAtEnd', tracks.length + ' songs added to the end of the queue');
-  queueTracks('addToEnd', tracks, false);
+  const group = tracks.length > 1 ? quiet(tracks.length, 'addedAtEnd', tracks.length + ' songs added to the end of the queue') : null;
+  queueTracks('addToEnd', tracks, group);
  },
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },

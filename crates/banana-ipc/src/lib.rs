@@ -34,6 +34,7 @@ pub enum OpName {
     // Ui
     Search,
     PlayNext,
+    PlayNextRun,
     AddToEnd,
     AddSoundCloudLink,
     PlayNow,
@@ -1123,6 +1124,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
             op,
             Search
                 | PlayNext
+                | PlayNextRun
                 | AddToEnd
                 | AddSoundCloudLink
                 | PlayNow

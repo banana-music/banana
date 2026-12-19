@@ -296,3 +296,93 @@ test('a live snapshot without a tail still renders every lane row and moves with
  assert.equal(/aria-disabled="true"/.test(controls[4]), true, 'last row cannot move down');
  assert.equal(env.el('#toast').hidden, true, 'rendering queue controls raises no error toast');
 });
+
+// A model of what the host does with the queue commands, so the tests can say what Next would play.
+const hostQueue = () => {
+ const q = { picks: [], now: null, tail: null };
+ q.apply = calls => {
+  for (const [op, p] of calls) {
+   const id = p.track && p.track.identity.local;
+   if (op === 'playNow') q.now = id;
+   else if (op === 'playNext') q.picks.unshift(id);
+   else if (op === 'playNextRun') {
+    const at = p.join ? q.picks.indexOf(q.tail) + 1 : 0;
+    q.picks.splice(at, 0, id);
+    q.tail = id;
+   }
+  }
+ };
+ q.next = () => { q.now = q.picks.shift(); return q.now; };
+ return q;
+};
+const bigIds = n => Array.from({ length: n }, (_, i) => localId(i + 1));
+const useBig = n => { onBridge({ op: 'library', payload: localLibrary([{ id: 'al.big', size: n }]) }); env.take(); return bigIds(n); };
+
+test('while a long list loads, the nearest songs are queued first and Next plays them in order', async () => {
+ reset();
+ const all = useBig(150);
+ const q = hostQueue();
+ q.picks = ['old'];
+ A.playList(all, 0, { kind: 'search', id: 'q', title: 'Long list' });
+ q.apply(env.take());
+ assert.equal(q.now, all[0]);
+ assert.deepEqual(q.picks.slice(0, 3), [all[1], all[2], all[3]], 'after the first batch the queue starts with songs 2, 3 and 4');
+ assert.equal(q.next(), all[1], 'Next plays song 2');
+ assert.equal(q.next(), all[2], 'then song 3');
+ await waitForCalls(89, ['playNextRun']);
+ q.apply(env.take());
+ assert.deepEqual(q.picks, [...all.slice(3), 'old'], 'the later batches follow the ones already sent and stay ahead of the older queue');
+ reset();
+});
+
+test('Play next of a long list joins its run in order, and a short list still lands whole at the front', async () => {
+ reset();
+ const all = useBig(100);
+ const q = hostQueue();
+ A.queueNext(all.slice(0, 90));
+ const first = env.take();
+ assert.deepEqual(first.map(([op]) => op), Array(60).fill('playNextRun'));
+ assert.deepEqual(first.map(([, p]) => p.join), first.map((_, n) => n > 0), 'the first song starts the run and the others join it');
+ q.apply(first);
+ assert.deepEqual(q.picks, all.slice(0, 60));
+ await waitForCalls(30, ['playNextRun']);
+ q.apply(env.take());
+ assert.deepEqual(q.picks, all.slice(0, 90), 'the second batch lands behind the first');
+ A.queueNext([all[95], all[96]]);
+ const short = env.take();
+ assert.deepEqual(short.map(([op]) => op), ['playNext', 'playNext'], 'a list that fits one batch keeps the plain commands');
+ q.apply(short);
+ assert.deepEqual(q.picks.slice(0, 3), [all[95], all[96], all[0]], 'and sits ahead of the earlier run');
+ reset();
+});
+
+test('a cancelled long list leaves no folded toast behind: a later Play next and a later short list speak for themselves', async () => {
+ reset();
+ const all = useBig(150);
+ const toastEl = env.el('#toast');
+ const added = n => onNotice({ kind: { kind: 'added', title: 'Song' }, undo: n });
+ A.playList(all, 0, { kind: 'search', id: 'q', title: 'Long list' });
+ const sent = env.take();
+ assert.equal(sent.length, 61, 'the pick and one batch went out before the cancel');
+ A.playSong(all[120]);
+ env.take();
+ // The host answers the 60 queued songs of the cancelled action: they fold into nothing, not into a toast.
+ for (let n = 1; n <= 60; n++) added(n);
+ assert.equal(toastEl.hidden, true, 'the cancelled action shows no toast');
+ await sleep(650);
+ assert.deepEqual(env.take(), [], 'and nothing more is sent for it');
+ // One Play next now is announced on its own, with its Undo.
+ toastEl.hidden = true;
+ added(100);
+ assert.equal(toastEl.hidden, false, 'one Play next after the cancel raises its own toast');
+ assert.match(toastEl.innerHTML, /Undo/);
+ // A short list after that folds into its own single toast.
+ toastEl.hidden = true;
+ A.queueNext(all.slice(0, 3));
+ for (let n = 101; n <= 102; n++) added(n);
+ assert.equal(toastEl.hidden, true, 'the short list is still being folded');
+ added(103);
+ assert.equal(toastEl.hidden, false);
+ assert.match(toastEl.innerHTML, /3 songs will play next/);
+ reset();
+});
