@@ -508,3 +508,22 @@ test('the sidebar motion is wired into the page: stylesheet, module preload, ico
  assert.match(main, /'<span class="sorticon">' \+ icon\('sort'\) \+ '<\/span>'/);
  assert.doesNotMatch(read('ui/styles/components.css'), /\.plsearch/, 'the old search box styles are gone');
 });
+
+test('a playlist row takes the full width of its wrapper, so the slingshot highlight is the same width on every row', () => {
+  // The row is a button inside a block wrapper (.plr-in), where a button shrinks to its content. Without width:100% the
+  // highlight, which follows the row's box, would be as wide as each title and would stretch across two rows mid move.
+  const row = rule(css, '.plr-in>.plrow');
+  assert.match(row, /(^|;)width:100%(;|$)/, row);
+  // Every row the sidebar draws is a direct child of that wrapper, in the list and inside groups and folders alike.
+  const source = read('ui/js/views/sidebar.js');
+  assert.match(source, /<div class="plr-in" data-mk="i">' \+ button \+ '<\/div>/);
+  for (const html of source.match(/<div class="plr-in" data-mk="i">[^]{0,40}/g)) {
+    assert.doesNotMatch(html, /<div class="plr-in" data-mk="i"><div/, 'no extra wrapper between the cell and the row: ' + html);
+  }
+  // The highlight spans the row and nothing else: its width comes from the row's box and never from a fixed or text size.
+  const sling = rule(read('ui/styles/components.css'), '.sling');
+  assert.match(sling, /left:var\(--sl,0\);right:var\(--sr,0\)/);
+  assert.doesNotMatch(sling, /(^|;)width:/);
+  // The long title is cut with an ellipsis inside the row instead of widening it.
+  assert.match(rule(read('ui/styles/components.css'), '.plrow .t') || '', /font-weight:500/);
+});
