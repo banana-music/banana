@@ -10,9 +10,9 @@ use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, 
 use banana_core::sound::{BAND_HZ, Loudness, clamp_steps};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, MAX_QUERY_BYTES,
-    Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped, SoundChange, SoundLock,
-    SoundSnapshot, TrayActionWire,
+    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
+    MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped,
+    SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
@@ -23,9 +23,11 @@ mod apple;
 mod demo_library;
 mod local;
 mod soundcloud;
+mod startup;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
+pub use startup::StartupRegistration;
 
 /// Maximum number of results for a Demo search.
 pub const DEMO_SEARCH_LIMIT: u8 = 25;
@@ -78,6 +80,8 @@ pub struct Router {
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
+    /// The system's open-at-sign-in entry, when the shell supplies one.
+    startup: Option<Box<dyn StartupRegistration>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -176,6 +180,7 @@ impl Router {
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
+            startup: None,
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -190,6 +195,11 @@ impl Router {
 
     pub fn mode(&self) -> HostMode {
         self.mode
+    }
+
+    /// Hands the router the system's open-at-sign-in entry. Without one the setting stays locked off.
+    pub fn set_startup_registration(&mut self, control: Box<dyn StartupRegistration>) {
+        self.startup = Some(control);
     }
 
     /// Switches from Local to Demo. Returns the new snapshot and settings.
@@ -321,6 +331,15 @@ impl Router {
     /// The authoritative settings the page renders. Both modes persist the two
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
+        // Read from the system every time, so the page shows what Windows will really do.
+        let startup = self
+            .startup
+            .as_ref()
+            .and_then(|control| control.registered());
+        let locked = LOCKED_SETTINGS
+            .into_iter()
+            .filter(|setting| startup.is_none() || *setting != LockedSetting::OpenAtStartup)
+            .collect();
         SettingsSnapshot {
             sound: self.sound_snapshot(),
             mode: if self.mode == HostMode::Local {
@@ -330,10 +349,11 @@ impl Router {
             },
             keep_in_tray: self.prefs.close_to_tray,
             media_keys: self.prefs.media_keys,
+            open_at_startup: startup.unwrap_or(false),
             prefer_embedded: self.prefs.prefer_embedded_art,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
-            locked: LOCKED_SETTINGS.to_vec(),
+            locked,
             folders: self.roots.clone(),
             scan: self.scan,
             audio_output: self.audio_output(),
@@ -464,6 +484,7 @@ impl Router {
         let slot = match key {
             SettingKey::KeepInTray => &mut self.prefs.close_to_tray,
             SettingKey::MediaKeys => &mut self.prefs.media_keys,
+            SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
         };
         if *slot != value {
@@ -475,6 +496,21 @@ impl Router {
             }
         }
         vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
+    /// The one place Banana's sign-in entry is written, and only because the page's switch asked. Without a control that can
+    /// say what Windows does, nothing is written and the setting stays locked. The answer is the real state afterwards, with a
+    /// save failure when the system refused.
+    fn set_open_at_startup(&mut self, value: bool) -> Vec<Outbound> {
+        let refused = match self.startup.as_mut() {
+            Some(control) if control.registered().is_some() => control.set(value).is_err(),
+            _ => false,
+        };
+        let mut out = vec![Outbound::Settings(self.settings_snapshot())];
+        if refused {
+            out.push(Outbound::SettingsSaveFailed);
+        }
+        out
     }
 
     /// Log lines since the last call: names only, never payloads.

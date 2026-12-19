@@ -25,6 +25,7 @@ let openedOnce = false;
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
 export const LOCK_NOTE = 'Not adjustable in the demo yet.';
+export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The scanner does not do these yet, so each shows what it really does and cannot be changed.
 export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}};
@@ -56,7 +57,12 @@ export const lockOf = k => {
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
  if (!own(LOCKED, k)) return null;
- if (H.settings) return HOST_KEYS.includes(k) ? null : {value: false, note: LATER_NOTE};
+ if (H.settings) {
+  if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
+  // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
+  const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || (k === 'openAtStartup' && typeof H.settings.openAtStartup !== 'boolean');
+  return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
+ }
  return {value: LOCKED[k], note: LOCK_NOTE};
 };
 export const isLocked = k => lockOf(k) !== null;
@@ -181,7 +187,7 @@ export function sectionHtml(id) {
    ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
   }
   case 'system': return group('Window', [
-   sw('openAtStartup', 'Open Banana when Windows starts', ''),
+   sw('openAtStartup', 'Open Banana when Windows starts', 'Starts Banana by itself when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
    sw('discord', 'Show what I am playing on Discord', '')
   ]) + group('About', [
