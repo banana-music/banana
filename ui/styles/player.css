@@ -49,6 +49,12 @@
    ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
    Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */
 .uprow .warn{font-size:12px;color:var(--text2);white-space:normal;overflow-wrap:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+/* An unavailable row puts Skip and Retry on a second line, under the title, so the title and the status keep the width of any
+   other row instead of being squeezed beside the buttons. The first line holds the song and the end column. */
+.uprow:has(>.mini) .upbtn{flex:1 1 calc(100% - 90px)}
+.uprow:has(>.mini) .upend{order:1}
+.uprow:has(>.mini) .mini,.uprow:has(>.mini) .iconbtn{order:2}
+.uprow:has(>.mini) .mini[data-act="skipU"]{margin-left:52px}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
@@ -60,7 +66,11 @@
 .sclinks .textlink{font-size:13px;color:var(--text2)}
 /* The credit sentence wraps; a long uploader name breaks rather than being cut off. */
 .sccredit .scby{white-space:normal;overflow-wrap:anywhere}
-.uprow .sclogo-row img{height:10px}
+/* A SoundCloud row shows the small cloud, linked, beside the remove button in the end column, so the title keeps the width
+   other rows have. */
+.scmeta{display:flex;align-items:center;justify-content:flex-end}
+.uprow .sclogo-row{padding:2px;border-radius:5px;color:var(--text2)}
+.uprow .scmark{display:block;width:16px;height:16px}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
 .uprow:hover .iconbtn,.uprow:focus-within .iconbtn,.uprow .iconbtn[aria-expanded="true"],.uprow.hv .iconbtn{opacity:1}
