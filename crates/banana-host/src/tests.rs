@@ -1118,6 +1118,38 @@ fn demo_start_collection_opens_the_golden_hour_lane_with_nine_tracks() {
 }
 
 #[test]
+fn play_next_run_joins_behind_the_run_and_ahead_of_older_picks_over_the_wire() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));
+    let old = format!(r#"{{"track":{TRACK_A}}}"#);
+    let first = format!(r#"{{"track":{TRACK_B},"join":false}}"#);
+    let second = format!(r#"{{"track":{TRACK_A},"join":true}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "playNext", &old));
+    router.handle(Sender::Ui, &wire("ui", 3, "playNextRun", &first));
+    router.handle(Sender::Ui, &wire("ui", 4, "playNextRun", &second));
+    let QueueSnapshot::Open { picks, .. } = router.snapshot() else {
+        panic!("open snapshot");
+    };
+    assert_eq!(
+        picks
+            .iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha", "Alpha"],
+        "the run keeps its order and sits ahead of the older pick"
+    );
+    // A run song needs its join flag, takes no stray fields and goes through the same track checks as Play next.
+    let missing = format!(r#"{{"track":{TRACK_B}}}"#);
+    let stray = format!(r#"{{"track":{TRACK_B},"join":true,"origin":"pick"}}"#);
+    for (id, payload) in [(5, &missing), (6, &stray)] {
+        assert_eq!(
+            error_code(&router.handle(Sender::Ui, &wire("ui", id, "playNextRun", payload))),
+            Some(IpcError::Schema)
+        );
+    }
+}
+
+#[test]
 fn add_to_end_appends_after_play_next_and_lane_and_clear_queue_is_undoable() {
     use banana_core::notice::NoticeKind;
     let mut router = Router::new(HostMode::Demo);

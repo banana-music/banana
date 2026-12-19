@@ -287,7 +287,7 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.match(css, /\.plrow\{[^}]*height:52px;padding:0 8px;border-radius:10px/);
  // The rows' 2px gaps now sit inside each row wrapper (a margin on the row), so a folded row takes its gap with it.
  assert.match(css, /\.pllist\{[^}]*gap:0/);
- assert.match(read('ui/styles/sidebar-motion.css'), /\.plr-in\{min-height:0;overflow:hidden\}[^]*\.plr-in>\.plrow\{margin-bottom:2px\}/);
+ assert.match(read('ui/styles/sidebar-motion.css'), /\.plr-in\{min-height:0;overflow:hidden\}[^]*\.plr-in>\.plrow\{width:100%;margin-bottom:2px\}/);
  assert.match(css, /\.svc-stack\.lg \.svc-dot \.svc-logo\{width:14px;height:14px;color:#A39C8A\}/);
  // The playlist list scrolls inside the fixed sidebar with a visible 4px cue so lower rows and a
  // short-window sync card stay reachable above the player.

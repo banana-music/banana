@@ -577,6 +577,10 @@ impl Router {
             Command::PlayNext { track } => Command::PlayNext {
                 track: self.prepare_track(track)?,
             },
+            Command::PlayNextRun { track, join } => Command::PlayNextRun {
+                track: self.prepare_track(track)?,
+                join,
+            },
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },

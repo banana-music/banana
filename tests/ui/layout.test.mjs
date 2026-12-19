@@ -271,9 +271,11 @@ test('the player bar times sit at the ends of the seek bar, like the HANDOFF', (
 test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () => {
   assert.equal(find('.np', 'padding'), '0 23px 0 24px');
   assert.equal(find('.uprow', 'min-height'), '52px');
-  assert.equal(find('.uprow', 'flex'), 'none', 'full queues never shrink a row so its own-line controls stay inside it');
+  assert.equal(find('.uprow', 'flex'), 'none', 'full queues never shrink a row so its controls stay inside it');
   assert.equal(find('.uprow', 'flex-wrap'), 'wrap');
-  assert.equal(find('.upacts', 'flex'), '0 0 100%', 'row controls keep their own line under the song');
+  assert.equal(find('.upend', 'flex'), 'none', 'the duration, remove and grip keep their size at the end of the row');
+  assert.equal(find('.upside', 'flex-direction'), 'column', 'Remove sits under the duration');
+  assert.equal(find('.upacts', 'flex'), null, 'the old own-line arrow strip is gone');
   assert.equal(find('.uplist', 'gap'), '8px');
   assert.equal(find('.uprow .art', 'width'), '40px');
 });
