@@ -4,7 +4,7 @@ import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
-import {AB, browseAct, browseRowPlay} from './appleBrowse.js';
+import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
@@ -409,6 +409,8 @@ initReorder();
 initBatch();
 initDragDrop();
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
+// Scroll does not bubble: a capture listener keeps each Home shelf's arrows in step with where its row has been scrolled.
+$('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('hs')) syncShelfNav(e.target); }, {capture: true, passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
 mqDark.addEventListener('change', applySettings);
 initMotion();
