@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext addToEnd playNow startCollection resolveKeepQueue move remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleBrowse",
+            "search addSoundCloudLink playNext addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -698,6 +698,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleRetry,
         OpName::AppleSearch,
         OpName::AppleArtist,
+        OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
         OpName::PlayerReport,
@@ -713,7 +714,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 42);
+    assert_eq!(actual.len(), 43);
     assert_eq!(
         actual
             .into_iter()
@@ -1174,6 +1175,41 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
         decode(&request("ui", "appleArtist", json!({"artist": "5765.a_b-c"})), Sender::Ui),
         Ok((7, Inbound::AppleArtist { artist })) if artist.as_str() == "5765.a_b-c"
     ));
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "appleMix",
+                json!({"seed": "9001.a_b", "artist": "5765"})
+            ),
+            Sender::Ui
+        ),
+        Ok((7, Inbound::AppleMix { seed, artist }))
+            if seed.as_str() == "9001.a_b" && artist.as_str() == "5765"
+    ));
+    for payload in [
+        json!({"seed": "9001"}),
+        json!({"artist": "5765"}),
+        json!({"seed": "../bad", "artist": "5765"}),
+        json!({"seed": "9001", "artist": "5765", "extra": 1}),
+        json!({"seed": 9001, "artist": "5765"}),
+        Value::Null,
+    ] {
+        assert!(
+            decode(&request("ui", "appleMix", payload.clone()), Sender::Ui).is_err(),
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            decode(
+                &request(name, "appleMix", json!({"seed": "9001", "artist": "5765"})),
+                sender
+            )
+            .unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
     for (op, payload) in [
         ("appleSignIn", json!({"click": 1})),
         ("appleSignOut", json!({})),
@@ -1399,6 +1435,32 @@ fn apple_outbound_messages_have_exact_json() {
         // The same field names as `searchResults`.
         json!({"op": "appleSearchResults", "payload": {"query_id": 3, "tracks": []}})
     );
+    // Similar artists mix answers carry the request id, its seeded track list, and closed failure codes.
+    let mix = Outbound::AppleMix {
+        request: 3,
+        tracks: Vec::new(),
+    };
+    assert_eq!(
+        serde_json::to_value(&mix).unwrap(),
+        json!({"op": "appleMix", "payload": {"request": 3, "tracks": []}})
+    );
+    for (failure, wire) in [
+        (AppleMixFailure::AppleUnavailable, "appleUnavailable"),
+        (AppleMixFailure::AppleBusy, "appleBusy"),
+        (AppleMixFailure::NotFound, "notFound"),
+        (AppleMixFailure::NotListed, "notListed"),
+        (AppleMixFailure::Empty, "empty"),
+    ] {
+        assert_eq!(serde_json::to_value(failure).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::to_value(Outbound::AppleMixFailed {
+                request: 4,
+                code: failure,
+            })
+            .unwrap(),
+            json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
+        );
+    }
     // The cover of one result: the search, the track and a local art path, in the same snake case as the results.
     let art = Outbound::AppleSearchArt {
         query_id: 3,
@@ -1623,6 +1685,8 @@ fn apple_browse_payload_is_exact_and_bounded() {
         (AppleBrowseView::PlaylistTracks, "playlistTracks"),
         (AppleBrowseView::AlbumTracks, "albumTracks"),
         (AppleBrowseView::ArtistAlbums, "artistAlbums"),
+        (AppleBrowseView::Genres, "genres"),
+        (AppleBrowseView::Charts, "charts"),
     ] {
         assert_eq!(serde_json::to_value(view).unwrap(), json!(wire));
     }
@@ -1632,7 +1696,10 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d4"});
     let artist_ref =
         json!({"provider": "appleMusic", "namespace": "library", "kind": "artist", "id": "d8"});
-    // Recommendations accepts an optional shelf detail; library views refuse one.
+    let genre_ref =
+        json!({"provider": "appleMusic", "namespace": "catalog", "kind": "genre", "id": "d9"});
+    // Recommendations accepts an optional shelf detail; charts accept an optional catalog genre reference; library
+    // views refuse a detail.
     for payload in [
         json!({"view": "recommendations", "detail": shelf_ref, "refresh": false}),
         json!({"view": "recommendations", "cursor": "k3", "refresh": false}),
@@ -1642,6 +1709,9 @@ fn apple_browse_payload_is_exact_and_bounded() {
         json!({"view": "libraryAlbums", "refresh": false}),
         json!({"view": "libraryArtists", "refresh": false}),
         json!({"view": "libraryPlaylists", "refresh": false}),
+        json!({"view": "genres", "refresh": true}),
+        json!({"view": "charts", "refresh": false}),
+        json!({"view": "charts", "detail": genre_ref, "cursor": "k4", "refresh": false}),
     ] {
         assert!(
             decode(&browse_frame("ui", payload.clone()), Sender::Ui).is_ok(),
@@ -1675,6 +1745,14 @@ fn apple_browse_payload_is_exact_and_bounded() {
         ),
         (
             json!({"view": "libraryAlbums", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "genres", "detail": album_ref, "refresh": false}),
+            IpcError::Schema,
+        ),
+        (
+            json!({"view": "charts", "detail": album_ref, "refresh": false}),
             IpcError::Schema,
         ),
         (
@@ -2115,6 +2193,12 @@ fn apple_browse_search_requests_are_exact_and_bounded() {
     }))
     .unwrap();
     assert!(!old.search);
+    assert!(!old.genres);
+    assert!(!old.charts);
+    assert!(!AppleBrowseEnabled::NONE.is_enabled(AppleBrowseView::Genres));
+    assert!(!AppleBrowseEnabled::NONE.is_enabled(AppleBrowseView::Charts));
+    assert!(AppleBrowseEnabled::CONNECTED.is_enabled(AppleBrowseView::Genres));
+    assert!(AppleBrowseEnabled::CONNECTED.is_enabled(AppleBrowseView::Charts));
 }
 
 #[test]
@@ -2158,7 +2242,9 @@ fn apple_browse_outbound_messages_have_exact_json() {
                     "playlistTracks": true,
                     "albumTracks": true,
                     "artistAlbums": true,
-                    "search": true
+                    "search": true,
+                    "genres": true,
+                    "charts": true
                 }
             }
         })

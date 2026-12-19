@@ -484,6 +484,28 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
                 {"id": "1003", "type": "songs", "attributes": {"name": format!("Shelf {id}"), "artistName": "Artist", "playParams": {"id": "1003", "kind": "song"}}}
             ]
         }),
+        BrowseRequest::Genres { .. } => json!({
+            "data": [
+                {"id": "14", "type": "genres", "attributes": {"name": "Pop"}},
+                {"id": "21", "type": "genres", "attributes": {"name": "Rock"}}
+            ]
+        }),
+        BrowseRequest::Charts { genre, .. } => {
+            let (id, title) = match genre.as_deref() {
+                Some("14") => ("501", "Pop Chart Song"),
+                Some("21") => ("502", "Rock Chart Song"),
+                _ => ("503", "Global Chart Song"),
+            };
+            let item = with_browse_art(
+                json!({"id": id, "type": "songs", "attributes": {
+                    "name": title, "artistName": "Chart Artist", "albumName": "Chart Album",
+                    "durationInMillis": 180_000, "playParams": {"id": id, "kind": "song"}
+                }}),
+                &format!("browse-{id}"),
+                art,
+            );
+            json!({"results": {"songs": [{"chart": "most-played", "data": [item]}]}})
+        }
         other => {
             let (kind, _, _) = browse_kind(other);
             panic!("the fake helper has no answer for {kind}");
@@ -2115,6 +2137,13 @@ fn artist_request(request: u32, artist: &str) -> WorkerMsg {
     }])
 }
 
+fn mix_request(request: u32, artist: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::Mix {
+        request,
+        artist: CatalogId::new(artist).unwrap(),
+    }])
+}
+
 /// The pictures of an artist page in some output: request, kind, id and path, in order.
 fn pictures(out: &[WorkerOut]) -> Vec<(u32, ArtistArtKind, String, String)> {
     events(out)
@@ -3483,6 +3512,72 @@ fn a_browse_page_and_its_next_page_cross_the_worker_once_with_opaque_handles() {
             .map(|page| page.offset)
             .collect::<Vec<_>>(),
         [0, 25]
+    );
+}
+
+#[test]
+fn genres_cards_open_their_most_played_chart_and_a_global_chart_needs_no_detail() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+
+    let out = rig.browse(1, req(AppleBrowseView::Genres));
+    let page = page_for(&out, 1).expect("genres page");
+    assert_eq!(page.1, generation);
+    assert_eq!(page.3.view, AppleBrowseView::Genres);
+    assert_eq!(page.4.len(), 2);
+    let AppleBrowseItem::Card(pop) = &page.4[0] else {
+        panic!("first genre card: {:?}", page.4[0]);
+    };
+    assert_eq!(pop.title, "Pop");
+    assert_eq!(pop.reference.namespace, ResourceNamespace::Catalog);
+    assert_eq!(pop.reference.kind, ResourceKind::Genre);
+    assert!(pop.reference.id.starts_with('d'));
+    assert_eq!(pop.subtitle, None);
+    assert_eq!(pop.art_key, None);
+    let AppleBrowseItem::Card(rock) = &page.4[1] else {
+        panic!("second genre card");
+    };
+    assert_eq!(rock.title, "Rock");
+
+    // Opening the Pop genre card reads the storefront chart for genre 14 through the opaque genre reference.
+    let mut chart_request = req(AppleBrowseView::Charts);
+    chart_request.detail = Some(pop.reference.clone());
+    let out = rig.browse(2, chart_request.clone());
+    let chart = page_for(&out, 2).expect("genre chart page");
+    assert_eq!(chart.3.view, AppleBrowseView::Charts);
+    assert_eq!(chart.3.detail.as_ref(), Some(&pop.reference));
+    let AppleBrowseItem::Song(row) = &chart.4[0] else {
+        panic!("chart song row");
+    };
+    assert_eq!(row.track.title.as_str(), "Pop Chart Song");
+    assert_eq!(row.availability, AppleRowAvailability::Playable);
+    assert_eq!(
+        rig.browse_sent(),
+        [("genres".to_string(), 20, 0), ("charts".to_string(), 25, 0),]
+    );
+
+    // The global chart has no detail and reads the most-played chart without a genre.
+    let out = rig.browse(3, req(AppleBrowseView::Charts));
+    let global = page_for(&out, 3).expect("global chart page");
+    assert_eq!(global.3.detail, None);
+    let AppleBrowseItem::Song(row) = &global.4[0] else {
+        panic!("global chart song row");
+    };
+    assert_eq!(row.track.title.as_str(), "Global Chart Song");
+    assert_eq!(rig.browse_sent()[2], ("charts".to_string(), 25, 0));
+
+    // A chart request naming an album handle instead of a genre handle is refused as invalid.
+    let mut bad = req(AppleBrowseView::Charts);
+    bad.detail = Some(detail_ref(
+        ResourceNamespace::Catalog,
+        ResourceKind::Album,
+        "d1",
+    ));
+    let out = rig.browse(4, bad);
+    assert_eq!(
+        failure_for(&out, 4).expect("invalid chart detail").4,
+        AppleBrowseFailure::InvalidRequest
     );
 }
 
@@ -7379,6 +7474,162 @@ fn refreshing_distinct_collections_stays_within_the_sixteen_collection_cap() {
         !retired_scopes.is_empty(),
         "the eviction retired the evicted page scope"
     );
+}
+
+#[test]
+fn the_mix_interleaver_round_robins_bands_dedupes_and_caps() {
+    let track = |id: &str| slot(1, id).track;
+    let job = MixJob {
+        request: 9,
+        deadline: Instant::now(),
+        seed_songs: vec![track("1"), track("2"), track("3")],
+        similar: VecDeque::new(),
+        bands: vec![
+            vec![track("2"), track("4")],
+            vec![track("5"), track("1"), track("6")],
+            vec![
+                "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+                "21", "22", "23", "24", "25", "26", "27",
+            ]
+            .into_iter()
+            .map(track)
+            .collect(),
+        ],
+    };
+    let mixed = interleave_mix(&job);
+    let ids: Vec<&str> = mixed
+        .iter()
+        .map(|track| match &track.identity {
+            TrackIdentity::Catalog(id) => id.as_str(),
+            _ => panic!("not catalog"),
+        })
+        .collect();
+    assert_eq!(
+        ids.len(),
+        MAX_APPLE_MIX_TRACKS,
+        "the mix stays inside the track cap"
+    );
+    assert_eq!(
+        &ids[..9],
+        ["1", "2", "5", "7", "4", "8", "3", "6", "9"],
+        "one song per band per round, duplicates skipped"
+    );
+    assert_eq!(
+        &ids[9..],
+        &[
+            "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23",
+            "24", "25"
+        ],
+        "the long similar-artist band keeps filling the cap"
+    );
+    assert_eq!(ids.iter().filter(|id| **id == "1").count(), 1);
+}
+
+#[test]
+fn a_mix_request_reads_documented_artist_views_without_page_art_and_caps_similar_artists() {
+    let mut rig = new_rig(&[]);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into(), "202".into()];
+        a.artist_similar = numbered("7", 8);
+        a.artist_art = Art::Own;
+    }
+    rig.send(mix_request(9, "5765"));
+    let out = rig.until(|seen| {
+        events(seen)
+            .iter()
+            .any(|event| matches!(event, AppleEvent::MixReady { .. }))
+    });
+    let seen = events(&out);
+    let ready = seen
+        .iter()
+        .find_map(|event| match event {
+            AppleEvent::MixReady { request, tracks } => Some((*request, tracks)),
+            _ => None,
+        })
+        .expect("a mix");
+    assert_eq!(ready.0, 9);
+    let ids: Vec<&str> = ready
+        .1
+        .iter()
+        .map(|track| match &track.identity {
+            TrackIdentity::Catalog(id) => id.as_str(),
+            _ => panic!("not catalog"),
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["201", "202"],
+        "repeated top songs across artists are deduplicated"
+    );
+    assert!(
+        pictures(&out).is_empty(),
+        "the dedicated mix job downloads no page art"
+    );
+    let views = rig.link.0.lock().unwrap().artist_views_sent.clone();
+    assert_eq!(
+        views.first().map(String::as_str),
+        Some("latest-release,similar-artists")
+    );
+    assert_eq!(
+        views.len(),
+        1 + 1 + MAX_APPLE_MIX_SIMILAR,
+        "one extras read, the seed top songs and at most five similar artists"
+    );
+    assert!(views[1..].iter().all(|view| view == "top-songs"));
+    assert_eq!(
+        rig.sent().len(),
+        1 + views.len(),
+        "one storefront read, then only the mix's artist reads"
+    );
+}
+
+#[test]
+fn only_one_mix_runs_at_a_time_and_sign_out_drops_it_without_a_late_answer() {
+    let mut rig = new_rig(&[]);
+    rig.send(mix_request(9, "5765"));
+    assert_eq!(rig.worker.mix.as_ref().map(|job| job.request), Some(9));
+    let out = rig.send(mix_request(10, "5765"));
+    assert!(
+        matches!(
+            events(&out).as_slice(),
+            [AppleEvent::MixFailed {
+                request: 10,
+                failure: AppleMixFailure::AppleBusy
+            }]
+        ),
+        "{out:?}"
+    );
+    assert_eq!(rig.worker.mix.as_ref().map(|job| job.request), Some(9));
+    let _ = rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert!(rig.worker.mix.is_none());
+    let late = rig.drain(Duration::from_millis(60));
+    assert!(
+        !events(&late).iter().any(|event| matches!(
+            event,
+            AppleEvent::MixReady { .. } | AppleEvent::MixFailed { .. }
+        )),
+        "the signed-out mix sends no tracks or failure: {late:?}"
+    );
+}
+
+#[test]
+fn a_missing_mix_artist_ends_as_not_found() {
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().artist_status = Some(404);
+    rig.send(mix_request(12, "5765"));
+    let out = rig.until(|seen| !events(seen).is_empty());
+    assert!(
+        matches!(
+            events(&out).as_slice(),
+            [AppleEvent::MixFailed {
+                request: 12,
+                failure: AppleMixFailure::NotFound
+            }]
+        ),
+        "{out:?}"
+    );
+    assert!(rig.worker.mix.is_none());
 }
 
 #[test]
