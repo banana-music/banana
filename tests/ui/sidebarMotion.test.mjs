@@ -260,13 +260,30 @@ const win = (type, ev) => { for (const f of [...(winHandlers.get(type) || [])]) 
 const down = (L, i, y, extra = {}) => L.fire('pointerdown', { button: 0, pointerType: 'mouse', clientY: y, target: L.list.children[i].button, ...extra });
 async function tick() { await new Promise(r => setTimeout(r, 0)); }
 
-test('drag arithmetic: the dragged row is clamped to the ends of its list, the target is the nearest whole row, rows make way by one pitch', () => {
- assert.equal(motion.dragOffset(-500, 1, 5, 54), -54);
- assert.equal(motion.dragOffset(500, 1, 5, 54), 3 * 54);
- assert.equal(motion.dragOffset(70, 1, 5, 54), 70);
- assert.equal(motion.dragTarget(26, 1, 5, 54), 1, 'less than half a row stays');
- assert.equal(motion.dragTarget(28, 1, 5, 54), 2, 'more than half a row moves one');
- assert.equal(motion.dragTarget(-108, 2, 5, 54), 0);
+test('drag arithmetic: the dragged row is clamped to the ends of its list, the target is the nearest spot, rows make way by the row\'s own pitch', () => {
+ const tops = [0, 54, 108, 162, 216], uniform = motion.dragGeometry(tops, [46, 46, 46, 46, 46], 1);
+ assert.equal(uniform.pitch, 54);
+ assert.deepEqual(uniform.slot, [0, 54, 108, 162, 216]);
+ assert.equal(motion.slotOffset(-500, uniform), -54);
+ assert.equal(motion.slotOffset(500, uniform), 3 * 54);
+ assert.equal(motion.slotOffset(70, uniform), 70);
+ assert.equal(motion.slotTarget(26, uniform), 1, 'less than half a row stays');
+ assert.equal(motion.slotTarget(28, uniform), 2, 'more than half a row moves one');
+ assert.equal(motion.slotTarget(-108, motion.dragGeometry(tops, [46, 46, 46, 46, 46], 2)), 0);
+ // A taller first row (an unavailable song has a second line): real positions, not one pitch measured from the first two rows.
+ const tall = [0, 100, 154, 208, 262], hs = [92, 46, 46, 46, 46];
+ const g = motion.dragGeometry(tall, hs, 3);
+ assert.equal(g.pitch, 54, 'the dragged row\'s own pitch');
+ assert.deepEqual(g.slot, [0, 100, 154, 208, 262], 'the spots are the real row tops, so staying put is offset 0');
+ assert.equal(motion.slotTarget(-54, g), 2, 'one row up lands in the third place');
+ assert.equal(motion.slotTarget(-108, g), 1, 'two rows up lands in the second place, not the first');
+ assert.equal(motion.slotTarget(-208, g), 0);
+ assert.equal(motion.slotOffset(-999, g), -208);
+ assert.equal(motion.slotOffset(999, g), 54, 'only the last row is below it');
+ // The last row is the tall one: its pitch is its height plus the gap.
+ const g2 = motion.dragGeometry([0, 54, 108], [46, 46, 92], 0);
+ assert.deepEqual(g2.slot, [0, 54, 154], 'the last spot is below the tall last row: its height plus the gap');
+ assert.equal(motion.slotTarget(140, g2), 2);
  assert.deepEqual([0, 1, 2, 3, 4].map(i => motion.makeWay(i, 1, 3, 54)), [0, 0, -54, -54, 0], 'moving down: the rows passed move up');
  assert.deepEqual([0, 1, 2, 3, 4].map(i => motion.makeWay(i, 3, 1, 54)), [0, 54, 54, 0, 0], 'moving up: the rows passed move down');
 });

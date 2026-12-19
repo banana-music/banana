@@ -2,6 +2,7 @@
 .np{grid-area:np;position:relative;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 23px 0 24px}
 .nphead{display:flex;align-items:center;justify-content:space-between;gap:4px;height:82px;flex:none}
 .nphead h2{font:500 14px/1 var(--ui);color:var(--text2);margin-right:auto}
+.nphbtns{display:flex;align-items:center;gap:4px}
 .nphead .iconbtn{flex:none}
 .nphead .sleepbtn.sleepon{width:auto;min-width:28px;display:flex;align-items:center;gap:5px;padding:0 8px;color:var(--accent-text);background:var(--s5)}
 .sleepleft{font-size:12px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -111,6 +112,11 @@
  .nowin>.barcover{grid-area:art}
  .nowin>.ellipsis{grid-area:tx}
  .nowin>.nowfix{grid-area:fix;display:flex;gap:6px;min-width:0}
+ /* Stacked in the 88px bar: title, uploader, the SoundCloud logo and Skip and Retry must all fit, so the stack is tightened. */
+ .nowin{row-gap:2px}
+ .nowin .sclogo-bar{padding-block:1px;margin-top:0}
+ .nowin .tl{line-height:18px}
+ .nowin .ar{line-height:16px}
 }
 @container barnow (max-width:169px){
  .nowin{grid-template-columns:minmax(0,1fr);grid-template-areas:"tx" "fix"}
