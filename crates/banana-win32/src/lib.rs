@@ -35,6 +35,8 @@ mod spawn;
 pub mod taskbar;
 #[cfg(windows)]
 pub mod window_chrome;
+#[cfg(windows)]
+pub mod work_area;
 
 #[cfg(all(test, windows))]
 mod job_tests;

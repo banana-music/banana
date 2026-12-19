@@ -22,10 +22,10 @@
 .seek .fill,.vol .fill{position:absolute;left:0;top:0;bottom:0;width:var(--p);border-radius:3px;background:var(--accent)}
 .vol .fill{background:var(--text);transition:width .2s cubic-bezier(.2,.8,.2,1)}
 .seek .knob,.vol .knob{position:absolute;top:50%;left:var(--p);width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--pb-knob);box-shadow:0 1px 4px rgba(0,0,0,.4);transform:scale(0);transition:transform .2s cubic-bezier(.2,1.6,.4,1);pointer-events:none}
-.seek:hover .track,.seek:focus-visible .track,.bar.is-drag-seek .seek .track,.vol:hover .track,.vol:focus-visible .track,.bar.is-drag-vol .vol .track{height:8px}
-.seek:hover .knob,.seek:focus-visible .knob,.bar.is-drag-seek .seek .knob,.vol:hover .knob,.vol:focus-visible .knob,.bar.is-drag-vol .vol .knob{transform:scale(1)}
+.seek:hover .track,.seek:focus-visible .track,.bar.is-drag-seek .seek .track,.vol:hover .track,.vol:focus-visible .track,.bar.is-drag-vol .vol .track,.seek.is-drag .track,.vol.is-drag .track{height:8px}
+.seek:hover .knob,.seek:focus-visible .knob,.bar.is-drag-seek .seek .knob,.vol:hover .knob,.vol:focus-visible .knob,.bar.is-drag-vol .vol .knob,.seek.is-drag .knob,.vol.is-drag .knob{transform:scale(1)}
 /* While the volume is dragged its fill sticks to the pointer: no width transition. */
-.bar.is-drag-vol .vol .fill{transition:none}
+.bar.is-drag-vol .vol .fill,.vol.is-drag .fill{transition:none}
 .seek .bubble{position:absolute;bottom:20px;transform:translateX(-50%);padding:3px 8px;border-radius:6px;background:var(--pb-bub-bg);color:var(--pb-bub-fg);font-size:12px;font-weight:700;white-space:nowrap;pointer-events:none;animation:pbBub .14s ease-out}
 .seek .bubble[hidden]{display:none}
 @keyframes pbBub{from{opacity:0;transform:translate(-50%,4px)}to{opacity:1;transform:translate(-50%,0)}}
@@ -37,8 +37,8 @@
    from that side (18px, .34s) through the song transition (player/songTransition.js, the bar place). */
 @keyframes pbNudgeR{0%{transform:none}40%{transform:translateX(4px)}100%{transform:none}}
 @keyframes pbNudgeL{0%{transform:none}40%{transform:translateX(-4px)}100%{transform:none}}
-#nextBtn.nudge svg{animation:pbNudgeR .3s ease-out}
-#prevBtn.nudge svg{animation:pbNudgeL .3s ease-out}
+#nextBtn.nudge svg,[data-ctl="next"].nudge svg{animation:pbNudgeR .3s ease-out}
+#prevBtn.nudge svg,[data-ctl="prev"].nudge svg{animation:pbNudgeL .3s ease-out}
 
 /* 5. Buttons react: shuffle and repeat turn accent with a dot that scales in; repeat one adds a "1" badge; the speaker
    shows its small wave above 0, its big wave above 50% and an X when muted or at 0. */
