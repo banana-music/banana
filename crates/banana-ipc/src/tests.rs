@@ -714,7 +714,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 42);
+    assert_eq!(actual.len(), 43);
     assert_eq!(
         actual
             .into_iter()
