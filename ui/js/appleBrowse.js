@@ -1400,14 +1400,19 @@ export function syncShelfNav(shelf) {
  if (!sec) return;
  const prev = sec.querySelector('[data-act="shelfScroll"][data-dir="-1"]'), next = sec.querySelector('[data-act="shelfScroll"][data-dir="1"]');
  const room = shelf.scrollWidth - shelf.clientWidth;
+ // Arrived where an arrow was sending it: nothing is left to finish after a redraw.
+ const sk = shelf.dataset && shelf.dataset.sk, goal = sk ? SHELF_MEM.goal.get(sk) : null;
+ if (goal && Math.abs(shelf.scrollLeft - goal.left) <= 1) SHELF_MEM.goal.delete(sk);
  if (prev) prev.setAttribute('aria-disabled', shelf.scrollLeft <= 1 ? 'true' : 'false');
  if (next) next.setAttribute('aria-disabled', shelf.scrollLeft >= room - 1 ? 'true' : 'false');
 }
 /* Where each Home shelf's row was scrolled, by the shelf's own key, so a redraw (a cover, a followed page, a resize) or coming
    back to Home draws it where the listener left it. It belongs to one account generation and is dropped with it. A column
    count change keeps the first card in view rather than the pixel offset. */
-const SHELF_MEM = {gen: null, drawn: null, pos: new Map()};
-const shelfMemFor = () => { if (SHELF_MEM.gen !== AB.gen) { SHELF_MEM.gen = AB.gen; SHELF_MEM.pos.clear(); } return SHELF_MEM.pos; };
+const SHELF_MEM = {gen: null, drawn: null, pos: new Map(), goal: new Map()};
+const shelfMemFor = () => { if (SHELF_MEM.gen !== AB.gen) { SHELF_MEM.gen = AB.gen; SHELF_MEM.pos.clear(); SHELF_MEM.goal.clear(); } return SHELF_MEM.pos; };
+const shelfBehavior = () => document.documentElement.classList.contains('reduce-motion') ? 'auto' : 'smooth';
+const GLIDE_MS = 1000;
 const shelvesIn = v => v && typeof v.querySelectorAll === 'function' ? Array.from(v.querySelectorAll('.shelf.hs[data-sk]')) : [];
 /* Call before the view's markup is replaced. A page with no scrolling shelves leaves what was saved alone. */
 export function saveShelves(v) {
@@ -1436,6 +1441,10 @@ export function restoreShelves(v) {
    s.scrollLeft = m.cols === s.dataset.cols ? m.left : kids[m.first] ? kids[m.first].offsetLeft - kids[0].offsetLeft : 0;
   }
   syncShelfNav(s);
+  // An arrow's glide was cut short by this redraw: carry on to where it was going (the same column count only).
+  const goal = SHELF_MEM.goal.get(s.dataset.sk);
+  if (goal && m && m.cols === s.dataset.cols && Date.now() - goal.at < GLIDE_MS && Math.abs(s.scrollLeft - goal.left) > 1 && typeof s.scrollTo === 'function') s.scrollTo({left: goal.left, behavior: shelfBehavior()});
+  else if (goal && !(Date.now() - goal.at < GLIDE_MS)) SHELF_MEM.goal.delete(s.dataset.sk);
  }
 }
 /* Clicks on Apple controls. True when the action was one of these. */
@@ -1443,8 +1452,11 @@ export function browseAct(act, el) {
  if (act === 'shelfScroll') {
   const sec = el.closest ? el.closest('.sec') : null, shelf = sec ? sec.querySelector('.shelf.hs') : null;
   if (!shelf || el.getAttribute('aria-disabled') === 'true' || typeof shelf.scrollBy !== 'function') return true;
-  const step = Math.max(1, Math.floor(shelf.clientWidth * 0.9));
-  shelf.scrollBy({left: (el.dataset.dir === '-1' ? -1 : 1) * step, behavior: document.documentElement.classList.contains('reduce-motion') ? 'auto' : 'smooth'});
+  const step = Math.max(1, Math.floor(shelf.clientWidth * 0.9)), delta = (el.dataset.dir === '-1' ? -1 : 1) * step;
+  // A redraw while the row glides would stop it where it is: remember where it was going, and finish the trip after the redraw.
+  const sk = shelf.dataset && shelf.dataset.sk;
+  if (sk) SHELF_MEM.goal.set(sk, {left: Math.max(0, Math.min(shelf.scrollWidth - shelf.clientWidth, shelf.scrollLeft + delta)), at: Date.now()});
+  shelf.scrollBy({left: delta, behavior: shelfBehavior()});
   return true;
  }
  const x = regOf(el);
