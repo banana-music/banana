@@ -36,7 +36,7 @@ function settle(entry, state, error = null) {
  entry.state = state; entry.error = error;
  if (entry.playFromSearch === route) {
   delete entry.playFromSearch;
-  if (state === 'done' && entry.songs.length) A.playList(entry.songs,0,null,false);
+  if (state === 'done' && entry.songs.length) A.playList(entry.songs,0,{kind:'appleArtist',id:entry.key,title:entry.name||''},false);
   else go({name:'appleArtist',id:entry.key});
  }
  repaint();

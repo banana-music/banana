@@ -14,6 +14,8 @@ pub enum SettingKey {
     MediaKeys,
     /// Whether Windows opens Banana when the user signs in. The host reads and writes the system's own setting.
     OpenAtStartup,
+    /// Use the cover inside a music file before the picture in its folder.
+    PreferEmbedded,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -67,6 +69,8 @@ pub struct SettingsSnapshot {
     /// Whether Windows will open Banana at sign in, read from the system when the snapshot was made. False, and listed in
     /// `locked`, where this PC cannot say.
     pub open_at_startup: bool,
+    /// Local artwork: the cover inside a file before the picture in its folder (true), or the other way round.
+    pub prefer_embedded: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

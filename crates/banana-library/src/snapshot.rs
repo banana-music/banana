@@ -64,10 +64,18 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 .expect("inserting a group also inserts a song")
                 .record;
             let album_id = group_id("al", &[&artist_key, &album_key]);
-            let album_art = group
+            let embedded = group
                 .iter()
-                .filter_map(|song| song.record.embedded_art.as_deref())
-                .chain(group.iter().filter_map(|song| song.folder_art))
+                .filter_map(|song| song.record.embedded_art.as_deref());
+            let folder = group.iter().filter_map(|song| song.folder_art);
+            // The scan that built the cache says which picture comes first; the other is the fallback.
+            let ordered: Vec<&str> = if cache.folder_art_first {
+                folder.chain(embedded).collect()
+            } else {
+                embedded.chain(folder).collect()
+            };
+            let album_art = ordered
+                .into_iter()
                 .find(|route| art.get(route).is_some())
                 .map(str::to_owned);
             let artist = artist.get_or_insert_with(|| LibArtist {

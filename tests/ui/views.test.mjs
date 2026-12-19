@@ -95,7 +95,7 @@ test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
   assert.match(lib, /Use Rescan now to find new files\. Coming in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /Uses the cover inside the file before cover\.jpg\. Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /Uses the cover inside the file before cover\.jpg\. Changing it reads your folders again\. Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -134,6 +134,34 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.deepEqual(lockOf('openAtStartup'), { value: false, note: 'Not available on this PC.' });
   // The other three locked switches keep their own note.
   assert.deepEqual(lockOf('discord'), { value: false, note: LATER_NOTE });
+
+test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
+  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
+  const control = () => /<button class="switch" role="switch" data-set="preferEmbedded"[^>]*>/.exec(sectionHtml('library'))[0];
+  // A host that does not send the choice: the cover inside the file first, locked, with the reason.
+  settings({});
+  assert.match(control(), /aria-checked="true"[^>]* disabled data-locked="true"/);
+  assert.equal(valueOf('preferEmbedded'), true);
+  env.take();
+  settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+  // A host that sends it: the switch shows the host's value and is not locked.
+  settings({ preferEmbedded: true });
+  assert.match(control(), /aria-checked="true"/);
+  assert.doesNotMatch(control(), /disabled|data-locked/);
+  assert.match(sectionHtml('library'), /Changing it reads your folders again\.<\/div>/);
+  assert.doesNotMatch(sectionHtml('library'), /Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
+  // A click asks the host and the page does not move until the host answers.
+  settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: false }]]);
+  assert.match(control(), /aria-checked="true"/);
+  settings({ preferEmbedded: false });
+  assert.match(control(), /aria-checked="false"/);
+  settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: true }]]);
+  // Anything that is not a boolean is ignored, so the switch falls back to the fixed truth.
+  settings({ preferEmbedded: 'no' });
+  assert.match(control(), /aria-checked="true"[^>]* disabled data-locked="true"/);
 });
 
 // R2 content views (HANDOFF stills 01-09).

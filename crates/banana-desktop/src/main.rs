@@ -487,6 +487,9 @@ mod desktop {
             art_dir: app_dir.join(ART_DIR_NAME),
             indexes: Arc::clone(&indexes),
             scanner: Arc::new(DiskScanner),
+            scan_options: banana_library::ScanOptions {
+                prefer_embedded: prefs.prefer_embedded_art,
+            },
             engine: Box::new(|indexes| native_engine(indexes)),
         };
         let mut keep_in_tray = prefs.close_to_tray;
