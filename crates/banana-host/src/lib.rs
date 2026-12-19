@@ -416,7 +416,7 @@ impl Router {
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
             // it as a harmless no-op because the host owns no window chrome.
-            Inbound::WindowTheme { .. } => return Vec::new(),
+            Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {

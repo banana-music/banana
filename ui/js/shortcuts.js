@@ -55,6 +55,7 @@ const CATALOG = [
  ]},
  {title: 'Interface', items: [
   {id: 'panel', label: 'Show or hide the Now playing panel', keys: [['Alt', 'Shift', 'R']]},
+  {id: 'fullscreen', label: 'Show or leave full screen Now playing', keys: [['F']], desc: 'Esc also leaves it. The mini player opens from its top bar or the Now playing panel.'},
   {id: 'queue', label: 'Focus the Up next queue', keys: [['Alt', 'Shift', 'Q']], desc: 'Show the panel if it is hidden, then jump to the queue.'},
   {id: 'settings', label: 'Open or close Settings', keys: [['Mod', ',']]},
   {id: 'help', label: 'Open keyboard shortcuts', keys: [['?']]},
@@ -160,6 +161,7 @@ export function resolveShortcut(e, ctx = {}) {
  if (low === '/') return 'search';
  if (low === 'm') return 'mute';
  if (low === 'l') return 'like';
+ if (low === 'f') return 'fullscreen';
  return null;
 }
 /* Index after Home, End, Page Up/Down or an arrow in a focused list; -1 when the key is not a list key. */

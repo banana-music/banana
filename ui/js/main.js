@@ -17,14 +17,17 @@ import {tickProgress} from './player/bar.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
+import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
+import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
+import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleSleepMenu, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openContextMenuFor} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
-import {initSleepTimer, pickSleepOption, sleepMenuItems, tickSleep} from './sleepTimer.js';
+import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {addLink, looksLikeSoundCloud} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
@@ -143,18 +146,19 @@ document.addEventListener('click', e => {
   case 'mute': toggleMute(); break;
   case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
   case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
+  // Full-screen Now playing and the mini player (player/fullscreen.js, player/mini.js).
+  case 'openFS': openFullscreen({from: b}); break;
+  case 'closeFS': closeFullscreen(); break;
+  case 'fsQueue': toggleFsQueue(); break;
+  case 'fsAction': runNowPlayingAction(id, b); break;
+  case 'openMini': enterMini(); break;
+  case 'closeMini': exitMini(); break;
+  case 'miniPin': setMiniPinned(!miniPinned()); break;
   case 'songInfo': openSongInfo(id || (S.cur && S.cur.song)); break;
   case 'closeInfo': closeSongInfo(); break;
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': case 'copyLink': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
-  case 'sleepMenu': {
-   if (b.getAttribute && b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
-   openMenu(b, sleepMenuItems(), {align: 'right', onPick: pick => {
-    if (pick === 'sleep:track' && !S.cur) { toast('Start a song before choosing End of track.'); return; }
-    pickSleepOption(pick);
-   }});
-   break;
-  }
+  case 'sleepMenu': toggleSleepMenu(b); break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
   case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
@@ -241,6 +245,7 @@ function runShortcut(action, target) {
   case 'shuffle': A.shuffle(); return true;
   case 'repeat': A.repeat(); return true;
   case 'like': likeCurrentShortcut(); return true;
+  case 'fullscreen': toggleFullscreen({from: target}); return true;
   case 'back': back(); return true;
   case 'fwd': fwd(); return true;
   case 'togglePanel': {
@@ -260,6 +265,7 @@ function runShortcut(action, target) {
  }
  return false;
 }
+const BEHIND_ACTIONS = new Set(['search', 'find', 'back', 'fwd', 'togglePanel', 'focusQueue']);
 function moveRowFocus(rows, current, key) {
  const n = listTargetIndex(rows.indexOf(current), rows.length, key, LIST_PAGE);
  if (n < 0) return false;
@@ -274,6 +280,8 @@ document.addEventListener('keydown', e => {
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
+  // A modal dialog (Song info, Settings, a prompt) owns Esc: it closes itself, the view behind it stays.
+  if (!document.querySelector('dialog[open]') && (fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
   if (t.id === 'plTitle') { e.preventDefault(); t.blur(); return; }
@@ -321,6 +329,8 @@ document.addEventListener('keydown', e => {
  // ordinary printable keys still fall through to type-ahead when no shortcut claims them.
  const action = resolveShortcut(e, shortcutContext(t, {dialogOpen: !!document.querySelector('dialog[open]'), menuOpen: !$('#menu').hidden}));
  if (action) {
+  // While full screen or the mini player is up, the page behind is inert or hidden: keys that would search, navigate or move focus there do nothing.
+  if (BEHIND_ACTIONS.has(action) && (fsOpen() || miniActive())) { e.preventDefault(); return; }
   if (runShortcut(action, t)) e.preventDefault();
   return;
  }
@@ -376,6 +386,7 @@ applySettings();
 renderView({keepFocus: true});
 mountSonicBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
+installNowPlayingExtras();
 initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, change: updateSleepButton, tick: updateSleepButton});
 onPlayerChange();
 if (live) {

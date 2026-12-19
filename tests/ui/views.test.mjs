@@ -262,7 +262,7 @@ test('Now playing shows the song, its heart and the real queue', () => {
   onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 1, track: t(1) }, availability: { state: 'confirmed' } }, lane: [{ entry: { id: 2, track: t(2) }, availability: { state: 'queued' } }, { entry: { id: 3, track: t(3) }, availability: { state: 'unavailable', reason: 'fileMissing' } }], picks: [], playing: true, position_ms: 0, can_next: true } });
   renderNP();
   const np = env.el('#np').innerHTML;
-  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
+  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns"><button class="iconbtn" data-act="openMini"[^>]*>.*?<\/button><button class="iconbtn" data-act="openFS"[^>]*>.*?<\/button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
   assert.match(np, /<h3 class="ellipsis">Song 1<\/h3>/);
   assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart');
   assert.match(nowHtml(Lib.songs.get(S.cur.song)), /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/, 'the play bar heart is the one like button for the current song');

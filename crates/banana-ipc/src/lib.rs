@@ -63,6 +63,7 @@ pub enum OpName {
     SetSetting,
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
+    WindowMode,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -123,6 +124,13 @@ pub enum Inbound {
     /// and frame to match. Consumed by the desktop bridge; the host keeps no state for it.
     WindowTheme {
         light: bool,
+    },
+    /// The compact mini player (`mini`) and whether its window stays above others (`on_top`). The desktop shell resizes the
+    /// window, restores it on leaving, and sets always-on-top; consumed by the desktop bridge like `WindowTheme`, so the
+    /// host keeps no state for it.
+    WindowMode {
+        mini: bool,
+        on_top: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -195,6 +203,11 @@ impl fmt::Debug for Inbound {
             Self::WindowTheme { light } => {
                 f.debug_struct("WindowTheme").field("light", light).finish()
             }
+            Self::WindowMode { mini, on_top } => f
+                .debug_struct("WindowMode")
+                .field("mini", mini)
+                .field("on_top", on_top)
+                .finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -1109,6 +1122,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestSettings
                 | SetSetting
                 | WindowTheme
+                | WindowMode
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1225,6 +1239,13 @@ struct SettingPayload {
 #[serde(deny_unknown_fields)]
 struct WindowThemePayload {
     light: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WindowModePayload {
+    mini: bool,
+    on_top: bool,
 }
 
 #[derive(Deserialize)]
@@ -1383,6 +1404,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WindowTheme => {
             let WindowThemePayload { light } = parse(payload)?;
             Inbound::WindowTheme { light }
+        }
+        WindowMode => {
+            let WindowModePayload { mini, on_top } = parse(payload)?;
+            Inbound::WindowMode { mini, on_top }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

@@ -56,7 +56,7 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
  assert.deepEqual(displays(win, 'listPage'), [['Page Up'], ['Page Down']]);
 
  const all = ITEMS(win);
- assert.equal(all.length, 25);
+ assert.equal(all.length, 26);
  for (const it of all) {
   assert.ok(it.label, 'label for ' + it.id);
   assert.ok(it.keys.length >= 1 && it.keys.every(c => c.display.length >= 1 && c.spoken.length === c.display.length), 'keys for ' + it.id);
@@ -123,10 +123,12 @@ test('the resolver covers every app-wide shortcut and stays quiet while typing, 
  assert.equal(resolveShortcut(ev('ArrowLeft', { altKey: true }), OPEN), 'back');
  assert.equal(resolveShortcut(ev('ArrowRight', { altKey: true }), OPEN), 'fwd');
  assert.equal(resolveShortcut(ev('ArrowLeft', { altKey: true, ctrlKey: true }), OPEN), null);
- for (const bad of [ev('k'), ev('s'), ev('r'), ev('f'), ev('x', { ctrlKey: true }), ev('f', { altKey: true }), ev('k', { ctrlKey: true, shiftKey: true }), ev('?', { ctrlKey: true, altKey: true }), ev('Enter'), ev('Escape')]) assert.equal(resolveShortcut(bad, OPEN), null, 'unhandled key ' + JSON.stringify(bad.key));
+ assert.equal(resolveShortcut(ev('f'), OPEN), 'fullscreen', 'F shows or leaves full screen Now playing');
+  assert.equal(resolveShortcut(ev('F', { shiftKey: true }), OPEN), 'fullscreen');
+  for (const bad of [ev('k'), ev('s'), ev('r'), ev('x', { ctrlKey: true }), ev('f', { altKey: true }), ev('k', { ctrlKey: true, shiftKey: true }), ev('?', { ctrlKey: true, altKey: true }), ev('Enter'), ev('Escape')]) assert.equal(resolveShortcut(bad, OPEN), null, 'unhandled key ' + JSON.stringify(bad.key));
  for (const gate of ['editing', 'menuOpen', 'dialogOpen', 'inTab']) {
   const blocked = { ...OPEN, [gate]: true };
-  for (const e of [ev('k', { ctrlKey: true }), ev('f', { ctrlKey: true }), ev('s', { ctrlKey: true }), ev('r', { ctrlKey: true }), ev('m'), ev('l'), ev('?', { shiftKey: true }), ev(' '), ev('ArrowDown'), ev('ArrowUp', { altKey: true })]) assert.equal(resolveShortcut(e, blocked), null, gate + ' blocks ' + e.key);
+  for (const e of [ev('k', { ctrlKey: true }), ev('f', { ctrlKey: true }), ev('s', { ctrlKey: true }), ev('r', { ctrlKey: true }), ev('m'), ev('l'), ev('f'), ev('?', { shiftKey: true }), ev(' '), ev('ArrowDown'), ev('ArrowUp', { altKey: true })]) assert.equal(resolveShortcut(e, blocked), null, gate + ' blocks ' + e.key);
  }
  assert.equal(resolveShortcut(ev('m', { repeat: true }), OPEN), null);
  assert.equal(resolveShortcut(ev('m', { isComposing: true }), OPEN), null);

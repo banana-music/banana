@@ -205,7 +205,8 @@ test('Now Playing shows sleep timer and song info controls, and info is disabled
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
  let np = env.el('#np').innerHTML;
- assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
+ assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
+ assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
  assert.match(np, /<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
  assert.match(np, /<button class="iconbtn sleepbtn" data-act="sleepMenu" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false" title="Sleep timer">/);
  localSong(); snapshot(true, 600);
@@ -256,6 +257,91 @@ test('the sleep menu starts 15, 30 and 60 minute timers, shows the countdown, ex
   }
   sleep.cancelSleep();
  } finally { Date.now = realNow; }
+});
+
+test('the full-screen view carries Song info and the sleep timer through its hooks: real credits, an info button, and the clock with the same menu', async () => {
+ reset();
+ const fsMod = await import('../../ui/js/player/fullscreen.js');
+ const extras = await import('../../ui/js/player/nowPlayingExtras.js');
+ // Nothing plays: the info button is greyed, the clock is there with its plain label.
+ let tools = fsMod.toolsHtml();
+ assert.match(tools, /<button class="iconbtn" data-act="fsAction" data-id="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
+ assert.match(tools, /<button class="iconbtn" data-act="fsAction" data-id="sleep" aria-label="Sleep timer" title="Sleep timer" aria-haspopup="menu" aria-expanded="false">/);
+ const id = localSong(); snapshot(true, 600);
+ tools = fsMod.toolsHtml();
+ assert.doesNotMatch(tools, /data-id="songInfo"[^>]* disabled/);
+ // The Credits card is the real one: song info's rows, with fields the host did not send left out, and a way to the full dialog.
+ const card = fsMod.slotsHtml(song(id));
+ assert.match(card, /<section class="fs-slot" data-slot="credits"><h3>Credits<\/h3><dl class="fs-dl">/);
+ for (const needle of ['<dt>Artist</dt>', '<dt>Album</dt>', '<dt>Length</dt>', '<dt>From</dt><dd>Local file</dd>']) assert.ok(card.includes(needle), needle);
+ for (const absent of ['Label', 'Writers', 'Producers', 'Composers', 'Not provided']) assert.ok(!card.includes(absent), absent + ' is not drawn when not provided');
+ assert.ok(card.includes('data-act="songInfo" data-id="' + id + '"'));
+ const withCredits = { ...song(id), label: 'Synthetic Records', writers: ['A Writer', 'B Writer'] };
+ const rich = extras.realCreditsHtml(withCredits);
+ assert.ok(rich.includes('<dt>Label</dt><dd>Synthetic Records</dd>') && rich.includes('<dt>Writers</dt><dd>A Writer, B Writer</dd>'));
+ // The info button opens the dialog for the current song, the same one the panel opens.
+ assert.equal(fsMod.runNowPlayingAction('songInfo', button({ act: 'fsAction', id: 'songInfo' })), true);
+ assert.equal(dialog.open, true); assert.ok(dialog.innerHTML.includes('Song 1'));
+ fire('click', { target: button({ act: 'closeInfo' }) });
+ // The clock opens the sleep menu under its own button and a second press closes it; the panel's menu is the same function.
+ const clock = button({ act: 'fsAction', id: 'sleep' });
+ fire('click', { target: clock });
+ assert.equal(menu.hidden, false, 'the fsAction click opens the sleep menu');
+ for (const label of ['15 minutes', '30 minutes', '60 minutes', 'End of track']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
+ menu._onPick('sleep:30');
+ assert.equal(sleep.sleepStatus().active, true);
+ // While a timer runs the button shows the countdown in place of the icon.
+ tools = fsMod.toolsHtml();
+ assert.match(tools, /class="iconbtn fs-tool-on" data-act="fsAction" data-id="sleep" aria-label="Sleep timer: 30:00 remaining\. Open sleep timer options\."[^>]*><span class="fs-badge">30:00<\/span>/);
+ sleep.cancelSleep();
+ // End of track needs a song: with nothing playing the menu says so and starts nothing.
+ S.cur = null;
+ fire('click', { target: button({ act: 'fsAction', id: 'sleep' }) });
+ menu._onPick('sleep:track');
+ assert.equal(sleep.sleepStatus().active, false);
+ assert.ok(toastEl.innerHTML.includes('Start a song before choosing End of track.'));
+ // A hook that is not registered is a no-op, and one that throws never reaches the player.
+ assert.equal(fsMod.runNowPlayingAction('nope'), false);
+ fsMod.registerNowPlayingAction({ id: 'boom', run() { throw new Error('x'); } });
+ assert.equal(fsMod.runNowPlayingAction('boom'), true);
+ fsMod.unregisterNowPlayingAction('boom');
+});
+
+test('a modal dialog owns Esc over the full-screen view, and the keys that act on the page behind do nothing while it is open', async () => {
+ reset();
+ const fsMod = await import('../../ui/js/player/fullscreen.js');
+ snapshot(true, 700); localSong();
+ const realQuery = document.querySelector;
+ document.querySelector = s => s === 'dialog[open]' ? (dialog.open ? dialog : null) : realQuery(s);
+ const plain = { tagName: 'DIV', id: '', dataset: {}, isContentEditable: false, closest: () => null, matches: () => false, getBoundingClientRect: () => ({ left: 0, bottom: 0 }) };
+ try {
+  assert.equal(fsMod.openFullscreen(), true);
+  // Song info over the view: Esc is left to the dialog, and the view stays.
+  fsMod.runNowPlayingAction('songInfo');
+  assert.equal(dialog.open, true);
+  let r = fire('keydown', { key: 'Escape', target: plain });
+  assert.equal(r.prevented, false, 'the dialog\'s own close-on-Esc is not cancelled');
+  assert.equal(fsMod.fsOpen(), true, 'the view behind the dialog stays open');
+  dialog.close();
+  // The dialog is gone: Esc leaves the view.
+  r = fire('keydown', { key: 'Escape', target: plain });
+  assert.equal(r.prevented, true);
+  assert.equal(fsMod.fsOpen(), false);
+  // While the view is open, search, find, back and forward, the panel and the queue chord act on a page nobody can see.
+  fsMod.openFullscreen();
+  const q = env.el('#q'); let focused = 0; const realFocus = q.focus; q.focus = () => { focused++; };
+  try {
+   for (const ev of [{ key: '/' }, { key: 'k', ctrlKey: true }, { key: 'f', ctrlKey: true }, { key: 'ArrowLeft', altKey: true }, { key: 'ArrowRight', altKey: true }, { key: 'Q', altKey: true, shiftKey: true }, { key: 'R', altKey: true, shiftKey: true }]) {
+    r = fire('keydown', { ...ev, target: plain });
+    assert.equal(r.prevented, true, JSON.stringify(ev) + ' is swallowed');
+   }
+   assert.equal(focused, 0, 'the search box behind the view took no focus');
+  } finally { q.focus = realFocus; }
+  fsMod.closeFullscreen();
+  // With the view closed they work again.
+  r = fire('keydown', { key: '/', target: plain });
+  assert.equal(r.prevented, true);
+ } finally { document.querySelector = realQuery; if (fsMod.fsOpen()) fsMod.closeFullscreen(); }
 });
 
 test('an expired minute timer clears first and pauses only if music is playing', () => {
