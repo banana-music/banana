@@ -4661,7 +4661,7 @@ mod tests {
                         "recommendations": true, "recent": true, "librarySongs": true,
                         "libraryAlbums": true, "libraryArtists": true, "favorites": false,
                         "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                        "artistAlbums": true, "search": true
+                        "artistAlbums": true, "search": true, "genres": true, "charts": true
                     }
                 }
             }])
@@ -5411,7 +5411,7 @@ mod tests {
                     "recommendations": true, "recent": true, "librarySongs": true,
                     "libraryAlbums": true, "libraryArtists": true, "favorites": false,
                     "libraryPlaylists": true, "playlistTracks": true, "albumTracks": true,
-                    "artistAlbums": true, "search": true
+                    "artistAlbums": true, "search": true, "genres": true, "charts": true
                 }
             })
         );
