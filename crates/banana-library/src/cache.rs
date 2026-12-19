@@ -41,6 +41,10 @@ pub struct ScanCache {
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) records: BTreeMap<PathBuf, Record>,
     pub(crate) skipped: Skipped,
+    /// True when the scan that wrote this cache was asked to prefer folder artwork (cover.jpg and the like) over the
+    /// cover inside the file. Caches written before the choice existed load as false: embedded artwork first.
+    #[serde(default)]
+    pub(crate) folder_art_first: bool,
 }
 
 impl Default for ScanCache {
@@ -50,6 +54,7 @@ impl Default for ScanCache {
             roots: Vec::new(),
             records: BTreeMap::new(),
             skipped: Skipped::default(),
+            folder_art_first: false,
         }
     }
 }

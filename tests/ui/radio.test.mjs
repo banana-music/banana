@@ -2,6 +2,7 @@
 // autoplay guards and Up next pick marks, and the SoundCloud unavailable state. All host and Apple data is synthetic.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
@@ -12,6 +13,7 @@ const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId, AP } = await import('../../ui/js/apple.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const { queueHtml } = await import('../../ui/js/player/fullscreen.js');
 const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../ui/js/logic/mix.js');
@@ -295,4 +297,171 @@ test('a SoundCloud last item with autoplay on stops quietly with the unavailable
  renderNP();
  assert.ok(npEl.innerHTML.includes('Autoplay isn&#39;t available for SoundCloud links.'));
  assert.doesNotMatch(npEl.innerHTML, /Nothing queued/);
+ // The full-screen drawer says the same thing instead of the generic empty line.
+ assert.ok(queueHtml().includes('Autoplay isn&#39;t available for SoundCloud links.'));
+ assert.doesNotMatch(queueHtml(), /Nothing queued/);
+ snapshot({ current: entry(801, { identity: { soundCloud: link }, title: 'Cloud Last', artist: 'Uploader', durationMs: 0 }), picks: [entry(802, { identity: { soundCloud: link + '2' }, title: 'More', artist: 'Uploader', durationMs: 1000 })] });
+ assert.doesNotMatch(queueHtml(), /Autoplay isn/, 'a queued song replaces the notice');
+});
+
+// ---------- item 51: what plays after the song the user picked ----------
+
+const { viewSearch } = await import('../../ui/js/views/search.js');
+const { ctxs } = await import('../../ui/js/views/shared.js');
+const { PLAY, isBoundedSource } = await import('../../ui/js/host.js');
+const libraryOf = size => { onBridge({ op: 'library', payload: localLibrary([{ id: 'al.a', size, title: 'Album A' }]) }); store.recent = []; store.songPlays = {}; store.likes.clear(); env.take(); };
+const searchCtx = () => { viewSearch('Song'); return ctxs.get('search'); };
+
+test('a song picked in search plays on its own, then related songs follow, even with Autoplay off', () => {
+ reset(); libraryOf(6);
+ const ctx = searchCtx();
+ assert.equal(ctx.solo, true, 'the search results are a solo context');
+ assert.ok(ctx.ids.length > 2, 'there are other results to leave alone');
+ const pick = localId(2);
+ A.playSong(pick, ctx, ctx.ids.indexOf(pick));
+ const sent = env.take();
+ assert.deepEqual(sent.map(([op, p]) => [op, p.track.identity.local]), [['playNow', pick]], 'only the picked song is sent: the other results are never queued');
+ assert.equal(PLAY.bounded, false);
+ assert.equal(store.settings.autoplay, false);
+ snapshot({ current: localEntry(1001, 2) });
+ const related = env.take();
+ assert.ok(related.length >= 1 && related.every(([op]) => op === 'addToEnd'), 'related songs are appended after it');
+ assert.equal(related.some(([, p]) => p.track.identity.local === pick), false, 'not the picked song again');
+ // They are tagged as related, not as Autoplay, because the setting is off.
+ snapshot({ current: localEntry(1001, 2), tail: related.map(([, p], i) => entry(1100 + i, p.track, 'queued')) });
+ assert.deepEqual(env.take(), [], 'no second batch for the same song');
+ renderNP();
+ assert.match(npEl.innerHTML, /<span class="autotag" title="Related to the song you picked in search">Related<\/span>/);
+ assert.doesNotMatch(npEl.innerHTML, />Autoplay<\/span>/);
+ // The wish is used once: the next song to start does not ask again.
+ snapshot({ current: localEntry(1002, 3) });
+ assert.deepEqual(env.take(), [], 'with Autoplay off nothing else is added');
+});
+
+test('related songs wait for an empty queue and stop when playback changes', () => {
+ reset(); libraryOf(6);
+ const ctx = searchCtx();
+ A.playSong(localId(2), ctx, 1); env.take();
+ snapshot({ current: localEntry(1011, 2), picks: [localEntry(1012, 4)] });
+ assert.deepEqual(env.take(), [], 'a queue the user built is left alone');
+ assert.equal(RADIO.related, null);
+ A.playSong(localId(2), ctx, 1); env.take();
+ A.toggle(); env.take();
+ assert.equal(RADIO.related, null, 'pausing before the song shows up cancels the wish');
+ snapshot({ current: localEntry(1013, 2) });
+ assert.deepEqual(env.take(), []);
+});
+
+test('an artist, playlist or album plays only its own music: no Autoplay after the last song, while a single song still gets it', () => {
+ reset(); libraryOf(6); store.settings.autoplay = true;
+ assert.equal(isBoundedSource({ kind: 'artist' }) && isBoundedSource({ kind: 'appleArtist' }) && isBoundedSource({ kind: 'playlist' }) && isBoundedSource({ kind: 'album' }), true);
+ assert.equal(isBoundedSource({ kind: 'apple', bounded: true }), true);
+ assert.equal(isBoundedSource({ kind: 'apple' }) || isBoundedSource({ kind: 'library' }) || isBoundedSource({ kind: 'liked' }) || isBoundedSource(null), false);
+ const ids = [1, 2, 3].map(localId);
+ for (const src of [{ kind: 'artist', id: 'nobody', title: 'Band' }, { kind: 'playlist', id: 'nope', title: 'List' }, { kind: 'album', id: 'nope', title: 'Disc' }, { kind: 'apple', id: 'k', title: 'Apple list', bounded: true }]) {
+  A.playList(ids, 0, src); env.take();
+  assert.equal(PLAY.bounded, true, src.kind);
+  snapshot({ current: localEntry(1021, 3) });
+  assert.deepEqual(env.take(), [], src.kind + ': the last song of its own music starts and nothing is added');
+  assert.equal(autoplayNotice(), '');
+  S.cur = null; resetRadioState();
+ }
+ // A source that is not bounded, and a single song, still get Autoplay when the setting is on.
+ A.playList(ids, 0, { kind: 'apple', id: 'k', title: 'Apple songs' }); env.take();
+ assert.equal(PLAY.bounded, false);
+ snapshot({ current: localEntry(1022, 3) });
+ assert.ok(env.take().some(([op]) => op === 'addToEnd'), 'an unbounded list is followed by Autoplay');
+ S.cur = null; resetRadioState();
+ A.playList(ids, 0, { kind: 'artist', id: 'nobody', title: 'Band' }); env.take();
+ A.playSong(localId(4)); env.take();
+ assert.equal(PLAY.bounded, false, 'picking one song afterwards ends the bounded play');
+ snapshot({ current: localEntry(1023, 4) });
+ assert.ok(env.take().some(([op]) => op === 'addToEnd'));
+});
+
+test('an Apple search pick asks for related songs from the credited artist, queues them after it and is silent when Apple cannot answer', () => {
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const id = appleSong('9701', 'Picked');
+ const other = appleSong('9702', 'Other result');
+ setAppleMix(() => 130); env.take();
+ const ctx = { key: 'search', ids: [other, id], src: null, solo: true };
+ A.playSong(id, ctx, 1);
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['playNow', { catalog: '9701' }]], 'the other result is not queued');
+ snapshot({ current: appleEntry(1031, '9701') });
+ assert.deepEqual(env.take(), [['appleMix', { seed: '9701', artist: 'art1' }]]);
+ assert.equal(RADIO.pending.mode, 'related');
+ onBridge({ op: 'appleMix', payload: { request: 130, tracks: [
+  { identity: { catalog: '9701' }, title: 'Picked', artist: 'The Band', album: null, durationMs: 1000 },
+  { identity: { catalog: '9703' }, title: 'Similar one', artist: 'The Band', album: null, durationMs: 1000 },
+  { identity: { catalog: '9704' }, title: 'Similar two', artist: 'The Band', album: null, durationMs: 1000 }
+ ] } });
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['addToEnd', { catalog: '9703' }], ['addToEnd', { catalog: '9704' }]], 'the picked song is not repeated');
+ // A failed answer says nothing: the user did not ask for the mix.
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const again = appleSong('9711', 'Picked again'); setAppleMix(() => 131); env.take();
+ A.playSong(again, { key: 'search', ids: [again], src: null, solo: true }); env.take();
+ snapshot({ current: appleEntry(1032, '9711') }); env.take();
+ onBridge({ op: 'appleMixFailed', payload: { request: 131, code: 'notFound' } });
+ assert.equal(RADIO.pending, null);
+ assert.equal(toastEl.hidden, true, 'no toast for related songs that could not be found');
+});
+
+test('an Apple artist played from search is that artist only: no Autoplay after it, and a mix radio cancels a waiting related request', async () => {
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const { requestAppleArtist, AA } = await import('../../ui/js/appleArtist.js');
+ const { route } = await import('../../ui/js/router.js');
+ let rid = 600;
+ window.banana.appleArtist = payload => { env.calls.push(['appleArtist', payload]); return ++rid; };
+ store.settings.autoplay = true; env.take();
+ requestAppleArtist('5765');
+ const entry = AA.cache.get('5765');
+ entry.playFromSearch = route;
+ onBridge({ op: 'appleArtistPage', payload: { request: rid, artist: '5765', name: 'The Band', songs: [
+  { identity: { catalog: '8001' }, libraryId: null, title: 'One', artist: 'The Band', album: null, durationMs: 1000 },
+  { identity: { catalog: '8002' }, libraryId: null, title: 'Two', artist: 'The Band', album: null, durationMs: 1000 }], albums: [] } });
+ assert.ok(env.take().some(([op]) => op === 'playNow'), 'the artist starts playing');
+ assert.equal(PLAY.bounded, true, 'an artist from search is bounded music');
+ snapshot({ current: appleEntry(1051, '8002') });
+ assert.deepEqual(env.take().filter(([op]) => op === 'appleMix' || op === 'addToEnd'), [], 'nothing is added after the artist even with Autoplay on');
+ // The search results code passes the same source for an artist whose page is already loaded.
+ const source = readFileSync(new URL('../../ui/js/views/search.js', import.meta.url), 'utf8');
+ assert.match(source, /A\.playList\(artist\.songs,0,\{kind:'appleArtist'/);
+ // Start radio while a related request is waiting replaces it instead of saying Apple is busy.
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const picked = appleSong('9801', 'Picked'), seed = appleSong('9802', 'Radio seed');
+ let nextMix = 200; setAppleMix(() => ++nextMix); env.take();
+ A.playSong(picked, { key: 'search', ids: [picked], src: null, solo: true }); env.take();
+ snapshot({ current: appleEntry(1061, '9801') }); env.take();
+ assert.equal(RADIO.pending.mode, 'related');
+ assert.equal(runSongPick(seed, 'radio'), true);
+ assert.equal(RADIO.pending.mode, 'radio');
+ assert.equal(toastEl.hidden, true, 'no busy line');
+});
+
+test('a play that is not a search pick clears the wish for related songs', () => {
+ reset(); libraryOf(5);
+ const ctx = searchCtx();
+ A.playSong(localId(2), ctx, 1); env.take();
+ assert.ok(RADIO.related);
+ A.playList([localId(3), localId(4)], 0, null); env.take();
+ assert.equal(RADIO.related, null);
+ A.playSong(localId(2), ctx, 1); env.take();
+ assert.ok(RADIO.related);
+ A.playSong(localId(5)); env.take();
+ assert.equal(RADIO.related, null);
+});
+
+test('a SoundCloud link picked in search plays on its own and nothing is invented for it', () => {
+ reset(); env.take();
+ const link = 'https://soundcloud.com/a/b';
+ const sc = { id: 'sc.pick', transient: true, title: 'Cloud', sc: { link }, identity: { soundCloud: link } };
+ Lib.songs.set(sc.id, sc);
+ A.playSong(sc.id, { key: 'search', ids: [sc.id, 'd101'], src: null, solo: true });
+ const sent = env.take();
+ assert.equal(sent.some(([op, p]) => op === 'playNext' || op === 'addToEnd' || (p && p.track && p.track.identity && p.track.identity.local === 'd101')), false, 'the other result is not queued');
+ assert.equal(RADIO.related, null, 'SoundCloud has no related songs to wait for');
+ snapshot({ current: entry(1041, { identity: { soundCloud: link }, title: 'Cloud', artist: 'Uploader', durationMs: 0 }) });
+ assert.equal(env.take().some(([op]) => op === 'addToEnd' || op === 'appleMix'), false);
+ assert.equal(toastEl.hidden, true, 'no unavailable line when Autoplay is off');
+ Lib.songs.delete(sc.id);
 });

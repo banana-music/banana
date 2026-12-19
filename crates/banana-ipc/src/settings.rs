@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub enum SettingKey {
     KeepInTray,
     MediaKeys,
+    /// Use the cover inside a music file before the picture in its folder.
+    PreferEmbedded,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -104,6 +106,8 @@ pub struct SettingsSnapshot {
     pub mode: LibMode,
     pub keep_in_tray: bool,
     pub media_keys: bool,
+    /// Local artwork: the cover inside a file before the picture in its folder (true), or the other way round.
+    pub prefer_embedded: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

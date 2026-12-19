@@ -914,11 +914,12 @@ fn request_settings_accepts_only_ui_and_an_empty_payload() {
 }
 
 #[test]
-fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
+fn set_setting_decodes_only_the_three_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
         (SettingKey::KeepInTray, "keepInTray"),
         (SettingKey::MediaKeys, "mediaKeys"),
+        (SettingKey::PreferEmbedded, "preferEmbedded"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1165,6 +1166,7 @@ fn settings_serialize_to_the_agreed_json() {
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
+        prefer_embedded: true,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1179,7 +1181,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

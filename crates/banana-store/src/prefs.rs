@@ -31,6 +31,9 @@ pub struct Preferences {
     /// The equalizer and loudness normalization for local playback. Files written before
     /// these existed load with the equalizer off and normalization off.
     pub sound: SoundSettings,
+    /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
+    /// load as `true`.
+    pub prefer_embedded_art: bool,
 }
 
 impl Default for Preferences {
@@ -44,6 +47,7 @@ impl Default for Preferences {
             close_to_tray: true,
             media_keys: true,
             sound: SoundSettings::default(),
+            prefer_embedded_art: true,
         }
     }
 }
