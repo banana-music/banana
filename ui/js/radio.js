@@ -58,6 +58,7 @@ export function pickTag(key) {
 
 /* A song picked in search plays on its own; once it is the current song and nothing else is queued, related songs follow it
    one time, whatever the Autoplay setting says. SoundCloud links have no related-song source, so nothing is asked for them. */
+export function cancelRelated() { RADIO.related = null; }
 export function wantRelated(songId) {
  const s = song(songId);
  RADIO.related = s && !s.sc ? {song: songId, until: performance.now() + RELATED_WAIT_MS} : null;
@@ -123,7 +124,7 @@ function startAppleRequest(seedId, mode) {
   return false;
  }
  if (RADIO.pending) {
-  if (RADIO.pending.mode === 'autoplay' && mode === 'radio') cancelAutoplay();
+  if ((RADIO.pending.mode === 'autoplay' || RADIO.pending.mode === 'related') && mode === 'radio') cancelAutoplay();
   else {
    if (mode === 'radio') toast('Apple Music is busy. Try again in a moment.');
    return false;

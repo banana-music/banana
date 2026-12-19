@@ -2,6 +2,7 @@
 // autoplay guards and Up next pick marks, and the SoundCloud unavailable state. All host and Apple data is synthetic.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
 
 const env = installEnv();
@@ -397,6 +398,51 @@ test('an Apple search pick asks for related songs from the credited artist, queu
  onBridge({ op: 'appleMixFailed', payload: { request: 131, code: 'notFound' } });
  assert.equal(RADIO.pending, null);
  assert.equal(toastEl.hidden, true, 'no toast for related songs that could not be found');
+});
+
+test('an Apple artist played from search is that artist only: no Autoplay after it, and a mix radio cancels a waiting related request', async () => {
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const { requestAppleArtist, AA } = await import('../../ui/js/appleArtist.js');
+ const { route } = await import('../../ui/js/router.js');
+ let rid = 600;
+ window.banana.appleArtist = payload => { env.calls.push(['appleArtist', payload]); return ++rid; };
+ store.settings.autoplay = true; env.take();
+ requestAppleArtist('5765');
+ const entry = AA.cache.get('5765');
+ entry.playFromSearch = route;
+ onBridge({ op: 'appleArtistPage', payload: { request: rid, artist: '5765', name: 'The Band', songs: [
+  { identity: { catalog: '8001' }, libraryId: null, title: 'One', artist: 'The Band', album: null, durationMs: 1000 },
+  { identity: { catalog: '8002' }, libraryId: null, title: 'Two', artist: 'The Band', album: null, durationMs: 1000 }], albums: [] } });
+ assert.ok(env.take().some(([op]) => op === 'playNow'), 'the artist starts playing');
+ assert.equal(PLAY.bounded, true, 'an artist from search is bounded music');
+ snapshot({ current: appleEntry(1051, '8002') });
+ assert.deepEqual(env.take().filter(([op]) => op === 'appleMix' || op === 'addToEnd'), [], 'nothing is added after the artist even with Autoplay on');
+ // The search results code passes the same source for an artist whose page is already loaded.
+ const source = readFileSync(new URL('../../ui/js/views/search.js', import.meta.url), 'utf8');
+ assert.match(source, /A\.playList\(artist\.songs,0,\{kind:'appleArtist'/);
+ // Start radio while a related request is waiting replaces it instead of saying Apple is busy.
+ reset(); connected(); loadLibrary({ ...DEMO, local: true });
+ const picked = appleSong('9801', 'Picked'), seed = appleSong('9802', 'Radio seed');
+ let nextMix = 200; setAppleMix(() => ++nextMix); env.take();
+ A.playSong(picked, { key: 'search', ids: [picked], src: null, solo: true }); env.take();
+ snapshot({ current: appleEntry(1061, '9801') }); env.take();
+ assert.equal(RADIO.pending.mode, 'related');
+ assert.equal(runSongPick(seed, 'radio'), true);
+ assert.equal(RADIO.pending.mode, 'radio');
+ assert.equal(toastEl.hidden, true, 'no busy line');
+});
+
+test('a play that is not a search pick clears the wish for related songs', () => {
+ reset(); libraryOf(5);
+ const ctx = searchCtx();
+ A.playSong(localId(2), ctx, 1); env.take();
+ assert.ok(RADIO.related);
+ A.playList([localId(3), localId(4)], 0, null); env.take();
+ assert.equal(RADIO.related, null);
+ A.playSong(localId(2), ctx, 1); env.take();
+ assert.ok(RADIO.related);
+ A.playSong(localId(5)); env.take();
+ assert.equal(RADIO.related, null);
 });
 
 test('a SoundCloud link picked in search plays on its own and nothing is invented for it', () => {

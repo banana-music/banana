@@ -16,7 +16,7 @@ import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
-import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated} from './radio.js';
+import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated, cancelRelated} from './radio.js';
 import {onAppleBrowseArt, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
 import {WIRE} from './logic/appleWire.js';
@@ -98,6 +98,7 @@ export const A = {
   if (!playable.length || (pick && pickedAt < 0)) return;
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
+  cancelRelated();
   // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
@@ -145,6 +146,7 @@ export const A = {
   }
   noteSongDirection('next');
   PLAY.bounded = false;
+  cancelRelated();
   if (!live) return Sim.now(id);
   const m = metaOf(id);
   if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }

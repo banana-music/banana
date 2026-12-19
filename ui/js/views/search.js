@@ -317,7 +317,7 @@ export function searchAction(act,b) {
    if (item.kind==='artist') {
     ensureAppleArtist(item.catalogId,true);
     const artist = appleArtistOf(item.catalogId);
-    if (artist?.state==='done' && artist.songs.length) A.playList(artist.songs,0,null,false);
+    if (artist?.state==='done' && artist.songs.length) A.playList(artist.songs,0,{kind:'appleArtist',id:item.catalogId,title:item.name||item.title||''},false);
     else if (artist?.state==='loading') artist.playFromSearch=route;
     else go({name:'appleArtist',id:item.catalogId});
    } else if (act==='findPlay') actCollection(item.ref,item.title||item.name,{});
