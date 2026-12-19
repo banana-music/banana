@@ -37,7 +37,9 @@ input[type="search"].sf-input::-webkit-search-cancel-button{display:none}
 .plr{display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
 .plr-in{min-height:0;overflow:hidden}
 /* The row's 2px gap is its own margin inside the clipping wrapper, so a folded row takes it along (rows sit 54px apart). */
-.plr-in>.plrow{margin-bottom:2px}
+/* The row is a button inside a block wrapper, and a button shrinks to its content there: it must take the wrapper's full width,
+   so the slingshot highlight (which follows the row's box) is the same width on every row whatever its title. */
+.plr-in>.plrow{width:100%;margin-bottom:2px}
 .plr.gone{grid-template-rows:0fr;opacity:0}
 .plr.gone .plr-in>.plrow{transform:scale(.96);transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
 .plr-in>.plrow{transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),box-shadow calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),background var(--t-fast)}

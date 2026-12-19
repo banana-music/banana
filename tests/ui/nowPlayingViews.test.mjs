@@ -200,7 +200,8 @@ test('the queue drawer shows the real Up next rows through the panel\'s own row 
   assert.ok(fsEl.classes.has('q-open'));
   const html = q().innerHTML;
   assert.equal((html.match(/class="uprow/g) || []).length, 4);
-  for (const act of ['jump', 'moveUp', 'moveDown', 'removeQ']) assert.ok(html.includes('data-act="' + act + '"'), act + ' is the panel row\'s action');
+  for (const act of ['jump', 'removeQ']) assert.ok(html.includes('data-act="' + act + '"'), act + ' is the panel row\'s action');
+  assert.ok(html.includes('class="upgrip"') && !html.includes('moveUp') && !html.includes('moveDown'), 'the drawer rows carry the drag grip and no arrows');
   assert.match(html, /<h3 id="fsqh">Up next<\/h3><button class="linkbtn" data-act="clearQ">Clear<\/button>/);
   assert.match(html, /class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1"/);
   // unchanged queue: the list element is not rewritten
@@ -490,7 +491,7 @@ test('the drawer drags and steps exactly like the panel: the same drag binding o
  assert.deepEqual(env.take(), [['moveTo', { entry: 10, before: 13 }]]);
  // source: the binding, the scroller and the redraw guard
  const src = read('ui/js/reorder.js');
- assert.match(src, /if \(fsEl\) bindListDrag\(fsEl, \{\n  row: '\.uprow', handle: '\.upbtn'[^]*scroller: list => list\.querySelector\('\.fs-uplist'\)/);
+ assert.match(src, /if \(fsEl\) bindListDrag\(fsEl, \{\n  row: '\.uprow', handle: '\.upbtn, \.upgrip'[^]*scroller: list => list\.querySelector\('\.fs-uplist'\)/);
  assert.match(src, /if \(fsEl\) fsEl\.addEventListener\('keydown', altStep\)/);
  assert.match(src, /const queueRoot = \(\) =>[^]*'#fsQueue' : '#np'/, 'keyboard focus goes back into the drawer when the step happened there');
  assert.match(read('ui/js/player/fullscreen.js'), /cache\.queue = qk; cancelWithin\(q\);/);

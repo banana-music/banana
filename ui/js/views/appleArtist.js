@@ -1,5 +1,6 @@
 import {appleConnected, appleOn} from '../apple.js';
 import {appleArtistOf} from '../appleArtist.js';
+import {reg} from '../appleBrowse.js';
 import {ARTIST_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, longDate, plural} from '../logic/util.js';
@@ -7,6 +8,7 @@ import {S, Lib, store} from '../state.js';
 import {artBroken, artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
+import {appleCard} from './appleBrowse.js';
 import {circleCols, ctxs, heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
@@ -15,9 +17,9 @@ import {circleCols, ctxs, heartBtn, likeableSong, setTint, shelfCols} from './sh
    The done page follows the HANDOFF's artist page without a banner (Apple's artist data has no banner image, so none is made
    up): a soft glow from the artist picture, the round avatar, the name and Shuffle, Play and Follow; then the latest release
    beside the top songs in two columns of big rows; then Albums and Fans also like.
-   Songs play through the same Apple route as search rows. Albums have no page of their own yet, so their cards and the latest
-   release only show: they are not buttons, take no focus and lift on no hover. Follow is a switch kept on this PC: it is not
-   sent to Apple. */
+   Songs play through the same Apple route as search rows. An album card and the latest release open the album's page when the
+   host issued a reference for them (the card has Play and More like the cards on Home); one without a reference only shows.
+   Follow is a switch kept on this PC: it is not sent to Apple. */
 
 export const SOURCE_KIND = 'appleArtist';
 /* The big rows of Top songs: two columns of three. The rest of the page's songs still play after them. */
@@ -50,10 +52,28 @@ function topRow(sid, ctx, years) {
   '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button>' + heart + '</div>';
 }
 
-function latestHtml(a) {
+/* An album of this page as the card item the Apple browse cards use, so its Open, Play and More work as they do on Home. */
+const albumItem = (a, artist) => ({kind: 'card', ref: a.ref, title: a.name, subtitle: [artist, a.year].filter(Boolean).join(' · '), trackCount: a.trackCount, art: a.art});
+
+function latestHtml(a, artist, key) {
  const date = a.released ? longDate(a.released) : a.year ? String(a.year) : '';
- return '<section class="latest" aria-label="' + esc(ARTIST_LINES.latest) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.latest) + '</h2></div><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span>' +
-  (date ? '<div class="d">' + esc(date) + '</div>' : '') + '<div class="t">' + esc(a.name) + '</div>' + (a.trackCount ? '<div class="s">' + esc(plural(a.trackCount, 'song', 'songs')) + '</div>' : '') + '</section>';
+ const cover = artHtml({cover: fallbackCover(a.id), art: a.art});
+ const head = '<section class="latest" aria-label="' + esc(ARTIST_LINES.latest) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.latest) + '</h2></div>';
+ const tail = (date ? '<div class="d">' + esc(date) + '</div>' : '');
+ const count = a.trackCount ? '<div class="s">' + esc(plural(a.trackCount, 'song', 'songs')) + '</div>' : '';
+ if (!a.ref) return head + '<span class="cv">' + cover + '</span>' + tail + '<div class="t">' + esc(a.name) + '</div>' + count + '</section>';
+ // With a reference the cover and the title open the album's page.
+ const x = reg({item: albumItem(a, artist), entry: null}), fk = esc(key);
+ return head + '<button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + esc(a.name) + '">' + cover + '</button>' + tail +
+  '<button class="t" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':t">' + esc(a.name) + '</button>' + count + '</section>';
+}
+
+/* One album card: opens the album's page when the host issued a reference for it, else it only shows. */
+function albumCardHtml(a, artist, key) {
+ const sub = [artist, a.year].filter(Boolean).join(' · ');
+ if (a.ref) return appleCard(albumItem(a, artist), null, esc(key));
+ // Its full name is its tooltip and the label of the group.
+ return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
 }
 
 /* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
@@ -92,14 +112,13 @@ export function viewAppleArtist(id) {
  let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
- const latest = e.latest ? latestHtml(e.latest) : '';
+ const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, e.years)).join('');
  const songs = '<section aria-label="' + esc(ARTIST_LINES.songs) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.songs) + '</h2></div>' + (rows ? '<div class="topsongs" role="list">' + rows + '</div>' : '<p class="scmsg">' + esc(ARTIST_LINES.noSongs) + '</p>') + '</section>';
  // Songs and the latest release are the main block; a page of similar artists alone goes straight to them.
  if (ids.length || latest || e.albums.length) html += '<div class="artgrid' + (latest ? '' : ' solo') + '">' + latest + songs + '</div>';
  if (e.albums.length) {
-  // A card only shows: no button, no hover play and no link look. Its full name is its tooltip and the label of the group.
-  const cards = e.albums.map(a => { const sub = [e.name, a.year].filter(Boolean).join(' · '); return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>'; }).join('');
+  const cards = e.albums.map(a => albumCardHtml(a, e.name, 'appleArtist:' + id + ':album:' + a.id)).join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.albums) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.albums) + '</h2></div><div class="shelf" data-cols="' + shelfCols + '">' + cards + '</div></section>';
  }
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.

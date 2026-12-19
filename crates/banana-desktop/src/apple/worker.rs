@@ -772,7 +772,13 @@ struct Browse {
     total_bytes: usize,
     lru_tick: u64,
     policy: BrowsePolicy,
+    /// The artist pages whose album references are still held, oldest first: `(owner, scope)` of each, so only the latest
+    /// [`ARTIST_REF_PAGES`] keep theirs.
+    artist_ref_pages: VecDeque<(BrowseCollectionKey, u64)>,
 }
+
+/// How many artist pages keep the references of their albums (the page keeps as many artists in its own cache).
+const ARTIST_REF_PAGES: usize = 8;
 
 impl Default for Browse {
     fn default() -> Self {
@@ -798,11 +804,64 @@ impl Default for Browse {
             total_bytes: 0,
             lru_tick: 0,
             policy: BrowsePolicy::default(),
+            artist_ref_pages: VecDeque::new(),
         }
     }
 }
 
 impl Browse {
+    /// Starts the album references of one artist page and retires those of the oldest pages beyond the limit. Returns the
+    /// owner and scope the page's references belong to.
+    fn start_artist_refs(&mut self, artist: &str) -> (BrowseCollectionKey, u64) {
+        let owner = BrowseCollectionKey::Tracks(DetailTarget::CatalogArtist(artist.to_owned()));
+        let scope = self.scope();
+        // Reading the same artist again replaces its page: the older entry would otherwise hold a slot for references the
+        // page no longer shows, and push a live artist out early.
+        let replaced: Vec<u64> = self
+            .artist_ref_pages
+            .iter()
+            .filter(|(old_owner, _)| *old_owner == owner)
+            .map(|(_, old_scope)| *old_scope)
+            .collect();
+        self.artist_ref_pages
+            .retain(|(old_owner, _)| *old_owner != owner);
+        for old_scope in replaced {
+            self.drop_detail_refs(&owner, old_scope);
+        }
+        self.artist_ref_pages.push_back((owner.clone(), scope));
+        while self.artist_ref_pages.len() > ARTIST_REF_PAGES {
+            if let Some((old_owner, old_scope)) = self.artist_ref_pages.pop_front() {
+                self.drop_detail_refs(&old_owner, old_scope);
+            }
+        }
+        (owner, scope)
+    }
+
+    /// A reference that opens the catalog album's page, owned by one artist page. None while browse is not connected.
+    fn artist_album_ref(
+        &mut self,
+        owner: &BrowseCollectionKey,
+        scope: u64,
+        album: &str,
+    ) -> Option<ResourceRef> {
+        if !self.connected {
+            return None;
+        }
+        let target = DetailTarget::CatalogAlbum(album.to_owned());
+        let handle = self.handle("d");
+        let reference = target.reference(&handle);
+        self.detail_refs.insert(
+            handle,
+            DetailRefRecord {
+                target,
+                generation: self.generation,
+                owner: owner.clone(),
+                owner_scope: scope,
+            },
+        );
+        Some(reference)
+    }
+
     fn enabled(&self) -> AppleBrowseEnabled {
         if self.connected {
             AppleBrowseEnabled::CONNECTED
@@ -1624,6 +1683,14 @@ impl<P: HelperPort> Worker<P> {
                     {
                         self.fetch_art(entry, url.clone(), out);
                     }
+                    // The song now playing links to its artist even when no page of Banana showed it before: a restored
+                    // queue, a library or playlist row, a song started from Home.
+                    if let Some((_, id)) = self.engine.current_item()
+                        && id == track.id
+                        && let Ok(id) = CatalogId::new(id)
+                    {
+                        self.artist_links_for(vec![id], out);
+                    }
                 }
                 _ => {}
             },
@@ -1977,14 +2044,24 @@ impl<P: HelperPort> Worker<P> {
     /// Reports one artist page, the artists of its songs and the request for its pictures.
     fn emit_artist_page(&mut self, request: u32, page: AppleArtist, out: &mut Vec<WorkerOut>) {
         let songs: Vec<TrackMeta> = page.songs.iter().map(|song| song.track.clone()).collect();
-        let wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
+        // One reference per album of this page, so the latest release and its entry among the albums open the same page.
+        let (owner, scope) = self.browse.start_artist_refs(page.id.as_str());
+        let mut refs: HashMap<CatalogId, Option<ResourceRef>> = HashMap::new();
+        let mut wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
             id: album.id.clone(),
             name: album.name.clone(),
             year: album.year,
             released: album.released.map(|date| date.iso()),
             track_count: album.track_count,
+            reference: refs
+                .entry(album.id.clone())
+                .or_insert_with(|| {
+                    self.browse
+                        .artist_album_ref(&owner, scope, album.id.as_str())
+                })
+                .clone(),
         };
-        let albums: Vec<AppleAlbum> = page.albums.iter().map(wire_album).collect();
+        let albums: Vec<AppleAlbum> = page.albums.iter().map(&mut wire_album).collect();
         let latest = page
             .latest
             .as_ref()
@@ -2605,6 +2682,12 @@ impl<P: HelperPort> Worker<P> {
         }
         let mut ids = Vec::new();
         rows(items, &mut ids);
+        self.artist_links_for(ids, out);
+    }
+
+    /// The artist links of catalog songs the page already holds: the credits known so far go out now and the songs with
+    /// none are looked up. Used for browse rows and for songs that start playing or are about to, however they were queued.
+    fn artist_links_for(&mut self, ids: Vec<CatalogId>, out: &mut Vec<WorkerOut>) {
         if ids.is_empty() {
             return;
         }
@@ -2671,6 +2754,7 @@ impl<P: HelperPort> Worker<P> {
         self.browse.collections.clear();
         self.browse.cursors.clear();
         self.browse.detail_refs.clear();
+        self.browse.artist_ref_pages.clear();
         self.browse.targets.clear();
         self.browse.active_ids.clear();
         self.browse.total_bytes = 0;
@@ -5019,12 +5103,24 @@ impl<P: HelperPort> Worker<P> {
                     // The playable ones may be queued from the page as well: the router learns them first.
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
+                    // A plain lookup names no artists for most songs: those are asked below, so a queued song links to its
+                    // artist whichever way it got into the queue.
+                    let unnamed: Vec<CatalogId> = list
+                        .songs
+                        .iter()
+                        .filter(|song| song.artists.is_empty())
+                        .filter_map(|song| match &song.track.identity {
+                            TrackIdentity::Catalog(id) => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect();
                     out.push(WorkerOut::Event(AppleEvent::Tracks(
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
                     if !pairs.is_empty() {
                         out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
                     }
+                    self.artist_links_for(unnamed, out);
                     for (entry, id) in items {
                         let engine_out = self.engine.confirmed(rev, entry, playable.contains(&id));
                         self.engine_out(engine_out, out);

@@ -34,6 +34,7 @@ pub enum OpName {
     // Ui
     Search,
     PlayNext,
+    PlayNextRun,
     AddToEnd,
     AddSoundCloudLink,
     PlayNow,
@@ -1062,6 +1063,10 @@ pub struct AppleAlbum {
     pub released: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u16>,
+    /// A reference the page opens the album's own page with (an `albumTracks` read), issued by the worker for this page.
+    /// Absent when the worker could not issue one: the card then only shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<ResourceRef>,
 }
 
 /// An artist similar to the one on the page. The page may open it like any artist the host named.
@@ -1123,6 +1128,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
             op,
             Search
                 | PlayNext
+                | PlayNextRun
                 | AddToEnd
                 | AddSoundCloudLink
                 | PlayNow

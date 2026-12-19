@@ -121,24 +121,13 @@ export function updateSleepButton() {
  target.setAttribute('aria-label', label); target.setAttribute('title', label);
  target.innerHTML = st.active ? '<span class="sleepleft">' + esc(st.buttonText) + '</span>' : icon('clock');
 }
-/* Up next arrows follow the core's group rules: a row may swap with its neighbour only inside the same zone (Play next
-   picks, one collection source, or the Add to queue tail). Demo entries carry no zone and reorder freely. */
-function upMoveOk(list, index, step) {
- const j = index + step;
- if (index < 0 || index >= list.length || j < 0 || j >= list.length) return false;
- const a = list[index], b = list[j];
- return !a || !b || !a.zone || !b.zone || a.zone === b.zone;
-}
-
 export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
  const title = esc(u.title);
- const upOff = upMoveOk(list, i, -1) ? '' : ' aria-disabled="true"';
- const downOff = upMoveOk(list, i, 1) ? '' : ' aria-disabled="true"';
  const more = keyOk(e.key) ? '<button class="iconbtn" data-act="rowMore" data-key="' + esc(e.key) + '"' + (e.unavailable ? ' data-unavailable="true"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + title + '">' + icon('more') + '</button>' : '';
  const tag = pickTag(e.key), auto = tag ? '<span class="autotag" title="' + esc(tag.title) + '">' + esc(tag.label) + '</span>' : '';
- return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + more + '<span class="upacts"><button class="upact" data-act="moveUp"' + dk + upOff + ' aria-label="Move ' + title + ' up in Up next" title="Move up">' + icon('up', 2.2) + '</button><button class="upact" data-act="moveDown"' + dk + downOff + ' aria-label="Move ' + title + ' down in Up next" title="Move down">' + icon('down', 2.2) + '</button><button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button></span></div>';
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '')  + more + '<span class="upend"><span class="upside">' + (!e.unavailable && !(u.sc && !u.durationMs) ? '<span class="tm">' + fmt(u.durationMs) + '</span>' : '') + '<button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button>' + '</span><span class="upgrip" aria-hidden="true" title="Drag to reorder"></span></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -166,7 +155,7 @@ export function upFocusSpec(root) {
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
  const act = active.dataset.act;
- if (act !== 'removeQ' && act !== 'moveUp' && act !== 'moveDown' && act !== 'clearQ') return null;
+ if (act !== 'removeQ' && act !== 'clearQ') return null;
  const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
  const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
  return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};

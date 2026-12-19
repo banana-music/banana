@@ -44,8 +44,9 @@ test('a picked song past the 5,000-song cap plays on its own, then queues what f
   assert.equal(sent[0][0], 'playNow');
   assert.deepEqual(sent[0][1].track.identity, { local: localId(5002) });
   assert.equal(sent[0][1].origin, 'pick');
-  assert.ok(sent.slice(1).every(([op]) => op === 'playNext'));
-  assert.ok(sent.length - 1 <= 60, 'at most 60 songs are queued behind the pick');
+  assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'a list longer than one batch goes as one run');
+  assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, i) => i > 0), 'the run starts at the front and every later song joins it');
+  assert.ok(sent.length - 1 <= 60, 'at most 60 songs are queued behind the pick in the first batch');
   assert.ok(!sent.some(([op]) => op === 'startCollection'));
 });
 

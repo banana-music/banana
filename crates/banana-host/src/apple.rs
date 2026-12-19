@@ -2835,6 +2835,7 @@ mod tests {
             year: Some(2020),
             released: None,
             track_count: Some(10),
+            reference: None,
         }
     }
 
@@ -3338,6 +3339,7 @@ mod tests {
             year: Some(2020),
             released: Some("2020-01-02".to_owned()),
             track_count: Some(10),
+            reference: None,
         };
         AppleEvent::ArtistPage {
             request,

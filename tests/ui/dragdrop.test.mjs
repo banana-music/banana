@@ -80,6 +80,28 @@ test('the sidebar drag binds to other rows through hooks: own row and handle, th
  } finally { globalThis.setTimeout = realSet; for (const [f, ms] of timers) if (ms === 0) f(); }
 });
 
+test('the grip drags an Up next row like the song does; Remove next to it never starts a drag', () => {
+ const U = fakeUp(4);
+ const drops = [];
+ const handle = '.upbtn, .upgrip';
+ motion.bindListDrag(U.root, upHooks({ handle, onDrop: (ids, box, info) => drops.push(info), finish() {} }));
+ const grip = {}, remove = {};
+ const pressOn = (i, y, which) => U.fire('pointerdown', { button: 0, pointerType: 'mouse', clientY: y, target: { closest: sel => sel === '.uprow' ? U.box.children[i] : sel === handle ? (which === 'grip' ? grip : which === 'song' ? U.box.children[i].btn : null) : null } });
+ // the fake rows match only '.uprow'; a grip press is the target whose closest(handle) answers
+ pressOn(1, 200, 'remove'); win('pointermove', { clientY: 260 });
+ assert.equal(motion.isDragging(), false, 'a press on Remove does not drag');
+ win('pointerup', {});
+ const realSet = globalThis.setTimeout; globalThis.setTimeout = f => { f(); return 0; };
+ try {
+  pressOn(1, 200, 'grip'); win('pointermove', { clientY: 260 });
+  assert.equal(motion.isDragging(), true, 'a press on the grip starts the drag');
+  win('pointerup', {});
+ } finally { globalThis.setTimeout = realSet; }
+ assert.equal(motion.isDragging(), false);
+ assert.match(read('ui/js/reorder.js'), /handle: '\.upbtn, \.upgrip', pitch: 60[^]*handle: '\.upbtn, \.upgrip', pitch: 60/, 'the panel and the full-screen drawer both take the grip');
+ assert.match(read('ui/styles/player.css'), /\.upgrip\{[^}]*cursor:grab/);
+});
+
 test('press can refuse a drag (a held modifier), ignore keeps buttons inside a row clickable, a skipped row never drags, Escape cancels and asks for the held-back redraw', () => {
  const U = fakeUp(4);
  let cancelled = 0, finished = 0;

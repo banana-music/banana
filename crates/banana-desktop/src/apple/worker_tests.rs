@@ -3095,11 +3095,13 @@ fn an_upcoming_item_is_confirmed_after_a_rate_limited_storefront_read() {
         })),
         "{out:?}"
     );
+    // The confirmation lookup, then the lookup of the confirmed song's artist, so the queued song links to it.
     assert_eq!(
         rig.sent(),
         [
             "/v1/me/storefront",
             "/v1/me/storefront",
+            "/v1/catalog/us/songs",
             "/v1/catalog/us/songs"
         ]
     );
@@ -9038,4 +9040,209 @@ fn deferred_lookups_do_not_spin_when_the_catalog_slot_limit_is_tighter_than_four
         "a later poll leaves the queued lookups untouched while the slot is full"
     );
     assert_eq!(rig.sent().len(), sent_after_one);
+}
+
+#[test]
+fn the_song_now_playing_gets_its_artist_links_even_when_no_page_listed_it() {
+    let mut rig = new_rig(&["101"]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    // A song that came from a restored queue or a saved playlist: nothing listed it, so no artist is known yet.
+    rig.send(load(Some(slot(1, "101")), [None, None]));
+    rig.send(now_playing("101", None));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    // The same song reported again names its artist from memory, with no second lookup.
+    let lookups = |rig: &Rig| {
+        rig.sent()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/catalog/us/songs")
+            .count()
+    };
+    let before = lookups(&rig);
+    let out = rig.send(now_playing("101", None));
+    assert_eq!(pairs(&out), [("101".to_string(), "a101".to_string())]);
+    rig.drain(Duration::from_millis(50));
+    assert_eq!(lookups(&rig), before);
+}
+
+#[test]
+fn songs_confirmed_for_the_queue_are_asked_for_their_artists() {
+    let mut rig = new_rig(&["101", "102"]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    // The next slots are looked up to confirm they can play; their artists follow, so a queued song links to its artist.
+    rig.send(load(Some(slot(1, "101")), [Some(slot(2, "102")), None]));
+    let out = rig.until(|seen| !pairs(seen).is_empty());
+    assert!(
+        pairs(&out).iter().any(|(song, _)| song == "102"),
+        "{:?}",
+        pairs(&out)
+    );
+}
+
+#[test]
+fn an_artist_page_gives_each_album_a_reference_that_opens_its_page_and_forgets_old_pages() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into(), "302".into()];
+        a.artist_latest = Some("399".into());
+    }
+    rig.send(artist_request(9, "5765"));
+    let first = rig.until(|seen| !events(seen).is_empty());
+    let AppleEvent::ArtistPage { albums, latest, .. } = events(&first)[0] else {
+        panic!("the page is first: {first:?}");
+    };
+    let refs: Vec<ResourceRef> = albums
+        .iter()
+        .map(|a| a.reference.clone().expect("each album has a reference"))
+        .collect();
+    assert_eq!(refs.len(), 2);
+    for reference in &refs {
+        assert_eq!(reference.provider, ResourceProvider::AppleMusic);
+        assert_eq!(reference.namespace, ResourceNamespace::Catalog);
+        assert_eq!(reference.kind, ResourceKind::Album);
+    }
+    assert_ne!(refs[0].id, refs[1].id, "one handle per album");
+    let latest = latest.as_ref().expect("a latest release");
+    assert!(latest.reference.is_some(), "the latest release opens too");
+    // The handle is valid for the album read: it is neither unknown nor the wrong kind.
+    let out = rig.browse(
+        300,
+        AppleBrowseRequest {
+            view: AppleBrowseView::AlbumTracks,
+            detail: Some(refs[0].clone()),
+            cursor: None,
+            refresh: false,
+            query: None,
+        },
+    );
+    if let Some(failure) = failure_for(&out, 300) {
+        assert!(
+            !matches!(
+                failure.4,
+                AppleBrowseFailure::NotFound | AppleBrowseFailure::InvalidRequest
+            ),
+            "{failure:?}"
+        );
+    }
+    assert!(
+        rig.browse_sent()
+            .iter()
+            .any(|(view, ..)| view == "catalogAlbumTracks"),
+        "{:?} {out:?}",
+        rig.browse_sent()
+    );
+    // A reference of an album page cannot open a playlist or an artist read.
+    let out = rig.browse(
+        301,
+        AppleBrowseRequest {
+            view: AppleBrowseView::PlaylistTracks,
+            detail: Some(refs[1].clone()),
+            cursor: None,
+            refresh: false,
+            query: None,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 301).expect("refused").4,
+        AppleBrowseFailure::InvalidRequest
+    );
+    // Only the latest pages keep their references: the first page's go after many more.
+    for request in 10..30u32 {
+        rig.send(artist_request(request, "5765"));
+        rig.until(|seen| {
+            events(seen)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::ArtistPage { request: r, .. } if *r == request))
+        });
+    }
+    let out = rig.browse(
+        302,
+        AppleBrowseRequest {
+            view: AppleBrowseView::AlbumTracks,
+            detail: Some(refs[0].clone()),
+            cursor: None,
+            refresh: false,
+            query: None,
+        },
+    );
+    assert_eq!(
+        failure_for(&out, 302).expect("forgotten").4,
+        AppleBrowseFailure::NotFound
+    );
+}
+
+#[test]
+fn reading_the_same_artist_again_replaces_its_references_and_pushes_no_other_artist_out() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = None;
+    }
+    fn first_album_ref(rig: &mut Rig, request: u32, artist: &str) -> ResourceRef {
+        rig.send(artist_request(request, artist));
+        let out = rig.until(|seen| {
+            events(seen)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::ArtistPage { request: r, .. } if *r == request))
+        });
+        events(&out)
+            .into_iter()
+            .find_map(|e| match e {
+                AppleEvent::ArtistPage {
+                    request: r, albums, ..
+                } if *r == request => albums[0].reference.clone(),
+                _ => None,
+            })
+            .expect("the page has an album reference")
+    }
+    fn opens(rig: &mut Rig, id: u32, reference: &ResourceRef) -> bool {
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                view: AppleBrowseView::AlbumTracks,
+                detail: Some(reference.clone()),
+                cursor: None,
+                refresh: false,
+                query: None,
+            },
+        );
+        !matches!(
+            failure_for(&out, id).map(|failure| failure.4),
+            Some(AppleBrowseFailure::NotFound)
+        )
+    }
+    // Eight different artists fill every slot, the oldest first.
+    let oldest = first_album_ref(&mut rig, 10, "5001");
+    let mut last = oldest.clone();
+    for (n, artist) in ["5002", "5003", "5004", "5005", "5006", "5007", "5008"]
+        .into_iter()
+        .enumerate()
+    {
+        last = first_album_ref(&mut rig, 11 + n as u32, artist);
+    }
+    // Reading the newest artist again five times must replace its own entry, not evict the oldest artist.
+    let mut previous = last;
+    for n in 0..5u32 {
+        let fresh = first_album_ref(&mut rig, 30 + n, "5008");
+        assert!(
+            !opens(&mut rig, 100 + n, &previous),
+            "the page it replaces no longer holds its references"
+        );
+        assert!(opens(&mut rig, 200 + n, &fresh), "the new page's work");
+        previous = fresh;
+    }
+    assert!(
+        opens(&mut rig, 300, &oldest),
+        "the oldest artist keeps its references"
+    );
 }
