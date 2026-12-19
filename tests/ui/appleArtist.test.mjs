@@ -999,6 +999,30 @@ test('opening an album from an artist page reads that album with the host refere
   delete window.banana.appleBrowse;
 });
 
+test('a new browse generation drops the album and latest references a cached artist page holds, so no card opens a dead handle', () => {
+  const sent = [];
+  window.banana.appleBrowse = payload => { sent.push(payload); return 7100 + sent.length; };
+  reset();
+  const state = generation => onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation, enabled: { recommendations: true, recent: true, librarySongs: true, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true, artistAlbums: false } } });
+  state(1);
+  wide(); const { request } = open('5765'); withTimers(() => designed(request, WITH_REFS));
+  let html = view();
+  assert.match(html, /data-act="appleOpen"[^>]*aria-label="Open Puberty 2"/, 'before: the card opens');
+  assert.match(html, /aria-label="Open Be the Cowboy"/, 'before: the latest release opens');
+  // The same state again (same generation) keeps them.
+  state(1);
+  withTimers(() => renderView({ keepFocus: true }));
+  assert.match(view(), /aria-label="Open Puberty 2"/);
+  // Another generation of the same account: the host forgot every handle it issued.
+  state(2);
+  withTimers(() => renderView({ keepFocus: true }));
+  html = view();
+  assert.doesNotMatch(html, /data-act="appleOpen"[^>]*aria-label="Open (Puberty 2|Be the Cowboy)"/, 'after: no card is openable');
+  assert.match(html, /Puberty 2/, 'the album is still listed');
+  assert.deepEqual(sent.filter(p => p.view === 'albumTracks'), [], 'no album read went out with a dead handle');
+  delete window.banana.appleBrowse;
+});
+
 test('a hostile album title is text on a card that opens', () => {
   openDesigned({ albums: [{ id: '900', name: BAD, year: 2018, reference: albumRef('d1') }] });
   const html = view();

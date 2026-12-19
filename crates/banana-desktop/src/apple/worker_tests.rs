@@ -9176,3 +9176,73 @@ fn an_artist_page_gives_each_album_a_reference_that_opens_its_page_and_forgets_o
         AppleBrowseFailure::NotFound
     );
 }
+
+#[test]
+fn reading_the_same_artist_again_replaces_its_references_and_pushes_no_other_artist_out() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    {
+        let mut a = rig.link.0.lock().unwrap();
+        a.artist_songs = vec!["201".into()];
+        a.artist_albums = vec!["301".into()];
+        a.artist_latest = None;
+    }
+    fn first_album_ref(rig: &mut Rig, request: u32, artist: &str) -> ResourceRef {
+        rig.send(artist_request(request, artist));
+        let out = rig.until(|seen| {
+            events(seen)
+                .iter()
+                .any(|e| matches!(e, AppleEvent::ArtistPage { request: r, .. } if *r == request))
+        });
+        events(&out)
+            .into_iter()
+            .find_map(|e| match e {
+                AppleEvent::ArtistPage {
+                    request: r, albums, ..
+                } if *r == request => albums[0].reference.clone(),
+                _ => None,
+            })
+            .expect("the page has an album reference")
+    }
+    fn opens(rig: &mut Rig, id: u32, reference: &ResourceRef) -> bool {
+        let out = rig.browse(
+            id,
+            AppleBrowseRequest {
+                view: AppleBrowseView::AlbumTracks,
+                detail: Some(reference.clone()),
+                cursor: None,
+                refresh: false,
+                query: None,
+            },
+        );
+        !matches!(
+            failure_for(&out, id).map(|failure| failure.4),
+            Some(AppleBrowseFailure::NotFound)
+        )
+    }
+    // Eight different artists fill every slot, the oldest first.
+    let oldest = first_album_ref(&mut rig, 10, "5001");
+    let mut last = oldest.clone();
+    for (n, artist) in ["5002", "5003", "5004", "5005", "5006", "5007", "5008"]
+        .into_iter()
+        .enumerate()
+    {
+        last = first_album_ref(&mut rig, 11 + n as u32, artist);
+    }
+    // Reading the newest artist again five times must replace its own entry, not evict the oldest artist.
+    let mut previous = last;
+    for n in 0..5u32 {
+        let fresh = first_album_ref(&mut rig, 30 + n, "5008");
+        assert!(
+            !opens(&mut rig, 100 + n, &previous),
+            "the page it replaces no longer holds its references"
+        );
+        assert!(opens(&mut rig, 200 + n, &fresh), "the new page's work");
+        previous = fresh;
+    }
+    assert!(
+        opens(&mut rig, 300, &oldest),
+        "the oldest artist keeps its references"
+    );
+}

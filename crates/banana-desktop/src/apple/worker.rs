@@ -815,6 +815,19 @@ impl Browse {
     fn start_artist_refs(&mut self, artist: &str) -> (BrowseCollectionKey, u64) {
         let owner = BrowseCollectionKey::Tracks(DetailTarget::CatalogArtist(artist.to_owned()));
         let scope = self.scope();
+        // Reading the same artist again replaces its page: the older entry would otherwise hold a slot for references the
+        // page no longer shows, and push a live artist out early.
+        let replaced: Vec<u64> = self
+            .artist_ref_pages
+            .iter()
+            .filter(|(old_owner, _)| *old_owner == owner)
+            .map(|(_, old_scope)| *old_scope)
+            .collect();
+        self.artist_ref_pages
+            .retain(|(old_owner, _)| *old_owner != owner);
+        for old_scope in replaced {
+            self.drop_detail_refs(&owner, old_scope);
+        }
         self.artist_ref_pages.push_back((owner.clone(), scope));
         while self.artist_ref_pages.len() > ARTIST_REF_PAGES {
             if let Some((old_owner, old_scope)) = self.artist_ref_pages.pop_front() {
