@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 import {search} from '../../ui/js/logic/searchRanking.js';
-import {fieldTag, localGenres, parseSearchQuery, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
+import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, parseYearFilter, removeFieldTag, suggestions} from '../../ui/js/logic/searchDiscovery.js';
 
 const env = installEnv();
 const {resultsHtml, viewSearch} = await import('../../ui/js/views/search.js');
@@ -26,6 +26,31 @@ test('field-tag queries parse quoted values, remove one tag and keep ordinary te
  assert.equal(parseYearFilter('2016..2013'), null);
  assert.equal(parseSearchQuery('lyrics:Runaway').lyrics, true);
  assert.equal(parseSearchQuery('http://example.com').freeText, 'http://example.com', 'an unknown scheme is not mistaken for a field tag');
+ // Spaced and unfinished known tags never leak into free text.
+ let spaced = parseSearchQuery('lyrics: hello');
+ assert.equal(spaced.lyrics, true);
+ assert.equal(spaced.freeText, '');
+ assert.deepEqual(spaced.tags.map(t => [t.field, t.value]), [['lyrics', 'hello']]);
+ assert.equal(parseSearchQuery('other: lyrics:').lyrics, true, 'an unknown field cannot swallow a known tag');
+ spaced = parseSearchQuery('lyrics:');
+ assert.equal(spaced.lyrics, true);
+ assert.equal(spaced.freeText, '');
+ assert.deepEqual(spaced.tags, []);
+ assert.equal(search(DISCOVERY_DATA, 'lyrics:', 'all').lyricsUnavailable, true);
+ spaced = parseSearchQuery('Low Tide artist:');
+ assert.equal(spaced.freeText, 'Low Tide', 'an empty field tag is stripped from the free text');
+ assert.deepEqual(spaced.tags, []);
+ spaced = parseSearchQuery('artist: Daft Punk');
+ assert.equal(spaced.freeText, 'Punk', 'a space after the colon starts the unquoted value');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft']]);
+ spaced = parseSearchQuery('artist:   "Daft Punk" live');
+ assert.equal(spaced.freeText, 'live');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft Punk']]);
+ for (const t of FIELD_TAGS) {
+  const e = parseSearchQuery(t.example);
+  assert.equal(e.freeText, '', t.example + ' keeps its value in the tag');
+  assert.deepEqual(e.fields.map(x => [x.field, x.value]), [[t.field, t.example.slice(t.field.length + 1).replace(/^"|"$/g, '')]], t.example);
+ }
 });
 
 const DISCOVERY_DATA = {
@@ -87,6 +112,7 @@ test('real-data suggestions, removable field chips and field help stay honest wi
  assert.match(plain, /class="findFieldChip" data-act="findFieldTag" data-id="genre"/);
  assert.match(plain, /class="findFieldChip" data-act="findFieldTag" data-id="year"/);
  assert.match(plain, /Lyrics search unavailable: no lyrics source connected\./);
+ assert.match(plain, /Apple Music songs carry no genre or year, so genre: and year: filters hide them\./);
  const filtered = resultsHtml('genre:Electronic', DISCOVERY_DATA, 6);
  assert.match(filtered, /class="findTagChip" data-act="findRemoveFilter" data-id="0"/);
  assert.match(filtered, /aria-label="Remove genre filter Electronic"/);
@@ -144,6 +170,32 @@ for (const expanded of [false, true]) {
   assert.match(env.el('#view').innerHTML, /data-act="findRemoveFilter"[^>]*aria-label="Remove artist filter North"/);
   searchAction('findRemoveFilter', {dataset: {id: '0'}});
   assert.equal(env.el('#q').value, 'Low Tide');
+  for (const [input, term] of [
+   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', 'Punk'], ['Low Tide artist:', 'Low Tide'],
+   ...FIELD_TAGS.map(t => [t.example, ''])
+  ]) {
+   env.take();
+   onSearchInput(input);
+   t.mock.timers.tick(300);
+   const requests = env.take().filter(([op]) => op === 'search' || op === 'appleSearch' || op === 'appleBrowse');
+   assert.deepEqual(requests, term ? [
+    ['search', {query: term}],
+    expanded ? ['appleBrowse', {view: 'search', query: term, refresh: false}] : ['appleSearch', {query: term}]
+   ] : [], input);
+  }
+  if (expanded) {
+   const {AB} = await import('../../ui/js/appleBrowse.js');
+   const saved = {kind: 'card', title: 'Zephyr mix', ref: {provider: 'appleMusic', namespace: 'library', kind: 'playlist', id: 'zephyr'}};
+   const old = {kind: 'card', title: 'Zephyr editorial', ref: {provider: 'appleMusic', namespace: 'catalog', kind: 'playlist', id: 'editorial'}};
+   AB.cols.set('libraryPlaylists', {view: 'libraryPlaylists', state: 'done', items: [saved]});
+   AB.cols.set('search', {view: 'search', query: 'Ze', state: 'done', items: [{items: [old]}]});
+   onSearchInput('Zeph');
+   assert.match(env.el('#view').innerHTML, /Zephyr mix/, 'library match remains visible while the new query is debounced');
+   assert.match(env.el('#view').innerHTML, /Zephyr editorial/, 'matching catalog results remain visible while typing');
+   onSearchInput('title:zephyr');
+   assert.match(env.el('#view').innerHTML, /Zephyr mix/, 'tag-only title still matches the loaded Apple playlist');
+   assert.doesNotMatch(env.el('#view').innerHTML, /Zephyr editorial/, 'tag-only results exclude stale catalog shelves');
+  }
   // Lyrics search is reported unavailable and sends no search or Apple request.
   env.take();
   onSearchInput('lyrics:Low');

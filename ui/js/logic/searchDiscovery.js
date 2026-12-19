@@ -2,40 +2,43 @@
    Everything here is derived from fields Banana already has (local library metadata or Apple browse results).
    There is no lyrics source in Banana, so a `lyrics:` tag is reported as unavailable instead of faking matches. */
 export const FIELD_TAGS = [
- {field: 'artist', example: 'artist:Daft Punk'},
- {field: 'album', example: 'album:Random Access Memories'},
- {field: 'title', example: 'title:Get Lucky'},
+ {field: 'artist', example: 'artist:"Daft Punk"'},
+ {field: 'album', example: 'album:"Random Access Memories"'},
+ {field: 'title', example: 'title:"Get Lucky"'},
  {field: 'genre', example: 'genre:Disco'},
  {field: 'year', example: 'year:2013'}
 ];
-const FIELD_NAMES = new Set([...FIELD_TAGS.map(t => t.field), 'lyrics']);
 const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const words = s => fold(s).split(' ').filter(Boolean);
 const wordHit = (word, query) => word === query || word.startsWith(query);
-const TAG_RE = /(^|\s)([a-z]+):(?:"((?:\\.|[^"\\])*)"|([^\s]+))/gi;
+const TAG_RE = /(^|\s)(artist|album|title|genre|year|lyrics):(?:\s*(?:"((?:\\.|[^"\\])*)"|((?!(?:artist|album|title|genre|year|lyrics):)[^\s]+)))?/gi;
 const unescapeValue = s => s.replace(/\\(.)/g, '$1');
 
-/* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Unquoted values
-   end at whitespace; quoted values keep spaces. Unknown words with a colon stay ordinary free text. `tags` keeps source
-   offsets so an active filter chip can remove exactly its own token. */
+/* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Spaces may follow
+   the colon; unquoted values end at whitespace and quoted values keep spaces. Unknown words with a colon stay ordinary
+   free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, marks lyrics as
+   unavailable. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
 export function parseSearchQuery(raw) {
  const text = String(raw ?? '');
- const tags = [];
+ const tags = [], spans = [];
+ let lyrics = false;
  TAG_RE.lastIndex = 0;
  let match;
  while ((match = TAG_RE.exec(text))) {
   const field = match[2].toLowerCase();
-  if (!FIELD_NAMES.has(field)) continue;
   const lead = match[1] || '';
   const start = match.index + lead.length;
-  const value = (match[3] !== undefined ? unescapeValue(match[3]) : match[4]).trim();
-  if (!value) continue;
-  tags.push({field, value, raw: match[0].slice(lead.length), start, end: match.index + match[0].length});
+  const end = match.index + match[0].length;
+  const value = (match[3] !== undefined ? unescapeValue(match[3]) : (match[4] ?? '')).trim();
+  spans.push({start, end});
+  if (field === 'lyrics') lyrics = true;
+  if (value) tags.push({field, value, raw: text.slice(start, end), start, end});
  }
+ // Every known field token, including empty ones and lyrics, is removed from the ordinary free text.
  let freeText = text;
- for (let i = tags.length - 1; i >= 0; i--) {
-  freeText = freeText.slice(0, tags[i].start) + ' ' + freeText.slice(tags[i].end);
+ for (let i = spans.length - 1; i >= 0; i--) {
+  freeText = freeText.slice(0, spans[i].start) + ' ' + freeText.slice(spans[i].end);
  }
  freeText = freeText.replace(/\s+/g, ' ').trim();
  return {
@@ -43,7 +46,7 @@ export function parseSearchQuery(raw) {
   freeText,
   tags,
   fields: tags.filter(t => t.field !== 'lyrics'),
-  lyrics: tags.some(t => t.field === 'lyrics')
+  lyrics
  };
 }
 

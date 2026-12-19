@@ -26,7 +26,7 @@ const sourceName = id => sources.find(x => x.id === id)?.name || 'All sources';
 function searchText(q) {
  const p = parseSearchQuery(q);
  if (p.lyrics) return '';
- return p.tags.length ? p.freeText : q.trim();
+ return p.freeText;
 }
 const logo = id => {
  const s = sources.find(x => x.id === id);
@@ -77,7 +77,7 @@ function catalog(q) {
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, genres:genresOf(p.songIds), src:'library', pop:6});
  const data = {songs, albums, artists, playlists};
  const appleTerm = clipQuery(searchText(q));
- if (!allowsApple() || !viewOn('search') || !appleTerm || colOf('search')?.query !== appleTerm) return data;
+ if (!allowsApple() || !viewOn('search')) return data;
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
  const seen = new Set();
  function add(it,index,mine=false) {
@@ -104,7 +104,7 @@ function catalog(q) {
   else if (kind === 'playlist') playlists.push({...base,name:it.title,owner:it.subtitle || 'Apple Music',total:it.trackCount,songs:[],genre:it.genre || '',src:mine?'library':'apple',pop:mine?6:pop});
  }
  for (const item of colOf('libraryPlaylists')?.items || []) if (item.ref?.kind==='playlist') add(item,0,true);
- for (const shelf of colOf('search')?.items || []) shelf.items.forEach((item,i)=>add(item,i));
+ if (appleTerm) for (const shelf of colOf('search')?.items || []) shelf.items.forEach((item,i)=>add(item,i));
  return data;
 }
 
@@ -217,7 +217,8 @@ function activeFiltersHtml(parsed) {
 function fieldHelpHtml() {
  return '<div class="findFieldHelp"><span class="findFieldLabel">Field filters</span>' +
   FIELD_TAGS.map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') +
-  '<span class="findLyricsNote">Lyrics search unavailable: no lyrics source connected.</span></div>';
+  '<span class="findLyricsNote">Lyrics search unavailable: no lyrics source connected.</span>' +
+  '<span class="findFieldNote">Apple Music songs carry no genre or year, so genre: and year: filters hide them.</span></div>';
 }
 function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
@@ -385,7 +386,7 @@ export function searchAction(act,b) {
 export function onSearchInput(v) {
  const raw = String(v ?? ''), q = raw.trim();
  const parsed = parseSearchQuery(q);
- const text = parsed.lyrics ? '' : parsed.tags.length ? parsed.freeText : q;
+ const text = parsed.lyrics ? '' : parsed.freeText;
  $('#qk').hidden = !!raw;
  $('#qClear').hidden = !raw;
  clearTimeout(searchTimer);

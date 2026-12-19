@@ -3451,9 +3451,9 @@ impl<P: HelperPort> Worker<P> {
                     .as_ref()
                     .ok_or(CatalogError::InvalidRequest)?;
                 let genre = match genre {
-                    Some(id) => Some(
-                        SourceId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?,
-                    ),
+                    Some(id) => {
+                        Some(SourceId::new(id.clone()).map_err(|_| CatalogError::InvalidRequest)?)
+                    }
                     None => None,
                 };
                 self.catalog

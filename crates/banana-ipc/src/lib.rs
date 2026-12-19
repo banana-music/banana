@@ -723,7 +723,9 @@ impl AppleBrowseRequest {
             AppleBrowseView::Charts => {
                 // The global chart has no detail; a genre chart names a catalog genre reference issued by Apple Music.
                 if let Some(detail) = &self.detail {
-                    if detail.kind != ResourceKind::Genre || detail.namespace != ResourceNamespace::Catalog {
+                    if detail.kind != ResourceKind::Genre
+                        || detail.namespace != ResourceNamespace::Catalog
+                    {
                         return Err(IpcError::Schema);
                     }
                 }

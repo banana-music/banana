@@ -3545,10 +3545,7 @@ fn genres_cards_open_their_most_played_chart_and_a_global_chart_needs_no_detail(
     assert_eq!(row.availability, AppleRowAvailability::Playable);
     assert_eq!(
         rig.browse_sent(),
-        [
-            ("genres".to_string(), 20, 0),
-            ("charts".to_string(), 25, 0),
-        ]
+        [("genres".to_string(), 20, 0), ("charts".to_string(), 25, 0),]
     );
 
     // The global chart has no detail and reads the most-played chart without a genre.
