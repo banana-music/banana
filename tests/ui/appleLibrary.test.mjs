@@ -410,16 +410,20 @@ test('Library Apple Music songs ask once, keep source order and duplicates, and 
  assert.deepEqual(titlesOf(html), ['Song 1', 'Song 2', 'Song 1', 'Song 3'], 'Apple order and the repeated song stay');
  assert.equal((html.match(/<table class="tt covers atable" aria-label="Apple Music Songs">/g) || []).length, 1);
  assert.match(html, /<div class="meta">4 songs loaded<\/div>/);
- assert.doesNotMatch(html, /data-act="like"/, 'Apple rows never carry a local heart');
+ assert.equal((tableOf(html).match(/data-act="like"/g) || []).length, 3, 'playable Apple catalog rows carry the shared Banana heart');
  assert.doesNotMatch(html, /data-act="playCtx"|data-act="shuffleCtx"/, 'no local Play all mixes into the Apple table');
  const body = tableOf(html);
  const rows = [...body.matchAll(/<tr [^>]*>.*?<\/tr>/g)].map(m => m[0]);
  assert.equal(rows.length, 4);
  assert.match(rows[0], /data-fk="i0"><td class="n"><span class="num">1<\/span>.*<button class="rowplay" data-act="applePlayRow"[^>]*aria-label="Play Song 1">/);
  assert.match(rows[0], /data-act="appleMore"[^>]*data-fk="i0:m"[^>]*aria-label="More options for Song 1"/);
+ assert.match(rows[0], /<button class="heart " data-act="like" data-id="[^"]+" data-like-key="apple:c1" aria-pressed="false" aria-label="Like Song 1 in Banana">/, 'a catalog Apple library row uses the shared Banana heart');
  assert.match(rows[1], /data-fk="i1" class="off">.*<button class="rowplay" data-act="applePlayRow"[^>]*aria-label="Play Song 2" disabled aria-describedby="arn1">.*<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/);
  assert.doesNotMatch(rows[1], /appleMore/, 'an upload has no queue menu');
+ assert.doesNotMatch(rows[1], /data-act="like"/, 'an upload row has no local heart');
  assert.match(rows[2], /data-song="x\d+" data-ai="a\d+" data-fk="i2"><td class="n"><span class="num">3<\/span>.*aria-label="Play Song 1">/, 'the repeated Song 1 is a separate row with its own play control');
+ assert.match(rows[2], /data-act="like" data-id="[^"]+" data-like-key="apple:c1"/, 'the repeated Song 1 gets its own heart for the shared catalog like');
+ assert.match(rows[3], /data-act="like" data-id="[^"]+" data-like-key="apple:c3"/);
  // Playing the repeated occurrence starts at that occurrence, not at the first Song 1.
  env.take();
  const thirdAi = /data-ai="(a\d+)" data-fk="i2"/.exec(rows[2])[1];
@@ -1818,9 +1822,11 @@ test('an Apple playlist detail header shows only supplied values, labels partial
  ], { detail: pref, next_cursor: 'k2' });
  html = view();
  assert.match(html, /<div class="kind">Playlist<\/div><h1>Late Night<\/h1><div class="madeby">Curated by Apple Music<\/div><div class="chips"><span class="chip">4 songs shown<\/span><span class="chip">Apple Music<\/span><\/div><div class="colacts"><button class="btn primary" data-act="appleListPlay"[^>]*data-fk="lp">.*Play<\/button><button class="btn ghost" data-act="appleListShuffle"[^>]*data-fk="ls">.*Shuffle<\/button><span class="spacer"><\/span><button class="roundbtn" data-act="appleMore"[^>]*data-fk="cm" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Late Night">/);
- assert.doesNotMatch(html, /data-act="libToggle"|data-act="more" data-kind="playlist"|contenteditable|Made by you/, 'no local edits, library add, rename or heart controls');
+ assert.doesNotMatch(html, /data-act="libToggle"|data-act="more" data-kind="playlist"|contenteditable|Made by you/, 'no local edits, library add or rename controls');
  assert.doesNotMatch(html, /class="albfoot"/, 'no totals while a page is missing');
  assert.deepEqual(titlesOf(html), ['Song 11', 'Song 12', 'Song 11', 'Song 13'], 'order and the repeated occurrence stay');
+ assert.equal((tableOf(html).match(/data-act="like"/g) || []).length, 3, 'the shared heart shows on catalog playlist rows, never the upload row');
+ assert.match(tableOf(html), /data-like-key="apple:c11"/);
  assert.match(tableOf(html), /<div class="ar note" id="arn1">This song can&#39;t play in Banana\.<\/div>/, 'the upload row stays visible with the honest note');
  assert.match(tableOf(html), /data-fk="i1" class="off">.*aria-label="Play Song 12" disabled/, 'its Play control is disabled');
  // Tint and cover come from the deterministic palette, never a remote address.

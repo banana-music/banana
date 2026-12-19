@@ -13,7 +13,7 @@ import {esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
-import {setTint, shelfCols} from './shared.js';
+import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
    Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(). Artwork is Banana's own
@@ -42,18 +42,21 @@ let noteN = 0;
    the cover and has a separate Play button; both have a More menu with Add to queue. An upload or unavailable song keeps its
    card, with Play turned off and the reason next to it. */
 const artOf = it => artHtml(coverOf(it));
+/* An Apple browse song gets the shared heart when it can be liked in Banana: Apple catalog songs, never uploads. */
+const songHeart = (it, extra = '') => it && it.kind === 'song' && it.sid && likeableSong(song(it.sid)) ? heartBtn(it.sid, extra) : '';
 export function appleCard(it, entry, fk) {
  if (it.kind === 'card' && (it.ref.kind === 'artist' || it.ref.kind === 'genre')) return '';
  const t = esc(it.kind === 'song' ? it.track.title : it.title), sub = esc(subOf(it));
  const x = reg({item: it, entry});
  const more = '<button class="cardmore" data-act="appleMore" data-ai="' + x + '" data-fk="' + fk + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>';
+ const heart = it.kind === 'song' ? songHeart(it, 'cardheart') : '';
  if (it.kind === 'song' && it.availability !== 'playable') {
   const id = 'acn' + (++noteN);
-  // It has no working control, so the card itself carries the focus key (out of the tab order): Load more can still land here.
-  return '<div class="card acard off" tabindex="-1" role="group" aria-label="' + t + '" data-fk="' + fk + '"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button><span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
+  // Play stays off and the card itself keeps the focus key (out of the tab order): Load more can still land here.
+  return '<div class="card acard off" tabindex="-1" role="group" aria-label="' + t + '" data-fk="' + fk + '"><span class="open">' + artHtml(coverOf(it)) + '</span><button class="hoverplay" disabled aria-label="Play ' + t + '" aria-describedby="' + id + '">' + icon('play') + '</button>' + heart + '<span class="t">' + t + '</span><span class="s">' + sub + '</span><span class="s note" id="' + id + '">' + esc(W.cantPlayShort) + '</span></div>';
  }
  if (it.kind === 'song') {
-  return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
+  return '<div class="card acard"><button class="open" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Play ' + t + '">' + artHtml(coverOf(it)) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button>' + heart + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
  }
  return '<div class="card acard"><button class="open" data-act="appleOpen" data-ai="' + x + '" data-fk="' + fk + ':o" aria-label="Open ' + t + '">' + artOf(it) + '</button><button class="hoverplay" data-act="applePlay" data-ai="' + x + '" data-fk="' + fk + ':p" aria-label="Play ' + t + '">' + icon('play') + '</button>' + more + '<span class="t">' + t + '</span><span class="s">' + sub + '</span></div>';
 }
@@ -274,28 +277,33 @@ function rowArtist(it, playable) {
  const s = playable && it.sid ? song(it.sid) : null;
  return s && appleCredits(s).length ? artistLinkHtml(s) : esc(it.track.artist);
 }
-export function appleRowHtml(it, i, entry, title) {
+export function appleRowHtml(it, i, entry, title, hearts = true) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && S.cur && S.cur.song === it.sid;
  const x = reg({item: it, entry, title});
  const id = 'arn' + i;
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
+ const heart = hearts ? songHeart(it) : '';
+ const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
  return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button></td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + esc(it.track.album || '') + '</div></td>' +
   '<td class="tm">' + (it.track.durationMs ? fmt(it.track.durationMs) : '') + '</td>' +
-  '<td class="lk">' + (playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '') + '</td></tr>';
+  '<td class="lk">' + (heart || more ? '<span class="appleacts">' + heart + more + '</span>' : '') + '</td></tr>';
 }
-/* The Apple track table: number, artwork/title/artist, album when known, time and the row More menu. Source order is kept,
-   including repeated rows; an upload or unavailable row stays visible with its Play disabled and the reason beside it. */
-export function appleTableHtml(entry, title, label) {
+/* The Apple track table: number, artwork/title/artist, album when known, time and the heart/More actions, with the
+   per-list filter, sort and saved order from listControls. Source order is kept, including repeated rows; an upload or
+   unavailable row stays visible with its Play disabled and the reason beside it. The read-only Apple Favorites feed
+   passes hearts: false so its provider rows never look like local like controls. */
+export function appleTableHtml(entry, title, label, opts = {}) {
+ const hearts = opts.hearts !== false;
  const key = entry.key;
  const songs = entry.items.filter(it => it.kind === 'song');
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
  const toolbar = listToolbarHtml(key, label || title, info);
  const body = info.items.length
-  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title)).join('') + '</tbody></table>'
+  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts)).join('') + '</tbody></table>'
   : listEmptyHtml(key, info.query, label || title);
  return toolbar + body;
 }

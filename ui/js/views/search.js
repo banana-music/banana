@@ -11,7 +11,7 @@ import {icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
-import {ctxs, heartBtn, overflowBtn, setTint, yearOf} from './shared.js';
+import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
 import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -21,8 +21,6 @@ import {appleGenreBrowseHtml} from './appleBrowse.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
 const cap = s => s[0].toUpperCase() + s.slice(1);
-// Local songs and Apple catalog songs both take a Banana like heart; SoundCloud and other transient rows do not.
-const likeable = s => !!s && !s.sc && (!s.transient || !!s.apple);
 const sourceName = id => sources.find(x => x.id === id)?.name || 'All sources';
 /* Apple and the local engine only receive the ordinary text of a field-tag query; `lyrics:` is unavailable. */
 function searchText(q) {
@@ -189,7 +187,7 @@ function card(x, top = false) {
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
- ${topSong && likeable(topSong) ? heartBtn(x.id, 'findHeart') : ''}
+ ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
@@ -197,7 +195,7 @@ function rows(list, full) {
  const head = full ? '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>' : '';
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
-  const acts = (likeable(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
+  const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
   return `<div class="findRow" data-song="${esc(x.id)}">
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span><i aria-hidden="true">▂▆▄</i>${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>

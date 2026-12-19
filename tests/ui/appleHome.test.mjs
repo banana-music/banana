@@ -550,6 +550,36 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   back();
 });
 
+test('Apple song cards carry the shared Banana heart, uploads and album cards have none, and likes persist locally', async () => {
+  const { rec, recent } = connect();
+  page(recent, 'recent', []);
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [row(2), row(8, { availability: 'uploadOnly', track: track(8, { identity: { libraryUpload: 'i.8' } }) }), card('a1', 'First album')])]);
+  let html = view();
+  assert.match(html, /<button class="open" data-act="applePlay"[^>]*aria-label="Play Song 2">[^]*?<\/button><button class="heart cardheart" data-act="like" data-id="[^"]+" data-like-key="apple:c2" aria-pressed="false" aria-label="Like Song 2 in Banana">[^]*?<\/button><button class="cardmore" data-act="appleMore"[^>]*aria-label="More options for Song 2">/, 'a catalog Apple song card has the shared heart beside More');
+  assert.equal((html.match(/class="heart cardheart"/g) || []).length, 1, 'only the playable catalog song card has a heart');
+  assert.doesNotMatch(html, /data-like-key="apple:c8"/, 'an Apple upload card has no heart');
+  const { toggleLike } = await import('../../ui/js/actions.js');
+  const { store, flushSave } = await import('../../ui/js/state.js');
+  const id = [...Lib.songs.values()].find(s => s.apple && s.identity && s.identity.catalog === 'c2').id;
+  delete store.appleLikes.c2;
+  try {
+    toggleLike(id);
+    flushSave();
+    assert.equal(store.appleLikes.c2.title, 'Song 2', 'the Apple catalog like is stored locally');
+    assert.equal(JSON.parse(localStorage.getItem('banana.ui.v1')).appleLikes.c2.title, 'Song 2', 'and saved on this PC');
+    renderView({ keepFocus: true });
+    html = view();
+    assert.match(html, /<button class="heart cardheart" data-act="like" data-id="[^"]+" data-like-key="apple:c2" aria-pressed="true" aria-label="Unlike Song 2 in Banana">/);
+    toggleLike(id);
+    renderView({ keepFocus: true });
+    assert.match(view(), /data-like-key="apple:c2" aria-pressed="false" aria-label="Like Song 2 in Banana"/);
+    assert.equal('c2' in store.appleLikes, false);
+  } finally {
+    delete store.appleLikes.c2;
+    flushSave();
+  }
+});
+
 test('a row plays from its own occurrence, so a repeated song starts at the row that was picked', () => {
   const { rec } = connect();
   page(rec, 'recommendations', [shelf('g1', 'Mix', [plCard('p9', 'Repeat list')])]);
