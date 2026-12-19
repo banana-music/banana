@@ -35,8 +35,12 @@ export function moveQueueEntry(ids, info) {
  }
  return A.reorder(key, beforeKey);
 }
+/* The list the keyboard step happened in: the full-screen drawer while it is open (its rows are the panel's rows, drawn in
+   #fsQueue), otherwise the Now playing panel. */
+const queueRoot = () => { const q = $('#fsQueue'); return q && !q.hidden && q.querySelector('.upbtn, .upempty') ? '#fsQueue' : '#np'; };
 function refocusEntry(key) {
- const go = () => { const b = $('#np .upbtn[data-key="' + CSS.escape(String(key)) + '"]'); if (b) b.focus({preventScroll: false}); return !!b; };
+ const root = queueRoot();
+ const go = () => { const b = $(root + ' .upbtn[data-key="' + CSS.escape(String(key)) + '"]'); if (b) b.focus({preventScroll: false}); return !!b; };
  if (!go()) setTimeout(go, 150);
 }
 function stepQueue(button, delta) {
@@ -131,6 +135,18 @@ export function initReorder() {
   scroller: list => list.querySelector('.uplist') || list,
   onDrop: (ids, box, info) => { moveQueueEntry(ids, info); }
  });
+ // The full-screen view's Up next drawer drags exactly like the panel: the same rows, the same drag, the same one moveTo.
+ // #fs is the page's own element (the drawer inside it is drawn while the view is open), so one binding covers every open.
+ const fsEl = $('#fs');
+ if (fsEl) bindListDrag(fsEl, {
+  row: '.uprow', handle: '.upbtn', pitch: 60,
+  canDrag: () => A.canMove() && S.up.length > 1,
+  press: noMods,
+  skip: r => !keyOf(r),
+  idOf: keyOf,
+  scroller: list => list.querySelector('.fs-uplist') || list,
+  onDrop: (ids, box, info) => { moveQueueEntry(ids, info); }
+ });
  bindListDrag(view, {
   row: TRACK, handle: 'tr', pitch: 64,
   ignore: 'button, a, input, select, textarea, [role=slider], [contenteditable]',
@@ -146,13 +162,15 @@ export function initReorder() {
  });
  // Alt+Up and Alt+Down: the same moves from the keyboard.
  const alt = e => e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown');
- np.addEventListener('keydown', e => {
+ const altStep = e => {
   if (!alt(e)) return;
   const b = e.target.closest ? e.target.closest('.upbtn[data-key]') : null;
   if (!b) return;
   e.preventDefault(); e.stopPropagation();
   stepQueue(b, e.key === 'ArrowUp' ? -1 : 1);
- });
+ };
+ np.addEventListener('keydown', altStep);
+ if (fsEl) fsEl.addEventListener('keydown', altStep);
  view.addEventListener('keydown', e => {
   if (!alt(e)) return;
   const row = e.target.closest ? e.target.closest(ROW) : null;
