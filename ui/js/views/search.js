@@ -232,7 +232,8 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  const {top,counts} = r;
  const active = counts[selected] ? selected : 'all';
  if (selected===tab && active!==selected) tab=active;
- ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null});
+ // A song picked here plays on its own, followed by related songs: the other results are never queued.
+ ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null,solo:true});
  const chips = tabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
  const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div>

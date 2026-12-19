@@ -1175,7 +1175,8 @@ function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0, vi
  const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);
  // The label always names the bounded slice that is sent: the wire cannot prove a whole collection complete.
  const label = title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
- A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
+ // An Apple playlist or album plays only its own songs: nothing is added after it, not even by Autoplay.
+ A.playList(ids, start, {kind: 'apple', id: entry.key, title: label, bounded: entry.view === 'playlistTracks' || entry.view === 'albumTracks'}, shuffle, !!at);
  if (entry.view === 'playlistTracks' && entry.detail) noteApplePlayed(entry.detail);
  return true;
 }
