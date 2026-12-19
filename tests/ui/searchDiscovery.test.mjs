@@ -41,8 +41,29 @@ test('field-tag queries parse quoted values, remove one tag and keep ordinary te
  assert.equal(spaced.freeText, 'Low Tide', 'an empty field tag is stripped from the free text');
  assert.deepEqual(spaced.tags, []);
  spaced = parseSearchQuery('artist: Daft Punk');
- assert.equal(spaced.freeText, 'Punk', 'a space after the colon starts the unquoted value');
- assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft']]);
+ assert.equal(spaced.freeText, '', 'a space after the colon starts an unquoted value that runs to the end');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft Punk']]);
+ spaced = parseSearchQuery('artist: Daft Punk genre: Electronic Dance year: 2013 live');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft Punk'], ['genre', 'Electronic Dance'], ['year', '2013']], 'an unquoted value stops at the next tag, and a year is one word');
+ assert.equal(spaced.freeText, 'live');
+ assert.equal(removeFieldTag('artist: Daft Punk genre:Disco', 0), 'genre:Disco', 'a chip removes exactly its own spaced value');
+ spaced = parseSearchQuery('artist:Daft Punk');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft']], 'without a space the value still ends at whitespace');
+ assert.equal(spaced.freeText, 'Punk');
+ spaced = parseSearchQuery('live artist:"Daft Pu');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft Pu']], 'an unfinished quote takes the rest of the input');
+ assert.equal(spaced.freeText, 'live');
+ spaced = parseSearchQuery('album:"Random Access" artist:"Daft');
+ assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['album', 'Random Access'], ['artist', 'Daft']]);
+ spaced = parseSearchQuery('artist:"');
+ assert.deepEqual(spaced.fields, [], 'an empty unfinished quote is an empty tag');
+ assert.equal(spaced.freeText, '');
+ spaced = parseSearchQuery('lyrics : hello world');
+ assert.equal(spaced.lyrics, true, 'lyrics with a space before the colon is still the lyrics tag');
+ assert.equal(spaced.freeText, '');
+ assert.equal(parseSearchQuery('Low Tide lyrics :').lyrics, true);
+ assert.equal(parseSearchQuery('Low Tide lyrics :').freeText, 'Low Tide');
+ assert.equal(parseSearchQuery('artist : Daft').freeText, 'artist : Daft', 'only lyrics takes a space before its colon');
  spaced = parseSearchQuery('artist:   "Daft Punk" live');
  assert.equal(spaced.freeText, 'live');
  assert.deepEqual(spaced.fields.map(t => [t.field, t.value]), [['artist', 'Daft Punk']]);
@@ -172,7 +193,7 @@ for (const expanded of [false, true]) {
   searchAction('findRemoveFilter', {dataset: {id: '0'}});
   assert.equal(env.el('#q').value, 'Low Tide');
   for (const [input, term] of [
-   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', 'Punk'], ['Low Tide artist:', 'Low Tide'],
+   ['lyrics: hello', ''], ['lyrics:', ''], ['artist: Daft Punk', ''], ['Low Tide artist:', 'Low Tide'],
    ...FIELD_TAGS.map(t => [t.example, ''])
   ]) {
    env.take();

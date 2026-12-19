@@ -12,11 +12,17 @@ const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u030
  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const words = s => fold(s).split(' ').filter(Boolean);
 const wordHit = (word, query) => word === query || word.startsWith(query);
-const TAG_RE = /(^|\s)(artist|album|title|genre|year|lyrics):(?:\s*(?:"((?:\\.|[^"\\])*)"|((?!(?:artist|album|title|genre|year|lyrics):)[^\s]+)))?/gi;
+const TAGS = 'artist|album|title|genre|year|lyrics';
+const NEXT = '(?:' + TAGS + ')\\s*:';
+/* After the colon: a quoted value (an unfinished quote runs to the end of the input), a value that starts after spaces
+   and runs to the next tag or the end, or a value that touches the colon and ends at whitespace. "lyrics :" may have a
+   space before its colon. */
+const TAG_RE = new RegExp('(^|\\s)(' + TAGS + ')(?::|(?<=lyrics)\\s+:)(?:\\s*"((?:\\\\.|[^"\\\\])*)(?:"|\\\\?$)|\\s+((?!' + NEXT + ')\\S+(?:\\s+(?!' + NEXT + ')\\S+)*)|((?!' + NEXT + ')\\S+))?', 'gi');
 const unescapeValue = s => s.replace(/\\(.)/g, '$1');
 
 /* Parses `artist:`, `album:`, `title:`, `genre:`, `year:` and `lyrics:` tags anywhere in the query. Spaces may follow
-   the colon; unquoted values end at whitespace and quoted values keep spaces. Unknown words with a colon stay ordinary
+   the colon, an unquoted value then runs to the next tag or the end of the input (a year is one word); without a space it
+   ends at whitespace. Quoted values keep spaces and an unfinished quote takes the rest of the input. Unknown words with a colon stay ordinary
    free text. A known tag with no value is stripped from the free text; any `lyrics:` tag, even empty, marks lyrics as
    unavailable. `tags` keeps source offsets so an active filter chip can remove exactly its own token. */
 export function parseSearchQuery(raw) {
@@ -29,8 +35,11 @@ export function parseSearchQuery(raw) {
   const field = match[2].toLowerCase();
   const lead = match[1] || '';
   const start = match.index + lead.length;
-  const end = match.index + match[0].length;
-  const value = (match[3] !== undefined ? unescapeValue(match[3]) : (match[4] ?? '')).trim();
+  let end = match.index + match[0].length;
+  let loose = match[4];
+  // A year is one token even after spaces.
+  if (field === 'year' && loose && /\s/.test(loose)) { const word = loose.split(/\s+/)[0]; end -= loose.length - word.length; loose = word; TAG_RE.lastIndex = end; }
+  const value = (match[3] !== undefined ? unescapeValue(match[3]) : (loose ?? match[5] ?? '')).trim();
   spans.push({start, end});
   if (field === 'lyrics') lyrics = true;
   if (value) tags.push({field, value, raw: text.slice(start, end), start, end});
