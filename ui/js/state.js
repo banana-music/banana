@@ -1,6 +1,7 @@
 import {DEMO} from './demo.js';
 import {APPLE_ID, identKey} from './logic/clean.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';
+import {cleanPlaylistFolders} from './logic/playlistEditing.js';
 import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
 import {field, hashHue} from './logic/util.js';
 import {RESIZE} from './shellResize.js';
@@ -159,7 +160,7 @@ export function isLikedSong(id) {
 }
 
 export const DEFAULT_SETTINGS = {
- gapless: true, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
+ gapless: true, autoplay: false, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
  watchFolders: true, preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
@@ -187,6 +188,7 @@ export const store = (() => {
   playlists: Array.isArray(s.playlists) ? s.playlists.filter(p => p && typeof p.id === 'string') : [],
   plSort: PLAYLIST_SORTS.includes(s.plSort) ? s.plSort : 'custom',
   plOrder: readPlaylistOrder(s.plOrder),
+  plFolders: cleanPlaylistFolders(s.plFolders),
   plService: ['all', ...SERVICES].includes(s.plService) ? s.plService : 'all',
   plGroup: s.plGroup === true,
   listSort: cleanListSort(s.listSort),
@@ -204,7 +206,7 @@ export let saveTimer = 0;
 function write() {
  trimAppleLikes();
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }
