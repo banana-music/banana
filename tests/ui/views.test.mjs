@@ -134,6 +134,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.deepEqual(lockOf('openAtStartup'), { value: false, note: 'Not available on this PC.' });
   // The other three locked switches keep their own note.
   assert.deepEqual(lockOf('discord'), { value: false, note: LATER_NOTE });
+});
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
   const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
