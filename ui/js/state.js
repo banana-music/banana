@@ -224,8 +224,9 @@ export const curSong = () => S.cur ? song(S.cur.song) : null;
 export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);
 export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
 export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
-/* Settings the host owns. keepInTray, mediaKeys and preferEmbedded show the host's value, never a guess. */
+/* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
+   from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'preferEmbedded'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

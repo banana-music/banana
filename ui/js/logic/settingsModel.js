@@ -29,7 +29,8 @@ export function cleanSettings(p) {
  const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap)}} : null;
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {})};
+ // openAtStartup is kept only when the host sends it as a boolean, so an older host leaves the switch locked.
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {})};
 }
 /* Plain-text status lines; the caller escapes them. */
 export function scanLines(sc) {

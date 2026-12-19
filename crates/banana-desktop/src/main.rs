@@ -37,7 +37,7 @@ mod desktop {
             is_delivery_url,
         },
         config,
-        core_thread::{CoreEvent, CoreHandle, CoreMsg},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
         roots::validate_new_root,
@@ -45,6 +45,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
         tray::Tray,
         window_mode::WindowModes,
@@ -587,6 +588,10 @@ mod desktop {
             |_| {},
         )
         .map_err(|_| StartupError::Setup("core thread"))?;
+        // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
+        if let Some(entry) = WindowsStartup::for_current_exe() {
+            let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
+        }
 
         // Media controls attach once, before the first snapshot. A failure only
         // disables media keys.

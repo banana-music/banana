@@ -32,6 +32,11 @@ mod spawn;
 #[path = "spawn_stub.rs"]
 mod spawn;
 #[cfg(windows)]
+mod startup;
+#[cfg(not(windows))]
+#[path = "startup_stub.rs"]
+mod startup;
+#[cfg(windows)]
 pub mod taskbar;
 #[cfg(windows)]
 pub mod window_chrome;
@@ -42,6 +47,8 @@ pub mod work_area;
 mod job_tests;
 #[cfg(all(test, windows))]
 mod spawn_tests;
+#[cfg(all(test, windows))]
+mod startup_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -58,3 +65,4 @@ pub use message_box::message_box;
 pub use spawn::{
     ChildProcess, SpawnGuard, SpawnRequest, SpawnedProcess, spawn_guard, spawn_in_job,
 };
+pub use startup::{RUN_KEY, delete_empty_key, delete_run_value, read_run_value, write_run_value};

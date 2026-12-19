@@ -845,7 +845,7 @@ mod settings_wiring {
         let (core, worker, events) = start(Preferences::default(), Box::new(store.clone()));
         core.send(ui_frame(
             "setSetting",
-            json!({"key": "openAtStartup", "value": true}),
+            json!({"key": "discord", "value": true}),
         ))
         .unwrap();
         assert!(matches!(
