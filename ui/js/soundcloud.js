@@ -3,6 +3,7 @@ import {artPath} from './logic/clean.js';
 import {route} from './router.js';
 import {Lib, song} from './state.js';
 import {esc} from './ui/dom.js';
+import {SERVICE_PATHS} from './ui/icons.js';
 import {renderView} from './views/index.js';
 
 /* ---------- SoundCloud links and credit ----------
@@ -105,10 +106,12 @@ export function scSong(e) {
 export const isSc = id => !!(song(id) && song(id).sc);
 
 /* The SoundCloud logo, linked. It opens in the browser: the desktop turns a new-window request for a
-   SoundCloud page into the default browser and never opens it in Banana. */
-export function scLogo(href, label, cls = '') {
+   SoundCloud page into the default browser and never opens it in Banana. A queue row has no room for the
+   wordmark, so it passes mark and gets the small cloud with the same link and label. */
+export function scLogo(href, label, cls = '', mark = false) {
  const to = href === SC_HOME ? SC_HOME : scLink(href) || SC_HOME;
- return '<a class="sclogo' + (cls ? ' ' + cls : '') + '" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(label) + '"><img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24"></a>';
+ const art = mark ? '<svg class="scmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg>' : '<img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24">';
+ return '<a class="sclogo' + (cls ? ' ' + cls : '') + '" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(label) + '">' + art + '</a>';
 }
 /* Where a credit points: the sound playing now when the widget named a public page, else the item. */
 export const workLink = s => s && s.sc ? s.sc.sound || s.sc.link : null;
