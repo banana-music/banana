@@ -21,7 +21,7 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
 const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -100,6 +100,40 @@ test('settings say what Banana really does', () => {
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
   assert.equal(H.settings.mode, 'local');
+});
+
+test('Open Banana when Windows starts is the host switch: live and as the system says, locked where the host cannot', () => {
+  const base = { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } };
+  const press = () => settingControl({ dataset: { set: 'openAtStartup' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  const startup = () => /<button class="switch" role="switch" data-set="openAtStartup"[^>]*>/.exec(sectionHtml('system'))[0];
+  // Windows says it is off: the switch is live, shows off, and one press asks the host to turn it on.
+  onBridge({ op: 'settings', payload: { ...base, openAtStartup: false, locked: ['discord', 'autoUpdate'] } });
+  assert.match(startup(), /aria-checked="false"/);
+  assert.doesNotMatch(startup(), /disabled|data-locked/);
+  assert.match(sectionHtml('system'), /Starts Banana by itself when you sign in to Windows\./);
+  env.take();
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: true }]]);
+  // Nothing changes on the page until the host answers with what Windows now says.
+  assert.match(startup(), /aria-checked="false"/);
+  onBridge({ op: 'settings', payload: { ...base, openAtStartup: true, locked: ['discord', 'autoUpdate'] } });
+  assert.match(startup(), /aria-checked="true"/);
+  env.take();
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: false }]]);
+  // The host cannot register Banana here (not Windows, or the registry cannot be read): locked off with the reason.
+  onBridge({ op: 'settings', payload: { ...base, openAtStartup: false, locked: ['openAtStartup', 'discord', 'autoUpdate'] } });
+  assert.match(startup(), /aria-checked="false"[^>]* disabled data-locked="true"/);
+  assert.match(sectionHtml('system'), /Not available on this PC\./);
+  env.take();
+  press();
+  assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+  // A host that never sends the field leaves it locked too, whatever its locked list says.
+  onBridge({ op: 'settings', payload: { ...base, locked: [] } });
+  assert.match(startup(), /aria-checked="false"[^>]* disabled data-locked="true"/);
+  assert.deepEqual(lockOf('openAtStartup'), { value: false, note: 'Not available on this PC.' });
+  // The other three locked switches keep their own note.
+  assert.deepEqual(lockOf('discord'), { value: false, note: LATER_NOTE });
 });
 
 // R2 content views (HANDOFF stills 01-09).

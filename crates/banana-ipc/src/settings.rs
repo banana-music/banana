@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub enum SettingKey {
     KeepInTray,
     MediaKeys,
+    /// Whether Windows opens Banana when the user signs in. The host reads and writes the system's own setting.
+    OpenAtStartup,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -22,7 +24,8 @@ pub enum LibMode {
     Local,
 }
 
-/// Settings that exist in the page but cannot be turned on yet. Always false.
+/// Settings that exist in the page but cannot be turned on. They read false. `OpenAtStartup` is listed only where the
+/// system cannot register Banana (not Windows, or the registry cannot be read); the others stay locked everywhere for now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LockedSetting {
@@ -61,6 +64,9 @@ pub struct SettingsSnapshot {
     pub mode: LibMode,
     pub keep_in_tray: bool,
     pub media_keys: bool,
+    /// Whether Windows will open Banana at sign in, read from the system when the snapshot was made. False, and listed in
+    /// `locked`, where this PC cannot say.
+    pub open_at_startup: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,
@@ -69,7 +75,7 @@ pub struct SettingsSnapshot {
     pub scan: ScanStatus,
 }
 
-/// The settings that stay locked off in every mode.
+/// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.
 pub const LOCKED_SETTINGS: [LockedSetting; 3] = [
     LockedSetting::OpenAtStartup,
     LockedSetting::Discord,

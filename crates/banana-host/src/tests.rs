@@ -1718,6 +1718,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "mode": "demo",
                 "keepInTray": true,
                 "mediaKeys": true,
+                "openAtStartup": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -1795,7 +1796,7 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         );
         assert!(router.take_prefs_to_save().is_some());
 
-        for key in ["openAtStartup", "discord", "autoUpdate", "volume"] {
+        for key in ["discord", "autoUpdate", "volume"] {
             let bad = wire(
                 "ui",
                 54,
@@ -1822,6 +1823,142 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         assert!(router.take_prefs_to_save().is_none());
         assert!(router.preferences().close_to_tray);
     }
+}
+
+/// A stand-in for the system's sign-in entry. It lives in memory, so no test here can register Banana on the PC running it.
+#[derive(Default)]
+struct FakeStartup {
+    on: bool,
+    unreadable: bool,
+    refuse: bool,
+    writes: Vec<bool>,
+}
+
+struct FakeControl(std::sync::Arc<std::sync::Mutex<FakeStartup>>);
+
+impl banana_host::StartupRegistration for FakeControl {
+    fn registered(&self) -> Option<bool> {
+        let state = self.0.lock().unwrap();
+        (!state.unreadable).then_some(state.on)
+    }
+
+    fn set(&mut self, on: bool) -> std::io::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        if state.refuse {
+            return Err(std::io::Error::other("refused"));
+        }
+        state.writes.push(on);
+        state.on = on;
+        Ok(())
+    }
+}
+
+fn startup_router() -> (Router, std::sync::Arc<std::sync::Mutex<FakeStartup>>) {
+    let state = std::sync::Arc::new(std::sync::Mutex::new(FakeStartup::default()));
+    let mut router = Router::new(HostMode::Demo);
+    router.set_startup_registration(Box::new(FakeControl(state.clone())));
+    (router, state)
+}
+
+fn set_startup(router: &mut Router, on: bool) -> Vec<Outbound> {
+    let frame = wire(
+        "ui",
+        60,
+        "setSetting",
+        &format!(r#"{{"key":"openAtStartup","value":{on}}}"#),
+    );
+    router.handle(Sender::Ui, &frame)
+}
+
+#[test]
+fn open_at_startup_stays_locked_and_writes_nothing_without_a_shell_control() {
+    let mut router = Router::new(HostMode::Demo);
+    let settings = settings_of(&set_startup(&mut router, true));
+    assert_eq!(settings["openAtStartup"], false);
+    assert_eq!(
+        settings["locked"],
+        serde_json::json!(["openAtStartup", "discord", "autoUpdate"])
+    );
+    assert!(router.take_prefs_to_save().is_none());
+}
+
+#[test]
+fn open_at_startup_follows_the_system_and_only_the_switch_writes_it() {
+    let (mut router, state) = startup_router();
+    let ask = wire("ui", 61, "requestSettings", "{}");
+    let settings = settings_of(&router.handle(Sender::Ui, &ask));
+    assert_eq!(settings["openAtStartup"], false);
+    assert_eq!(
+        settings["locked"],
+        serde_json::json!(["discord", "autoUpdate"]),
+        "a control that can say makes the switch live"
+    );
+    assert!(
+        state.lock().unwrap().writes.is_empty(),
+        "reading never writes"
+    );
+
+    let settings = settings_of(&set_startup(&mut router, true));
+    assert_eq!(settings["openAtStartup"], true);
+    assert_eq!(state.lock().unwrap().writes, [true]);
+    let settings = settings_of(&set_startup(&mut router, false));
+    assert_eq!(settings["openAtStartup"], false);
+    assert_eq!(state.lock().unwrap().writes, [true, false]);
+    assert!(
+        router.take_prefs_to_save().is_none(),
+        "the system holds it, not the preferences file"
+    );
+
+    // Someone changes the entry outside Banana: the next answer shows what Windows will really do.
+    state.lock().unwrap().on = true;
+    assert_eq!(
+        settings_of(&router.handle(Sender::Ui, &ask))["openAtStartup"],
+        true
+    );
+}
+
+#[test]
+fn open_at_startup_is_locked_when_the_system_cannot_say_and_a_refusal_reports_the_real_state() {
+    let (mut router, state) = startup_router();
+    state.lock().unwrap().unreadable = true;
+    let settings = settings_of(&set_startup(&mut router, true));
+    assert_eq!(settings["openAtStartup"], false);
+    assert_eq!(
+        settings["locked"],
+        serde_json::json!(["openAtStartup", "discord", "autoUpdate"])
+    );
+    assert!(
+        state.lock().unwrap().writes.is_empty(),
+        "nothing is written where the state cannot be read"
+    );
+
+    state.lock().unwrap().unreadable = false;
+    state.lock().unwrap().refuse = true;
+    let reply = set_startup(&mut router, true);
+    assert!(
+        matches!(reply.as_slice(), [Outbound::Settings(s), Outbound::SettingsSaveFailed] if !s.open_at_startup),
+        "{reply:?}"
+    );
+    assert!(state.lock().unwrap().writes.is_empty());
+}
+
+#[test]
+fn only_the_page_can_change_open_at_startup() {
+    let (mut router, state) = startup_router();
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        let frame = wire(
+            name,
+            62,
+            "setSetting",
+            r#"{"key":"openAtStartup","value":true}"#,
+        );
+        assert_eq!(
+            error_code(&router.handle(sender, &frame)),
+            Some(IpcError::NotAllowed),
+            "{name}"
+        );
+    }
+    assert!(state.lock().unwrap().writes.is_empty());
 }
 
 #[test]

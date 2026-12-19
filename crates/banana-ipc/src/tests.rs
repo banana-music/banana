@@ -912,11 +912,12 @@ fn request_settings_accepts_only_ui_and_an_empty_payload() {
 }
 
 #[test]
-fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
+fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
         (SettingKey::KeepInTray, "keepInTray"),
         (SettingKey::MediaKeys, "mediaKeys"),
+        (SettingKey::OpenAtStartup, "openAtStartup"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -929,7 +930,8 @@ fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
     }
     // Locked and unknown keys, in any spelling, are a schema error.
     for key in [
-        "openAtStartup",
+        "OpenAtStartup",
+        "open_at_startup",
         "discord",
         "autoUpdate",
         "volume",
@@ -1046,6 +1048,7 @@ fn settings_serialize_to_the_agreed_json() {
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
+        open_at_startup: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1059,7 +1062,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
     );
 
     let local = SettingsSnapshot {

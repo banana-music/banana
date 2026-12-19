@@ -1,7 +1,8 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_host::{
-    AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, resolve_link,
+    AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, StartupRegistration,
+    resolve_link,
 };
 use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
@@ -56,9 +57,22 @@ pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The system's open-at-sign-in entry on its way to the router. Only the shell makes one, so tests never register Banana.
+pub struct StartupControl(pub Box<dyn StartupRegistration>);
+
+impl std::fmt::Debug for StartupControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StartupControl")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum CoreMsg {
     Frame(Sender, Vec<u8>),
+    /// The shell's open-at-sign-in control. Without one the setting stays locked.
+    Startup(StartupControl),
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
     SoundCloudReport(PlayerReport),
@@ -583,6 +597,7 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
             Ok(CoreMsg::Apple(event)) => {
                 let messages = router.apple_event(event);
