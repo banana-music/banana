@@ -240,8 +240,10 @@ function soundControl(b) {
 /* A band slider sends the whole curve, at most once every BAND_GAP_MS while it moves and once more when it stops, so the
    host hears every stopping point. The window is not redrawn under the pointer while a slider is held. */
 export const BAND_GAP_MS = 40;
-let bandDraft = null, bandTimer = 0, bandQueued = false, bandHeld = false;
+let bandDraft = null, bandTimer = 0, bandQueued = false, bandHeld = false, bandStale = false;
 export const eqDragging = () => bandHeld;
+/* The host sent its settings while a band was held. The window is redrawn from them once the band is let go. */
+export function holdRefresh() { bandStale = true; }
 function sendBands() {
  bandTimer = 0;
  if (!bandQueued || !bandDraft) return;
@@ -263,8 +265,12 @@ export function bandInput(t) {
 }
 export function bandEnd() {
  clearTimeout(bandTimer); bandTimer = 0;
- if (bandQueued && bandDraft) { bandQueued = false; soundSetting('eqBands', bandDraft); }
- bandHeld = false; bandDraft = null;
+ const last = bandQueued ? bandDraft : null, stale = bandStale;
+ // Let go first, so an answer that comes back at once is drawn instead of held.
+ bandHeld = false; bandStale = false; bandQueued = false; bandDraft = null;
+ const sent = last ? soundSetting('eqBands', last) : false;
+ // With nothing more to send, no answer is coming: draw the one that was held back.
+ if (stale && !sent) refreshSettings();
 }
 // A settings slider: the same single writer as the switches, so a locked key is never written.
 export function rangeSetting(t) {

@@ -929,13 +929,15 @@ fn a_file_with_no_tags_is_measured_and_brought_to_the_reference_level() {
     // A 997 Hz tone at -30 dBFS on both channels measures -30 LUFS and is raised to -18.
     let amplitude = 10.0_f64.powf(-30.0 / 20.0);
     let path = files.write("quiet.wav", &wav(RATE, 4 * RATE, tone(997.0, amplitude)));
-    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 600);
+    // The song starts at its own level and eases up to the measured one over a second or two.
+    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 3_200);
     wait(|| harness.engine.loudness().source == LoudnessSource::Measured);
     let expected = amplitude as f32 * 10.0_f32.powf(12.0 / 20.0);
+    let tail = &out[out.len() - 2_000..];
     assert!(
-        (peak(&out[4_000..]) - expected).abs() < expected * 0.04,
+        (peak(tail) - expected).abs() < expected * 0.04,
         "{}",
-        peak(&out)
+        peak(tail)
     );
     // Album mode has no album value for a measured file and says so.
     assert!(harness.engine.loudness().album_fallback);
@@ -944,10 +946,20 @@ fn a_file_with_no_tags_is_measured_and_brought_to_the_reference_level() {
 #[test]
 fn a_file_that_cannot_be_measured_plays_at_its_own_level_and_says_so() {
     let files = Fixtures::new();
+    // Quieter than the -70 LUFS gate, so no block counts. It is longer than the output buffer,
+    // so the later part of it is played once the measurement has come back empty.
+    let path = files.write("hush.wav", &wav(RATE, 3 * RATE, tone(997.0, 0.0001)));
+    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 2_000);
+    wait(|| harness.engine.loudness().source == LoudnessSource::Unavailable);
+    assert!((peak(&out) - 0.0001).abs() < 0.00005, "{}", peak(&out));
+}
+
+#[test]
+fn a_file_too_short_to_measure_plays_at_its_own_level() {
+    let files = Fixtures::new();
     // Under 400 ms there is no block to measure.
     let path = files.write("short.wav", &wav(RATE, RATE / 5, tone(997.0, 0.3)));
-    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 100);
-    wait(|| harness.engine.loudness().source == LoudnessSource::Unavailable);
+    let (out, _harness) = play(&path, Some(normalization(Normalization::Track)), 100);
     assert!((peak(&out) - 0.3).abs() < 0.01);
 }
 
@@ -966,4 +978,32 @@ fn the_engine_reports_that_it_shapes_sound() {
     let path = files.write("tone.wav", &wav(RATE, RATE, tone(440.0, 0.4)));
     let harness = Harness::new([(1, path)]);
     assert!(harness.engine.shapes_sound());
+}
+
+#[test]
+fn untagged_songs_follow_each_other_without_a_gap_while_they_are_being_measured() {
+    let files = Fixtures::new();
+    let first = files.write("one.wav", &wav(RATE, RATE, tone(440.0, 0.3)));
+    let second = files.write("two.wav", &wav(RATE, RATE, tone(660.0, 0.3)));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness
+        .engine
+        .set_sound(&normalization(Normalization::Track));
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    harness.advance(1_900);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    assert!(out.len() >= 18 * RATE as usize / 10);
+    let mut quiet = 0;
+    let mut longest = 0;
+    for sample in &out {
+        quiet = if sample.abs() < 1e-6 { quiet + 1 } else { 0 };
+        longest = longest.max(quiet);
+    }
+    // A tone only touches zero for a sample or two. A wait for the measurement would be thousands.
+    assert!(longest < 20, "{longest} quiet samples in a row");
+    assert!(
+        peak(&out[out.len() - 2_000..]) > 0.1,
+        "the second song plays on"
+    );
 }

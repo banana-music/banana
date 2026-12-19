@@ -16,6 +16,9 @@ use crate::{ManualClock, SinkFactory};
 
 /// Time the loudness gain takes to settle on a new value, in seconds.
 const LOUDNESS_RAMP_SECONDS: f64 = 0.01;
+/// The same for gains that arrive while their song is already playing, so the level eases over
+/// about a second instead of jumping.
+const LATE_LOUDNESS_RAMP_SECONDS: f64 = 0.4;
 pub(crate) const MAX_CHANNELS: usize = 32;
 const IDLE: Duration = Duration::from_millis(2);
 
@@ -121,6 +124,11 @@ impl Default for Controls {
     }
 }
 
+/// The share of the distance to a new gain covered by each frame, for a ramp with this time constant.
+fn smoothing(seconds: f64, rate: u32) -> f32 {
+    (1.0 - (-1.0 / (seconds * f64::from(rate))).exp()) as f32
+}
+
 /// The equalizer, the loudness gain and the limiter, run on every frame the listener hears.
 /// While the equalizer is flat and normalization is off, a frame passes untouched.
 struct Shaper {
@@ -130,6 +138,7 @@ struct Shaper {
     limiter: Limiter,
     gain: f32,
     smoothing: f32,
+    late_smoothing: f32,
     status: u8,
 }
 
@@ -141,8 +150,8 @@ impl Shaper {
             eq: Equalizer::new(format.rate),
             limiter: Limiter::new(format.rate),
             gain: 1.0,
-            smoothing: (1.0 - (-1.0 / (LOUDNESS_RAMP_SECONDS * f64::from(format.rate))).exp())
-                as f32,
+            smoothing: smoothing(LOUDNESS_RAMP_SECONDS, format.rate),
+            late_smoothing: smoothing(LATE_LOUDNESS_RAMP_SECONDS, format.rate),
             status: 0,
         }
     }
@@ -186,7 +195,12 @@ impl Shaper {
             Normalization::Track => norm.track,
             Normalization::Album => norm.album,
         };
-        self.gain += (target - self.gain) * self.smoothing;
+        let smoothing = if norm.late {
+            self.late_smoothing
+        } else {
+            self.smoothing
+        };
+        self.gain += (target - self.gain) * smoothing;
         if (target - self.gain).abs() < 1e-5 {
             self.gain = target;
         }
@@ -495,4 +509,72 @@ fn build<T: SizedSample + FromSample<f32>>(
         },
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_core::sound::LoudnessSource;
+
+    fn track_shaper() -> (Shaper, SoundControls) {
+        let controls = SoundControls::default();
+        controls.set(&SoundSettings {
+            normalization: Normalization::Track,
+            ..SoundSettings::default()
+        });
+        let mut shaper = Shaper::new(Format {
+            rate: 48_000,
+            channels: 2,
+        });
+        shaper.sync(&controls);
+        (shaper, controls)
+    }
+
+    /// Plays `frames` frames of a constant 0.05 and returns the gain after each one.
+    fn run(shaper: &mut Shaper, controls: &SoundControls, norm: &Norm, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|_| {
+                let mut frame = [0.05_f32, 0.05];
+                shaper.process(&mut frame, norm, controls);
+                shaper.gain
+            })
+            .collect()
+    }
+
+    fn measured(late: bool) -> Norm {
+        Norm {
+            track: 2.8,
+            album: 2.8,
+            source: LoudnessSource::Measured,
+            album_fallback: true,
+            late,
+        }
+    }
+
+    #[test]
+    fn a_gain_that_arrives_late_is_eased_in_and_never_jumps() {
+        let (mut shaper, controls) = track_shaper();
+        let unmeasured = Norm::with_source(LoudnessSource::Measuring);
+        run(&mut shaper, &controls, &unmeasured, 4_800);
+        assert_eq!(
+            shaper.gain, 1.0,
+            "a song being measured plays at its own level"
+        );
+        let gains = run(&mut shaper, &controls, &measured(true), 48_000 * 3);
+        let biggest_step = gains
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0_f32, f32::max);
+        assert!(biggest_step < 0.001, "{biggest_step}");
+        assert!(gains[480] < 1.1, "a tenth of a second in: {}", gains[480]);
+        assert!(gains.windows(2).all(|pair| pair[1] >= pair[0]));
+        assert!((gains.last().unwrap() - 2.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_gain_known_at_the_start_of_a_song_is_applied_at_once() {
+        let (mut shaper, controls) = track_shaper();
+        let gains = run(&mut shaper, &controls, &measured(false), 4_800);
+        assert!((gains.last().unwrap() - 2.8).abs() < 0.01);
+    }
 }
