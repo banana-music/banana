@@ -131,6 +131,68 @@ mod wave5_local {
     }
 
     #[test]
+    fn the_artwork_choice_is_saved_shown_and_rereads_local_folders_only_when_it_changes() {
+        let set = |router: &mut Router, id: u32, value: bool| {
+            router.handle(
+                Sender::Ui,
+                &wire(
+                    "ui",
+                    id,
+                    "setSetting",
+                    &format!(r#"{{"key":"preferEmbedded","value":{value}}}"#),
+                ),
+            )
+        };
+        let shown = |messages: &[Outbound]| -> bool {
+            let [Outbound::Settings(settings)] = messages else {
+                panic!("one settings answer: {messages:?}");
+            };
+            settings.prefer_embedded
+        };
+        // The cover inside the file comes first until the listener says otherwise, and no file has to be read for that.
+        let mut local = Router::with_local(fake(), catalog(3, "Tide"));
+        assert!(shown(&ui(&mut local, "requestSettings", json!({}))));
+        assert!(local.take_shell_requests().is_empty());
+        assert!(local.preferences().prefer_embedded_art);
+        // Setting the value it already has changes nothing.
+        assert!(shown(&set(&mut local, 60, true)));
+        assert!(local.take_prefs_to_save().is_none());
+        assert!(local.take_shell_requests().is_empty());
+        // Turning it off is saved once and reads the folders again so the library takes the other picture.
+        assert!(!shown(&set(&mut local, 61, false)));
+        assert!(!local.take_prefs_to_save().unwrap().prefer_embedded_art);
+        assert_eq!(
+            local.take_shell_requests(),
+            vec![ShellRequest::RescanArtwork]
+        );
+        assert!(shown(&set(&mut local, 62, true)));
+        assert!(local.take_prefs_to_save().unwrap().prefer_embedded_art);
+        assert_eq!(
+            local.take_shell_requests(),
+            vec![ShellRequest::RescanArtwork]
+        );
+        // The demo library has no files to read, so it saves the choice and asks for no scan.
+        let mut demo = Router::new(HostMode::Demo);
+        assert!(!shown(&set(&mut demo, 63, false)));
+        assert!(!demo.take_prefs_to_save().unwrap().prefer_embedded_art);
+        assert!(demo.take_shell_requests().is_empty());
+        // A page cannot send it from another channel.
+        for (sender, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
+            let reply = local.handle(
+                sender,
+                &wire(
+                    name,
+                    64,
+                    "setSetting",
+                    r#"{"key":"preferEmbedded","value":false}"#,
+                ),
+            );
+            assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
+        }
+        assert!(local.preferences().prefer_embedded_art);
+    }
+
+    #[test]
     fn pages_follow_begin_in_wire_order_with_bounded_encoded_size() {
         let library = catalog(630, &"\\\"\u{e9}".repeat(340));
         let mut router = Router::with_local(fake(), library.clone());
@@ -1118,6 +1180,38 @@ fn demo_start_collection_opens_the_golden_hour_lane_with_nine_tracks() {
 }
 
 #[test]
+fn play_next_run_joins_behind_the_run_and_ahead_of_older_picks_over_the_wire() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));
+    let old = format!(r#"{{"track":{TRACK_A}}}"#);
+    let first = format!(r#"{{"track":{TRACK_B},"join":false}}"#);
+    let second = format!(r#"{{"track":{TRACK_A},"join":true}}"#);
+    router.handle(Sender::Ui, &wire("ui", 2, "playNext", &old));
+    router.handle(Sender::Ui, &wire("ui", 3, "playNextRun", &first));
+    router.handle(Sender::Ui, &wire("ui", 4, "playNextRun", &second));
+    let QueueSnapshot::Open { picks, .. } = router.snapshot() else {
+        panic!("open snapshot");
+    };
+    assert_eq!(
+        picks
+            .iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Bravo", "Alpha", "Alpha"],
+        "the run keeps its order and sits ahead of the older pick"
+    );
+    // A run song needs its join flag, takes no stray fields and goes through the same track checks as Play next.
+    let missing = format!(r#"{{"track":{TRACK_B}}}"#);
+    let stray = format!(r#"{{"track":{TRACK_B},"join":true,"origin":"pick"}}"#);
+    for (id, payload) in [(5, &missing), (6, &stray)] {
+        assert_eq!(
+            error_code(&router.handle(Sender::Ui, &wire("ui", id, "playNextRun", payload))),
+            Some(IpcError::Schema)
+        );
+    }
+}
+
+#[test]
 fn add_to_end_appends_after_play_next_and_lane_and_clear_queue_is_undoable() {
     use banana_core::notice::NoticeKind;
     let mut router = Router::new(HostMode::Demo);
@@ -1718,6 +1812,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "mode": "demo",
                 "keepInTray": true,
                 "mediaKeys": true,
+                "preferEmbedded": true,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],

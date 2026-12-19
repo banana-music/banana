@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use banana_core::sound::{Loudness, LoudnessSource};
+use banana_core::sound::{Loudness, LoudnessSource, Normalization};
 use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, Tag};
 
 use crate::decode::Decoder;
@@ -50,6 +50,9 @@ pub(crate) struct Norm {
     pub(crate) album: f32,
     pub(crate) source: LoudnessSource,
     pub(crate) album_fallback: bool,
+    /// The gains arrived after the song had already started at its own level, so the output
+    /// moves to them slowly instead of with a jump.
+    pub(crate) late: bool,
 }
 
 impl Norm {
@@ -59,6 +62,7 @@ impl Norm {
         album: 1.0,
         source: LoudnessSource::Idle,
         album_fallback: false,
+        late: false,
     };
 
     pub(crate) fn with_source(source: LoudnessSource) -> Self {
@@ -171,6 +175,7 @@ impl Tags {
             album,
             source,
             album_fallback,
+            late: false,
         })
     }
 }
@@ -235,6 +240,7 @@ impl Measured {
             album: track,
             source: LoudnessSource::Measured,
             album_fallback: true,
+            late: false,
         }
     }
 }
@@ -395,25 +401,69 @@ pub(crate) enum Entry {
     Done(Option<Measured>),
 }
 
-/// Measures files one at a time on its own thread and remembers the results.
+/// Measures one file. The second argument says when to give up: the engine is shutting down,
+/// or nobody wants this file any more.
+type Measure = dyn Fn(&Path, &dyn Fn() -> bool) -> Option<Measured> + Send;
+
+/// Measures files one at a time on its own thread and remembers the results. The engine says which
+/// files it still cares about, and a measurement of any other file is dropped, also while it runs.
 pub(crate) struct Analyzer {
     shared: Arc<Mutex<HashMap<Key, Entry>>>,
+    wanted: Arc<Mutex<Vec<Key>>>,
     requests: Sender<Key>,
 }
 
 impl Analyzer {
     pub(crate) fn new(stop: impl Fn() -> bool + Send + 'static) -> Self {
+        Self::with_measure(stop, measure_file)
+    }
+
+    fn with_measure(
+        stop: impl Fn() -> bool + Send + 'static,
+        measure: impl Fn(&Path, &dyn Fn() -> bool) -> Option<Measured> + Send + 'static,
+    ) -> Self {
         let shared: Arc<Mutex<HashMap<Key, Entry>>> = Arc::default();
+        let wanted: Arc<Mutex<Vec<Key>>> = Arc::default();
         let (requests, queue) = channel::<Key>();
-        let results = shared.clone();
+        let (results, interest) = (shared.clone(), wanted.clone());
+        let measure: Box<Measure> = Box::new(measure);
         let _ = thread::Builder::new()
             .name("banana-loudness".into())
             .spawn(move || {
+                let still_wanted = |key: &Key| interest.lock().is_ok_and(|keys| keys.contains(key));
+                let forget = |key: &Key| {
+                    if let Ok(mut map) = results.lock()
+                        && map.get(key) == Some(&Entry::Pending)
+                    {
+                        map.remove(key);
+                    }
+                };
                 loop {
                     match queue.recv_timeout(Duration::from_millis(50)) {
                         Ok(key) => {
-                            let measured = measure_file(&key.0, &stop);
-                            if let Ok(mut map) = results.lock() {
+                            if !still_wanted(&key) {
+                                forget(&key);
+                                continue;
+                            }
+                            let known = results
+                                .lock()
+                                .is_ok_and(|map| matches!(map.get(&key), Some(Entry::Done(_))));
+                            if known {
+                                continue;
+                            }
+                            // The song may be wanted again by the time this ends, after a seek, so a
+                            // measurement that was told to stop is forgotten whatever the list says now.
+                            let told_to_stop = std::cell::Cell::new(false);
+                            let measured = measure(&key.0, &|| {
+                                let give_up = stop() || !still_wanted(&key);
+                                if give_up {
+                                    told_to_stop.set(true);
+                                }
+                                give_up
+                            });
+                            if measured.is_none() && (told_to_stop.get() || !still_wanted(&key)) {
+                                forget(&key);
+                            } else if let Ok(mut map) = results.lock() {
                                 map.insert(key, Entry::Done(measured));
                             }
                         }
@@ -426,7 +476,11 @@ impl Analyzer {
                     }
                 }
             });
-        Self { shared, requests }
+        Self {
+            shared,
+            wanted,
+            requests,
+        }
     }
 
     pub(crate) fn lookup(&self, key: &Key) -> Option<Entry> {
@@ -445,7 +499,75 @@ impl Analyzer {
             map.retain(|_, entry| *entry == Entry::Pending);
         }
         map.insert(key.clone(), Entry::Pending);
+        if let Ok(mut wanted) = self.wanted.lock()
+            && !wanted.contains(key)
+        {
+            wanted.push(key.clone());
+        }
         let _ = self.requests.send(key.clone());
+    }
+
+    /// Names the files that are still wanted, replacing every earlier request. A queued
+    /// measurement of any other file is skipped, and one that is running stops at its next block.
+    pub(crate) fn set_wanted(&self, keys: Vec<Key>) {
+        if let Ok(mut wanted) = self.wanted.lock() {
+            *wanted = keys;
+        }
+    }
+}
+
+/// How one song gets its gains. Nothing here waits: until the measurement is in, the song
+/// plays at its own level, and gains that arrive later are marked so the output eases to them.
+#[derive(Default)]
+pub(crate) struct Settling {
+    settled: Option<Norm>,
+    played_unmeasured: bool,
+}
+
+impl Settling {
+    pub(crate) fn norm(
+        &mut self,
+        tags: &Tags,
+        key: Option<&Key>,
+        analyzer: &Analyzer,
+        mode: Normalization,
+    ) -> Norm {
+        if let Some(norm) = self.settled {
+            return norm;
+        }
+        if let Some(norm) = tags.norm() {
+            self.settled = Some(norm);
+            return norm;
+        }
+        let Some(key) = key else {
+            let norm = Norm::with_source(LoudnessSource::Unavailable);
+            self.settled = Some(norm);
+            return norm;
+        };
+        if mode == Normalization::Off {
+            // Nothing is measured until the listener asks for normalization.
+            return Norm::UNITY;
+        }
+        analyzer.request(key);
+        match analyzer.lookup(key) {
+            Some(Entry::Done(Some(measured))) => {
+                let norm = Norm {
+                    late: self.played_unmeasured,
+                    ..measured.norm()
+                };
+                self.settled = Some(norm);
+                norm
+            }
+            Some(Entry::Done(None)) => {
+                let norm = Norm::with_source(LoudnessSource::Unavailable);
+                self.settled = Some(norm);
+                norm
+            }
+            _ => {
+                self.played_unmeasured = true;
+                Norm::with_source(LoudnessSource::Measuring)
+            }
+        }
     }
 }
 
@@ -587,5 +709,173 @@ mod tests {
         assert!((lufs + 20.0).abs() < 0.01, "{lufs}");
         assert_eq!(integrated(&[0.0, 0.0]), None);
         assert_eq!(integrated(&[]), None);
+    }
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    fn key(name: &str) -> Key {
+        (PathBuf::from(name), 1, 1)
+    }
+
+    fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !ready() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "timed out: {what}"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn quiet_result() -> Option<Measured> {
+        Some(Measured {
+            lufs: -28.0,
+            peak: 0.1,
+        })
+    }
+
+    #[test]
+    fn a_song_being_measured_plays_at_its_own_level_and_its_gains_arrive_marked_late() {
+        let release = Arc::new(AtomicBool::new(false));
+        let gate = release.clone();
+        let analyzer = Analyzer::with_measure(
+            || false,
+            move |_, stop| {
+                while !gate.load(Ordering::Acquire) && !stop() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                quiet_result()
+            },
+        );
+        let song = key("a.flac");
+        let mut settling = Settling::default();
+        let tags = Tags::default();
+        for _ in 0..3 {
+            let norm = settling.norm(&tags, Some(&song), &analyzer, Normalization::Track);
+            assert_eq!(norm.source, LoudnessSource::Measuring);
+            assert_eq!((norm.track, norm.album, norm.late), (1.0, 1.0, false));
+        }
+        release.store(true, Ordering::Release);
+        until("the measurement", || {
+            matches!(analyzer.lookup(&song), Some(Entry::Done(_)))
+        });
+        let norm = settling.norm(&tags, Some(&song), &analyzer, Normalization::Track);
+        assert_eq!(norm.source, LoudnessSource::Measured);
+        assert!(norm.late, "the song had already started without it");
+        assert!((norm.track - 3.162).abs() < 0.01, "{}", norm.track);
+
+        // A song whose measurement was in before it started has nothing to ease.
+        let mut fresh = Settling::default();
+        let norm = fresh.norm(&tags, Some(&song), &analyzer, Normalization::Track);
+        assert_eq!(norm.source, LoudnessSource::Measured);
+        assert!(!norm.late);
+    }
+
+    #[test]
+    fn a_song_is_not_measured_while_normalization_is_off_and_tags_need_no_measuring() {
+        let analyzer = Analyzer::with_measure(|| false, |_, _| panic!("nothing to measure"));
+        let song = key("b.flac");
+        let mut settling = Settling::default();
+        let norm = settling.norm(&Tags::default(), Some(&song), &analyzer, Normalization::Off);
+        assert_eq!(norm, Norm::UNITY);
+        assert_eq!(analyzer.lookup(&song), None);
+        let tags = Tags {
+            track_gain_db: Some(-4.0),
+            ..Tags::default()
+        };
+        let mut tagged = Settling::default();
+        let norm = tagged.norm(&tags, Some(&song), &analyzer, Normalization::Track);
+        assert_eq!(norm.source, LoudnessSource::Tags);
+        assert_eq!(analyzer.lookup(&song), None);
+    }
+
+    #[test]
+    fn a_measurement_told_to_stop_is_forgotten_even_if_its_song_is_wanted_again() {
+        let started = Arc::new(AtomicBool::new(false));
+        let seen_stop = Arc::new(AtomicBool::new(false));
+        let go_on = Arc::new(AtomicBool::new(false));
+        let (begun, seen, go) = (started.clone(), seen_stop.clone(), go_on.clone());
+        let analyzer = Analyzer::with_measure(
+            || false,
+            move |_, stop| {
+                begun.store(true, Ordering::Release);
+                while !stop() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                seen.store(true, Ordering::Release);
+                while !go.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                None
+            },
+        );
+        let song = key("seek.flac");
+        analyzer.request(&song);
+        until("the measurement to start", || {
+            started.load(Ordering::Acquire)
+        });
+        // A seek empties the list while the song is measured, then puts the song back.
+        analyzer.set_wanted(Vec::new());
+        until("the stop", || seen_stop.load(Ordering::Acquire));
+        analyzer.set_wanted(vec![song.clone()]);
+        go_on.store(true, Ordering::Release);
+        until("the entry to be forgotten", || {
+            analyzer.lookup(&song).is_none()
+        });
+        // It is not kept as "cannot be measured", so asking again starts a new measurement.
+        analyzer.request(&song);
+        assert_eq!(analyzer.lookup(&song), Some(Entry::Pending));
+        analyzer.set_wanted(Vec::new());
+        go_on.store(true, Ordering::Release);
+    }
+
+    #[test]
+    fn skipped_songs_are_dropped_from_the_queue_and_the_running_measurement_stops() {
+        let log: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let seen = log.clone();
+        let analyzer = Analyzer::with_measure(
+            || false,
+            move |path, stop| {
+                seen.lock().unwrap().push(path.to_path_buf());
+                if path == Path::new("first.flac") {
+                    // A long song: it only ends when it is told to stop.
+                    while !stop() {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    return None;
+                }
+                quiet_result()
+            },
+        );
+        let songs = ["first.flac", "second.flac", "third.flac", "fourth.flac"].map(key);
+        for song in &songs {
+            analyzer.request(song);
+        }
+        until("the first measurement to start", || {
+            log.lock().unwrap().len() == 1
+        });
+        // The listener skips ahead to the fourth song.
+        analyzer.set_wanted(vec![songs[3].clone()]);
+        until("the fourth measurement", || {
+            matches!(analyzer.lookup(&songs[3]), Some(Entry::Done(Some(_))))
+        });
+        assert_eq!(
+            *log.lock().unwrap(),
+            [PathBuf::from("first.flac"), PathBuf::from("fourth.flac")]
+        );
+        for skipped in &songs[..3] {
+            assert_eq!(
+                analyzer.lookup(skipped),
+                None,
+                "{skipped:?} can be asked for again"
+            );
+        }
+        analyzer.request(&songs[0]);
+        assert_eq!(analyzer.lookup(&songs[0]), Some(Entry::Pending));
+        // Let the long measurement go, so the thread ends with the test.
+        analyzer.set_wanted(Vec::new());
     }
 }

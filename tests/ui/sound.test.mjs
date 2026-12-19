@@ -208,6 +208,50 @@ test('an open window is not redrawn under a held band and follows the host once 
   env.take();
 });
 
+test('a band dragged away and back, then let go with no change event, still ends the hold and sends the curve it ended on', () => {
+  send({ eqOn: true, preset: 'rock', steps: ROCK });
+  settings.setSettingsTab('audio');
+  const dialog = env.el('#settings');
+  dialog.querySelector = sel => sel === '.sbody' ? { scrollTop: 0 } : null;
+  dialog.open = true;
+  env.take();
+  bandInput(slider(3, 10));
+  bandInput(slider(3, ROCK[3]));
+  // The browser fires no change event for a value that ends where it started, so only the pointer release calls bandEnd.
+  dialog.innerHTML = 'stale';
+  send({ eqOn: true, preset: 'custom', steps: ROCK });
+  assert.equal(dialog.innerHTML, 'stale', 'held: not redrawn');
+  assert.equal(eqDragging(), true);
+  bandEnd();
+  assert.equal(eqDragging(), false);
+  assert.deepEqual(sent().at(-1), { preset: 'custom', eqOn: true, custom: ROCK });
+  send({ eqOn: true, preset: 'custom', steps: ROCK });
+  assert.notEqual(dialog.innerHTML, 'stale', 'later host updates are drawn again');
+  dialog.open = false;
+  env.take();
+});
+
+test('a window held back while a band was moved is redrawn when it is let go, also with nothing left to send', () => {
+  send({});
+  settings.setSettingsTab('audio');
+  const dialog = env.el('#settings');
+  dialog.querySelector = sel => sel === '.sbody' ? { scrollTop: 0 } : null;
+  dialog.open = true;
+  bandInput(slider(2, 4));
+  env.take();
+  // The answer to the first move comes back while the band is still held, and the window waits.
+  dialog.innerHTML = 'stale';
+  send({ eqOn: true, preset: 'custom', steps: [0, 0, 4, 0, 0, 0, 0, 0, 0, 0] });
+  assert.equal(dialog.innerHTML, 'stale');
+  // Nothing more was moved, so bandEnd sends nothing and the held answer is drawn.
+  bandEnd();
+  assert.deepEqual(sent(), []);
+  assert.notEqual(dialog.innerHTML, 'stale');
+  assert.match(dialog.innerHTML, /value="4"/);
+  dialog.open = false;
+  env.take();
+});
+
 test('while SoundCloud plays the controls are locked, say why, show the saved choice and send nothing', () => {
   send({ eqOn: true, preset: 'rock', steps: ROCK, normalization: 'album' });
   asSong('sc.1', { sc: { link: 'https://soundcloud.com/a/b' } });
@@ -317,7 +361,9 @@ test('the output device picker and the equalizer share the Audio page and keep t
 test('the page wires the sliders, the let go and the lock for a SoundCloud song', () => {
   const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
   assert.match(read('ui/js/main.js'), /input\[type=range\]\[data-band\]'\)\) bandEnd\(\)/);
-  assert.match(read('ui/js/host.js'), /!eqDragging\(\)\) refreshSettings\(\)/);
+  assert.match(read('ui/js/main.js'), /\['pointerup', 'pointercancel'\]\) document\.addEventListener\(type, \(\) => bandEnd\(\), true\)/);
+  assert.match(read('ui/js/views/settings.js'), /addEventListener\('close', \(\) => \{ bandEnd\(\);/);
+  assert.match(read('ui/js/host.js'), /eqDragging\(\)\) holdRefresh\(\); else refreshSettings\(\)/);
   assert.match(read('ui/js/player/nowplaying.js'), /s\.apple \|\| s\.sc/);
   assert.match(read('ui/styles/settings.css'), /input\.eqrange\{writing-mode:vertical-lr/);
 });

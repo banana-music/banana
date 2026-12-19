@@ -232,7 +232,8 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  const {top,counts} = r;
  const active = counts[selected] ? selected : 'all';
  if (selected===tab && active!==selected) tab=active;
- ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null});
+ // A song picked here plays on its own, followed by related songs: the other results are never queued.
+ ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null,solo:true});
  const chips = tabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
  const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div>
@@ -316,7 +317,7 @@ export function searchAction(act,b) {
    if (item.kind==='artist') {
     ensureAppleArtist(item.catalogId,true);
     const artist = appleArtistOf(item.catalogId);
-    if (artist?.state==='done' && artist.songs.length) A.playList(artist.songs,0,null,false);
+    if (artist?.state==='done' && artist.songs.length) A.playList(artist.songs,0,{kind:'appleArtist',id:item.catalogId,title:item.name||item.title||''},false);
     else if (artist?.state==='loading') artist.playFromSearch=route;
     else go({name:'appleArtist',id:item.catalogId});
    } else if (act==='findPlay') actCollection(item.ref,item.title||item.name,{});

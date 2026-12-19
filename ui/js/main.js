@@ -190,8 +190,6 @@ document.addEventListener('click', e => {
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
   case 'jump': A.jump(+b.dataset.key); break;
-  case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
-  case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;
   case 'skipU': A.skipUnavailable(+b.dataset.key); break;
@@ -250,6 +248,8 @@ document.addEventListener('change', e => {
  // A band slider that is let go sends its last value and lets the window follow the host again.
  if (t.matches('input[type=range][data-band]')) bandEnd();
 });
+// A band slider that is dragged away and back fires no change event, and the pointer can be let go off the slider.
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => bandEnd(), true);
 document.addEventListener('focusout', e => {
  const t = e.target;
  if (t.id === 'plTitle') {

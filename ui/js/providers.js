@@ -113,8 +113,10 @@ export function applyProviderAccounts(payload) {
  for (const id of SERVICES) {
   if (hadFixture || previous[id]?.status !== accounts[id].status || previous[id]?.account !== accounts[id].account) P.retryInFlight.delete(id);
  }
- for (const id of failed) if (!P.retryDue.has(id)) P.retryDue.set(id, Date.now() + SYNC_RETRY_MS);
- if (!P.retryPaused) scheduleSyncRetries();
+ // One reading of the clock sets the deadline and the timer's delay, so a tick between them cannot shorten the wait by a millisecond.
+ const now = Date.now();
+ for (const id of failed) if (!P.retryDue.has(id)) P.retryDue.set(id, now + SYNC_RETRY_MS);
+ if (!P.retryPaused) scheduleSyncRetries(now);
  return true;
 }
 
@@ -253,12 +255,11 @@ function runQuietRetry(id) {
 
 /* A failed service gets one quiet retry a minute after the failure is first seen. Identical account
    snapshots keep the deadline, pausing clears only timer handles and keeps deadlines for resume. */
-export function scheduleSyncRetries() {
+export function scheduleSyncRetries(now = Date.now()) {
  const failed = failedServices();
  for (const id of [...P.retryTimers.keys()]) if (!failed.includes(id)) clearTimer(id);
  for (const id of [...P.retryDue.keys()]) if (!failed.includes(id)) P.retryDue.delete(id);
  if (P.retryPaused) return;
- const now = Date.now();
  for (const id of failed) {
   if (P.retryTimers.has(id)) continue;
   let due = P.retryDue.get(id);

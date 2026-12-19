@@ -27,7 +27,7 @@ export const WIRE = {
      appleTrackArtists {tracks: [{id, artist}]}   the first artist of songs the page already has (id is the song's catalog id)
      appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?}   request is the id of the appleArtist
                                                message; at most 20 songs (track metadata) and 24 albums ({id, name, year?,
-                                               released?, trackCount?}); latest is one more album, the artist's latest release;
+                                               released?, trackCount?, reference?}); latest is one more album, the artist's latest release;
                                                similar at most 10 {id, name} artists the page may open; years the release year of
                                                some songs ({id, year}). The last three may be absent
      appleArtistArt {request, kind, id, art_url}  one picture after the page, kind artist|album|song|similar, id the catalog id
@@ -135,12 +135,15 @@ export function cleanReleased(v) {
 }
 const cleanYear = v => Number.isInteger(v) && v >= 1000 && v <= 2999 ? v : null;
 
+/* The reference the host issued to open an album of an artist page: a catalog album reference, else null (the card only shows). */
+const albumRef = r => { const ref = cleanRef(r); return ref && ref.kind === 'album' && ref.namespace === 'catalog' ? ref : null; };
+
 /* One album of an artist page, or null: a catalog id and a name, and the year, whole date and song count when they are sane. */
 function cleanAlbum(a) {
  if (!record(a) || !isAppleId(a.id)) return null;
  const title = str(a.name).trim();
  if (!title) return null;
- return {id: a.id, name: title, year: Number.isInteger(a.year) && a.year > 0 && a.year < 10000 ? a.year : null, released: cleanReleased(a.released), trackCount: Number.isInteger(a.trackCount) && a.trackCount > 0 && a.trackCount < 10000 ? a.trackCount : null, art: undefined};
+ return {id: a.id, name: title, year: Number.isInteger(a.year) && a.year > 0 && a.year < 10000 ? a.year : null, released: cleanReleased(a.released), trackCount: Number.isInteger(a.trackCount) && a.trackCount > 0 && a.trackCount < 10000 ? a.trackCount : null, ref: albumRef(a.reference), art: undefined};
 }
 
 /* One artist page: the request it answers, the artist, plain track metadata for the songs, plain albums, the latest release,

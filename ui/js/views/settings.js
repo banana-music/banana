@@ -27,7 +27,10 @@ export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, 
 export const LOCK_NOTE = 'Not adjustable in the demo yet.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The scanner does not do these yet, so each shows what it really does and cannot be changed.
-export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, preferEmbedded: {value: true, note: ALWAYS_ON_NOTE}};
+export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}};
+// The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
+// inside the file first, and the control says so instead of pretending to change it.
+const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
 // Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
    while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
@@ -48,6 +51,7 @@ export const lockOf = k => {
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
+ if (k === 'preferEmbedded') return artworkLock();
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
@@ -154,7 +158,7 @@ export function sectionHtml(id) {
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
      sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
-     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg.'),
+     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg. Changing it reads your folders again.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
   }
@@ -266,8 +270,10 @@ function soundControl(b) {
 /* A band slider sends the whole curve, at most once every BAND_GAP_MS while it moves and once more when it stops, so the
    host hears every stopping point. The window is not redrawn under the pointer while a slider is held. */
 export const BAND_GAP_MS = 40;
-let bandDraft = null, bandTimer = 0, bandQueued = false, bandHeld = false;
+let bandDraft = null, bandTimer = 0, bandQueued = false, bandHeld = false, bandStale = false;
 export const eqDragging = () => bandHeld;
+/* The host sent its settings while a band was held. The window is redrawn from them once the band is let go. */
+export function holdRefresh() { bandStale = true; }
 function sendBands() {
  bandTimer = 0;
  if (!bandQueued || !bandDraft) return;
@@ -288,9 +294,14 @@ export function bandInput(t) {
  if (!bandTimer) sendBands();
 }
 export function bandEnd() {
+ if (!bandHeld) return;
  clearTimeout(bandTimer); bandTimer = 0;
- if (bandQueued && bandDraft) { bandQueued = false; soundSetting('eqBands', bandDraft); }
- bandHeld = false; bandDraft = null;
+ const last = bandQueued ? bandDraft : null, stale = bandStale;
+ // Let go first, so an answer that comes back at once is drawn instead of held.
+ bandHeld = false; bandStale = false; bandQueued = false; bandDraft = null;
+ const sent = last ? soundSetting('eqBands', last) : false;
+ // With nothing more to send, no answer is coming: draw the one that was held back.
+ if (stale && !sent) refreshSettings();
 }
 // A settings slider: the same single writer as the switches, so a locked key is never written.
 export function rangeSetting(t) {
@@ -325,7 +336,7 @@ export function settingControl(b) {
 }
 export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { bandEnd(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { settingsTab = t; if (t === 'audio' && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.

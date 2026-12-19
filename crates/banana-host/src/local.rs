@@ -23,6 +23,8 @@ pub enum ShellRequest {
     PickFolder,
     RemoveRoot(u8),
     Rescan,
+    /// Scan again because the artwork choice changed. Never dropped as a repeat: the scan must use the latest choice.
+    RescanArtwork,
     ClearArtCache,
 }
 

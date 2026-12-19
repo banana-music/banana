@@ -1,4 +1,4 @@
-use banana_library::{ScanCache, scan};
+use banana_library::{ScanCache, ScanOptions, scan, scan_with};
 use serde::Deserialize;
 use std::{
     fs,
@@ -178,4 +178,140 @@ fn sidecar_uses_magic_bytes_and_ignores_art_above_the_dimension_limit() {
     assert!(route.ends_with(".jpg"));
     assert_eq!(second.art.get(route).unwrap().content_type, "image/jpeg");
     assert!(second.art.get(&format!("{route}?x")).is_none());
+}
+
+/// One folder holding a file with a PNG cover inside it and a JPEG cover.jpg beside it.
+fn both_covers(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let root = fixture_root();
+    let music = scratch.0.join("music");
+    fs::create_dir(&music).unwrap();
+    fs::copy(root.join("good/tone.flac"), music.join("tone.flac")).unwrap();
+    fs::copy(root.join("art/cover64.jpg"), music.join("cover.jpg")).unwrap();
+    (music, scratch.0.join("art"))
+}
+
+fn album_art_type(output: &banana_library::ScanOutput) -> String {
+    let route = output.library.albums[0].art.as_deref().expect("album art");
+    output.art.get(route).unwrap().content_type.to_owned()
+}
+
+#[test]
+fn the_cover_inside_the_file_wins_by_default_and_the_folder_picture_is_the_choice_when_it_is_off() {
+    let scratch = Scratch::new();
+    let (music, art) = both_covers(&scratch);
+    let cancel = AtomicBool::new(false);
+    let roots = [music];
+    // Default: the embedded PNG, as before the choice existed.
+    let default = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(album_art_type(&default), "image/png");
+    let on = scan_with(
+        &roots,
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        ScanOptions {
+            prefer_embedded: true,
+        },
+        |_| {},
+    );
+    assert_eq!(album_art_type(&on), "image/png");
+    // Off: cover.jpg comes first.
+    let off = scan_with(
+        &roots,
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        ScanOptions {
+            prefer_embedded: false,
+        },
+        |_| {},
+    );
+    assert_eq!(album_art_type(&off), "image/jpeg");
+    assert_eq!(off.library.artists[0].art, off.library.albums[0].art);
+}
+
+#[test]
+fn a_rescan_with_the_other_choice_reuses_the_cached_files_and_changes_only_the_picture() {
+    let scratch = Scratch::new();
+    let (music, art) = both_covers(&scratch);
+    let cancel = AtomicBool::new(false);
+    let roots = [music];
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert_eq!(album_art_type(&first), "image/png");
+    let flipped = scan_with(
+        &roots,
+        &first.cache,
+        &art,
+        &cancel,
+        ScanOptions {
+            prefer_embedded: false,
+        },
+        |_| {},
+    );
+    assert_eq!(album_art_type(&flipped), "image/jpeg");
+    assert_eq!(
+        flipped.library.songs, first.library.songs,
+        "the songs are untouched"
+    );
+    // The choice is kept in the cache: a library rebuilt from it picks the same picture without a scan.
+    let (rebuilt, _paths, rebuilt_art) = flipped
+        .cache
+        .snapshot(&roots, &art)
+        .expect("the roots still match");
+    let route = rebuilt.albums[0].art.as_deref().unwrap();
+    assert_eq!(rebuilt_art.get(route).unwrap().content_type, "image/jpeg");
+    // And back again.
+    let back = scan_with(
+        &roots,
+        &flipped.cache,
+        &art,
+        &cancel,
+        ScanOptions {
+            prefer_embedded: true,
+        },
+        |_| {},
+    );
+    assert_eq!(album_art_type(&back), "image/png");
+}
+
+#[test]
+fn with_no_folder_picture_either_choice_uses_the_embedded_cover_and_with_no_cover_at_all_there_is_none()
+ {
+    let scratch = Scratch::new();
+    let root = fixture_root();
+    let music = scratch.0.join("music");
+    fs::create_dir(&music).unwrap();
+    fs::copy(root.join("good/tone.flac"), music.join("tone.flac")).unwrap();
+    let art = scratch.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let roots = [music.clone()];
+    for prefer_embedded in [true, false] {
+        let out = scan_with(
+            &roots,
+            &ScanCache::default(),
+            &art,
+            &cancel,
+            ScanOptions { prefer_embedded },
+            |_| {},
+        );
+        assert_eq!(album_art_type(&out), "image/png", "{prefer_embedded}");
+    }
+    // A file with no cover and a folder picture: the folder picture serves either way.
+    fs::remove_file(music.join("tone.flac")).unwrap();
+    fs::copy(root.join("good/tone.wav"), music.join("tone.wav")).unwrap();
+    fs::copy(root.join("art/cover64.jpg"), music.join("cover.jpg")).unwrap();
+    for prefer_embedded in [true, false] {
+        let out = scan_with(
+            &roots,
+            &ScanCache::default(),
+            &art,
+            &cancel,
+            ScanOptions { prefer_embedded },
+            |_| {},
+        );
+        assert_eq!(album_art_type(&out), "image/jpeg", "{prefer_embedded}");
+    }
+    fs::remove_file(music.join("cover.jpg")).unwrap();
+    let bare = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    assert!(bare.library.albums[0].art.is_none());
 }

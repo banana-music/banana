@@ -523,19 +523,20 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.match(html, /data-act="applePlay"[^>]*aria-label="Play First album"/);
   env.take();
   act('applePlay', 'Play Song 1');
-  let calls = env.take();
+  const only = list => list.filter(c => ['playNow', 'playNext', 'addToEnd', 'appleBrowse'].includes(c[0]));
+  let calls = only(env.take());
   assert.deepEqual(calls.map(c => c[0]), ['playNow']);
   assert.deepEqual(calls[0][1].track.identity, { catalog: 'c1' });
   act('applePlay', 'Play First album');
-  assert.deepEqual(env.take(), [['appleBrowse', { view: 'albumTracks', detail: ref('album', 'a1'), refresh: false }]]);
+  assert.deepEqual(only(env.take()), [['appleBrowse', { view: 'albumTracks', detail: ref('album', 'a1'), refresh: false }]]);
   assert.equal(router.route.name, 'home', 'Play does not leave the page');
   page(lastId('albumTracks'), 'albumTracks', [row(11), row(12, { availability: 'unavailable' }), row(13)], { detail: ref('album', 'a1') });
-  calls = env.take();
+  calls = only(env.take());
   assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c11'], ['playNext', 'c13']], 'unavailable rows are never sent');
   // Add to queue from the More menu, with the page already loaded: no second read.
   act('appleMore', 'More options for First album');
   env.el('#menu')._onPick('queue');
-  calls = env.take();
+  calls = only(env.take());
   assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['addToEnd', 'c11'], ['addToEnd', 'c13']], 'Add to queue appends in collection order (addToEnd is sent first to last)');
   // Open goes to the album page and reuses the loaded tracks.
   act('appleOpen', 'Open First album');
@@ -599,7 +600,7 @@ test('a row plays from its own occurrence, so a repeated song starts at the row 
   back();
 });
 
-test('a partial or long list names how many songs really go to the queue', () => {
+test('a partial or long list names how many songs really go to the queue', async () => {
   const { rec } = connect();
   const pref = ref('playlist', 'p70', 'library');
   page(rec, 'recommendations', [shelf('g1', 'Mix', [plCard('p70', 'Long list')])]);
@@ -617,14 +618,27 @@ test('a partial or long list names how many songs really go to the queue', () =>
   try {
     env.take();
     browseAct('appleListPlay', el(/data-act="appleListPlay" data-ai="(a\d+)"/.exec(view())[1]));
-    const sent = env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext');
-    assert.equal(sent.length, QUEUE_CAP + 1, 'the pick and at most QUEUE_CAP more');
+    const queueOp = c => c[0] === 'playNow' || c[0] === 'playNext' || c[0] === 'playNextRun';
+    const firstBatch = env.take().filter(queueOp);
+    assert.equal(firstBatch.length, QUEUE_CAP + 1, 'the pick and the first batch of QUEUE_CAP more are sent at once');
+    const deadline = Date.now() + 4000;
+    while (env.calls.filter(queueOp).length < 75 - firstBatch.length) {
+      assert.ok(Date.now() < deadline, 'the rest of the long list arrives in the next paced batch');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const sent = firstBatch.concat(env.take().filter(queueOp));
+    assert.equal(sent.length, 75, 'every loaded song reaches the queue, not just the first 61');
+    const visible = Array.from({ length: 75 }, (_, n) => 'c' + (500 + n));
+    assert.equal(sent[0][1].track.identity.catalog, visible[0], 'the first row plays now');
+    assert.ok(sent.slice(1).every(([op]) => op === 'playNextRun'), 'the rest of a long list is one run');
+    assert.deepEqual(sent.slice(1).map(([, p]) => p.track.identity.catalog), visible.slice(1), 'the rest follow in visible order across batches, nearest first');
+    assert.deepEqual(sent.slice(1).map(([, p]) => p.join), sent.slice(1).map((_, n) => n > 0), 'only the first song of the run starts it, later batches join behind it');
     // A row near the end sends only the rows after it.
     const rowsAi = [...view().matchAll(/<tr tabindex="0" data-song="[^"]+" data-ai="(a\d+)"/g)].map(m => m[1]);
     browseRowPlay({ dataset: { ai: rowsAi[70] } });
-    assert.equal(env.take().filter(c => c[0] === 'playNow' || c[0] === 'playNext').length, 5);
+    assert.equal(env.take().filter(queueOp).length, 5);
   } finally { A.playList = real; }
-  assert.deepEqual(titles, ['Long list (first 61 songs)', 'Long list (5 songs)']);
+  assert.deepEqual(titles, ['Long list (75 songs)', 'Long list (5 songs)']);
   back();
 });
 
@@ -1140,6 +1154,47 @@ test('Home shows the most-played chart shelf with See all and real genre chips t
  assert.match(html, /class="eyebrow">Apple Music chart<\/div><h1>Pop<\/h1>/);
  assert.match(html, /Most played/);
  assert.match(html, /aria-label="Play Song 7"/);
+});
+
+function openPopGenre() {
+ const { rec, recent, charts, genres } = connectDiscovery();
+ page(rec, 'recommendations', []);
+ page(recent, 'recent', []);
+ page(charts, 'charts', [row(1)]);
+ page(genres, 'genres', [genreCard('g1', 'Pop'), genreCard('g2', 'Rock')]);
+ const html = view();
+ const ai = /data-act="appleGenreOpen" data-ai="(a\d+)" data-fk="genre:g1"/.exec(html)[1];
+ browseAct('appleGenreOpen', { dataset: { ai } });
+ return lastId('charts');
+}
+
+test('an expired genre handle refreshes the genre feed once and reopens the same named genre with its new handle', () => {
+ const chartId = openPopGenre();
+ env.take(); sentLog.length = 0;
+ failed(chartId, 'charts', 'stale', { detail: ref('genre', 'g1') });
+ assert.deepEqual(browses(), [{ view: 'genres', refresh: true }], 'the owning genre feed is refreshed before the retry');
+ const refresh = lastId('genres');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'genres', [genreCard('n7', 'Rock'), genreCard('n8', 'Pop')]);
+ assert.deepEqual(browses(), [{ view: 'charts', detail: ref('genre', 'n8'), refresh: false }], 'the chart is read once with the fresh handle');
+ assert.equal(router.route.name, 'appleList');
+ assert.equal(router.route.ref.id, 'n8');
+ assert.equal(router.route.title, 'Pop');
+ assert.match(String(router.route.sub), /Most played/, 'the page keeps its subtitle');
+ page(lastId('charts'), 'charts', [row(9)], { detail: ref('genre', 'n8') });
+ assert.match(view(), /aria-label="Play Song 9"/);
+});
+
+test('an expired genre that the refreshed feed no longer lists ends on the honest line and never loops', () => {
+ const chartId = openPopGenre();
+ env.take(); sentLog.length = 0;
+ failed(chartId, 'charts', 'notFound', { detail: ref('genre', 'g1') });
+ const refresh = lastId('genres');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'genres', [genreCard('n7', 'Rock')]);
+ assert.deepEqual(browses(), [], 'no chart read is sent for a genre that is gone');
+ assert.match(view(), /This Apple Music item is no longer available\./);
+ assert.doesNotMatch(view(), /browseRetry/);
 });
 
 test('empty genre or chart lists are omitted instead of inventing shelves, and a genre failure stays scoped', () => {

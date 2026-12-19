@@ -30,6 +30,13 @@ pub enum Command {
     PlayNext {
         track: TrackMeta,
     },
+    /// One song of a long Play next list, sent in order and in batches: with `join` false it starts a run at the front of the
+    /// picks, with `join` true it lands right behind the last song of that run (at the front when the run is gone), so a later
+    /// batch plays after the songs sent before it and ahead of every older queue entry.
+    PlayNextRun {
+        track: TrackMeta,
+        join: bool,
+    },
     /// Add to queue: the track plays after every pick and the whole collection lane.
     AddToEnd {
         track: TrackMeta,
@@ -304,6 +311,8 @@ pub struct Session {
     slot_status: BTreeMap<EntryId, SlotStatus>,
     unavailable: BTreeMap<TrackIdentity, UnavailableReason>,
     windows: VecDeque<Vec<Entry>>,
+    /// The last song of the Play next run in progress (see [`Command::PlayNextRun`]). Only trusted while it is still among the picks.
+    run_tail: Option<EntryId>,
 }
 
 impl Session {
@@ -507,6 +516,7 @@ impl Session {
     fn command(&mut self, command: Command, changes: &mut Changes) {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
+            Command::PlayNextRun { track, join } => self.queue_pick_run(track, join, changes),
             Command::AddToEnd { track } => self.queue_add_to_end(track, changes),
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
@@ -965,6 +975,34 @@ impl Session {
 }
 
 impl Session {
+    /// A song of a Play next run: the first goes to the front like any pick, each next one right behind the one before it.
+    fn queue_pick_run(&mut self, track: TrackMeta, join: bool, changes: &mut Changes) {
+        let at = if join {
+            self.run_tail
+                .and_then(|tail| self.queue.picks.iter().position(|entry| entry.id == tail))
+                .map_or(0, |index| index + 1)
+        } else {
+            0
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let entry = self.new_entry(track, Origin::Pick);
+        let (id, title) = (entry.id, entry.track.title.clone());
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted { entries: vec![id] },
+        );
+        self.queue.picks.insert(at, entry);
+        self.run_tail = Some(id);
+        changes.load();
+        changes.say(NoticeKind::Added { title, then }, undo);
+    }
+
     fn queue_pick(&mut self, track: TrackMeta, origin: Origin, changes: &mut Changes) {
         let then = self
             .queue

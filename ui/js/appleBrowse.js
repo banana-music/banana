@@ -1,7 +1,7 @@
 import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
-import {A, QUEUE_CAP, hasOp, live, send} from './host.js';
+import {A, hasOp, live, send} from './host.js';
 import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedCatalogId, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
 import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
@@ -529,6 +529,8 @@ function followLater(entry, cursor, quiet, showLoading = true) {
    and a second refusal settles honestly. Playback commands are never retried here: host command errors are not correlated,
    so replaying a batch could repeat accepted commands or restart playback after an unrelated refusal. */
 const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTracks' : ref.kind === 'playlist' ? 'playlistTracks' : ref.kind === 'artist' ? 'artistAlbums' : null;
+/* A genre chip opens a chart page (view charts). It is not an album, playlist or artist page, so cards elsewhere never open it. */
+const recoveryViewOf = ref => ref && ref.kind === 'genre' ? 'charts' : detailViewOf(ref);
 const cardStableKey = it => it && it.kind === 'card'
  ? 'card|' + it.ref.namespace + '|' + it.ref.kind + '|' + it.title + '|' + (it.subtitle || '') + '|' + (it.trackCount == null ? '' : it.trackCount)
  : '';
@@ -569,6 +571,9 @@ function matchFreshCard(entry, original) {
  });
  const exact = exactRefCard || catalogCard;
  if (exact) return {exact, fallback: null, ambiguous: false};
+ // Apple names its genres and each name appears once in the genre feed, so the one genre card with the same name is the same
+ // genre even when its handle changed. (Playlists and albums keep the stricter rule: a lookalike is never trusted.)
+ if (wantRef && wantRef.kind === 'genre' && candidates.length === 1) return {exact: candidates[0], fallback: null, ambiguous: false};
  return {exact: null, fallback: candidates.length === 1 ? candidates[0] : null, ambiguous: candidates.length > 1};
 }
 function matchFreshShelf(entry, origin) {
@@ -643,9 +648,10 @@ function makeRecoveryHandler(entry, origin, retryMode) {
    if (freshItem.title) title = freshItem.title;
   } else {
    freshRef = cleanRef(freshItem.ref);
-   title = freshItem.title; sub = freshItem.subtitle;
+   title = freshItem.title;
+   if (freshRef && freshRef.kind !== 'genre') sub = freshItem.subtitle;
   }
-  const fits = freshRef && (origin.kind === 'shelf' ? freshRef.kind === 'shelf' : detailViewOf(freshRef) === entry.view);
+  const fits = freshRef && (origin.kind === 'shelf' ? freshRef.kind === 'shelf' : recoveryViewOf(freshRef) === entry.view);
   if (!fits) { fail(entry, retryMode, 'notFound'); return; }
   const genre = origin.kind === 'shelf' ? undefined : freshItem.genre;
   remapDetail(entry, freshRef, title, sub, genre);
@@ -1025,7 +1031,7 @@ export function onAppleBrowseState(p) {
  if (!viewOn(SIDEBAR_VIEW)) dropSidebar();
  leaveDeadRoutes();
  syncAppleSidebar();
- if (route.name === 'home' || route.name === 'appleList' || route.name === 'library' || route.name === 'liked' || route.name === 'search') renderView({keepFocus: true});
+ if (route.name === 'home' || route.name === 'appleList' || route.name === 'appleArtist' || route.name === 'library' || route.name === 'liked' || route.name === 'search') renderView({keepFocus: true});
 }
 
 /* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */
@@ -1171,11 +1177,12 @@ function playLoadedNow(entry, title, {queue = false, shuffle = false, at = 0, vi
  if (!ids.length) { toast(BROWSE_LINES.nothingPlayable(title)); return false; }
  if (queue) { A.addToQueue(ids); return true; }
  const start = Math.min(Math.max(0, at), ids.length - 1);
- // The queue path sends the picked song and at most QUEUE_CAP more, so the label names what is really sent.
- const sent = Math.min(shuffle ? ids.length : ids.length - start, QUEUE_CAP + 1);
- // The label always names the bounded slice that is sent: the wire cannot prove a whole collection complete.
- const label = title + ' (' + (start === 0 && !shuffle ? 'first ' : '') + sent + (sent === 1 ? ' song)' : ' songs)');
- A.playList(ids, start, {kind: 'apple', id: entry.key, title: label}, shuffle, !!at);
+ // Every loaded song from the start (or the whole loaded list for Shuffle) is sent; a longer list arrives in paced batches.
+ const sent = shuffle ? ids.length : ids.length - start;
+ // The label names the slice that is played: from the picked row to the end of what is loaded here.
+ const label = title + ' (' + sent + (sent === 1 ? ' song)' : ' songs)');
+ // An Apple playlist or album plays only its own songs: nothing is added after it, not even by Autoplay.
+ A.playList(ids, start, {kind: 'apple', id: entry.key, title: label, bounded: entry.view === 'playlistTracks' || entry.view === 'albumTracks'}, shuffle, !!at);
  if (entry.view === 'playlistTracks' && entry.detail) noteApplePlayed(entry.detail);
  return true;
 }
@@ -1402,7 +1409,7 @@ export function browseAct(act, el) {
   }
   case 'appleGenreOpen': {
    const it = x && x.item;
-   if (it && it.kind === 'card' && it.ref && it.ref.kind === 'genre' && viewOn('charts')) openList('charts', it.ref, it.title, BROWSE_LINES.mostPlayed);
+   if (it && it.kind === 'card' && it.ref && it.ref.kind === 'genre' && viewOn('charts')) openList('charts', it.ref, it.title, BROWSE_LINES.mostPlayed, cardOrigin(x.entry, it));
    return true;
   }
   case 'applePlay': {

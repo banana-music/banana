@@ -19,6 +19,8 @@ pub enum LibraryRequest {
     RemoveFolder(usize),
     /// Scan the saved folders again.
     Rescan,
+    /// Scan again because the artwork choice changed. Runs even right after another scan request.
+    RescanArtwork,
     /// Delete the artwork cache and rebuild it.
     ClearArtCache,
 }
@@ -29,6 +31,7 @@ impl From<ShellRequest> for LibraryRequest {
             ShellRequest::PickFolder => Self::PickFolder,
             ShellRequest::RemoveRoot(index) => Self::RemoveFolder(usize::from(index)),
             ShellRequest::Rescan => Self::Rescan,
+            ShellRequest::RescanArtwork => Self::RescanArtwork,
             ShellRequest::ClearArtCache => Self::ClearArtCache,
         }
     }

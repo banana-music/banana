@@ -9,7 +9,7 @@ use banana_audio::PathResolver;
 use banana_core::ids::LocalId;
 use banana_host::{HostMode, Router, ShellRequest};
 use banana_ipc::{Inbound, LibMode, Outbound, ScanStatus, Skipped};
-use banana_library::{ArtIndex, PathIndex, ScanCache, ScanOutput, scan};
+use banana_library::{ArtIndex, PathIndex, ScanCache, ScanOptions, ScanOutput, scan};
 use banana_playback::{FakePlaybackEngine, FakeScript};
 use banana_store::{LibraryRoots, MemoryPrefsBackend, Preferences, load_roots, roots_backend};
 use serde_json::{Value, json};
@@ -80,6 +80,8 @@ struct FakeScanner {
     steps: Mutex<VecDeque<Step>>,
     output: ScanOutput,
     calls: Mutex<Vec<Vec<PathBuf>>>,
+    /// The choices each scan was started with, in order.
+    options: Mutex<Vec<ScanOptions>>,
     started: Mutex<mpsc::Sender<()>>,
 }
 
@@ -90,6 +92,7 @@ impl FakeScanner {
             steps: Mutex::new(steps.into()),
             output,
             calls: Mutex::default(),
+            options: Mutex::default(),
             started: Mutex::new(tx),
         });
         (scanner, rx)
@@ -98,9 +101,26 @@ impl FakeScanner {
     fn calls(&self) -> Vec<Vec<PathBuf>> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn options(&self) -> Vec<ScanOptions> {
+        self.options.lock().unwrap().clone()
+    }
 }
 
 impl Scanner for FakeScanner {
+    fn scan_with(
+        &self,
+        roots: &[PathBuf],
+        previous: &ScanCache,
+        art_dir: &Path,
+        cancel: &AtomicBool,
+        options: ScanOptions,
+        progress: &mut dyn FnMut(u32),
+    ) -> ScanOutput {
+        self.options.lock().unwrap().push(options);
+        self.scan(roots, previous, art_dir, cancel, progress)
+    }
+
     fn scan(
         &self,
         roots: &[PathBuf],
@@ -418,6 +438,7 @@ fn setup(
         art_dir: scratch.art_dir(),
         indexes: Arc::clone(&indexes),
         scanner,
+        scan_options: ScanOptions::default(),
         engine: Box::new(|_| Box::new(FakePlaybackEngine::new(FakeScript::default()))),
     };
     (setup, indexes)
@@ -820,7 +841,97 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
     }
 }
 
+// ---- The artwork choice ---------------------------------------------------
+
+#[test]
+fn the_runtime_starts_every_scan_with_the_artwork_choice_it_was_given() {
+    let scratch = Scratch::new("artchoice");
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (mut setup, _indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    setup.scan_options = ScanOptions {
+        prefer_embedded: false,
+    };
+    let (tx, events) = mpsc::channel();
+    let runtime = LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    assert!(matches!(
+        events.recv_timeout(WAIT).unwrap(),
+        WorkerEvent::Done { .. }
+    ));
+    let mut runtime = runtime;
+    runtime.rescan();
+    started.recv_timeout(WAIT).unwrap();
+    runtime.set_scan_options(ScanOptions {
+        prefer_embedded: true,
+    });
+    assert_eq!(
+        scanner.options().len(),
+        2,
+        "setting the choice starts no scan by itself"
+    );
+    runtime.rescan();
+    started.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        scanner
+            .options()
+            .iter()
+            .map(|options| options.prefer_embedded)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+}
+
+#[test]
+fn changing_the_artwork_choice_in_the_page_scans_again_with_the_new_choice_even_in_a_burst() {
+    let scratch = Scratch::new("artcore");
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) =
+        start_core(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    started.recv_timeout(WAIT).unwrap(); // the start-up scan: the cover inside the file first
+    let settings = wait_settings(&events, |_| true);
+    assert!(settings.prefer_embedded);
+    let choice = |value: bool| {
+        ui_frame(
+            "setSetting",
+            json!({"key": "preferEmbedded", "value": value}),
+        )
+    };
+    // Off, then straight back on: both changes scan, because a scan must never use an older choice than the page shows.
+    core.send(choice(false)).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    core.send(choice(true)).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        scanner
+            .options()
+            .iter()
+            .map(|options| options.prefer_embedded)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    // The same value again changes nothing and scans nothing.
+    core.send(choice(true)).unwrap();
+    assert!(started.recv_timeout(Duration::from_millis(300)).is_err());
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 // ---- The request gate -----------------------------------------------------
+
+#[test]
+fn an_artwork_rescan_is_never_dropped_as_a_repeat() {
+    let start = Instant::now();
+    let mut gate = RequestGate::default();
+    assert!(gate.admit(LibraryRequest::Rescan, start));
+    assert!(gate.admit(LibraryRequest::RescanArtwork, start));
+    assert!(gate.admit(LibraryRequest::RescanArtwork, start));
+    // It does not arm the debounce for the page's own Rescan button either.
+    let mut gate = RequestGate::default();
+    assert!(gate.admit(LibraryRequest::RescanArtwork, start));
+    assert!(gate.admit(LibraryRequest::Rescan, start));
+}
 
 #[test]
 fn the_gate_lets_one_dialog_through_until_it_closes() {

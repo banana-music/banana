@@ -10,10 +10,10 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 
-use banana_core::sound::{LoudnessSource, Normalization};
+use banana_core::sound::Normalization;
 
 use crate::decode::Decoder;
-use crate::loudness::{Analyzer, Entry, Key, Norm, Tags, key_of};
+use crate::loudness::{Analyzer, Key, Settling, Tags, key_of};
 use crate::output::{self, Controls, DeviceEvent, Frame, LiveStream, Pipe};
 use crate::{EngineCmd, OutputSettings, PathResolver};
 use banana_playback::OutputPath;
@@ -28,53 +28,8 @@ struct Slot {
     /// The file's loudness tags, and the cache key for measuring it when it has none.
     tags: Tags,
     key: Option<Key>,
-    opened: Instant,
-    /// Settled once the song's gains are known.
-    norm: Option<Norm>,
-}
-
-/// How long a song that is about to start waits for its measurement before it plays at its own level.
-const MEASURE_WAIT: Duration = Duration::from_secs(3);
-
-/// The loudness gains for the song at the front of the queue. `None` means wait: the song has
-/// not started, it has no tags, and its measurement is still running.
-fn norm_of(
-    slot: &mut Slot,
-    analyzer: &Analyzer,
-    mode: Normalization,
-    starting: bool,
-) -> Option<Norm> {
-    if let Some(norm) = slot.norm {
-        return Some(norm);
-    }
-    if let Some(norm) = slot.tags.norm() {
-        slot.norm = Some(norm);
-        return Some(norm);
-    }
-    let Some(key) = &slot.key else {
-        let norm = Norm::with_source(LoudnessSource::Unavailable);
-        slot.norm = Some(norm);
-        return Some(norm);
-    };
-    if mode == Normalization::Off {
-        // Nothing is measured until the listener asks for normalization.
-        return Some(Norm::UNITY);
-    }
-    analyzer.request(key);
-    match analyzer.lookup(key) {
-        Some(Entry::Done(Some(measured))) => {
-            let norm = measured.norm();
-            slot.norm = Some(norm);
-            Some(norm)
-        }
-        Some(Entry::Done(None)) => {
-            let norm = Norm::with_source(LoudnessSource::Unavailable);
-            slot.norm = Some(norm);
-            Some(norm)
-        }
-        _ if starting && slot.opened.elapsed() < MEASURE_WAIT => None,
-        _ => Some(Norm::with_source(LoudnessSource::Measuring)),
-    }
+    /// Where the song's gains stand. Nothing waits for them.
+    settling: Settling,
 }
 
 struct Span {
@@ -90,6 +45,8 @@ struct Span {
 
 struct Worker {
     analyzer: Analyzer,
+    /// The normalization mode the analyzer was last told about.
+    planned_mode: Normalization,
     resolver: Arc<Resolver>,
     controls: Arc<Controls>,
     reports: Sender<PlayerReport>,
@@ -131,6 +88,7 @@ pub(crate) fn run(
     });
     let mut worker = Worker {
         analyzer,
+        planned_mode: Normalization::Off,
         resolver,
         controls,
         reports,
@@ -303,6 +261,7 @@ impl Worker {
         self.submitted = self.written;
         self.played = self.written;
         self.last_position = self.written;
+        self.plan_loudness();
     }
 
     fn load(&mut self, window: PlayerWindow) {
@@ -384,6 +343,7 @@ impl Worker {
             self.controls.playing.store(false, Ordering::Release);
         }
         self.window = Some(window);
+        self.plan_loudness();
         if self.unavailable && self.current.is_some() {
             self.fail(UnavailableReason::OutputUnavailable);
         }
@@ -418,8 +378,7 @@ impl Worker {
             entry: slot.entry,
             tags: decoder.tags(),
             key: key_of(&path),
-            opened: Instant::now(),
-            norm: None,
+            settling: Settling::default(),
             decoder,
         })
     }
@@ -459,6 +418,7 @@ impl Worker {
                 }),
             }
         }
+        self.plan_loudness();
     }
 
     fn fail(&mut self, reason: UnavailableReason) {
@@ -518,7 +478,29 @@ impl Worker {
         false
     }
 
+    /// Tells the analyzer which songs are still coming, so it drops the ones that were skipped,
+    /// and starts measuring every untagged song in the window at once, the current one first.
+    fn plan_loudness(&mut self) {
+        let mode = self.controls.sound.mode();
+        self.planned_mode = mode;
+        let wanted: Vec<Key> = self
+            .pending
+            .iter()
+            .filter(|slot| slot.tags.norm().is_none())
+            .filter_map(|slot| slot.key.clone())
+            .collect();
+        self.analyzer.set_wanted(wanted.clone());
+        if mode != Normalization::Off {
+            for key in &wanted {
+                self.analyzer.request(key);
+            }
+        }
+    }
+
     fn fill(&mut self) {
+        if self.controls.sound.mode() != self.planned_mode {
+            self.plan_loudness();
+        }
         if !self.current_ready {
             return;
         }
@@ -533,15 +515,11 @@ impl Worker {
             }
             let slot = &mut self.pending[0];
             let channels = pipe.format.channels;
-            let starting = self
-                .spans
-                .back()
-                .is_none_or(|span| span.entry != slot.entry);
             let mode = self.controls.sound.mode();
-            // A song with no tags waits for its measurement before its first sound.
-            let Some(norm) = norm_of(slot, &self.analyzer, mode, starting) else {
-                break;
-            };
+            // A song with no tags plays at its own level until its measurement is in.
+            let norm = slot
+                .settling
+                .norm(&slot.tags, slot.key.as_ref(), &self.analyzer, mode);
             if self.sample_cursor == self.samples.len() && !self.decoder_finished {
                 let result = slot.decoder.read(pipe.format, &mut self.samples);
                 self.sample_cursor = 0;

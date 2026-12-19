@@ -74,6 +74,7 @@ fn save_then_load_round_trips() {
         media_keys: false,
         sound: SoundSettings::default(),
         output_device: Some("wasapi:example".into()),
+        prefer_embedded_art: false,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
@@ -196,6 +197,10 @@ fn legacy_partial_json_fills_missing_fields_with_defaults() {
     assert!(loaded.muted);
     assert_eq!(loaded.schema, 1);
     assert!(loaded.close_to_tray);
+    assert!(
+        loaded.prefer_embedded_art,
+        "files written before the choice existed prefer the cover inside the file"
+    );
     assert_eq!(loaded.library_sync, LibrarySyncChoice::Ask);
 }
 

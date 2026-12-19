@@ -33,6 +33,9 @@ pub struct Preferences {
     pub sound: SoundSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_device: Option<String>,
+    /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
+    /// load as `true`.
+    pub prefer_embedded_art: bool,
 }
 
 impl Default for Preferences {
@@ -47,6 +50,7 @@ impl Default for Preferences {
             media_keys: true,
             sound: SoundSettings::default(),
             output_device: None,
+            prefer_embedded_art: true,
         }
     }
 }
