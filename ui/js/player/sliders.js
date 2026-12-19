@@ -29,17 +29,20 @@ export function fraction(el, clientX) {
 const durationMs = () => { const s = curSong(); return s ? s.durationMs || 0 : 0; };
 const disabled = el => el.getAttribute('aria-disabled') === 'true';
 const bar = () => $('#bar');
-const mark = (cls, on) => { const b = bar(); if (b && b.classList) b.classList.toggle(cls, on); };
+// The bar carries is-drag-seek / is-drag-vol (playbar.css); the slider itself carries is-drag, which the full-screen view and the
+// mini player style the same way.
+const mark = (cls, on, el) => { const b = bar(); if (b && b.classList) b.classList.toggle(cls, on); if (el && el.classList) el.classList.toggle('is-drag', on); };
 
 /* ---------- Seek ---------- */
-function showBubble(f, ms) {
- const b = $('#seek .bubble'); if (!b) return;
+const bubbleOf = el => el && el.id === 'seek' ? $('#seek .bubble') : el && typeof el.querySelector === 'function' ? el.querySelector('.bubble') : null;
+function showBubble(el, f, ms) {
+ const b = bubbleOf(el); if (!b) return;
  b.hidden = false; b.style.left = (f * 100) + '%'; b.textContent = fmt(ms);
 }
-export function hideBubble() { const b = $('#seek .bubble'); if (b) b.hidden = true; }
-function seekTo(f, send) {
+export function hideBubble(el) { const b = bubbleOf(el || $('#seek')); if (b) b.hidden = true; }
+function seekTo(el, f, send) {
  const ms = Math.round(f * durationMs());
- setSeekPreview(ms); tickProgress(); showBubble(f, ms);
+ setSeekPreview(ms); tickProgress(); showBubble(el, f, ms);
  if (send) A.seekPreview(ms);
  return ms;
 }
@@ -48,12 +51,12 @@ export const SEND_GAP_MS = 40;
 let sentSecond = null, sentPercent = null, sentAt = 0;
 const due = () => { const t = performance.now(); if (t - sentAt < SEND_GAP_MS) return false; sentAt = t; return true; };
 const seek = {
- start(el, f) { if (!durationMs()) return false; setSeekDrag(true); mark('is-drag-seek', true); sentSecond = Math.round(f * durationMs() / 1000); sentAt = performance.now(); seekTo(f, true); return true; },
- move(el, f) { const sec = Math.round(f * durationMs() / 1000); const send = sec !== sentSecond && due(); if (send) sentSecond = sec; seekTo(f, send); },
- end(el, f) { sentSecond = null; const ms = Math.round(f * durationMs()); setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seek(ms); tickProgress(); },
- cancel() { sentSecond = null; setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false); hideBubble(); A.seekCancel(); tickProgress(); },
- hover(el, f) { if (durationMs()) showBubble(f, Math.round(f * durationMs())); },
- leave() { hideBubble(); },
+ start(el, f) { if (!durationMs()) return false; setSeekDrag(true); mark('is-drag-seek', true, el); sentSecond = Math.round(f * durationMs() / 1000); sentAt = performance.now(); seekTo(el, f, true); return true; },
+ move(el, f) { const sec = Math.round(f * durationMs() / 1000); const send = sec !== sentSecond && due(); if (send) sentSecond = sec; seekTo(el, f, send); },
+ end(el, f) { sentSecond = null; const ms = Math.round(f * durationMs()); setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false, el); hideBubble(el); A.seek(ms); tickProgress(); },
+ cancel(el) { sentSecond = null; setSeekPreview(null); setSeekDrag(false); mark('is-drag-seek', false, el); hideBubble(el); A.seekCancel(); tickProgress(); },
+ hover(el, f) { if (durationMs()) showBubble(el, f, Math.round(f * durationMs())); },
+ leave(el) { hideBubble(el); },
  key(e) {
   const dur = durationMs(); if (!dur) return false;
   const to = {ArrowRight: position() + SEEK_STEP_MS, ArrowUp: position() + SEEK_STEP_MS, ArrowLeft: position() - SEEK_STEP_MS, ArrowDown: position() - SEEK_STEP_MS, Home: 0, End: dur}[e.key];
@@ -65,10 +68,10 @@ const seek = {
 
 /* ---------- Volume ---------- */
 const volume = {
- start(el, f) { mark('is-drag-vol', true); sentPercent = Math.round(f * 100); sentAt = performance.now(); A.volume(f * 100, false); return true; },
+ start(el, f) { mark('is-drag-vol', true, el); sentPercent = Math.round(f * 100); sentAt = performance.now(); A.volume(f * 100, false); return true; },
  move(el, f) { const pct = Math.round(f * 100), send = pct !== sentPercent && due(); if (send) sentPercent = pct; A.volume(f * 100, false, !send); },
- end(el, f) { sentPercent = null; A.volume(f * 100, false); mark('is-drag-vol', false); },
- cancel() { sentPercent = null; mark('is-drag-vol', false); renderVolume(); },
+ end(el, f) { sentPercent = null; A.volume(f * 100, false); mark('is-drag-vol', false, el); },
+ cancel(el) { sentPercent = null; mark('is-drag-vol', false, el); renderVolume(); },
  hover() {}, leave() {},
  key(e) {
   const to = {ArrowRight: S.volume + VOLUME_STEP, ArrowUp: S.volume + VOLUME_STEP, ArrowLeft: S.volume - VOLUME_STEP, ArrowDown: S.volume - VOLUME_STEP, Home: 0, End: 100}[e.key];
@@ -78,7 +81,11 @@ const volume = {
  }
 };
 const KINDS = {seek, vol: volume};
-const sliderOf = t => t && typeof t.closest === 'function' ? t.closest('#seek,#vol') : null;
+/* The bar's two sliders are found by id; the full-screen view and the mini player carry data-slider="seek" or "vol" on theirs and
+   run the very same code. */
+const SLIDERS = '#seek,#vol,[data-slider]';
+const sliderOf = t => t && typeof t.closest === 'function' ? t.closest(SLIDERS) : null;
+const kindOf = el => KINDS[el.dataset && el.dataset.slider ? el.dataset.slider : el.id];
 
 /* ---------- Pointer and keyboard wiring ---------- */
 let drag = null;
@@ -86,13 +93,13 @@ function finish(e, how) {
  if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.pointerId)) return;
  const d = drag; drag = null;
  if (d.el.releasePointerCapture) { try { d.el.releasePointerCapture(d.pointerId); } catch { /* already released */ } }
- if (how === 'end') d.kind.end(d.el, fraction(d.el, e.clientX)); else d.kind.cancel();
+ if (how === 'end') d.kind.end(d.el, fraction(d.el, e.clientX)); else d.kind.cancel(d.el);
 }
 export function initSliders(doc = document) {
  doc.addEventListener('pointerdown', e => {
   const el = sliderOf(e.target); if (!el || drag || disabled(el)) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
-  const kind = KINDS[el.id];
+  const kind = kindOf(el); if (!kind) return;
   e.preventDefault();
   if (typeof el.focus === 'function') el.focus({preventScroll: true});
   if (!kind.start(el, fraction(el, e.clientX))) return;
@@ -103,15 +110,15 @@ export function initSliders(doc = document) {
   if (drag) { if (e.pointerId === drag.pointerId) drag.kind.move(drag.el, fraction(drag.el, e.clientX)); return; }
   if (e.pointerType === 'touch') return;
   const el = sliderOf(e.target);
-  if (el && el.id === 'seek' && !disabled(el)) seek.hover(el, fraction(el, e.clientX));
+  if (el && kindOf(el) === seek && !disabled(el)) seek.hover(el, fraction(el, e.clientX));
  });
  doc.addEventListener('pointerup', e => finish(e, 'end'));
  doc.addEventListener('pointercancel', e => finish(e, 'cancel'));
  // A captured pointer that is lost without an up (the window lost focus, the element left the page) ends the drag as a cancel.
  doc.addEventListener('lostpointercapture', e => finish(e, 'cancel'));
- doc.addEventListener('pointerout', e => { if (!drag && sliderOf(e.target) && !sliderOf(e.relatedTarget)) seek.leave(); });
+ doc.addEventListener('pointerout', e => { const el = !drag ? sliderOf(e.target) : null; if (el && kindOf(el) === seek && el !== sliderOf(e.relatedTarget)) seek.leave(el); });
  doc.addEventListener('keydown', e => {
   const el = sliderOf(e.target); if (!el || disabled(el) || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (KINDS[el.id].key(e)) { e.preventDefault(); e.stopPropagation(); }
+  const kind = kindOf(el); if (kind && kind.key(e)) { e.preventDefault(); e.stopPropagation(); }
  });
 }

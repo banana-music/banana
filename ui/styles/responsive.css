@@ -2,6 +2,9 @@
 .main{container-type:inline-size;container-name:main}
 @media (max-width:1440px){:root{--np:300px}}
 @media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.rz-handle.right{display:none}.bar{grid-template-columns:minmax(0,1fr) 480px minmax(0,1fr)}}
+/* Below 1180px the Now playing panel is hidden, so its bar button has nothing to show: the Full screen button (nowplaying-views.css)
+   takes its place and the bar keeps the width it had. */
+@media (max-width:1180px){#npBtn{display:none}}
 /* Narrow windows: the player bar keeps both times and its controls in view, and the song title gives
    way first. Below 640px the volume slider and the panel button (the panel is hidden there anyway)
    leave; below 420px the bar art, Shuffle and Repeat leave so the title keeps some room. */
