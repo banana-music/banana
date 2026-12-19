@@ -157,7 +157,7 @@ export function batchKeys(e) {
  const row = t && t.closest ? t.closest(ROW) : null;
  const mod = e.ctrlKey || e.metaKey;
  if (mod && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
-  if (t && t.closest && t.closest('#np, #bar, dialog, #menu')) return false;
+  if (t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
   if (selectEvery()) { e.preventDefault(); return true; }
   return false;
  }

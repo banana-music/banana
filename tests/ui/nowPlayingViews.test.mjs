@@ -23,6 +23,7 @@ const fs = await import('../../ui/js/player/fullscreen.js');
 const mini = await import('../../ui/js/player/mini.js');
 const { likeableSong } = await import('../../ui/js/views/shared.js');
 const { shortcutGroups, resolveShortcut } = await import('../../ui/js/shortcuts.js');
+const reorder = await import('../../ui/js/reorder.js');
 
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 const ids = DEMO.songs.map(s => s.id);
@@ -472,4 +473,28 @@ test('the persisted pin is a plain boolean in the saved state, and the mode itse
  assert.doesNotMatch(src, /miniActive|mini-mode|miniMode/, 'Banana always starts in the full window');
  assert.equal(typeof Lib.songs.size, 'number');
  assert.equal(typeof bridge.onMessage, 'function');
+});
+
+test('the drawer drags and steps exactly like the panel: the same drag binding on #fs, the same one-moveTo drop, Alt+Arrow, and a redraw first cancels a drag', () => {
+ // initReorder binds the panel, the page and (new) the full-screen view; the drawer's rows are the panel's rows.
+ const bound = new Map();
+ const watch = sel => { const el = env.el(sel); el.addEventListener = (t, f, c) => { if (!bound.has(sel)) bound.set(sel, []); bound.get(sel).push(t); }; };
+ for (const sel of ['#np', '#view', '#fs']) watch(sel);
+ reorder.initReorder();
+ for (const t of ['pointerdown', 'click', 'dragstart', 'keydown']) assert.ok(bound.get('#fs').includes(t), '#fs listens for ' + t);
+ assert.deepEqual([...new Set(bound.get('#fs'))].sort(), [...new Set(bound.get('#np'))].sort(), 'the same set of listeners as the panel');
+ // dropping a drawer row sends ONE moveTo through the same function the panel uses
+ S.up = [10, 11, 12, 13].map((k, i) => ({ key: k, song: ids[i + 1] }));
+ env.take();
+ assert.equal(reorder.moveQueueEntry(['11', '12', '10', '13'], { from: 0, to: 2, id: '10' }), true);
+ assert.deepEqual(env.take(), [['moveTo', { entry: 10, before: 13 }]]);
+ // source: the binding, the scroller and the redraw guard
+ const src = read('ui/js/reorder.js');
+ assert.match(src, /if \(fsEl\) bindListDrag\(fsEl, \{\n  row: '\.uprow', handle: '\.upbtn'[^]*scroller: list => list\.querySelector\('\.fs-uplist'\)/);
+ assert.match(src, /if \(fsEl\) fsEl\.addEventListener\('keydown', altStep\)/);
+ assert.match(src, /const queueRoot = \(\) =>[^]*'#fsQueue' : '#np'/, 'keyboard focus goes back into the drawer when the step happened there');
+ assert.match(read('ui/js/player/fullscreen.js'), /cache\.queue = qk; cancelWithin\(q\);/);
+ assert.match(read('ui/js/batch.js'), /t\.closest\('#np, #fs, #mini, #bar, dialog, #menu'\)/, 'Ctrl+A in the views is not "select every song"');
+ assert.match(read('ui/styles/selection.css'), /\.uplist\.drag-on \.uprow\.lifted\{/, 'the drawer list is an .uplist, so it takes the lift and make-way styles');
+ assert.match(fs.queueHtml(), /class="uplist fs-uplist"/);
 });
