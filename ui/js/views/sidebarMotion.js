@@ -114,10 +114,27 @@ export const isDragging = () => drag !== null;
 export const dragJustEnded = () => justEnded;
 const markEnded = () => { justEnded = true; setTimeout(() => { justEnded = false; }, 0); };
 /* The drag arithmetic, pure so it can be checked: where the dragged row is (clamped so it cannot pass either end of its list),
-   which spot that means (the nearest whole row) and how far each other row moves to make way (one row pitch). */
-export const dragOffset = (travel, from, count, pitch) => Math.max(-from * pitch, Math.min((count - 1 - from) * pitch, travel));
-export const dragTarget = (off, from, count, pitch) => Math.max(0, Math.min(count - 1, from + Math.round(off / pitch)));
+   which spot that means (the nearest one) and how far each other row moves to make way (the dragged row's own pitch). */
 export const makeWay = (i, from, to, pitch) => i === from ? 0 : from < to && i > from && i <= to ? -pitch : from > to && i < from && i >= to ? pitch : 0;
+/* The same arithmetic for rows of different heights (an Up next row that can't play has a second line). `tops` are the rows'
+   tops measured from the first row, `heights` their own heights. A row's pitch is the distance to the next row; the last row's is its
+   height plus the gap the first two rows show. The dragged row's spots are where its top would sit in each place of the list:
+   the rows around it keep their order, so spot k is the pitches of the first k other rows added up. Rows it passes make way
+   by its own pitch. */
+export function dragGeometry(tops, heights, from) {
+ const n = tops.length, gap = n > 1 ? Math.max(0, tops[1] - tops[0] - heights[0]) : 0;
+ const pitches = tops.map((t, i) => i + 1 < n ? tops[i + 1] - t : heights[i] + gap);
+ const slot = [0];
+ for (let i = 0; i < n; i++) if (i !== from) slot.push(slot[slot.length - 1] + pitches[i]);
+ slot.length = n;
+ return {pitch: pitches[from], slot, top: tops[from]};
+}
+export const slotOffset = (travel, g) => Math.max(-g.top, Math.min(g.slot[g.slot.length - 1] - g.top, travel));
+export const slotTarget = (off, g) => {
+ let best = 0, dist = Infinity;
+ g.slot.forEach((s, k) => { const d = Math.abs(g.top + off - s); if (d < dist) { dist = d; best = k; } });
+ return best;
+};
 /* Within 40px of a scroller's top or bottom edge it scrolls 8px each time the pointer moves. `inset` pulls an edge in
    where something covers it (the sticky top bar over the page). Shared by the list drag and the drag-to-drop layer. */
 export function edgeScroll(el, y, inset = {}) {
@@ -177,10 +194,13 @@ export function bindListDrag(list, userHooks) {
 function begin(list, row, hooks) {
  const box = row.parentElement, els = rowsOf(box, hooks), z = zoom();
  const from = els.indexOf(row);
- // One row's pitch (the row and its gap), measured from the first two rows; the hook's default when there is only one.
- const h = els.length > 1 ? (els[1].getBoundingClientRect().top - els[0].getBoundingClientRect().top) / z : hooks.pitch;
+ // Each row's real position, so a taller row (an unavailable one) never skews the spots; the hook's default pitch when there is
+ // only one row.
+ const rects = els.map(e => e.getBoundingClientRect()), top0 = rects[0].top;
+ const geo = dragGeometry(rects.map(r => (r.top - top0) / z), rects.map(r => r.height / z), from);
+ if (els.length < 2) geo.slot = [0], geo.pitch = hooks.pitch;
  const scroller = hooks.scroller(list);
- drag = {list, box, els, from, to: from, h, scroller, hooks, scroll0: scroller.scrollTop, z};
+ drag = {list, box, els, from, to: from, geo, scroller, hooks, scroll0: scroller.scrollTop, z};
  scroller.classList.add(hooks.cls);
  els[from].classList.add('lifted');
  // A drag that began on text must not leave it selected behind the row.
@@ -192,13 +212,13 @@ function follow(dy, y) {
  const d = drag;
  edgeScroll(d.scroller, y, d.hooks.inset(d.scroller));
  // The dragged row follows the pointer with no transition and cannot go past the ends of its list.
- const off = dragOffset(dy / d.z + d.scroller.scrollTop - d.scroll0, d.from, d.els.length, d.h);
+ const off = slotOffset(dy / d.z + d.scroller.scrollTop - d.scroll0, d.geo);
  d.els[d.from].style.transform = 'translateY(' + off + 'px)';
- // The target spot is the nearest whole row; the rows between where the row started and where it is move by one row.
- d.to = dragTarget(off, d.from, d.els.length, d.h);
+ // The target spot is the nearest one; the rows between where the row started and where it is move by the row's own height.
+ d.to = slotTarget(off, d.geo);
  d.els.forEach((o, i) => {
   if (i === d.from) return;
-  const shift = makeWay(i, d.from, d.to, d.h);
+  const shift = makeWay(i, d.from, d.to, d.geo.pitch);
   o.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
  });
 }
@@ -221,7 +241,7 @@ function end(hooks) {
  };
  // Settle into the spot with a small overshoot; the lift scale and shadow go away at the same time.
  row.classList.remove('lifted'); row.classList.add('dropping');
- row.style.transform = 'translateY(' + (d.to - d.from) * d.h + 'px)';
+ row.style.transform = 'translateY(' + (d.geo.slot[d.to] - d.geo.top) + 'px)';
  if (motionReduced()) commit(); else setTimeout(commit, MOTION.drop);
 }
 export function cancel() {
