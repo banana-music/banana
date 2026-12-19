@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -76,7 +76,6 @@ pub(crate) struct Pipe {
 
 pub(crate) enum DeviceEvent {
     Open(Pipe),
-    Lost,
     Unavailable,
 }
 
@@ -194,25 +193,23 @@ impl Render {
     }
 }
 
-pub(crate) fn run(
+pub(crate) fn run_null(
     factory: SinkFactory,
-    clock_start: u64,
+    epoch: u64,
     controls: Arc<Controls>,
     events: Sender<DeviceEvent>,
 ) {
-    match factory {
-        SinkFactory::Null {
-            rate,
-            channels,
-            clock,
-        } => {
-            if let Some(format) = Format::new(rate, usize::from(channels)) {
-                null(format, &clock, clock_start, controls, &events);
-            } else {
-                let _ = events.send(DeviceEvent::Unavailable);
-            }
+    if let SinkFactory::Null {
+        rate,
+        channels,
+        clock,
+    } = factory
+    {
+        if let Some(format) = Format::new(rate, usize::from(channels)) {
+            null(format, &clock, epoch, controls, &events);
+        } else {
+            let _ = events.send(DeviceEvent::Unavailable);
         }
-        SinkFactory::Cpal => cpal_output(controls, &events),
     }
 }
 
@@ -246,57 +243,118 @@ fn null(
     }
 }
 
-fn cpal_output(controls: Arc<Controls>, events: &Sender<DeviceEvent>) {
-    let mut opening = open_default(&controls);
-    loop {
-        if let Ok((stream, pipe, failed)) = opening {
-            if events.send(DeviceEvent::Open(pipe)).is_err() {
-                return;
-            }
-            while !failed.load(Ordering::Acquire) {
-                if !wait(&controls, IDLE) {
-                    return;
+pub(crate) fn devices() -> Vec<banana_playback::OutputDevice> {
+    let host = cpal::default_host();
+    let default = host
+        .default_output_device()
+        .and_then(|device| device.id().ok());
+    host.output_devices()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| {
+            let id = device.id().ok()?;
+            let name = device.description().ok()?;
+            let system_default = default.as_ref() == Some(&id);
+            let id = id.to_string();
+            (id.len() <= 512 && !id.chars().any(char::is_control)).then(|| {
+                banana_playback::OutputDevice {
+                    id,
+                    name: name.name().chars().take(120).collect(),
+                    system_default,
                 }
-            }
-            drop(stream);
-            if events.send(DeviceEvent::Lost).is_err() {
-                return;
-            }
-        }
+            })
+        })
+        .take(32)
+        .collect()
+}
 
-        // Each outage gets three retries. A working stream resets the budget.
-        opening = Err(());
-        for milliseconds in [500, 1_000, 2_000] {
-            if !wait(&controls, Duration::from_millis(milliseconds)) {
-                return;
-            }
-            opening = open_default(&controls);
-            if opening.is_ok() {
-                break;
-            }
-        }
-        if opening.is_err() {
-            let _ = events.send(DeviceEvent::Unavailable);
-            return;
-        }
+pub(crate) struct LiveStream {
+    _stream: Stream,
+    failed: Arc<AtomicBool>,
+    pub(crate) fallback: bool,
+}
+
+impl LiveStream {
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 }
 
-fn wait(controls: &Controls, duration: Duration) -> bool {
-    let deadline = Instant::now() + duration;
-    while !controls.stop.load(Ordering::Acquire) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return true;
-        }
-        thread::sleep(remaining.min(Duration::from_millis(20)));
+fn prefer<T>(
+    preferred: Option<&str>,
+    mut open: impl FnMut(Option<&str>) -> Option<T>,
+) -> Option<(T, bool)> {
+    if let Some(id) = preferred
+        && let Some(output) = open(Some(id))
+    {
+        return Some((output, false));
     }
-    false
+    open(None).map(|output| (output, preferred.is_some()))
 }
 
-fn open_default(controls: &Arc<Controls>) -> Result<(Stream, Pipe, Arc<AtomicBool>), ()> {
-    let device = cpal::default_host().default_output_device().ok_or(())?;
-    let config = device.default_output_config().map_err(|_| ())?;
+pub(crate) fn open_output(
+    selected: Option<&str>,
+    rate: u32,
+    controls: &Arc<Controls>,
+) -> Option<(LiveStream, Pipe)> {
+    let host = cpal::default_host();
+    let ((stream, pipe, failed), fallback) = prefer(selected, |id| {
+        let device = match id {
+            Some(id) => host.device_by_id(&id.parse().ok()?)?,
+            None => host.default_output_device()?,
+        };
+        let default = device.default_output_config().ok()?;
+        if default.sample_rate() == rate
+            && let Ok(opened) = open_stream(&device, default, controls)
+        {
+            return Some(opened);
+        }
+        let supported = device.supported_output_configs().into_iter().flatten();
+        for config in matching_configs(&default, supported, rate) {
+            if let Ok(opened) = open_stream(&device, config, controls) {
+                return Some(opened);
+            }
+        }
+        open_stream(&device, default, controls).ok()
+    })?;
+    Some((
+        LiveStream {
+            _stream: stream,
+            failed,
+            fallback,
+        },
+        pipe,
+    ))
+}
+
+fn matching_configs(
+    default: &cpal::SupportedStreamConfig,
+    supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+    rate: u32,
+) -> Vec<cpal::SupportedStreamConfig> {
+    let mut configs: Vec<_> = supported
+        .filter_map(|range| range.try_with_sample_rate(rate))
+        // Matching the rate should not cost channels compared with the default.
+        .filter(|config| {
+            config.channels() >= default.channels()
+                && Format::new(rate, usize::from(config.channels())).is_some()
+        })
+        .collect();
+    configs.sort_by_key(|config| {
+        (
+            config.channels() != default.channels(),
+            config.channels().abs_diff(default.channels()),
+            config.sample_format() != default.sample_format(),
+        )
+    });
+    configs
+}
+
+fn open_stream(
+    device: &Device,
+    config: cpal::SupportedStreamConfig,
+    controls: &Arc<Controls>,
+) -> Result<(Stream, Pipe, Arc<AtomicBool>), ()> {
     let format = Format::new(config.sample_rate(), usize::from(config.channels())).ok_or(())?;
     let sample_format = config.sample_format();
     let config = config.into();
@@ -304,17 +362,17 @@ fn open_default(controls: &Arc<Controls>) -> Result<(Stream, Pipe, Arc<AtomicBoo
     let failed = Arc::new(AtomicBool::new(false));
     let flag = failed.clone();
     let stream = match sample_format {
-        SampleFormat::I8 => build::<i8>(&device, &config, render, flag),
-        SampleFormat::I16 => build::<i16>(&device, &config, render, flag),
-        SampleFormat::I24 => build::<cpal::I24>(&device, &config, render, flag),
-        SampleFormat::I32 => build::<i32>(&device, &config, render, flag),
-        SampleFormat::I64 => build::<i64>(&device, &config, render, flag),
-        SampleFormat::U8 => build::<u8>(&device, &config, render, flag),
-        SampleFormat::U16 => build::<u16>(&device, &config, render, flag),
-        SampleFormat::U32 => build::<u32>(&device, &config, render, flag),
-        SampleFormat::U64 => build::<u64>(&device, &config, render, flag),
-        SampleFormat::F32 => build::<f32>(&device, &config, render, flag),
-        SampleFormat::F64 => build::<f64>(&device, &config, render, flag),
+        SampleFormat::I8 => build::<i8>(device, &config, render, flag),
+        SampleFormat::I16 => build::<i16>(device, &config, render, flag),
+        SampleFormat::I24 => build::<cpal::I24>(device, &config, render, flag),
+        SampleFormat::I32 => build::<i32>(device, &config, render, flag),
+        SampleFormat::I64 => build::<i64>(device, &config, render, flag),
+        SampleFormat::U8 => build::<u8>(device, &config, render, flag),
+        SampleFormat::U16 => build::<u16>(device, &config, render, flag),
+        SampleFormat::U32 => build::<u32>(device, &config, render, flag),
+        SampleFormat::U64 => build::<u64>(device, &config, render, flag),
+        SampleFormat::F32 => build::<f32>(device, &config, render, flag),
+        SampleFormat::F64 => build::<f64>(device, &config, render, flag),
         _ => return Err(()),
     }
     .map_err(|_| ())?;
@@ -346,4 +404,64 @@ fn build<T: SizedSample + FromSample<f32>>(
         },
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
+
+    #[test]
+    fn preferred_device_is_used_and_default_is_only_a_fallback() {
+        let mut attempts = Vec::new();
+        let selected = prefer(Some("headphones"), |id| {
+            attempts.push(id.map(str::to_owned));
+            Some("headphones")
+        });
+        assert_eq!(selected, Some(("headphones", false)));
+        assert_eq!(attempts, [Some("headphones".into())]);
+
+        let fallback = prefer(Some("unplugged"), |id| id.is_none().then_some("speakers"));
+        assert_eq!(fallback, Some(("speakers", true)));
+        assert_eq!(
+            prefer(None, |_| Some("speakers")),
+            Some(("speakers", false))
+        );
+        assert_eq!(prefer::<()>(Some("unplugged"), |_| None), None);
+    }
+
+    #[test]
+    fn source_rate_can_use_another_format_before_resampling() {
+        let default =
+            SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::I16);
+        let supported = [
+            SupportedStreamConfigRange::new(
+                2,
+                48_000,
+                48_000,
+                SupportedBufferSize::Unknown,
+                SampleFormat::I16,
+            ),
+            SupportedStreamConfigRange::new(
+                1,
+                44_100,
+                96_000,
+                SupportedBufferSize::Unknown,
+                SampleFormat::I16,
+            ),
+            SupportedStreamConfigRange::new(
+                2,
+                44_100,
+                96_000,
+                SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            ),
+        ];
+        let matched = matching_configs(&default, supported.into_iter(), 44_100);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].sample_rate(), 44_100);
+        assert_eq!(matched[0].channels(), 2);
+        assert_eq!(matched[0].sample_format(), SampleFormat::F32);
+        assert!(matching_configs(&default, supported.into_iter(), 192_000).is_empty());
+    }
 }

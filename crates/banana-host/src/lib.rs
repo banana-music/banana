@@ -71,6 +71,7 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
 }
@@ -167,6 +168,7 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
         };
@@ -284,6 +286,9 @@ impl Router {
         self.prefs = prefs;
         self.prefs.volume = self.prefs.volume.min(100);
         self.prefs_dirty = false;
+        if let Some(engine) = &mut self.local_engine {
+            engine.select_output_device(self.prefs.output_device.clone());
+        }
         self.apply_saved_volume();
     }
 
@@ -322,7 +327,45 @@ impl Router {
             locked: LOCKED_SETTINGS.to_vec(),
             folders: self.roots.clone(),
             scan: self.scan,
+            audio_output: self.audio_output(),
         }
+    }
+
+    fn audio_output(&self) -> Option<banana_ipc::settings::AudioOutputSnapshot> {
+        let output = self.local_engine.as_ref()?.native_output()?;
+        let path = output.path.filter(|path| {
+            self.mode == HostMode::Local && self.session.is_visible_current(path.entry)
+        });
+        Some(banana_ipc::settings::AudioOutputSnapshot {
+            selected: self.prefs.output_device.clone(),
+            devices: output.devices,
+            path,
+        })
+    }
+
+    fn select_output_device(&mut self, device: Option<String>) -> Vec<Outbound> {
+        let Some(engine) = &mut self.local_engine else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        let Some(output) = engine.native_output() else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        if device
+            .as_ref()
+            .is_some_and(|id| !output.devices.iter().any(|item| &item.id == id))
+        {
+            return vec![Outbound::Settings(self.settings_snapshot())];
+        }
+        if self.prefs.output_device != device {
+            engine.select_output_device(device.clone());
+            self.prefs.output_device = device;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     fn set_setting(&mut self, key: SettingKey, value: bool) -> Vec<Outbound> {
@@ -409,10 +452,14 @@ impl Router {
                 }];
             }
             Inbound::RequestSettings => {
+                if let Some(engine) = &mut self.local_engine {
+                    engine.refresh_output_devices();
+                }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 return outbound;
             }
+            Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
             // it as a harmless no-op because the host owns no window chrome.
@@ -518,6 +565,11 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        let audio_output = self.audio_output();
+        if audio_output != self.last_audio_output {
+            self.last_audio_output = audio_output;
+            outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
         self.local.drain_pages(&mut outbound);
         outbound
     }

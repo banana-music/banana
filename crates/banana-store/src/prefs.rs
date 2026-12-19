@@ -27,6 +27,8 @@ pub struct Preferences {
     /// Media keys control playback. Files written before this field existed
     /// load as `true`.
     pub media_keys: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_device: Option<String>,
 }
 
 impl Default for Preferences {
@@ -39,6 +41,7 @@ impl Default for Preferences {
             tour_dismissed: false,
             close_to_tray: true,
             media_keys: true,
+            output_device: None,
         }
     }
 }

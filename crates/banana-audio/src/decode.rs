@@ -34,6 +34,7 @@ pub(crate) struct Decoder {
     seek_target: Option<Timestamp>,
     samples: Vec<f32>,
     input: VecDeque<f32>,
+    first_packet: Option<(u32, usize, Timestamp)>,
     resample: Option<Conversion>,
     source_rate: Option<u32>,
     eof: bool,
@@ -96,6 +97,7 @@ impl Decoder {
             seek_target: None,
             samples: Vec::new(),
             input: VecDeque::new(),
+            first_packet: None,
             resample: None,
             source_rate: None,
             eof: false,
@@ -118,6 +120,7 @@ impl Decoder {
         self.input.clear();
         self.resample = None;
         self.source_rate = None;
+        self.first_packet = None;
         self.eof = false;
         Ok(())
     }
@@ -153,21 +156,36 @@ impl Decoder {
         )
     }
 
-    fn read_packet(&mut self, output: Format) -> Result<(), UnavailableReason> {
+    // Probe the decoded rate, preserving the first packet for normal playback.
+    pub(crate) fn probe_rate(&mut self) -> Result<Option<u32>, UnavailableReason> {
+        if self.source_rate.is_some() {
+            return Ok(self.source_rate);
+        }
+        if self.first_packet.is_none() {
+            self.first_packet = self.decode_packet()?;
+        }
+        Ok(self.first_packet.map(|(rate, _, _)| rate))
+    }
+
+    pub(crate) fn at_eof(&self) -> bool {
+        self.eof
+    }
+
+    fn decode_packet(&mut self) -> Result<Option<(u32, usize, Timestamp)>, UnavailableReason> {
         let packet = match self.reader.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => {
                 self.eof = true;
-                return Ok(());
+                return Ok(None);
             }
             Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
                 self.eof = true;
-                return Ok(());
+                return Ok(None);
             }
             Err(_) => return Err(DecodeFailed),
         };
         if packet.track_id != self.track_id {
-            return Ok(());
+            return Ok(None);
         }
         if packet.data.len() > MAX_PACKET_BYTES {
             return Err(DecodeFailed);
@@ -181,6 +199,19 @@ impl Decoder {
         {
             return Err(DecodeFailed);
         }
+        self.samples.resize(audio.samples_interleaved(), 0.0);
+        audio.copy_to_slice_interleaved(&mut self.samples);
+        Ok(Some((rate, source_channels, packet.pts)))
+    }
+
+    fn read_packet(&mut self, output: Format) -> Result<(), UnavailableReason> {
+        let packet = match self.first_packet.take() {
+            Some(packet) => Some(packet),
+            None => self.decode_packet()?,
+        };
+        let Some((rate, source_channels, pts)) = packet else {
+            return Ok(());
+        };
         match self.source_rate {
             Some(old) if old != rate => return Err(DecodeFailed),
             None => {
@@ -191,11 +222,9 @@ impl Decoder {
             }
             Some(_) => {}
         }
-        self.samples.resize(audio.samples_interleaved(), 0.0);
-        audio.copy_to_slice_interleaved(&mut self.samples);
         let frames = self.samples.len() / source_channels;
         let skip = self.seek_target.map_or(0, |target| {
-            let delta = target.get().saturating_sub(packet.pts.get()).max(0);
+            let delta = target.get().saturating_sub(pts.get()).max(0);
             self.time_base
                 .and_then(|base| base.calc_time(Timestamp::from(delta)))
                 .map_or(0, |time| {

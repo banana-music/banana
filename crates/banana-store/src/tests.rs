@@ -71,6 +71,7 @@ fn save_then_load_round_trips() {
         tour_dismissed: true,
         close_to_tray: false,
         media_keys: false,
+        output_device: Some("wasapi:example".into()),
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);

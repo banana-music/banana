@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -11,8 +11,9 @@ use banana_core::player::{
 };
 
 use crate::decode::Decoder;
-use crate::output::{Controls, DeviceEvent, Frame, Pipe};
-use crate::{EngineCmd, PathResolver};
+use crate::output::{self, Controls, DeviceEvent, Frame, LiveStream, Pipe};
+use crate::{EngineCmd, OutputSettings, PathResolver};
+use banana_playback::OutputPath;
 
 const POLL: Duration = Duration::from_millis(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
@@ -31,6 +32,7 @@ struct Span {
     failure: Option<UnavailableReason>,
     position_ms: u32,
     started: bool,
+    output: Option<OutputPath>,
 }
 
 struct Worker {
@@ -54,7 +56,10 @@ struct Worker {
     position_ms: u32,
     last_position: u64,
     playing: bool,
-    lost: bool,
+    output_settings: Option<Arc<Mutex<OutputSettings>>>,
+    stream: Option<LiveStream>,
+    stream_request: Option<(Option<String>, u32)>,
+    retry: Option<(Instant, usize)>,
     unavailable: bool,
 }
 
@@ -64,6 +69,7 @@ pub(crate) fn run(
     commands: Receiver<EngineCmd>,
     reports: Sender<PlayerReport>,
     events: Receiver<DeviceEvent>,
+    output_settings: Option<Arc<Mutex<OutputSettings>>>,
 ) {
     let mut worker = Worker {
         resolver,
@@ -86,7 +92,10 @@ pub(crate) fn run(
         position_ms: 0,
         last_position: 0,
         playing: false,
-        lost: false,
+        output_settings,
+        stream: None,
+        stream_request: None,
+        retry: None,
         unavailable: false,
     };
     worker.report(PlayerReport::Ready);
@@ -114,12 +123,24 @@ pub(crate) fn run(
 
 impl Worker {
     fn step(&mut self, commands: &Receiver<EngineCmd>, events: &Receiver<DeviceEvent>) -> bool {
+        if self.stream.as_ref().is_some_and(LiveStream::failed) {
+            self.observe();
+            let position = self.position_ms;
+            self.drop_stream();
+            self.seek(position);
+        }
         self.observe();
         for event in events.try_iter() {
             self.device(event);
         }
         match commands.recv_timeout(POLL) {
             Ok(EngineCmd::Player(cmd)) => self.command(*cmd),
+            Ok(EngineCmd::RefreshOutputDevices) => {
+                if let Some(settings) = &self.output_settings {
+                    let devices = output::devices();
+                    settings.lock().unwrap().info.devices = devices;
+                }
+            }
             #[cfg(test)]
             Ok(EngineCmd::Panic) => panic!("injected decoder panic"),
             Err(RecvTimeoutError::Timeout) => {}
@@ -135,21 +156,7 @@ impl Worker {
 
     fn device(&mut self, event: DeviceEvent) {
         match event {
-            DeviceEvent::Open(pipe) => {
-                self.pipe = Some(pipe);
-                if self.lost {
-                    self.lost = false;
-                    self.playing = false;
-                    self.flush();
-                    self.window = None;
-                    self.report(PlayerReport::EngineRestarted);
-                }
-            }
-            DeviceEvent::Lost => {
-                self.controls.playing.store(false, Ordering::Release);
-                self.lost = true;
-                self.pipe = None;
-            }
+            DeviceEvent::Open(pipe) => self.pipe = Some(pipe),
             DeviceEvent::Unavailable => {
                 self.unavailable = true;
                 self.fail(UnavailableReason::OutputUnavailable);
@@ -161,6 +168,18 @@ impl Worker {
         match cmd {
             PlayerCommand::LoadWindow(window) => self.load(window),
             PlayerCommand::Play => {
+                let device_changed = !self.playing
+                    && self
+                        .stream_request
+                        .as_ref()
+                        .zip(self.output_settings.as_ref())
+                        .is_some_and(|(request, settings)| {
+                            request.0 != settings.lock().unwrap().preferred
+                        });
+                if device_changed {
+                    self.drop_stream();
+                    self.seek(self.position_ms);
+                }
                 if self.unavailable {
                     self.fail(UnavailableReason::OutputUnavailable);
                 } else {
@@ -189,13 +208,27 @@ impl Worker {
                 self.flush();
                 self.window = None;
                 self.current = None;
+                if self.output_settings.is_some() {
+                    self.drop_stream();
+                }
                 self.position_ms = 0;
                 self.report(PlayerReport::Ready);
             }
         }
     }
 
+    fn drop_stream(&mut self) {
+        self.controls.playing.store(false, Ordering::Release);
+        self.stream = None;
+        self.stream_request = None;
+        self.pipe = None;
+    }
+
     fn flush(&mut self) {
+        self.retry = None;
+        if let Some(settings) = &self.output_settings {
+            settings.lock().unwrap().info.path = None;
+        }
         self.controls.playing.store(false, Ordering::Release);
         self.generation += 1;
         self.controls
@@ -234,6 +267,9 @@ impl Worker {
             && self.matches_buffered_order(&window);
         if !promoted {
             self.flush();
+            if self.output_settings.is_some() && self.current != current {
+                self.drop_stream();
+            }
             self.position_ms = window.position_ms;
         }
         self.current = current;
@@ -373,11 +409,63 @@ impl Worker {
         }
     }
 
+    fn prepare_output(&mut self) -> bool {
+        let (Some(settings), Some(slot)) = (&self.output_settings, self.pending.front_mut()) else {
+            return true;
+        };
+        let entry = slot.entry;
+        // Keep a live track on its existing stream until a later load or resume.
+        if self.spans.back().is_some_and(|span| span.entry == entry) {
+            return true;
+        }
+        let rate = match slot.decoder.probe_rate() {
+            Ok(Some(rate)) => rate,
+            Ok(None) if slot.decoder.at_eof() => 0,
+            Ok(None) => return false,
+            Err(reason) => {
+                self.decode_failed(entry, reason);
+                return false;
+            }
+        };
+        let requested = (settings.lock().unwrap().preferred.clone(), rate);
+        if self.stream_request.as_ref() == Some(&requested) {
+            return true;
+        }
+        // Keep the old stream alive until its final samples have reached the device.
+        if !self.spans.is_empty() {
+            return false;
+        }
+        if self.retry.is_some_and(|(at, _)| Instant::now() < at) {
+            return false;
+        }
+        self.drop_stream();
+        if let Some((stream, pipe)) =
+            output::open_output(requested.0.as_deref(), rate, &self.controls)
+        {
+            self.stream = Some(stream);
+            self.pipe = Some(pipe);
+            self.stream_request = Some(requested);
+            self.retry = None;
+            return true;
+        }
+        let attempt = self.retry.map_or(0, |(_, attempt)| attempt);
+        if let Some(&ms) = [500, 1_000, 2_000].get(attempt) {
+            self.retry = Some((Instant::now() + Duration::from_millis(ms), attempt + 1));
+        } else {
+            self.retry = None;
+            self.decode_failed(entry, UnavailableReason::OutputUnavailable);
+        }
+        false
+    }
+
     fn fill(&mut self) {
         if !self.current_ready {
             return;
         }
         for _ in 0..32 {
+            if !self.prepare_output() {
+                break;
+            }
             let Some(pipe) = &mut self.pipe else { return };
             let space = pipe.ring.slots();
             if space == 0 || self.pending.is_empty() {
@@ -414,6 +502,15 @@ impl Worker {
                         0
                     },
                     started: false,
+                    output: self.stream.as_ref().and_then(|stream| {
+                        let source_rate = self.stream_request.as_ref()?.1;
+                        (source_rate != 0).then_some(OutputPath {
+                            entry: slot.entry,
+                            source_rate,
+                            stream_rate: pipe.format.rate,
+                            used_system_fallback: stream.fallback,
+                        })
+                    }),
                 });
             }
             let available = (self.samples.len() - self.sample_cursor) / channels;
@@ -440,7 +537,9 @@ impl Worker {
         }
         if let Some(pipe) = &self.pipe {
             let queued = self.written.saturating_sub(self.submitted);
-            let primed = queued >= u64::from(pipe.format.rate / 40) || self.pending.is_empty();
+            let primed = queued >= u64::from(pipe.format.rate / 40)
+                || self.pending.is_empty()
+                || self.spans.back().is_some_and(|span| span.end.is_some());
             if self.playing && primed {
                 self.controls.playing.store(true, Ordering::Release);
             }
@@ -505,6 +604,9 @@ impl Worker {
                 );
                 if !span.started {
                     span.started = true;
+                    if let Some(settings) = &self.output_settings {
+                        settings.lock().unwrap().info.path = span.output;
+                    }
                     self.last_position = span.start;
                     let _ = self.reports.send(PlayerReport::Started { entry });
                 }

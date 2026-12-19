@@ -654,3 +654,24 @@ fn unavailable_output_is_reported_for_the_current_entry() {
     });
     assert!(!engine.controls.playing.load(Ordering::Acquire));
 }
+
+#[test]
+fn probing_source_rate_keeps_the_first_decoded_samples() {
+    let fixture = Fixtures::new();
+    let path = fixture.write("match.wav", &wav(44_100, 1024, |frame| frame as i16));
+    let format = output::Format {
+        rate: 44_100,
+        channels: 2,
+    };
+    let mut probed = decode::Decoder::open(&path).unwrap();
+    assert_eq!(probed.probe_rate().unwrap(), Some(44_100));
+    assert_eq!(probed.probe_rate().unwrap(), Some(44_100));
+    let mut plain = decode::Decoder::open(&path).unwrap();
+    let (mut actual, mut expected) = (Vec::new(), Vec::new());
+    assert_eq!(
+        probed.read(format, &mut actual),
+        plain.read(format, &mut expected)
+    );
+    assert!(!actual.is_empty());
+    assert_eq!(actual, expected);
+}
