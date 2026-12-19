@@ -11,6 +11,7 @@ const { onBridge, A } = await import('../../ui/js/host.js');
 const stateModule = await import('../../ui/js/state.js');
 const { S, Lib, song, metaOf } = stateModule;
 const apple = await import('../../ui/js/apple.js');
+const { browseAct } = await import("../../ui/js/appleBrowse.js");
 const artistData = await import('../../ui/js/appleArtist.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
@@ -85,7 +86,7 @@ test('the page keeps only well formed artist messages and cuts them to the host\
   assert.equal(clean.request, 7);
   assert.equal(clean.name, 'The Band');
   assert.deepEqual(clean.songs.map(t => t.title), ['One', 'Two'], 'a bad or repeated song is dropped');
-  assert.deepEqual(clean.albums, [{ id: '9', name: 'First', year: 2019, released: null, trackCount: 12, art: undefined }, { id: '7', name: 'Odd', year: null, released: null, trackCount: null, art: undefined }]);
+  assert.deepEqual(clean.albums, [{ id: '9', name: 'First', year: 2019, released: null, trackCount: 12, ref: null, art: undefined }, { id: '7', name: 'Odd', year: null, released: null, trackCount: null, ref: null, art: undefined }]);
   const many = wire.cleanArtistPage({ request: 1, artist: '1', name: 'X', songs: Array.from({ length: 60 }, (_, n) => track(String(n + 1))), albums: Array.from({ length: 60 }, (_, n) => ({ id: String(n + 1), name: 'A' + n })) });
   assert.deepEqual([many.songs.length, many.albums.length], [wire.MAX_ARTIST_SONGS, wire.MAX_ARTIST_ALBUMS]);
   for (const bad of [undefined, null, [], 'x', {}, { ...good, request: -1 }, { ...good, request: 1.5 }, { ...good, request: '7' }, { ...good, artist: BAD }, { ...good, artist: 5 }, { ...good, name: '   ' }, { ...good, name: 5 }]) {
@@ -622,7 +623,7 @@ test('the wire keeps the latest release, similar artists and song years, and dro
     similar: [{ id: '5765', name: 'Itself' }, { id: '11', name: ' One ' }, { id: '11', name: 'Twice' }, { id: BAD, name: 'Bad id' }, { id: '12', name: '  ' }, { id: '13' }, null, 'x', { id: '14', name: 'Fine', extra: 1 }],
     years: [{ id: '1', year: 2018 }, { id: '1', year: 1999 }, { id: '2', year: 'x' }, { id: '2', year: 99999 }, { id: '77', year: 2001 }, { id: BAD, year: 2001 }, null] };
   const clean = wire.cleanArtistPage(good);
-  assert.deepEqual(clean.latest, { id: '9', name: 'New', year: 2026, released: '2026-03-04', trackCount: 3, art: undefined });
+  assert.deepEqual(clean.latest, { id: '9', name: 'New', year: 2026, released: '2026-03-04', trackCount: 3, ref: null, art: undefined });
   assert.deepEqual(clean.similar, [{ id: '11', name: 'One', art: undefined }, { id: '14', name: 'Fine', art: undefined }], 'never itself, twice or without a name');
   assert.deepEqual([...clean.years], [['1', 2018]], 'one year, for a song the page has');
   const many = wire.cleanArtistPage({ ...good, similar: Array.from({ length: 40 }, (_, n) => ({ id: String(100 + n), name: 'A' + n })) });
@@ -933,4 +934,74 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
   assert.equal(artistData.AA.cache.size, 0);
   assert.equal(artistData.AA.artTimer, 0);
   assert.equal(apple.AP.cache.size, 0);
+});
+
+// ---------- album cards and the latest release open the album ----------
+
+const albumRef = id => ({ provider: 'appleMusic', namespace: 'catalog', kind: 'album', id });
+const WITH_REFS = {
+  albums: [{ id: '900', name: 'Be the Cowboy', year: 2018, trackCount: 14, reference: albumRef('d1') }, { id: '901', name: 'Puberty 2', year: 2016, reference: albumRef('d2') }, { id: '902', name: 'No page', year: 2014 }],
+  latest: { id: '900', name: 'Be the Cowboy', year: 2018, released: '2018-08-17', trackCount: 14, reference: albumRef('d1') }
+};
+const aiOf = (html, label) => { const m = new RegExp('data-act="appleOpen" data-ai="(a\\d+)"[^>]*aria-label="' + label + '"').exec(html); assert.ok(m, label + ' opens an album'); return m[1]; };
+const elOf = ai => ({ dataset: { ai }, getAttribute: () => 'false', getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }), setAttribute() {}, focus() {} });
+
+test('the wire keeps only a catalog album reference on an album, and never an extra field of it', () => {
+  const base = { request: 7, artist: '5765', name: 'Band', songs: [] };
+  const clean = wire.cleanArtistPage({ ...base, albums: [
+    { id: '1', name: 'Good', reference: { ...albumRef('d1'), url: 'https://x' } },
+    { id: '2', name: 'Playlist', reference: { ...albumRef('d2'), kind: 'playlist' } },
+    { id: '3', name: 'Library', reference: { ...albumRef('d3'), namespace: 'library' } },
+    { id: '4', name: 'Other provider', reference: { ...albumRef('d4'), provider: 'soundCloud' } },
+    { id: '5', name: 'Bad handle', reference: albumRef('"><b>') },
+    { id: '6', name: 'Text', reference: 'd6' },
+    { id: '7', name: 'None' }
+  ] });
+  assert.deepEqual(clean.albums.map(a => a.ref), [albumRef('d1'), null, null, null, null, null, null]);
+});
+
+test('an album card and the latest release open the album when the host issued a reference, with focus and a name', () => {
+  openDesigned(WITH_REFS);
+  const html = view();
+  const albums = /<section class="sec" aria-label="Albums">([^]*?)<\/section>/.exec(html)[1];
+  assert.equal(count(albums, /<div class="card acard"><button class="open" data-act="appleOpen"/g), 2, 'two albums have a page to open');
+  assert.match(albums, /aria-label="Open Be the Cowboy"/);
+  assert.match(albums, /<span class="s">Mitski · 2018<\/span>/, 'the artist and the year stay under the title');
+  assert.match(albums, /data-act="applePlay"/, 'the card plays the album, as Home cards do');
+  assert.match(albums, /data-act="appleMore"/, 'and has the same More menu');
+  assert.equal(count(albums, /data-fk="appleArtist:5765:album:900:o"/g), 1, 'each control has its own focus key');
+  // The album without a reference only shows, as before.
+  assert.match(albums, /<div class="card" role="group" aria-label="No page, Mitski · 2014">/);
+  const latest = /<section class="latest" aria-label="Latest release">([^]*?)<\/section>/.exec(html)[1];
+  assert.equal(count(latest, /data-act="appleOpen"/g), 2, 'the cover and the title both open it');
+  assert.match(latest, /<button class="t" data-act="appleOpen" data-ai="a\d+" data-fk="appleArtist:5765:latest:t">Be the Cowboy<\/button>/);
+  assert.match(latest, /<div class="d">17 August 2018<\/div>/);
+  assert.match(latest, /<div class="s">14 songs<\/div>/);
+});
+
+test('opening an album from an artist page reads that album with the host reference, and every control lands on the same page', () => {
+  const sent = [];
+  window.banana.appleBrowse = payload => { sent.push(payload); return 7000 + sent.length; };
+  reset();
+  onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 1, enabled: { recommendations: true, recent: true, librarySongs: true, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true, artistAlbums: false } } });
+  wide(); const { request } = open('5765'); withTimers(() => designed(request, WITH_REFS));
+  const html = view();
+  browseAct('appleOpen', elOf(aiOf(html, 'Open Puberty 2')));
+  assert.equal(router.route.name, 'appleList');
+  assert.equal(router.route.view, 'albumTracks');
+  assert.deepEqual(router.route.ref, albumRef('d2'));
+  assert.deepEqual(sent.at(-1), { view: 'albumTracks', detail: albumRef('d2'), refresh: false });
+  // The latest release is the same album as the first card: its cover opens the same reference.
+  setRoute({ name: 'appleArtist', id: '5765' });
+  withTimers(() => renderView({ keepFocus: true }));
+  browseAct('appleOpen', elOf(aiOf(view(), 'Open Be the Cowboy')));
+  assert.deepEqual(router.route.ref, albumRef('d1'));
+  delete window.banana.appleBrowse;
+});
+
+test('a hostile album title is text on a card that opens', () => {
+  openDesigned({ albums: [{ id: '900', name: BAD, year: 2018, reference: albumRef('d1') }] });
+  const html = view();
+  assert.ok(!html.includes(BAD));
+  assert.match(html, new RegExp('aria-label="Open ' + ESCAPED.replace(/[()]/g, '\\$&') + '"'));
 });
