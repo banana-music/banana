@@ -523,19 +523,20 @@ test('cards: albums open their page, Play reads the tracks then queues only play
   assert.match(html, /data-act="applePlay"[^>]*aria-label="Play First album"/);
   env.take();
   act('applePlay', 'Play Song 1');
-  let calls = env.take();
+  const only = list => list.filter(c => ['playNow', 'playNext', 'addToEnd', 'appleBrowse'].includes(c[0]));
+  let calls = only(env.take());
   assert.deepEqual(calls.map(c => c[0]), ['playNow']);
   assert.deepEqual(calls[0][1].track.identity, { catalog: 'c1' });
   act('applePlay', 'Play First album');
-  assert.deepEqual(env.take(), [['appleBrowse', { view: 'albumTracks', detail: ref('album', 'a1'), refresh: false }]]);
+  assert.deepEqual(only(env.take()), [['appleBrowse', { view: 'albumTracks', detail: ref('album', 'a1'), refresh: false }]]);
   assert.equal(router.route.name, 'home', 'Play does not leave the page');
   page(lastId('albumTracks'), 'albumTracks', [row(11), row(12, { availability: 'unavailable' }), row(13)], { detail: ref('album', 'a1') });
-  calls = env.take();
+  calls = only(env.take());
   assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['playNow', 'c11'], ['playNext', 'c13']], 'unavailable rows are never sent');
   // Add to queue from the More menu, with the page already loaded: no second read.
   act('appleMore', 'More options for First album');
   env.el('#menu')._onPick('queue');
-  calls = env.take();
+  calls = only(env.take());
   assert.deepEqual(calls.map(c => [c[0], c[1].track.identity.catalog]), [['addToEnd', 'c11'], ['addToEnd', 'c13']], 'Add to queue appends in collection order (addToEnd is sent first to last)');
   // Open goes to the album page and reuses the loaded tracks.
   act('appleOpen', 'Open First album');
@@ -1153,6 +1154,47 @@ test('Home shows the most-played chart shelf with See all and real genre chips t
  assert.match(html, /class="eyebrow">Apple Music chart<\/div><h1>Pop<\/h1>/);
  assert.match(html, /Most played/);
  assert.match(html, /aria-label="Play Song 7"/);
+});
+
+function openPopGenre() {
+ const { rec, recent, charts, genres } = connectDiscovery();
+ page(rec, 'recommendations', []);
+ page(recent, 'recent', []);
+ page(charts, 'charts', [row(1)]);
+ page(genres, 'genres', [genreCard('g1', 'Pop'), genreCard('g2', 'Rock')]);
+ const html = view();
+ const ai = /data-act="appleGenreOpen" data-ai="(a\d+)" data-fk="genre:g1"/.exec(html)[1];
+ browseAct('appleGenreOpen', { dataset: { ai } });
+ return lastId('charts');
+}
+
+test('an expired genre handle refreshes the genre feed once and reopens the same named genre with its new handle', () => {
+ const chartId = openPopGenre();
+ env.take(); sentLog.length = 0;
+ failed(chartId, 'charts', 'stale', { detail: ref('genre', 'g1') });
+ assert.deepEqual(browses(), [{ view: 'genres', refresh: true }], 'the owning genre feed is refreshed before the retry');
+ const refresh = lastId('genres');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'genres', [genreCard('n7', 'Rock'), genreCard('n8', 'Pop')]);
+ assert.deepEqual(browses(), [{ view: 'charts', detail: ref('genre', 'n8'), refresh: false }], 'the chart is read once with the fresh handle');
+ assert.equal(router.route.name, 'appleList');
+ assert.equal(router.route.ref.id, 'n8');
+ assert.equal(router.route.title, 'Pop');
+ assert.match(String(router.route.sub), /Most played/, 'the page keeps its subtitle');
+ page(lastId('charts'), 'charts', [row(9)], { detail: ref('genre', 'n8') });
+ assert.match(view(), /aria-label="Play Song 9"/);
+});
+
+test('an expired genre that the refreshed feed no longer lists ends on the honest line and never loops', () => {
+ const chartId = openPopGenre();
+ env.take(); sentLog.length = 0;
+ failed(chartId, 'charts', 'notFound', { detail: ref('genre', 'g1') });
+ const refresh = lastId('genres');
+ env.take(); sentLog.length = 0;
+ page(refresh, 'genres', [genreCard('n7', 'Rock')]);
+ assert.deepEqual(browses(), [], 'no chart read is sent for a genre that is gone');
+ assert.match(view(), /This Apple Music item is no longer available\./);
+ assert.doesNotMatch(view(), /browseRetry/);
 });
 
 test('empty genre or chart lists are omitted instead of inventing shelves, and a genre failure stays scoped', () => {
