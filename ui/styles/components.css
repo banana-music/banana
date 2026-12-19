@@ -424,8 +424,10 @@ button.byline:hover{background:var(--hover)}
 .skel .s{margin-top:8px;width:46%;height:10px}
 .agrid{row-gap:28px}
 /* Home shelves scroll sideways past the first row: the same column width as the grid, snapping to a card, no visible bar.
+   A scrolling row clips on every side, so it is padded for the focus ring, the hover lift and the card shadow and the
+   padding is cancelled with the same negative margin: the cards stay where the grid had them.
    The arrows sit with See all at the end of the heading and dim at either end. */
-.shelf.hs{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc((100% - (var(--cols,6) - 1) * 20px) / var(--cols,6));overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none;padding-bottom:2px}
+.shelf.hs{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc((100% - (var(--cols,6) - 1) * 20px) / var(--cols,6));overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none;padding:8px 8px 20px;margin:-8px -8px -20px;scroll-padding-inline:8px}
 .shelf.hs::-webkit-scrollbar{display:none}
 .shelf.hs>*{scroll-snap-align:start;min-width:0}
 .shelfend{display:flex;align-items:center;gap:8px;flex:none}

@@ -781,7 +781,7 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
     v.clientWidth = width;
     renderView({ keepFocus: true });
     const html = view();
-    assert.match(html, new RegExp('<div class="shelf hs" data-cols="' + cols + '">'), 'width ' + width);
+    assert.match(html, new RegExp('<div class="shelf hs" data-cols="' + cols + '" data-sk="tp">'), 'width ' + width);
     // The row is `cols` wide and the other cards wait off to the side, so each shelf scrolls sideways with arrows.
     assert.equal((html.match(/<div class="card acard">/g) || []).length, 10, 'all ten cards are in the scrolling row at ' + width);
     assert.equal((html.match(/data-act="shelfScroll"/g) || []).length, 2, 'back and forward arrows at ' + width);
@@ -794,6 +794,8 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
   // A Home shelf keeps the grid's column width and scrolls sideways past it, with no visible bar.
   assert.match(css, /\.shelf\.hs\{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc\(\(100% - \(var\(--cols,6\) - 1\) \* 20px\) \/ var\(--cols,6\)\);overflow-x:auto;/);
   assert.match(css, /\.shelf\.hs\{[^}]*scrollbar-width:none/);
+  // The row clips on every side, so it is padded for focus rings, the hover lift and shadows, and the padding is cancelled.
+  assert.match(css, /\.shelf\.hs\{[^}]*padding:8px 8px 20px;margin:-8px -8px -20px;scroll-padding-inline:8px\}/);
   assert.match(css, /\.shelfnav \.iconbtn\[aria-disabled="true"\]\{opacity:\.35;cursor:default\}/);
 });
 
@@ -840,9 +842,62 @@ test('Home shelves: groups beyond the first two load on their own, scroll sidewa
   assert.equal((recent.match(/<div class="card acard">/g) || []).length, 20, 'a list shelf draws at most twenty cards');
   assert.match(recent, /aria-label="See all recently played"/);
   assert.match(top, /aria-label="See all Top picks for you"/, 'See all still opens the whole group');
-  assert.match(top, /<span class="shelfnav" role="group" aria-label="Scroll Top picks for you"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh0:p" aria-disabled="true" aria-label="Scroll Top picks for you back">/);
-  assert.match(top, /data-dir="1" data-fk="sh0:n" aria-label="Scroll Top picks for you forward">/);
+  assert.match(top, /<span class="shelfnav" role="group" aria-label="Scroll Top picks for you"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:tp:p" aria-disabled="true" aria-label="Scroll Top picks for you back">/);
+  assert.match(top, /data-dir="1" data-fk="sh:tp:n" aria-label="Scroll Top picks for you forward">/);
   assert.doesNotMatch(top, /data-dir="1"[^>]*aria-disabled/, 'forward starts enabled');
+});
+
+test('a redraw keeps each Home shelf scrolled where it was, by shelf key, with its arrows in step', () => {
+  const { rec } = connect();
+  const cards = id => shelf(id, 'Mix ' + id, Array.from({ length: 10 }, (_, n) => card(id + n)));
+  page(rec, 'recommendations', [cards('g1')]);
+  const keysBefore = [...view().matchAll(/data-fk="(sh:[^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(keysBefore, ['sh:tp:p', 'sh:tp:n'], 'arrow focus keys are the shelf key, not its place on the page');
+  // A shelf arriving above Top picks does not rename its arrows.
+  page(lastId('recent'), 'recent', Array.from({ length: 10 }, (_, n) => row(300 + n)));
+  assert.deepEqual([...view().matchAll(/data-fk="(sh:[^"]+)"/g)].map(m => m[1]), ['sh:tp:p', 'sh:tp:n', 'sh:rp:p', 'sh:rp:n']);
+  // Fake rows: ten cards of 200px with 20px gaps; clientWidth is cols cards wide.
+  const mk = (sk, cols, left) => {
+    const flags = {}, btn = d => ({ setAttribute: (k, v) => { flags[d + k] = v; } }), prev = btn('p'), next = btn('n');
+    const sec = { querySelector: s => s.includes('data-dir="-1"') ? prev : next };
+    return { dataset: { sk, cols: String(cols) }, children: Array.from({ length: 10 }, (_, i) => ({ offsetLeft: i * 220, offsetWidth: 200 })), scrollLeft: left, scrollWidth: 2180, clientWidth: cols * 220 - 20, style: { setProperty() {} }, closest: () => sec, flags };
+  };
+  const v = env.el('#view');
+  let current = [], html = '';
+  Object.defineProperty(v, 'innerHTML', { configurable: true, enumerable: true, get: () => html, set: h => { html = h; current = fresh; } });
+  v.querySelectorAll = sel => sel.includes('.shelf.hs') || sel === '[data-cols]' ? current : [];
+  let fresh = [];
+  const redraw = (before, after) => { current = before; fresh = after; renderView({ keepFocus: true }); return after; };
+  try {
+    // A cover arriving redraws the page: the rows come back where they were, and the arrows say where they are.
+    redraw([], [mk('tp', 6, 0), mk('rp', 6, 0)]); // the first draw of Home for this account
+    let [tp, rp] = redraw([mk('tp', 6, 720), mk('rp', 6, 880)], [mk('tp', 6, 0), mk('rp', 6, 0)]);
+    assert.equal(tp.scrollLeft, 720); assert.equal(rp.scrollLeft, 880);
+    assert.deepEqual([tp.flags['paria-disabled'], tp.flags['naria-disabled']], ['false', 'false'], 'mid row: both arrows live');
+    assert.deepEqual([rp.flags['paria-disabled'], rp.flags['naria-disabled']], ['false', 'true'], 'at the end: forward is dim');
+    // A shelf that was never scrolled stays at the start, and its back arrow is dim.
+    [tp] = redraw([mk('tp', 6, 0)], [mk('tp', 6, 0)]);
+    assert.equal(tp.scrollLeft, 0);
+    assert.equal(tp.flags['paria-disabled'], 'true');
+    // A column count change keeps the first card in view, not the pixel offset: 720px showed cards 3 to 8 of six columns.
+    [tp] = redraw([mk('tp', 6, 720)], [mk('tp', 3, 0)]);
+    assert.equal(tp.scrollLeft, 660, 'card 3 is first at three columns');
+    assert.equal(tp.flags['paria-disabled'], 'false');
+    // Leaving Home and coming back draws the row where it was left (a page without shelves keeps what was saved).
+    redraw([mk('tp', 3, 660)], []);
+    [tp] = redraw([], [mk('tp', 3, 0)]);
+    assert.equal(tp.scrollLeft, 660);
+    // Another account generation never inherits a position.
+    fresh = []; // the sign-in redraws draw no Apple shelves until its pages arrive
+    connect();
+    [tp] = redraw([], [mk('tp', 6, 0)]);
+    assert.equal(tp.scrollLeft, 0, 'a new account generation starts at the start');
+    assert.equal(tp.flags['paria-disabled'], 'true');
+  } finally {
+    delete v.innerHTML;
+    v.innerHTML = '';
+    v.querySelectorAll = () => [];
+  }
 });
 
 test('Home shelf arrows scroll by most of the row, dim at either end, and a short shelf has none', () => {

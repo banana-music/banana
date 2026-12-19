@@ -120,11 +120,13 @@ function shelfHtml(n, key, title, items, entry, see) {
   end += '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + x + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>';
  }
  // The arrows only exist when there is more than one row of cards to scroll to. They stay focusable at an end and say so.
+ // The arrows' focus keys and the row's scroll key use the shelf's own key, not its place on the page, so a shelf that arrives
+ // late above this one moves neither the focus nor the scroll position.
  if (preview.length > shelfCols) {
-  end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh' + n + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh' + n + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
+  end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:' + esc(key) + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:' + esc(key) + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
  }
  if (end) head += '<span class="shelfend">' + end + '</span>';
- return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + shelfCols + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + shelfCols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
 }
 
 /* Artist circles are circles, not album cards, so an artist card never becomes a square Home card. */

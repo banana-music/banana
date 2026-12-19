@@ -1403,6 +1403,41 @@ export function syncShelfNav(shelf) {
  if (prev) prev.setAttribute('aria-disabled', shelf.scrollLeft <= 1 ? 'true' : 'false');
  if (next) next.setAttribute('aria-disabled', shelf.scrollLeft >= room - 1 ? 'true' : 'false');
 }
+/* Where each Home shelf's row was scrolled, by the shelf's own key, so a redraw (a cover, a followed page, a resize) or coming
+   back to Home draws it where the listener left it. It belongs to one account generation and is dropped with it. A column
+   count change keeps the first card in view rather than the pixel offset. */
+const SHELF_MEM = {gen: null, drawn: null, pos: new Map()};
+const shelfMemFor = () => { if (SHELF_MEM.gen !== AB.gen) { SHELF_MEM.gen = AB.gen; SHELF_MEM.pos.clear(); } return SHELF_MEM.pos; };
+const shelvesIn = v => v && typeof v.querySelectorAll === 'function' ? Array.from(v.querySelectorAll('.shelf.hs[data-sk]')) : [];
+/* Call before the view's markup is replaced. A page with no scrolling shelves leaves what was saved alone. */
+export function saveShelves(v) {
+ const list = shelvesIn(v);
+ if (!list.length) return;
+ const mem = shelfMemFor();
+ // Rows drawn for another account are never saved under this one.
+ if (SHELF_MEM.drawn !== AB.gen) return;
+ for (const s of list) {
+  const kids = s.children || [], base = kids[0] ? kids[0].offsetLeft : 0;
+  let first = 0;
+  for (let i = 0; i < kids.length; i++) if (kids[i].offsetLeft - base + kids[i].offsetWidth > s.scrollLeft + 1) { first = i; break; }
+  mem.set(s.dataset.sk, {left: s.scrollLeft, first, cols: s.dataset.cols});
+ }
+}
+/* Call after the new markup is in and --cols is set: puts each row back, without animation, and brings its arrows in step. */
+export function restoreShelves(v) {
+ const list = shelvesIn(v);
+ if (!list.length) return;
+ const mem = shelfMemFor();
+ SHELF_MEM.drawn = AB.gen;
+ for (const s of list) {
+  const m = mem.get(s.dataset.sk);
+  if (m) {
+   const kids = s.children || [];
+   s.scrollLeft = m.cols === s.dataset.cols ? m.left : kids[m.first] ? kids[m.first].offsetLeft - kids[0].offsetLeft : 0;
+  }
+  syncShelfNav(s);
+ }
+}
 /* Clicks on Apple controls. True when the action was one of these. */
 export function browseAct(act, el) {
  if (act === 'shelfScroll') {
