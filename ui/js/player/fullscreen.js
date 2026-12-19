@@ -13,6 +13,7 @@ import {heartBtn, likeableSong} from '../views/shared.js';
 import {curFixButtons} from './bar.js';
 import {bigCoverArt} from './cover.js';
 import {UP_NEXT_CAP, restoreUpRowFocus, upFocusSpec, upRowHtml} from './nowplaying.js';
+import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
 
@@ -166,7 +167,7 @@ export function renderFullscreen() {
   q.hidden = !queueOpen;
   if (queueOpen) {
    const qk = JSON.stringify(S.up.slice(0, UP_NEXT_CAP).map(e => [e.key, e.song, e.unavailable || '', e.zone || '']));
-   if (cache.queue !== qk) { cache.queue = qk; const spec = upFocusSpec(q); q.innerHTML = queueHtml(); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+   if (cache.queue !== qk) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q); q.innerHTML = queueHtml(); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
   }
  }
  syncTransport(r, cache);
