@@ -16,7 +16,7 @@ import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
-import {appleSearch, appleSearchHtml} from '../apple.js';
+import {appleConnected, appleSearch, appleSearchHtml} from '../apple.js';
 import {appleGenreBrowseHtml} from './appleBrowse.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
@@ -218,7 +218,7 @@ function fieldHelpHtml() {
  return '<div class="findFieldHelp"><span class="findFieldLabel">Field filters</span>' +
   FIELD_TAGS.map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') +
   '<span class="findLyricsNote">Lyrics search unavailable: no lyrics source connected.</span>' +
-  '<span class="findFieldNote">Apple Music songs carry no genre or year, so genre: and year: filters hide them.</span></div>';
+  (appleConnected() && allowsApple() ? '<span class="findFieldNote">Apple Music songs carry no genre or year, so genre: and year: filters hide them.</span>' : '') + '</div>';
 }
 function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);

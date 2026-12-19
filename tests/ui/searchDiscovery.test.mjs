@@ -112,7 +112,7 @@ test('real-data suggestions, removable field chips and field help stay honest wi
  assert.match(plain, /class="findFieldChip" data-act="findFieldTag" data-id="genre"/);
  assert.match(plain, /class="findFieldChip" data-act="findFieldTag" data-id="year"/);
  assert.match(plain, /Lyrics search unavailable: no lyrics source connected\./);
- assert.match(plain, /Apple Music songs carry no genre or year, so genre: and year: filters hide them\./);
+ assert.doesNotMatch(plain, /class="findFieldNote"/, 'the provider note stays hidden before Apple is available');
  const filtered = resultsHtml('genre:Electronic', DISCOVERY_DATA, 6);
  assert.match(filtered, /class="findTagChip" data-act="findRemoveFilter" data-id="0"/);
  assert.match(filtered, /aria-label="Remove genre filter Electronic"/);
@@ -156,6 +156,7 @@ for (const expanded of [false, true]) {
   env.el('#q').value = 'North Ha';
   onSearchInput('North Ha');
   let html = env.el('#view').innerHTML;
+  assert.match(html, /Apple Music songs carry no genre or year, so genre: and year: filters hide them\./);
   assert.match(html, /class="findSuggest" data-act="findSuggest" data-id="North Hall" data-kind="artist"/);
   searchAction('findSuggest', {dataset: {id: 'North Hall'}});
   assert.equal(env.el('#q').value, 'North Hall');
