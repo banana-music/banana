@@ -250,6 +250,42 @@ fn bridge_window_theme_accepts_only_the_ui_envelope_with_one_boolean_flag() {
 }
 
 #[test]
+fn bridge_window_mode_accepts_only_the_ui_envelope_with_the_two_booleans() {
+    use crate::bridge::{LocalFrame, WindowMode, local_frame, window_mode};
+
+    for (mini, on_top) in [(true, true), (true, false), (false, false), (false, true)] {
+        let body = format!(
+            r#"{{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{{"mini":{mini},"onTop":{on_top}}}}}"#
+        );
+        let mode = WindowMode { mini, on_top };
+        assert_eq!(window_mode(&body), Some(mode));
+        // It is a local frame, never forwarded to the core, and a theme frame is not mistaken for it.
+        assert_eq!(local_frame(&body), Some(LocalFrame::Window(mode)));
+    }
+    assert_eq!(
+        local_frame(r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#),
+        Some(LocalFrame::Theme(true))
+    );
+    for body in [
+        r#"{"v":1,"id":3,"sender":"player","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,
+        r#"{"v":1,"id":3,"sender":"shell","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,
+        r#"{"v":2,"id":3,"sender":"ui","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,
+        r#"{"v":1,"id":0,"sender":"ui","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"togglePlay","payload":{"mini":true,"onTop":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{"mini":1,"onTop":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{"mini":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{"onTop":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{"mini":true,"onTop":true,"extra":1}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{"mini":true,"on_top":true}}"#,
+        r#"{"v":1,"id":3,"sender":"ui","op":"windowMode","payload":{}}"#,
+        "not json",
+    ] {
+        assert_eq!(window_mode(body), None, "{body}");
+        assert_eq!(local_frame(body), None, "{body}");
+    }
+}
+
+#[test]
 fn bridge_ipc_checks_origin_size_and_rate() {
     use crate::bridge::IpcBridge;
     use crate::core_thread::CoreMsg;

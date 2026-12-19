@@ -32,7 +32,10 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
         art::{self, ArtReader, ArtSources, MemoryArt},
-        bridge::{IpcBridge, Probe, ProbeAction, guard_delivery_script, is_delivery_url},
+        bridge::{
+            IpcBridge, LocalFrame, Probe, ProbeAction, WindowMode, guard_delivery_script,
+            is_delivery_url,
+        },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg},
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
@@ -44,6 +47,7 @@ mod desktop {
         },
         taskbar::{self, TaskbarControls},
         tray::Tray,
+        window_mode::WindowModes,
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
@@ -106,6 +110,8 @@ mod desktop {
         WindowTheme {
             light: bool,
         },
+        /// The page entered or left the compact mini player, or changed whether it stays on top.
+        WindowMode(WindowMode),
         /// Open the folder picker; carries the saved folders to check the pick against.
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
@@ -177,6 +183,8 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
+        /// What the mini player remembers about the normal window (window_mode.rs).
+        modes: WindowModes,
     }
 
     fn ui_response(
@@ -198,7 +206,7 @@ mod desktop {
             let active_generation = Rc::clone(&self.generation);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
-            let theme_proxy = self.proxy.clone();
+            let local_proxy = self.proxy.clone();
             let art_reader = Arc::clone(&self.art);
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.light).background;
@@ -246,13 +254,16 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
-                        let theme_proxy = theme_proxy.clone();
-                        ipc.receive_with(
+                        let local_proxy = local_proxy.clone();
+                        ipc.receive_local(
                             &request.uri().to_string(),
                             request.body(),
                             &core,
-                            move |light| {
-                                let _ = theme_proxy.send_event(UserEvent::WindowTheme { light });
+                            move |frame| {
+                                let _ = local_proxy.send_event(match frame {
+                                    LocalFrame::Theme(light) => UserEvent::WindowTheme { light },
+                                    LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
+                                });
                             },
                         );
                     }
@@ -291,6 +302,11 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
             }
+        }
+
+        /// Shrinks the window into the compact mini player, or puts the normal window back (window_mode.rs).
+        fn apply_window_mode(&mut self, mode: WindowMode) {
+            self.modes.apply(&self.window, mode.mini, mode.on_top);
         }
 
         fn deliver(&self, messages: Vec<Outbound>) {
@@ -627,6 +643,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             light: false,
+            modes: WindowModes::default(),
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
@@ -711,6 +728,12 @@ mod desktop {
                     ready = finished;
                     if ready {
                         probe.page_loaded(generation);
+                        // A page that loads again (a rebuilt web view) starts in the normal window, so a window left
+                        // small by the old page's mini player is put back.
+                        view.apply_window_mode(WindowMode {
+                            mini: false,
+                            on_top: false,
+                        });
                         // A rebuild while the window sits in the tray must not pop it open.
                         if !hidden {
                             view.window.set_visible(true);
@@ -739,6 +762,7 @@ mod desktop {
                 Event::UserEvent(UserEvent::WindowTheme { light }) => {
                     view.apply_window_theme(light);
                 }
+                Event::UserEvent(UserEvent::WindowMode(mode)) => view.apply_window_mode(mode),
                 Event::UserEvent(UserEvent::PickFolder(roots)) => {
                     // The dialog is modal over the window; it ends before the next event.
                     if let Some(picked) = pick_folder(&view.window) {

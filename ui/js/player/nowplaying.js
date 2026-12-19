@@ -3,9 +3,13 @@ import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {sleepButtonLabel, sleepStatus} from '../sleepTimer.js';
+import {pickSleepOption, sleepButtonLabel, sleepMenuItems, sleepStatus} from '../sleepTimer.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
+import {renderFullscreen, updateNowPlayingActions} from './fullscreen.js';
+import {closeMenu, openMenu} from '../ui/menu.js';
+import {toast} from '../ui/toast.js';
+import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
@@ -16,6 +20,7 @@ import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
+import {autoplayNotice, isAutoplayPick} from '../radio.js';
 import {syncSling} from '../slingshot.js';
 
 let sonicBrand = null;
@@ -97,7 +102,16 @@ export function sleepButtonHtml() {
  const st = sleepStatus(), label = sleepButtonLabel(st);
  return '<button class="iconbtn sleepbtn' + (st.active ? ' sleepon' : '') + '" data-act="sleepMenu" aria-label="' + esc(label) + '" aria-haspopup="menu" aria-expanded="false" title="' + esc(label) + '">' + (st.active ? '<span class="sleepleft">' + esc(st.buttonText) + '</span>' : icon('clock')) + '</button>';
 }
+/* The sleep timer's menu under a button: the panel's clock and the full-screen top bar's clock share it. A second click closes it. */
+export function toggleSleepMenu(b) {
+ if (b && b.getAttribute && b.getAttribute('aria-expanded') === 'true') { closeMenu(); return; }
+ openMenu(b, sleepMenuItems(), {align: 'right', onPick: pick => {
+  if (pick === 'sleep:track' && !S.cur) { toast('Start a song before choosing End of track.'); return; }
+  pickSleepOption(pick);
+ }});
+}
 export function updateSleepButton() {
+ updateNowPlayingActions();
  const np = $('#np');
  const b = np && typeof np.querySelector === 'function' ? np.querySelector('.sleepbtn') : null;
  const target = b || $('#np .sleepbtn');
@@ -116,14 +130,15 @@ function upMoveOk(list, index, step) {
  return !a || !b || !a.zone || !b.zone || a.zone === b.zone;
 }
 
-function upRowHtml(e, i, list) {
+export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
  const title = esc(u.title);
  const upOff = upMoveOk(list, i, -1) ? '' : ' aria-disabled="true"';
  const downOff = upMoveOk(list, i, 1) ? '' : ' aria-disabled="true"';
  const more = keyOk(e.key) ? '<button class="iconbtn" data-act="rowMore" data-key="' + esc(e.key) + '"' + (e.unavailable ? ' data-unavailable="true"' : '') + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + title + '">' + icon('more') + '</button>' : '';
- return '<div class="uprow' + (u.sc ? ' sc' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + '</span>') + (e.unavailable ? upWarn(e.unavailable) : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + more + '<span class="upacts"><button class="upact" data-act="moveUp"' + dk + upOff + ' aria-label="Move ' + title + ' up in Up next" title="Move up">' + icon('up', 2.2) + '</button><button class="upact" data-act="moveDown"' + dk + downOff + ' aria-label="Move ' + title + ' down in Up next" title="Move down">' + icon('down', 2.2) + '</button><button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button></span></div>';
+ const auto = isAutoplayPick(e.key) ? '<span class="autotag" title="Added by autoplay">Autoplay</span>' : '';
+ return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row') : '') + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : u.sc && !u.durationMs ? '' : '<span class="tm">' + fmt(u.durationMs) + '</span>') + more + '<span class="upacts"><button class="upact" data-act="moveUp"' + dk + upOff + ' aria-label="Move ' + title + ' up in Up next" title="Move up">' + icon('up', 2.2) + '</button><button class="upact" data-act="moveDown"' + dk + downOff + ' aria-label="Move ' + title + ' down in Up next" title="Move down">' + icon('down', 2.2) + '</button><button class="upact" data-act="removeQ"' + dk + ' aria-label="Remove ' + title + ' from Up next" title="Remove from queue">' + icon('x', 2.2) + '</button></span></div>';
 }
 
 /* Confirming Clear closes the dialog and empties Up next, so its Clear button disappears in the next redraw. The panel's
@@ -133,7 +148,7 @@ export function focusHideOnQueueClear() { focusHideAfterClear = true; }
 
 /* Replacing the panel markup drops the clicked queue button. Put focus back on the moved row's same control, or on the
    row that took the removed row's place; an emptied queue falls back to the panel's hide button. */
-function restoreUpRowFocus(np, spec) {
+export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
  const find = sel => typeof np.querySelector === 'function' ? np.querySelector(sel) : null;
  const key = typeof spec.key === 'string' && /^\d+$/.test(spec.key) ? spec.key : null;
  let target = key && spec.act !== 'removeQ' ? find('[data-act="' + spec.act + '"][data-key="' + key + '"]') : null;
@@ -141,13 +156,28 @@ function restoreUpRowFocus(np, spec) {
   const rows = typeof np.querySelectorAll === 'function' ? np.querySelectorAll('[data-act="removeQ"]') : [];
   if (rows.length) target = rows[Math.min(spec.row, rows.length - 1)];
  }
- if (!target) target = find('[data-act="hideNP"]');
+ if (!target) target = find(fallback);
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
+}
+
+/* The Up next control that has focus inside `root` (its action and queue key, or its row for a removed one), so a redraw of the
+   list can put focus back on the same control. Shared by the panel and the full-screen view's queue. */
+export function upFocusSpec(root) {
+ const active = typeof document !== 'undefined' ? document.activeElement : null;
+ if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
+ const act = active.dataset.act;
+ if (act !== 'removeQ' && act !== 'moveUp' && act !== 'moveDown' && act !== 'clearQ') return null;
+ const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
+ const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
+ return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
 }
 
 export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar();
- const head = '<div class="nphead"><h2>Now playing</h2><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button><button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits"' + (s ? '' : ' disabled') + '>' + icon('info') + '</button>' + sleepButtonHtml() + '</div>';
+// Full screen and the mini player open from here too; Song info and the sleep timer follow; the panel's own hide button stays last.
+ const head = '<div class="nphead"><h2>Now playing</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button>'
+  + '<button class="iconbtn" data-act="songInfo" aria-label="Song info and credits" title="Song info and credits"' + (s ? '' : ' disabled') + '>' + icon('info') + '</button>' + sleepButtonHtml()
+  + '<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
  let body;
  if (!s) body = '<div class="bigart art blank npblank">' + MARK + '</div><div class="nptitle"><div><h3>Nothing playing</h3><div class="sub">' + (S.locked && live ? 'Sign in to play your music.' : 'Pick a song to start listening.') + '</div></div></div>';
  else {
@@ -163,18 +193,10 @@ export function renderNP() {
  }
 
  const up = S.up.slice(0, UP_NEXT_CAP);
- const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">Nothing queued. Songs you play next show up here.</div>';
+ const notice = autoplayNotice();
+ const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
  cancelWithin(np);
- const active = typeof document !== 'undefined' ? document.activeElement : null;
- let focusSpec = null;
- if (active && typeof np.contains === 'function' && np.contains(active) && active.dataset) {
-  const act = active.dataset.act;
-  if (act === 'removeQ' || act === 'moveUp' || act === 'moveDown' || act === 'clearQ') {
-   const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
-   const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
-   focusSpec = {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
-  }
- }
+ const focusSpec = upFocusSpec(np);
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
@@ -225,12 +247,12 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '')), S.locked, side]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (isAutoplayPick(e.key) ? '*' : '')), S.locked, side, autoplayNotice()]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
  // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
  const appleNow = !!(s && s.apple);
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
  if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
  else if (!changed && songId) resumeSongTransitionPlaces(songId);
  lastShownSong = songId;
