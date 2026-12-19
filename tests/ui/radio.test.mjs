@@ -12,6 +12,7 @@ const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId, AP } = await import('../../ui/js/apple.js');
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const { queueHtml } = await import('../../ui/js/player/fullscreen.js');
 const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { localMix, LOCAL_MIX_LIMIT, LOCAL_MIX_PER_ARTIST } = await import('../../ui/js/logic/mix.js');
@@ -295,4 +296,9 @@ test('a SoundCloud last item with autoplay on stops quietly with the unavailable
  renderNP();
  assert.ok(npEl.innerHTML.includes('Autoplay isn&#39;t available for SoundCloud links.'));
  assert.doesNotMatch(npEl.innerHTML, /Nothing queued/);
+ // The full-screen drawer says the same thing instead of the generic empty line.
+ assert.ok(queueHtml().includes('Autoplay isn&#39;t available for SoundCloud links.'));
+ assert.doesNotMatch(queueHtml(), /Nothing queued/);
+ snapshot({ current: entry(801, { identity: { soundCloud: link }, title: 'Cloud Last', artist: 'Uploader', durationMs: 0 }), picks: [entry(802, { identity: { soundCloud: link + '2' }, title: 'More', artist: 'Uploader', durationMs: 1000 })] });
+ assert.doesNotMatch(queueHtml(), /Autoplay isn/, 'a queued song replaces the notice');
 });
