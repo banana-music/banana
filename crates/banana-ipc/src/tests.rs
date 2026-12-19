@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -661,6 +661,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Search,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
+        OpName::PlayNextRun,
         OpName::AddToEnd,
         OpName::PlayNow,
         OpName::StartCollection,
@@ -1604,6 +1605,7 @@ fn apple_outbound_messages_have_exact_json() {
                 year: Some(2019),
                 released: None,
                 track_count: Some(12),
+                reference: None,
             },
             AppleAlbum {
                 id: cid("2002"),
@@ -1611,6 +1613,12 @@ fn apple_outbound_messages_have_exact_json() {
                 year: None,
                 released: None,
                 track_count: None,
+                reference: Some(ResourceRef {
+                    provider: ResourceProvider::AppleMusic,
+                    namespace: ResourceNamespace::Catalog,
+                    kind: ResourceKind::Album,
+                    id: "d7".to_owned(),
+                }),
             },
         ],
         latest: None,
@@ -1621,7 +1629,8 @@ fn apple_outbound_messages_have_exact_json() {
     assert_eq!(
         serde_json::to_value(&page).unwrap(),
         json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [],
-            "albums": [{"id": "2001", "name": "First", "year": 2019, "trackCount": 12}, {"id": "2002", "name": "Second"}]}})
+            "albums": [{"id": "2001", "name": "First", "year": 2019, "trackCount": 12},
+                {"id": "2002", "name": "Second", "reference": {"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d7"}}]}})
     );
     let full = Outbound::AppleArtistPage {
         request: 5,
@@ -1635,6 +1644,7 @@ fn apple_outbound_messages_have_exact_json() {
             year: Some(2019),
             released: Some("2019-08-17".to_owned()),
             track_count: Some(12),
+            reference: None,
         }),
         similar: vec![AppleSimilarArtist {
             id: cid("77"),

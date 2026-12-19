@@ -59,7 +59,13 @@ export function dropAppleArtists() {
 /* After a sign out or a new account generation the host forgets the artists it named, so the page stops linking them: the
    player and any page drawing those songs show their artists as plain text until the host names them again. */
 export function forgetArtistLinks() {
+ // The album and latest release references on a cached artist page belong to the same generation: a kept one would open
+ // nothing, so those cards go back to plain, unopenable covers until the artist is read again.
  let any = false;
+ for (const entry of AA.cache.values()) {
+  for (const a of entry.albums || []) if (a.ref) { a.ref = null; any = true; }
+  if (entry.latest && entry.latest.ref) { entry.latest.ref = null; any = true; }
+ }
  for (const s of Lib.songs.values()) if (s.apple && s.appleArtists !== undefined) { delete s.appleArtists; any = true; }
  if (any) { onPlayerChange({repaintOnly: true}); repaintLinks(); }
  return any;

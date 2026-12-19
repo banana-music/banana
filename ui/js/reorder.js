@@ -127,7 +127,7 @@ function unmarkGroup() {
 export function initReorder() {
  const np = $('#np'), view = $('#view');
  bindListDrag(np, {
-  row: '.uprow', handle: '.upbtn', pitch: 60,
+  row: '.uprow', handle: '.upbtn, .upgrip', pitch: 60,
   canDrag: () => A.canMove() && S.up.length > 1,
   press: noMods,
   skip: r => !keyOf(r),
@@ -139,7 +139,7 @@ export function initReorder() {
  // #fs is the page's own element (the drawer inside it is drawn while the view is open), so one binding covers every open.
  const fsEl = $('#fs');
  if (fsEl) bindListDrag(fsEl, {
-  row: '.uprow', handle: '.upbtn', pitch: 60,
+  row: '.uprow', handle: '.upbtn, .upgrip', pitch: 60,
   canDrag: () => A.canMove() && S.up.length > 1,
   press: noMods,
   skip: r => !keyOf(r),
