@@ -4,7 +4,7 @@ import {clamp, fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
 import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
-import {$, esc} from '../ui/dom.js';
+import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
@@ -14,7 +14,11 @@ import {barCoverHtml, coverInSidebar} from './cover.js';
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
 export const barCache = {};
-export function setOnce(key, value, apply) { if (barCache[key] !== value) { barCache[key] = value; apply(value); } }
+export function setIn(cache, key, value, apply) { if (cache[key] !== value) { cache[key] = value; apply(value); } }
+export function setOnce(key, value, apply) { setIn(barCache, key, value, apply); }
+/* The words for the play and repeat controls, shared by the bar, the full-screen Now playing view and the mini player. */
+export const playLabel = playing => playing ? 'Pause' : 'Play';
+export const repeatLabel = mode => mode === 'one' ? 'Repeat one song' : mode === 'all' ? 'Repeat all' : 'Repeat';
 /* Play button morph (playbar handoff): two halves, each a clip-path polygon with four points in both shapes, so CSS can
    transition one into the other (playbar.css, .24s). These are the handoff's exact percent strings for its 24-unit box. */
 export const SHAPES = {
@@ -27,12 +31,12 @@ export const SHAPES = {
    data-spk on the button and playbar.css fades each part with opacity .2s. */
 export const SPEAKER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="w1" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="w2" d="M19 5a10 10 0 0 1 0 14"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>';
 export const speakerState = (volume, muted) => muted || !(volume > 0) ? 'x' : volume > 50 ? 'w1 w2' : 'w1';
-const slider = (id, label, extra = '') => '<div class="' + id + '" id="' + id + '" role="slider" tabindex="0" aria-label="' + label + '" aria-valuemin="0"' + extra + '><div class="track"><div class="fill"></div></div><div class="knob"></div>' + (id === 'seek' ? '<span class="bubble" hidden></span>' : '') + '</div>';
+export const slider = (id, label, extra = '', bare = false) => '<div class="' + id + '"' + (bare ? '' : ' id="' + id + '"') + ' role="slider" tabindex="0" aria-label="' + label + '" aria-valuemin="0"' + extra + '><div class="track"><div class="fill"></div></div><div class="knob"></div>' + (id === 'seek' ? '<span class="bubble" hidden></span>' : '') + '</div>';
 export function buildBar() {
  $('#bar').innerHTML = '<div class="now" id="barNow"></div>' +
   '<div class="center"><div class="ctrls"><button class="ctl tg" id="shufBtn" data-act="shuffle" aria-label="Shuffle">' + icon('shuffle') + '<span class="dot"></span></button><button class="ctl" id="prevBtn" data-act="prev" aria-label="Previous">' + icon('prev') + '</button><button class="ctl big" id="playBtn" data-act="toggle"><span class="pmbox" aria-hidden="true"><span class="pm" id="pmL"></span><span class="pm" id="pmR"></span></span></button><button class="ctl" id="nextBtn" data-act="next" aria-label="Next">' + icon('next') + '</button><button class="ctl tg" id="repBtn" data-act="repeat" data-mode="off">' + icon('repeat') + '<span class="one">1</span><span class="dot"></span></button></div>' +
   '<div class="prog"><span class="tm" id="tPos">0:00</span>' + slider('seek', 'Seek', ' aria-valuenow="0" aria-valuemax="1" aria-disabled="true"') + '<span class="tm" id="tDur">0:00</span></div></div>' +
-  '<div class="right"><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '</div>';
+  '<div class="right"><button class="ctl" id="fsBtn" data-act="openFS" aria-label="Full screen Now playing" title="Full screen">' + icon('expand') + '</button><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '</div>';
 }
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
@@ -41,8 +45,8 @@ export function renderBar() {
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });
- setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); $('#pmL').style.clipPath = v ? SHAPES.pauseL : SHAPES.playL; $('#pmR').style.clipPath = v ? SHAPES.pauseR : SHAPES.playR; b.setAttribute('aria-label', v ? 'Pause' : 'Play'); });
- setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.dataset.mode = v; b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', v === 'one' ? 'Repeat one song' : v === 'all' ? 'Repeat all' : 'Repeat'); });
+ setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); $('#pmL').style.clipPath = v ? SHAPES.pauseL : SHAPES.playL; $('#pmR').style.clipPath = v ? SHAPES.pauseR : SHAPES.playR; b.setAttribute('aria-label', playLabel(v)); });
+ setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.dataset.mode = v; b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', repeatLabel(v)); });
  setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.setAttribute('aria-valuemax', Math.max(1, Math.round(dur / 1000))); r.setAttribute('aria-disabled', String(!s)); r.tabIndex = s ? 0 : -1; $('#tDur').textContent = fmt(dur); });
  setOnce('np', store.settings.showNowPlaying, v => { const b = $('#npBtn'); b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); });
  renderVolume(); tickProgress();
@@ -53,9 +57,12 @@ export function setSeekPreview(ms) { seekPreviewMs = ms; }
 /* Skip nudge: the arrow of the pressed button moves 4px toward its side and back (playbar.css). The animation restarts on
    every press: drop the class, force a reflow, add it again. Reduced motion (setting or OS) skips it. */
 export function nudgeSkip(dir) {
- const b = $(dir === 'prev' ? '#prevBtn' : '#nextBtn');
- if (!b || !b.classList || motionReduced()) return;
- b.classList.remove('nudge'); void b.offsetWidth; b.classList.add('nudge');
+ if (motionReduced()) return;
+ // The bar's arrow and the same arrow in the full-screen view and the mini player, whichever are on screen.
+ for (const b of [$(dir === 'prev' ? '#prevBtn' : '#nextBtn'), ...$$('[data-ctl="' + dir + '"]')]) {
+  if (!b || !b.classList) continue;
+  b.classList.remove('nudge'); void b.offsetWidth; b.classList.add('nudge');
+ }
 }
 /* The current entry can be unavailable too. Skip moves on with Next: the host skips only upcoming
    entries. Retry asks the host to try the same entry again. */
@@ -99,6 +106,13 @@ export function renderVolume() {
  setOnce('vol', val, () => { v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuenow', val); v.setAttribute('aria-valuetext', val + '%'); });
  setOnce('mute', speakerState(val, waiting || S.muted), spk => { b.dataset.spk = spk; });
  setOnce('muteLabel', S.muted, muted => b.setAttribute('aria-label', muted ? 'Unmute' : 'Mute'));
+ renderVolumeCopies(val, waiting);
+}
+/* The same volume in the full-screen view and the mini player: their slider and speaker follow the bar's, so a drag or a mute
+   in one place shows in all of them. They are drawn only while open, so this costs nothing otherwise. */
+function renderVolumeCopies(val, waiting) {
+ for (const v of $$('[data-slider="vol"]')) { v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuenow', val); v.setAttribute('aria-valuetext', val + '%'); v.setAttribute('aria-disabled', String(waiting)); }
+ for (const b of $$('[data-ctl="mute"]')) { b.disabled = waiting; b.dataset.spk = speakerState(val, waiting || S.muted); b.setAttribute('aria-label', S.muted ? 'Unmute' : 'Mute'); }
 }
 export function tickProgress() {
  const r = $('#seek'); if (!r) return;
@@ -108,5 +122,7 @@ export function tickProgress() {
  r.setAttribute('aria-valuenow', Math.round(pos / 1000));
  r.setAttribute('aria-valuetext', fmt(pos) + ' of ' + fmt(dur));
  $('#tPos').textContent = fmt(pos);
+ for (const x of $$('[data-slider="seek"]')) { x.style.setProperty('--p', (dur ? clamp(pos / dur * 100, 0, 100) : 0) + '%'); x.setAttribute('aria-valuenow', Math.round(pos / 1000)); x.setAttribute('aria-valuetext', fmt(pos) + ' of ' + fmt(dur)); }
+ for (const x of $$('[data-tpos]')) x.textContent = fmt(pos);
  if (!live && S.playing && dur && pos >= dur && !seekDrag) Sim.skip(true);
 }

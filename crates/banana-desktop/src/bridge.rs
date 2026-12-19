@@ -58,6 +58,66 @@ pub fn window_theme(body: &str) -> Option<bool> {
     Some(envelope.payload.light)
 }
 
+/// The local `windowMode` payload: the page's compact mini player on or off, and whether that window stays on top. Like
+/// `windowTheme` it never goes to the host; only the exact UI envelope with the two booleans is accepted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WindowModeEnvelope {
+    v: u16,
+    id: u32,
+    sender: Sender,
+    op: OpName,
+    payload: WindowModePayload,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WindowModePayload {
+    mini: bool,
+    on_top: bool,
+}
+
+/// What the page asked of the native window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowMode {
+    pub mini: bool,
+    pub on_top: bool,
+}
+
+/// Returns the requested mode when `body` is a well-formed `windowMode` frame from the UI; `None` for every other message
+/// or a malformed one, which keeps its ordinary IPC handling (and is refused there).
+pub fn window_mode(body: &str) -> Option<WindowMode> {
+    if body.len() > MAX_FRAME_BYTES || !body.contains("\"windowMode\"") {
+        return None;
+    }
+    let envelope: WindowModeEnvelope = serde_json::from_str(body).ok()?;
+    if envelope.v != PROTOCOL_VERSION
+        || envelope.sender != Sender::Ui
+        || envelope.op != OpName::WindowMode
+        || envelope.id == 0
+    {
+        return None;
+    }
+    Some(WindowMode {
+        mini: envelope.payload.mini,
+        on_top: envelope.payload.on_top,
+    })
+}
+
+/// A message the page sends to the native window itself; it never reaches the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalFrame {
+    Theme(bool),
+    Window(WindowMode),
+}
+
+/// The local message in `body`, if it is one.
+pub fn local_frame(body: &str) -> Option<LocalFrame> {
+    window_theme(body)
+        .map(LocalFrame::Theme)
+        .or_else(|| window_mode(body).map(LocalFrame::Window))
+}
+
 #[derive(Debug, Default)]
 struct Admission {
     limiter: RateLimiter,
@@ -92,6 +152,22 @@ impl IpcBridge {
         core: &CoreHandle,
         on_theme: F,
     ) {
+        self.receive_local(source_uri, body, core, |frame| {
+            if let LocalFrame::Theme(light) = frame {
+                on_theme(light);
+            }
+        });
+    }
+
+    /// Admits one UI frame exactly like [`IpcBridge::receive`], then routes a valid local frame (`windowTheme` or
+    /// `windowMode`) to `on_local` instead of the core thread; every other frame goes to the core unchanged.
+    pub fn receive_local<F: FnOnce(LocalFrame)>(
+        &self,
+        source_uri: &str,
+        body: &str,
+        core: &CoreHandle,
+        on_local: F,
+    ) {
         let now_ms = self
             .clock
             .elapsed()
@@ -100,8 +176,8 @@ impl IpcBridge {
             .unwrap_or(u64::MAX);
         match self.admit_at(source_uri, body, now_ms) {
             Ok(frame) => {
-                if let Some(light) = window_theme(body) {
-                    on_theme(light);
+                if let Some(local) = local_frame(body) {
+                    on_local(local);
                 } else {
                     let _ = core.send(frame);
                 }
