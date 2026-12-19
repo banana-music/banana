@@ -1,0 +1,304 @@
+// The equalizer and loudness normalization in the page: what the controls show, what they send, and when they are locked.
+// The host owns the real state; these tests drive the page with the settings messages a host sends.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { installEnv } from './env.mjs';
+
+const env = installEnv();
+const { onBridge, hasOp } = await import('../../ui/js/host.js');
+const { Lib, S, H } = await import('../../ui/js/state.js');
+const settings = await import('../../ui/js/views/settings.js');
+const { sectionHtml, lockOf, valueOf, settingControl, setSetting, bandInput, bandEnd, eqDragging, soundSetting } = settings;
+const sound = await import('../../ui/js/logic/sound.js');
+const { cleanSettings, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { esc } = await import('../../ui/js/ui/dom.js');
+
+const FLAT = new Array(10).fill(0);
+const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const ROCK = [9, 7, 5, 2, -1, -2, 1, 5, 7, 8];
+const hostSound = (extra = {}) => ({
+  available: true, lock: null, eqOn: false, preset: 'flat', steps: FLAT.slice(), custom: FLAT.slice(), normalization: 'off',
+  loudness: { source: 'idle', albumFallback: false }, bands: BANDS.slice(), ...extra
+});
+const send = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, sound: hostSound(extra) } });
+const html = () => sectionHtml('audio') + sectionHtml('playback');
+const control = (text, key) => [...text.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+const slider = (i, value = 0) => ({ dataset: { set: 'eqBands', band: String(i) }, value: String(value), disabled: false, setAttribute() {} });
+const button = (set, extra = {}) => ({ dataset: { set, ...extra }, disabled: false, getAttribute: () => 'switch', setAttribute() {}, closest: () => null });
+const sent = () => env.take().filter(([op]) => op === 'setSound').map(([, payload]) => payload);
+const asSong = (id, extra) => { Lib.songs.set(id, { id, title: 'Song', artistName: 'x', albumName: 'y', durationMs: 1000, ...extra }); S.cur = { song: id, key: 'k' + id }; };
+const clearSong = () => { S.cur = null; };
+
+test('the host sound state is read strictly and anything else is dropped', () => {
+  assert.equal(sound.cleanSound(null), null);
+  assert.equal(sound.cleanSound({}), null);
+  assert.equal(sound.cleanSound({ ...hostSound(), preset: 'surround' }), null);
+  assert.equal(sound.cleanSound({ ...hostSound(), normalization: 'loud' }), null);
+  assert.equal(sound.cleanSound({ ...hostSound(), steps: [0, 0, 0] }), null);
+  assert.equal(sound.cleanSound({ ...hostSound(), bands: [1, 2, 3] }), null);
+  assert.equal(sound.cleanSound({ ...hostSound(), available: 'yes' }), null);
+  const odd = sound.cleanSound({ ...hostSound(), steps: [99, -99, 0.5, 'x', 3, 0, 0, 0, 0, 0], lock: 'bluetooth', loudness: { source: 'psychic', albumFallback: 1 } });
+  assert.deepEqual(odd.steps, [24, -24, 0, 0, 3, 0, 0, 0, 0, 0], 'out of range or non numbers become safe values');
+  assert.equal(odd.lock, null);
+  assert.deepEqual(odd.loudness, { source: 'idle', albumFallback: false });
+  assert.equal(cleanSettings({ mode: 'local', keepInTray: true, mediaKeys: true, volume: 5, muted: false }).sound, null, 'an older host sends none');
+});
+
+test('gains and bands are printed the way a person reads them', () => {
+  assert.deepEqual([0, 1, -1, 7, -24, 24, 100].map(sound.gainText), ['0', '+0.5', '-0.5', '+3.5', '-12', '+12', '+12']);
+  assert.equal(sound.gainWords(7), '+3.5 decibels');
+  assert.deepEqual(BANDS.map(sound.bandLabel), ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k']);
+  assert.equal(sound.bandWords(1000), '1 kilohertz');
+  assert.equal(sound.bandWords(125), '125 hertz');
+});
+
+test('the preset list is the one the host has, in order, ending with Custom', () => {
+  assert.deepEqual(sound.EQ_PRESETS.map(p => p[0]), ['flat', 'rock', 'pop', 'jazz', 'classical', 'bassBoost', 'trebleBoost', 'vocal', 'custom']);
+  assert.deepEqual(sound.EQ_PRESETS.map(p => p[1]), ['Flat', 'Rock', 'Pop', 'Jazz', 'Classical', 'Bass boost', 'Treble boost', 'Vocal', 'Custom']);
+  assert.deepEqual(sound.NORMALIZATION.map(p => p[0]), ['off', 'track', 'album']);
+});
+
+test('what the page says about the loudness of the song playing, and when it says nothing', () => {
+  const s = (normalization, source, albumFallback = false) => ({ normalization, loudness: { source, albumFallback } });
+  assert.equal(sound.loudnessLine(null), '');
+  assert.equal(sound.loudnessLine(s('off', 'tags')), '', 'nothing to say while it is off');
+  assert.equal(sound.loudnessLine(s('track', 'idle')), '');
+  assert.equal(sound.loudnessLine(s('track', 'tags')), 'This song has ReplayGain tags.');
+  assert.equal(sound.loudnessLine(s('track', 'tags', true)), 'This song has ReplayGain tags.', 'a missing album value only matters in album mode');
+  assert.equal(sound.loudnessLine(s('album', 'tags', true)), 'This song has ReplayGain tags. It has no album value, so its track value is used.');
+  assert.equal(sound.loudnessLine(s('track', 'soundCheck')), 'This song has an iTunes Sound Check tag.');
+  assert.equal(sound.loudnessLine(s('track', 'measured')), 'This song has no loudness tags, so Banana measured it.');
+  assert.match(sound.loudnessLine(s('track', 'measuring')), /plays it at its own level until it is done/);
+  assert.match(sound.loudnessLine(s('track', 'unavailable')), /could not be measured, so it plays at its own level/);
+});
+
+test('a change becomes the message the host expects, and nothing else is sent', () => {
+  assert.deepEqual(sound.soundMessage('eq', true), { eqOn: true });
+  assert.deepEqual(sound.soundMessage('eq', false), { eqOn: false });
+  assert.equal(sound.soundMessage('eq', 'on'), null);
+  assert.deepEqual(sound.soundMessage('eqPreset', 'rock'), { preset: 'rock', eqOn: true });
+  assert.deepEqual(sound.soundMessage('eqPreset', 'flat'), { preset: 'flat' }, 'Flat does not switch the equalizer on');
+  assert.equal(sound.soundMessage('eqPreset', 'surround'), null);
+  assert.deepEqual(sound.soundMessage('normalization', 'album'), { normalization: 'album' });
+  assert.equal(sound.soundMessage('normalization', 'loud'), null);
+  assert.deepEqual(sound.soundMessage('eqBands', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), { preset: 'custom', custom: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], eqOn: true });
+  assert.deepEqual(sound.soundMessage('eqBands', [100, -100, 0, 0, 0, 0, 0, 0, 0, 0]).custom, [24, -24, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(sound.soundMessage('eqBands', [1, 2]), null);
+  assert.equal(sound.soundMessage('gapless', true), null);
+});
+
+test('with a host that plays the audio the controls are live and show what the host saved', () => {
+  send({ eqOn: true, preset: 'rock', steps: ROCK, normalization: 'track' });
+  assert.ok(hasOp('setSound'));
+  const text = html();
+  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+    assert.equal(lockOf(key), null, key + ' is not locked');
+    for (const c of control(text, key)) assert.doesNotMatch(c, / disabled|data-locked/, key + ' is adjustable');
+  }
+  assert.match(control(text, 'eq')[0], /aria-checked="true"/);
+  assert.equal(valueOf('eqPreset'), 'rock');
+  assert.match(text, /<option value="rock" selected>Rock<\/option>/);
+  assert.equal((text.match(/<option value=/g) || []).filter((_, i) => i < 9).length, 9);
+  const bands = control(text, 'eqBands');
+  assert.equal(bands.length, 10);
+  ROCK.forEach((v, i) => assert.match(bands[i], new RegExp('value="' + v + '"')));
+  assert.match(bands[0], /min="-24"/);
+  assert.match(bands[0], /max="24"/);
+  assert.match(bands[0], /aria-label="31 hertz"/);
+  assert.match(bands[5], /aria-label="1 kilohertz"/);
+  assert.match(bands[0], /aria-valuetext="\+4.5 decibels"/);
+  assert.match(text, /<output id="eqo-0" for="eqb-0">\+4.5<\/output>/);
+  assert.match(text, /<label class="hz" for="eqb-9">16k<\/label>/);
+  const norm = control(text, 'normalization');
+  assert.equal(norm.filter(c => c.includes('aria-checked="true"')).length, 1);
+  assert.match(norm.find(c => c.includes('data-val="track"')), /aria-checked="true"/);
+});
+
+test('every band of every preset the host names fits the sliders', () => {
+  send({ eqOn: true, preset: 'custom', steps: [24, -24, 12, -12, 1, -1, 0, 5, -5, 24], custom: [24, -24, 12, -12, 1, -1, 0, 5, -5, 24] });
+  const bands = control(html(), 'eqBands');
+  assert.match(bands[1], /value="-24"/);
+  assert.match(bands[9], /value="24"/);
+});
+
+test('the normalization row says where the loudness of the song playing comes from', () => {
+  send({ normalization: 'album', loudness: { source: 'tags', albumFallback: true } });
+  assert.ok(sectionHtml('playback').includes(esc('This song has ReplayGain tags. It has no album value, so its track value is used.')));
+  send({ normalization: 'track', loudness: { source: 'measured', albumFallback: true } });
+  assert.ok(sectionHtml('playback').includes('This song has no loudness tags, so Banana measured it.'));
+  assert.ok(!sectionHtml('playback').includes('no album value'));
+  send({ normalization: 'off', loudness: { source: 'tags', albumFallback: false } });
+  assert.ok(!sectionHtml('playback').includes('ReplayGain tags.'), 'nothing is claimed while normalization is off');
+  assert.ok(sectionHtml('playback').includes('ReplayGain or Sound Check tags in your files'), 'the row always says what it uses');
+});
+
+test('the controls send one message each and the page keeps no copy of the choice', () => {
+  send({});
+  env.take();
+  settingControl(button('eq'));
+  assert.deepEqual(sent(), [{ eqOn: true }]);
+  setSetting('eqPreset', 'jazz');
+  assert.deepEqual(sent(), [{ preset: 'jazz', eqOn: true }]);
+  setSetting('eqPreset', 'flat');
+  assert.deepEqual(sent(), [{ preset: 'flat' }]);
+  settingControl(button('normalization', { val: 'album' }));
+  assert.deepEqual(sent(), [{ normalization: 'album' }]);
+  // The window is unchanged until the host answers.
+  assert.equal(valueOf('normalization'), 'off');
+  assert.equal(valueOf('eq'), false);
+  // A bad value is not sent.
+  setSetting('eqPreset', 'surround');
+  setSetting('normalization', 'loud');
+  assert.deepEqual(sent(), []);
+  // The switch turns the equalizer off when it is on.
+  send({ eqOn: true, preset: 'rock', steps: ROCK });
+  env.take();
+  settingControl(button('eq'));
+  assert.deepEqual(sent(), [{ eqOn: false }]);
+});
+
+test('a band slider sends the whole curve, at most one message at a time, and flushes the last value when let go', () => {
+  send({ eqOn: true, preset: 'rock', steps: ROCK });
+  env.take();
+  assert.equal(eqDragging(), false);
+  bandInput(slider(3, 10));
+  assert.equal(eqDragging(), true);
+  assert.deepEqual(sent(), [{ preset: 'custom', eqOn: true, custom: [9, 7, 5, 10, -1, -2, 1, 5, 7, 8] }], 'the first move is sent at once, from the host curve');
+  // Further moves inside the gap are held back and only the last one is sent when the slider is let go.
+  bandInput(slider(3, 11));
+  bandInput(slider(3, 12));
+  bandInput(slider(5, -6));
+  assert.deepEqual(sent(), []);
+  bandEnd();
+  assert.deepEqual(sent(), [{ preset: 'custom', eqOn: true, custom: [9, 7, 5, 12, -1, -6, 1, 5, 7, 8] }]);
+  assert.equal(eqDragging(), false);
+  bandEnd();
+  assert.deepEqual(sent(), [], 'letting go twice sends nothing more');
+});
+
+test('a band slider keeps every value inside the range and ignores a band that does not exist', () => {
+  send({});
+  env.take();
+  bandInput(slider(0, 999));
+  bandEnd();
+  assert.deepEqual(sent(), [{ preset: 'custom', eqOn: true, custom: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0] }]);
+  bandInput(slider(10, 5));
+  bandInput(slider(-1, 5));
+  bandInput(slider('x', 5));
+  bandEnd();
+  assert.deepEqual(sent(), []);
+});
+
+test('an open window is not redrawn under a held band and follows the host once it is let go', () => {
+  send({});
+  settings.setSettingsTab('audio');
+  const dialog = env.el('#settings');
+  dialog.querySelector = sel => sel === '.sbody' ? { scrollTop: 0 } : null;
+  dialog.open = true;
+  dialog.innerHTML = 'stale';
+  bandInput(slider(2, 4));
+  send({ eqOn: true, preset: 'custom', steps: [0, 0, 4, 0, 0, 0, 0, 0, 0, 0] });
+  assert.equal(dialog.innerHTML, 'stale', 'held: not redrawn');
+  bandEnd();
+  send({ eqOn: true, preset: 'custom', steps: [0, 0, 4, 0, 0, 0, 0, 0, 0, 0] });
+  assert.notEqual(dialog.innerHTML, 'stale', 'let go: redrawn from the host');
+  assert.match(dialog.innerHTML, /value="4"/);
+  dialog.open = false;
+  env.take();
+});
+
+test('while SoundCloud plays the controls are locked, say why, show the saved choice and send nothing', () => {
+  send({ eqOn: true, preset: 'rock', steps: ROCK, normalization: 'album' });
+  asSong('sc.1', { sc: { link: 'https://soundcloud.com/a/b' } });
+  try {
+    const text = html();
+    for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+      assert.ok(lockOf(key), key + ' is locked');
+      for (const c of control(text, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
+    }
+    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.soundCloud);
+    assert.equal(lockOf('normalization').note, sound.SOUND_NOTES.soundCloud);
+    assert.ok(text.includes(esc(sound.SOUND_NOTES.soundCloud)));
+    // The saved choice is shown as it is. It is not erased and not presented as applying.
+    assert.match(control(text, 'eq')[0], /aria-checked="true"/);
+    assert.match(control(text, 'normalization').find(c => c.includes('data-val="album"')), /aria-checked="true"/);
+    assert.match(control(text, 'eqBands')[0], /value="9"/);
+    // Nothing goes to the host from a locked control.
+    env.take();
+    settingControl(button('eq'));
+    settingControl(button('normalization', { val: 'track' }));
+    setSetting('eqPreset', 'pop');
+    bandInput(slider(1, 3));
+    bandEnd();
+    assert.equal(soundSetting('eq', false), false);
+    assert.deepEqual(sent(), []);
+  } finally { clearSong(); }
+  assert.equal(lockOf('eq'), null, 'a local song unlocks them again');
+});
+
+test('while Apple Music plays the controls are locked with their own sentence', () => {
+  send({ normalization: 'track' });
+  asSong('a.1', { apple: { id: '1' } });
+  try {
+    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.apple);
+    assert.equal(lockOf('eqPreset').note, '', 'the preset and the bands sit under the switch that says why');
+    assert.ok(lockOf('eqPreset') && lockOf('eqBands'));
+    assert.ok(html().includes(esc(sound.SOUND_NOTES.apple)));
+    env.take();
+    settingControl(button('eq'));
+    assert.deepEqual(sent(), []);
+  } finally { clearSong(); }
+});
+
+test('the host lock counts even when the page has not caught up with the song', () => {
+  send({ lock: 'apple', eqOn: true });
+  assert.equal(lockOf('eq').note, sound.SOUND_NOTES.apple);
+  send({ lock: 'soundCloud' });
+  assert.equal(lockOf('normalization').note, sound.SOUND_NOTES.soundCloud);
+  send({ lock: null });
+  assert.equal(lockOf('eq'), null);
+});
+
+test('the demo plays no sound: the controls are locked with that reason and show nothing applied', () => {
+  send({ available: false, eqOn: false });
+  assert.equal(lockOf('eq').note, sound.SOUND_NOTES.demo);
+  assert.ok(html().includes(esc(sound.SOUND_NOTES.demo)));
+  env.take();
+  settingControl(button('eq'));
+  setSetting('normalization', 'track');
+  assert.deepEqual(sent(), []);
+  assert.match(control(html(), 'eq')[0], /aria-checked="false"/);
+});
+
+test('a host with no sound support keeps the usual note and locked, flat controls', () => {
+  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+  assert.equal(H.settings.sound, null);
+  assert.equal(lockOf('eq').note, LATER_NOTE);
+  assert.equal(valueOf('eq'), false);
+  assert.equal(valueOf('normalization'), 'off');
+  assert.deepEqual(valueOf('eqBands'), FLAT);
+  assert.equal(control(html(), 'eqBands').length, 10);
+  env.take();
+  settingControl(button('eq'));
+  assert.deepEqual(sent(), []);
+});
+
+test('the sound sentences are plain: no dashes, no emoji and one sentence each', () => {
+  for (const text of Object.values(sound.SOUND_NOTES)) {
+    assert.doesNotMatch(text, /[\u2012-\u2015\u2212]|[\u{1F300}-\u{1FAFF}]|\u2026/u, text);
+    assert.equal(text.split('. ').length, 1 + (text.match(/\. [A-Z]/g) || []).length);
+  }
+  assert.equal(sound.SOUND_NOTES.apple.match(/\./g).length, 1);
+  assert.equal(sound.SOUND_NOTES.soundCloud.match(/\./g).length, 1);
+  const source = readFileSync(new URL('../../ui/js/logic/sound.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /[\u2013\u2014]/);
+});
+
+test('the page wires the sliders, the let go and the lock for a SoundCloud song', () => {
+  const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
+  assert.match(read('ui/js/main.js'), /input\[type=range\]\[data-band\]'\)\) bandEnd\(\)/);
+  assert.match(read('ui/js/host.js'), /!eqDragging\(\)\) refreshSettings\(\)/);
+  assert.match(read('ui/js/player/nowplaying.js'), /s\.apple \|\| s\.sc/);
+  assert.match(read('ui/styles/settings.css'), /input\.eqrange\{writing-mode:vertical-lr/);
+});

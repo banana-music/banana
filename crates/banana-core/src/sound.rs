@@ -1,0 +1,245 @@
+//! Sound shaping for local playback: the ten-band equalizer and loudness normalization.
+//!
+//! These types are shared by the preference file, the page protocol, the host and the
+//! native audio engine, so every layer agrees on the bands, the presets and the limits.
+
+use serde::{Deserialize, Serialize};
+
+/// Number of equalizer bands.
+pub const BANDS: usize = 10;
+
+/// Centre frequency of each band in hertz: the ISO octave series from 31 Hz to 16 kHz.
+pub const BAND_HZ: [u32; BANDS] = [31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000];
+
+/// One step is half a decibel. A band moves 24 steps either way, so 12 dB.
+pub const MAX_STEPS: i8 = 24;
+
+/// Gain steps for the ten bands.
+pub type Steps = [i8; BANDS];
+
+/// Brings every step inside the allowed range.
+pub fn clamp_steps(steps: Steps) -> Steps {
+    steps.map(|step| step.clamp(-MAX_STEPS, MAX_STEPS))
+}
+
+/// True when every step is inside the allowed range.
+pub fn steps_in_range(steps: &Steps) -> bool {
+    steps
+        .iter()
+        .all(|step| (-MAX_STEPS..=MAX_STEPS).contains(step))
+}
+
+/// The named equalizer curves. `Custom` is the curve the listener drew themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EqPreset {
+    #[default]
+    Flat,
+    Rock,
+    Pop,
+    Jazz,
+    Classical,
+    BassBoost,
+    TrebleBoost,
+    Vocal,
+    Custom,
+}
+
+impl EqPreset {
+    /// Every preset, in the order the page lists them.
+    pub const ALL: [Self; 9] = [
+        Self::Flat,
+        Self::Rock,
+        Self::Pop,
+        Self::Jazz,
+        Self::Classical,
+        Self::BassBoost,
+        Self::TrebleBoost,
+        Self::Vocal,
+        Self::Custom,
+    ];
+
+    /// The curve of a named preset, in half decibels. `Custom` has none of its own.
+    pub fn steps(self) -> Option<Steps> {
+        Some(match self {
+            Self::Flat => [0; BANDS],
+            Self::Rock => [9, 7, 5, 2, -1, -2, 1, 5, 7, 8],
+            Self::Pop => [-2, 3, 6, 7, 5, 0, -2, -3, -3, -3],
+            Self::Jazz => [6, 5, 2, 4, -3, -3, 0, 2, 5, 6],
+            Self::Classical => [0, 0, 0, 0, 0, 0, -6, -6, -6, -8],
+            Self::BassBoost => [12, 10, 8, 5, 2, 0, 0, 0, 0, 0],
+            Self::TrebleBoost => [0, 0, 0, 0, 0, 1, 4, 8, 10, 12],
+            Self::Vocal => [-4, -4, -2, 2, 6, 7, 6, 3, 0, -2],
+            Self::Custom => return None,
+        })
+    }
+}
+
+/// Loudness normalization for local files. Track evens out songs, album keeps the
+/// differences inside an album.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Normalization {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+/// What the listener chose for the local audio path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SoundSettings {
+    pub eq_on: bool,
+    pub preset: EqPreset,
+    /// The saved Custom curve. Kept while a named preset is selected.
+    pub custom: Steps,
+    pub normalization: Normalization,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self {
+            eq_on: false,
+            preset: EqPreset::Flat,
+            custom: [0; BANDS],
+            normalization: Normalization::Off,
+        }
+    }
+}
+
+impl SoundSettings {
+    /// The curve of the selected preset.
+    pub fn curve(&self) -> Steps {
+        self.preset
+            .steps()
+            .unwrap_or_else(|| clamp_steps(self.custom))
+    }
+
+    /// The curve the filters use: flat when the equalizer is off.
+    pub fn applied(&self) -> Steps {
+        if self.eq_on { self.curve() } else { [0; BANDS] }
+    }
+
+    /// Brings stored values back inside their limits.
+    pub fn sanitized(mut self) -> Self {
+        self.custom = clamp_steps(self.custom);
+        self
+    }
+}
+
+/// Where the loudness of the song playing now comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoudnessSource {
+    /// Nothing has played yet.
+    #[default]
+    Idle,
+    /// ReplayGain tags in the file.
+    Tags,
+    /// An iTunes Sound Check tag in the file.
+    SoundCheck,
+    /// Banana measured the file itself.
+    Measured,
+    /// The measurement is still running, so the song plays at its own level for now.
+    Measuring,
+    /// No tags, and the measurement did not work, so the song plays at its own level.
+    Unavailable,
+}
+
+/// Loudness state of the song playing now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loudness {
+    pub source: LoudnessSource,
+    /// Album mode is chosen, but the file has no album value, so its track value is used.
+    pub album_fallback: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bands_are_the_iso_octaves_in_order() {
+        assert_eq!(
+            BAND_HZ,
+            [31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
+        );
+        // Each band is an octave above the one before, within the rounding of the nominal values.
+        assert!(BAND_HZ.windows(2).all(|pair| {
+            let ratio = f64::from(pair[1]) / f64::from(pair[0]);
+            (1.95..=2.05).contains(&ratio)
+        }));
+    }
+
+    #[test]
+    fn every_named_preset_stays_in_range_and_flat_is_zero() {
+        for preset in EqPreset::ALL {
+            if let Some(steps) = preset.steps() {
+                assert!(steps_in_range(&steps), "{preset:?}");
+            }
+        }
+        assert_eq!(EqPreset::Flat.steps(), Some([0; BANDS]));
+        assert_eq!(EqPreset::Custom.steps(), None);
+    }
+
+    #[test]
+    fn presets_are_unique_and_named_on_the_wire() {
+        let names: Vec<String> = EqPreset::ALL
+            .iter()
+            .map(|preset| serde_json::to_string(preset).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "\"flat\"",
+                "\"rock\"",
+                "\"pop\"",
+                "\"jazz\"",
+                "\"classical\"",
+                "\"bassBoost\"",
+                "\"trebleBoost\"",
+                "\"vocal\"",
+                "\"custom\""
+            ]
+        );
+        let mut curves: Vec<Steps> = EqPreset::ALL.iter().filter_map(|p| p.steps()).collect();
+        let total = curves.len();
+        curves.sort();
+        curves.dedup();
+        assert_eq!(curves.len(), total, "no two presets share a curve");
+    }
+
+    #[test]
+    fn the_applied_curve_is_flat_when_off_and_follows_the_preset_or_custom_when_on() {
+        let mut sound = SoundSettings {
+            preset: EqPreset::BassBoost,
+            ..SoundSettings::default()
+        };
+        assert_eq!(sound.applied(), [0; BANDS]);
+        sound.eq_on = true;
+        assert_eq!(sound.applied(), EqPreset::BassBoost.steps().unwrap());
+        sound.preset = EqPreset::Custom;
+        sound.custom = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(sound.applied(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn a_stored_custom_curve_is_clamped() {
+        let sound = SoundSettings {
+            custom: [100, -100, 0, 25, -25, 24, -24, 1, -1, 0],
+            ..SoundSettings::default()
+        }
+        .sanitized();
+        assert_eq!(sound.custom, [24, -24, 0, 24, -24, 24, -24, 1, -1, 0]);
+    }
+
+    #[test]
+    fn the_defaults_change_nothing() {
+        let sound = SoundSettings::default();
+        assert!(!sound.eq_on);
+        assert_eq!(sound.applied(), [0; BANDS]);
+        assert_eq!(sound.normalization, Normalization::Off);
+    }
+}

@@ -4,6 +4,7 @@ use banana_core::player::{PlayerWindow, WindowRev, WindowSlot};
 
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, UnavailableReason};
+use banana_core::sound::{Loudness, SoundSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
@@ -27,6 +28,17 @@ pub trait PlaybackEngine {
     fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError>;
     /// Drains reports in the order they happened.
     fn drain_reports(&mut self) -> Vec<PlayerReport>;
+    /// Hands the engine the listener's equalizer and loudness choices. An engine that does
+    /// not shape its own audio ignores them.
+    fn set_sound(&mut self, _sound: &SoundSettings) {}
+    /// Whether this engine shapes the audio it plays. Only then do the sound choices mean anything.
+    fn shapes_sound(&self) -> bool {
+        false
+    }
+    /// Where the loudness of the song playing now comes from.
+    fn loudness(&self) -> Loudness {
+        Loudness::default()
+    }
 }
 
 #[derive(Clone, Debug)]

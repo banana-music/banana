@@ -9,6 +9,7 @@ pub mod queue;
 pub mod secret;
 pub mod session;
 pub mod shuffle;
+pub mod sound;
 pub mod soundcloud;
 pub mod track;
 pub mod undo;

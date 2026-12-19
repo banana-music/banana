@@ -1,4 +1,5 @@
 import {LIMITS} from './clean.js';
+import {cleanSound} from './sound.js';
 import {clamp, count} from './util.js';
 
 export const LATER_NOTE = 'Coming in a later update.', ALWAYS_ON_NOTE = 'Always on for now. Choosing comes in a later update.';
@@ -13,14 +14,11 @@ export const ENGINE_LOCKS = {
  gapless: {value: true, note: GAPLESS_NOTE},
  crossfade: {value: false, note: LATER_NOTE},
  crossfadeSec: {value: 6, note: LATER_NOTE},
- normalization: {value: 'off', note: LATER_NOTE},
  outputDevice: {value: 'default', note: LATER_NOTE},
  exclusive: {value: false, note: LATER_NOTE},
  sampleRate: {value: null, note: LATER_NOTE},
  bitDepth: {value: null, note: LATER_NOTE},
- resampler: {value: null, note: LATER_NOTE},
- eq: {value: false, note: LATER_NOTE},
- eqPreset: {value: 'flat', note: LATER_NOTE}
+ resampler: {value: null, note: LATER_NOTE}
 };
 export const nat = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
 export function cleanSettings(p) {
@@ -29,7 +27,7 @@ export function cleanSettings(p) {
  const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap)}} : null;
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan};
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), scan, sound: cleanSound(p.sound)};
 }
 /* Plain-text status lines; the caller escapes them. */
 export function scanLines(sc) {

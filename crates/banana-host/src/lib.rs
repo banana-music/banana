@@ -7,10 +7,12 @@ use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
+use banana_core::sound::{BAND_HZ, Loudness, clamp_steps};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, MAX_QUERY_BYTES,
-    Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped, TrayActionWire,
+    Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot, Skipped, SoundChange, SoundLock,
+    SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
@@ -71,6 +73,8 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    /// The sound lock and loudness source the page was last told about.
+    sound_seen: (Option<SoundLock>, Loudness),
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
 }
@@ -167,6 +171,7 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            sound_seen: (None, Loudness::default()),
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
         };
@@ -283,8 +288,10 @@ impl Router {
     pub fn set_preferences(&mut self, prefs: Preferences) {
         self.prefs = prefs;
         self.prefs.volume = self.prefs.volume.min(100);
+        self.prefs.sound = self.prefs.sound.sanitized();
         self.prefs_dirty = false;
         self.apply_saved_volume();
+        self.apply_sound();
     }
 
     fn apply_saved_volume(&mut self) {
@@ -310,6 +317,7 @@ impl Router {
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
+            sound: self.sound_snapshot(),
             mode: if self.mode == HostMode::Local {
                 LibMode::Local
             } else {
@@ -323,6 +331,89 @@ impl Router {
             folders: self.roots.clone(),
             scan: self.scan,
         }
+    }
+
+    /// True when Banana's own engine plays the audio, so the sound choices mean something.
+    fn engine_shapes_sound(&self) -> bool {
+        self.mode == HostMode::Local
+            && self
+                .local_engine
+                .as_deref()
+                .is_some_and(PlaybackEngine::shapes_sound)
+    }
+
+    /// The streaming source that is playing now, whose audio never passes through Banana's engine.
+    fn sound_lock(&self) -> Option<SoundLock> {
+        if self.apple.active.is_some() {
+            Some(SoundLock::Apple)
+        } else if self.soundcloud.active.is_some() {
+            Some(SoundLock::SoundCloud)
+        } else {
+            None
+        }
+    }
+
+    fn sound_snapshot(&self) -> SoundSnapshot {
+        let sound = &self.prefs.sound;
+        let available = self.engine_shapes_sound();
+        SoundSnapshot {
+            available,
+            lock: self.sound_lock(),
+            eq_on: sound.eq_on,
+            preset: sound.preset,
+            steps: sound.curve(),
+            custom: sound.custom,
+            normalization: sound.normalization,
+            loudness: if available {
+                self.local_engine
+                    .as_deref()
+                    .map(PlaybackEngine::loudness)
+                    .unwrap_or_default()
+            } else {
+                Loudness::default()
+            },
+            bands: BAND_HZ,
+        }
+    }
+
+    /// Hands the saved choices to the engine that plays local files.
+    fn apply_sound(&mut self) {
+        let sound = self.prefs.sound;
+        if let Some(engine) = self.local_engine.as_deref_mut() {
+            engine.set_sound(&sound);
+        }
+    }
+
+    fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
+        // The choices only mean something for audio that passes through Banana's engine. They
+        // are refused, not stored, while a streaming source plays or in the silent demo.
+        if self.sound_lock().is_some() || !self.engine_shapes_sound() {
+            return vec![
+                Outbound::Error {
+                    code: IpcError::NotAllowed,
+                },
+                Outbound::Settings(self.settings_snapshot()),
+            ];
+        }
+        let before = self.prefs.sound;
+        let sound = &mut self.prefs.sound;
+        if let Some(on) = change.eq_on {
+            sound.eq_on = on;
+        }
+        if let Some(preset) = change.preset {
+            sound.preset = preset;
+        }
+        if let Some(custom) = change.custom {
+            sound.custom = clamp_steps(custom);
+        }
+        if let Some(mode) = change.normalization {
+            sound.normalization = mode;
+        }
+        if self.prefs.sound != before {
+            self.prefs_dirty = true;
+            self.apply_sound();
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     fn set_setting(&mut self, key: SettingKey, value: bool) -> Vec<Outbound> {
@@ -414,6 +505,7 @@ impl Router {
                 return outbound;
             }
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
+            Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
@@ -519,6 +611,13 @@ impl Router {
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
         self.local.drain_pages(&mut outbound);
+        // The page shows where the loudness of the song playing comes from, and whether a
+        // streaming source has locked the sound choices. Tell it when either changes.
+        let seen = (self.sound_lock(), self.sound_snapshot().loudness);
+        if seen != self.sound_seen {
+            self.sound_seen = seen;
+            outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
         outbound
     }
 
@@ -895,6 +994,9 @@ fn run_pump<S>(
     }
     PumpStop::Capped
 }
+
+#[cfg(test)]
+mod sound_tests;
 
 #[cfg(test)]
 mod pump_tests {

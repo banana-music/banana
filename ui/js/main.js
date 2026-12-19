@@ -37,7 +37,7 @@ import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {measureShelves, renderView} from './views/index.js';
 import {onSearchInput, searchAction, searchKeys} from './views/search.js';
-import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
+import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 
@@ -210,6 +210,8 @@ document.addEventListener('compositionend', e => {
 document.addEventListener('change', e => {
  const t = e.target;
  if (t.matches('select[data-set]')) setSetting(t.dataset.set, t.value);
+ // A band slider that is let go sends its last value and lets the window follow the host again.
+ if (t.matches('input[type=range][data-band]')) bandEnd();
 });
 document.addEventListener('focusout', e => {
  const t = e.target;
