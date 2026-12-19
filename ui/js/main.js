@@ -190,8 +190,6 @@ document.addEventListener('click', e => {
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
   case 'jump': A.jump(+b.dataset.key); break;
-  case 'moveUp': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'up'); break;
-  case 'moveDown': if (!b.getAttribute || b.getAttribute('aria-disabled') !== 'true') A.move(+b.dataset.key, 'down'); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;
   case 'skipU': A.skipUnavailable(+b.dataset.key); break;

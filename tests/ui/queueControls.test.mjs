@@ -126,44 +126,30 @@ function liveQueue() {
  return np;
 }
 
-test('Up next row controls render accessible labels and disable only boundary or cross-zone moves', () => {
+test('Up next rows end with the duration, Remove under it and a drag grip, and have no arrows', () => {
  const np = liveQueue();
- const controls = [...np.matchAll(/<button class="upact" data-act="(moveUp|moveDown|removeQ)"([^>]*)>/g)].map(m => ({ act: m[1], attrs: m[2] }));
- assert.equal(controls.length, 15, 'three controls on each of the five rows');
- const row = i => controls.slice(i * 3, i * 3 + 3);
- const disabled = b => /aria-disabled="true"/.test(b.attrs);
- // Zones: [pick], [lane, lane], [tail, tail]. Only the two lane rows and the two tail rows can swap with a neighbour;
- // the lone pick is boxed in because crossing into the collection lane is a cross-group move the core refuses.
- assert.deepEqual([0, 1, 2, 3, 4].map(i => [disabled(row(i)[0]), disabled(row(i)[1])]), [
-  [true, true], [true, false], [false, true], [true, false], [false, true]
- ], 'arrows disable at queue ends and where a move would cross a group or collection source');
- for (const i of [0, 1, 2, 3, 4]) {
-  assert.equal(disabled(row(i)[2]), false, 'Remove stays available on every row');
-  assert.match(row(i)[0].attrs, /aria-label="Move Song \d+ up in Up next" title="Move up"/);
-  assert.match(row(i)[1].attrs, /aria-label="Move Song \d+ down in Up next" title="Move down"/);
-  assert.match(row(i)[2].attrs, /aria-label="Remove Song \d+ from Up next" title="Remove from queue"/);
- }
+ assert.ok(!/moveUp|moveDown|upacts/.test(np), 'the arrow buttons are gone');
+ const controls = [...np.matchAll(/<button class="upact" data-act="(removeQ)"([^>]*)>/g)].map(m => m[2]);
+ assert.equal(controls.length, 5, 'one Remove on each of the five rows');
  for (const [i, key] of [[0, '101'], [1, '102'], [2, '103'], [3, '104'], [4, '105']]) {
-  for (const c of row(i)) assert.match(c.attrs, new RegExp('data-key="' + key + '"'));
+  assert.match(controls[i], new RegExp('data-key="' + key + '" aria-label="Remove Song \\d+ from Up next" title="Remove from queue"'));
+ }
+ // Each row: the song, the more button, then one end block: [duration over Remove] and the grip to its right.
+ const rows = np.split('class="uprow').slice(1);
+ assert.equal(rows.length, 5);
+ for (const r of rows) {
+  assert.match(r, /<\/button><span class="upend"><span class="upside"><span class="tm">[^<]*<\/span><button class="upact" data-act="removeQ"[^>]*>[^]*?<\/button><\/span><span class="upgrip" aria-hidden="true" title="Drag to reorder"><\/span><\/span><\/div>/);
+  assert.equal((r.match(/class="upgrip"/g) || []).length, 1, 'one grip a row');
  }
  assert.match(np, /<button class="linkbtn" data-act="clearQ">Clear<\/button>/);
 });
 
-test('row arrow and Remove clicks send live move and remove commands, and boundary arrows do nothing', () => {
+test('Remove clicks send a live remove command', () => {
  liveQueue();
- // Row 1 is the first lane row: Move up crosses into the Play next pick zone and is refused by the core.
- fire('click', { target: button({ act: 'moveUp', key: '102' }, { 'aria-disabled': 'true' }) });
- assert.deepEqual(env.take(), [], 'an aria-disabled arrow sends nothing');
- fire('click', { target: button({ act: 'moveDown', key: '102' }, {}) });
- assert.deepEqual(env.take(), [['move', { entry: 102, direction: 'down' }]]);
- fire('click', { target: button({ act: 'moveUp', key: '103' }, {}) });
- assert.deepEqual(env.take(), [['move', { entry: 103, direction: 'up' }]]);
- fire('click', { target: button({ act: 'moveUp', key: '104' }, { 'aria-disabled': 'true' }) });
- assert.deepEqual(env.take(), [], 'the first Add to queue row cannot move above the collection lane');
- fire('click', { target: button({ act: 'moveDown', key: '105' }, { 'aria-disabled': 'true' }) });
- assert.deepEqual(env.take(), [], 'the last row cannot move down');
  fire('click', { target: button({ act: 'removeQ', key: '105' }, {}) });
  assert.deepEqual(env.take(), [['remove', { entry: 105 }]]);
+ fire('click', { target: button({ act: 'moveUp', key: '103' }, {}) });
+ assert.deepEqual(env.take(), [], 'there is no arrow action any more');
 });
 
 test('Remove notices keep their Undo action and Undo sends the notice token back to the host', () => {
@@ -218,7 +204,7 @@ test('Clear asks for confirmation before sending clearQueue, and Cancel keeps th
  npEl.querySelector = realNpQuery;
 });
 
-test('SoundCloud entries in Up next keep the same move and Remove controls by entry id', () => {
+test('SoundCloud entries in Up next keep Remove by entry id and carry the grip', () => {
  reset();
  const link = 'https://soundcloud.com/artist/track';
  const sc = (id, title, artist) => ({ entry: { id, track: { identity: { soundCloud: link }, title, artist, album: null, durationMs: null }, origin: { soundCloud: {} } }, availability: { state: 'queued' } });
@@ -227,12 +213,9 @@ test('SoundCloud entries in Up next keep the same move and Remove controls by en
  env.take();
  const np = env.el('#np').innerHTML;
  assert.equal((np.match(/class="uprow sc"/g) || []).length, 2, 'both SoundCloud picks render as rows');
- assert.match(np, /data-act="moveUp" data-key="301" aria-disabled="true" aria-label="Move Upload A up in Up next"/);
- assert.match(np, /data-act="moveDown" data-key="301" aria-label="Move Upload A down in Up next"/);
+ assert.equal((np.match(/class="upgrip"/g) || []).length, 2, 'a grip on each SoundCloud row');
+ assert.ok(!/moveUp|moveDown/.test(np));
  assert.match(np, /data-act="removeQ" data-key="302" aria-label="Remove Upload B from Up next"/);
- assert.match(np, /data-act="moveUp" data-key="302" aria-label="Move Upload B up in Up next"/);
- fire('click', { target: button({ act: 'moveDown', key: '301' }, {}) });
- assert.deepEqual(env.take(), [['move', { entry: 301, direction: 'down' }]], 'SoundCloud picks reorder by entry id inside their zone');
  fire('click', { target: button({ act: 'removeQ', key: '302' }, {}) });
  assert.deepEqual(env.take(), [['remove', { entry: 302 }]], 'Remove sends the SoundCloud entry id');
 });
@@ -248,13 +231,7 @@ test('collection rows kept after Add to queue songs carry their own source zone 
   tail: [view(402, 3, 'queued'), view(403, 4, other), view(404, 5, other)] } });
  const np = env.el('#np').innerHTML;
  assert.deepEqual(S.up.map(e => e.zone), ['l:playlist:pl.queue', 't', 't:playlist:pl.other', 't:playlist:pl.other'], 'the appended collection rows keep their source zone inside the tail');
- const controls = [...np.matchAll(/<button class="upact" data-act="(moveUp|moveDown|removeQ)"([^>]*)>/g)].map(m => m[2]);
- // Rows: lane 401, queued 402, appended 403, appended 404. Row 402 cannot cross the queued/source boundary, 403 cannot move up
- // past 402, but 403 and 404 can reorder with each other; 401 cannot move down into the tail.
- const dis = b => /aria-disabled="true"/.test(b);
- assert.deepEqual([0, 1, 2, 3].map(i => [dis(controls[i * 3]), dis(controls[i * 3 + 1])]), [
-  [true, true], [true, true], [true, false], [false, true]
- ]);
+ assert.equal((np.match(/class="upgrip"/g) || []).length, 4, 'every kept row can be dragged');
 });
 
 test('a live snapshot without a tail still renders every lane row and moves within it', () => {
@@ -264,10 +241,6 @@ test('a live snapshot without a tail still renders every lane row and moves with
  renderNP();
  const np = env.el('#np').innerHTML;
  assert.equal((np.match(/class="uprow/g) || []).length, 2, 'missing tail defaults to an empty list');
- const controls = [...np.matchAll(/<button class="upact" data-act="(moveUp|moveDown|removeQ)"([^>]*)>/g)].map(m => m[2]);
- assert.equal(/aria-disabled="true"/.test(controls[0]), true, 'first row cannot move up');
- assert.equal(/aria-disabled="true"/.test(controls[1]), false, 'first row can move down within the lane');
- assert.equal(/aria-disabled="true"/.test(controls[3]), false, 'second row can move up within the lane');
- assert.equal(/aria-disabled="true"/.test(controls[4]), true, 'last row cannot move down');
+ assert.equal((np.match(/class="upgrip"/g) || []).length, 2, 'both lane rows carry a grip');
  assert.equal(env.el('#toast').hidden, true, 'rendering queue controls raises no error toast');
 });
