@@ -16,7 +16,7 @@ import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchArt, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
 import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
-import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection} from './radio.js';
+import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated, cancelRelated} from './radio.js';
 import {onAppleBrowseArt, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
 import {WIRE} from './logic/appleWire.js';
@@ -141,6 +141,14 @@ export function played(id) {
  save();
 }
 
+/* Where the music that is playing came from decides whether Banana may add songs of its own after it. A list the user chose
+   on purpose (an artist page, a playlist, an album) plays only that music: no Autoplay and no related songs after its last
+   song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
+   page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
+export const PLAY = {bounded: false};
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'playlist', 'album']);
+export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
+
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
@@ -154,6 +162,8 @@ export const A = {
   }
   if (!playable.length || (pick && pickedAt < 0)) return;
   noteSongDirection('next');
+  PLAY.bounded = isBoundedSource(src);
+  cancelRelated();
   // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
   const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
    playable.every((id, index) => id === contextPlaylist.songIds[index]);
@@ -197,14 +207,18 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
-  if (ctx && ctx.ids) {
+  // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
+  if (ctx && ctx.ids && !ctx.solo) {
    const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);
    if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true);
   }
   noteSongDirection('next');
+  PLAY.bounded = false;
+  cancelRelated();
   if (!live) return Sim.now(id);
   cancelQueueJobs();
-  const m = metaOf(id); if (m) send('playNow', {track: m, origin: 'pick'});
+  const m = metaOf(id);
+  if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
  },
  queueNext(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));

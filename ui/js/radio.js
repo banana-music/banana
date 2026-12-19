@@ -9,7 +9,7 @@
    links have no autoplay source. */
 
 import {appleConnected, appleTrackId} from './apple.js';
-import {A, live, send} from './host.js';
+import {A, PLAY, live, send} from './host.js';
 import {APPLE_ID} from './logic/clean.js';
 import {WIRE, cleanMix, cleanMixFailed} from './logic/appleWire.js';
 import {localMix} from './logic/mix.js';
@@ -32,8 +32,15 @@ export const RADIO = {
  seenSnapshot: false,
  expect: new Map(),
  marks: new Set(),
+ // The song a search click started and the moment its wait for the first snapshot runs out, and the Up next rows that are
+ // related songs (a subset of marks) with the song ids still waiting to be marked as such.
+ related: null,
+ relatedMarks: new Set(),
+ expectRelated: new Set(),
  repaint: null
 };
+// How long a search pick waits for the host to show it as the current song before the related songs are given up.
+export const RELATED_WAIT_MS = 10000;
 
 export function initRadio(opts = {}) {
  RADIO.repaint = typeof opts.repaint === 'function' ? opts.repaint : null;
@@ -41,10 +48,25 @@ export function initRadio(opts = {}) {
 const repaint = () => { if (typeof RADIO.repaint === 'function') RADIO.repaint(); };
 
 export const isAutoplayPick = key => RADIO.marks.has(key);
+/* The tag an Up next row carries when Banana added it: Autoplay when the setting did, Related when a search pick asked for it. */
+export function pickTag(key) {
+ if (!RADIO.marks.has(key)) return null;
+ return RADIO.relatedMarks.has(key)
+  ? {label: 'Related', title: 'Related to the song you picked in search'}
+  : {label: 'Autoplay', title: 'Added by autoplay'};
+}
+
+/* A song picked in search plays on its own; once it is the current song and nothing else is queued, related songs follow it
+   one time, whatever the Autoplay setting says. SoundCloud links have no related-song source, so nothing is asked for them. */
+export function cancelRelated() { RADIO.related = null; }
+export function wantRelated(songId) {
+ const s = song(songId);
+ RADIO.related = s && !s.sc ? {song: songId, until: performance.now() + RELATED_WAIT_MS} : null;
+}
 
 /* Up next says why autoplay cannot continue for a last SoundCloud item instead of offering a source it does not have. */
 export function autoplayNotice() {
- if (!store.settings.autoplay || S.repeat !== 'off' || S.up.length || !S.cur) return '';
+ if (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || S.up.length || !S.cur) return '';
  const s = curSong();
  return s && s.sc ? AUTOPLAY_UNAVAILABLE_SC : '';
 }
@@ -70,7 +92,10 @@ function dropPending(mode = null) {
 /* Manual pause, Clear or Repeat stops a waiting autoplay batch from landing after the user changed playback. */
 export function cancelAutoplay() {
  RADIO.expect.clear();
- return dropPending('autoplay');
+ RADIO.expectRelated.clear();
+ RADIO.related = null;
+ const autoplay = dropPending('autoplay'), related = dropPending('related');
+ return autoplay || related;
 }
 
 /* Late answers from an earlier account never start a mix: the pending request is dropped when Apple is not connected. */
@@ -80,9 +105,11 @@ export function onRadioConnection() {
   dropPending();
   RADIO.recent = [];
   RADIO.expect.clear();
+  RADIO.expectRelated.clear();
  } else if (!RADIO.connected) {
   RADIO.recent = [];
   RADIO.expect.clear();
+  RADIO.expectRelated.clear();
  }
  RADIO.connected = connected;
 }
@@ -97,7 +124,7 @@ function startAppleRequest(seedId, mode) {
   return false;
  }
  if (RADIO.pending) {
-  if (RADIO.pending.mode === 'autoplay' && mode === 'radio') cancelAutoplay();
+  if ((RADIO.pending.mode === 'autoplay' || RADIO.pending.mode === 'related') && mode === 'radio') cancelAutoplay();
   else {
    if (mode === 'radio') toast('Apple Music is busy. Try again in a moment.');
    return false;
@@ -184,9 +211,10 @@ export function onAppleMix(p) {
   A.playList(ids, 0, null, false);
   return;
  }
- if (!canAutoplayNow(pending.entryKey)) return;
+ const related = pending.mode === 'related';
+ if (!canAutoplayNow(pending.entryKey, related)) return;
  const ids = mixTrackIds(m.tracks, 'autoplay', pending.seedCatalog);
- if (ids.length) appendAutoplay(ids);
+ if (ids.length) appendAutoplay(ids, related);
 }
 export function onAppleMixFailed(p) {
  const pending = RADIO.pending;
@@ -198,18 +226,25 @@ export function onAppleMixFailed(p) {
  onMixFailure(pending.mode, f.code);
 }
 
-function canAutoplayNow(entryKey) {
- return store.settings.autoplay === true && S.repeat === 'off' && S.up.length === 0 &&
+/* Autoplay needs its setting and music Banana was not told to stop after; related songs after a search pick need neither. */
+function mayAdd(related) {
+ return related || (store.settings.autoplay === true && !PLAY.bounded);
+}
+function canAutoplayNow(entryKey, related = false) {
+ return mayAdd(related) && S.repeat === 'off' && S.up.length === 0 &&
   !!S.cur && S.cur.key === entryKey && !!(S.playing || S.playPending);
 }
 
 /* Appends autoplay picks only through Add to queue (addToEnd) after the queue-empty guard. Expect marks let the next
    snapshot label exactly the new Up next rows, including rows a live host answers one command at a time. */
-function appendAutoplay(ids) {
+function appendAutoplay(ids, related = false) {
  const list = (Array.isArray(ids) ? ids : []).filter(id => id && song(id)).slice(0, 25);
- if (!list.length || !store.settings.autoplay || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
+ if (!list.length || !mayAdd(related) || S.repeat !== 'off' || S.up.length || !S.cur) return 0;
  const before = new Set(S.up.map(e => e.key));
- for (const id of list) RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
+ for (const id of list) {
+  RADIO.expect.set(id, (RADIO.expect.get(id) || 0) + 1);
+  if (related) RADIO.expectRelated.add(id);
+ }
  A.addToQueue(list);
  if (!live) {
   markExpected(S.up, before);
@@ -223,7 +258,8 @@ function markExpected(up, beforeKeys) {
   const left = RADIO.expect.get(e.song) || 0;
   if (left <= 0) continue;
   RADIO.marks.add(e.key);
-  if (left > 1) RADIO.expect.set(e.song, left - 1); else RADIO.expect.delete(e.song);
+  if (RADIO.expectRelated.has(e.song)) RADIO.relatedMarks.add(e.key);
+  if (left > 1) RADIO.expect.set(e.song, left - 1); else { RADIO.expect.delete(e.song); RADIO.expectRelated.delete(e.song); }
  }
 }
 
@@ -265,24 +301,32 @@ export function onQueueSnapshot(prev = {}) {
  if (newEntry && catalog) rememberAppleCatalog(catalog);
 
  const upKeys = new Set(S.up.map(e => e.key));
- for (const key of [...RADIO.marks]) if (!upKeys.has(key)) RADIO.marks.delete(key);
+ for (const key of [...RADIO.marks]) if (!upKeys.has(key)) { RADIO.marks.delete(key); RADIO.relatedMarks.delete(key); }
  const prevKeys = new Set(Array.isArray(prev.upKeys) ? prev.upKeys : []);
  markExpected(S.up, prevKeys);
 
  if (RADIO.pending) {
   const p = RADIO.pending;
   if (!nowKey || p.entryKey !== nowKey) dropPending();
-  else if (p.mode === 'autoplay' && (!store.settings.autoplay || S.repeat !== 'off' || (!S.playing && !S.playPending))) dropPending('autoplay');
+  else if (p.mode === 'autoplay' && (!store.settings.autoplay || PLAY.bounded || S.repeat !== 'off' || (!S.playing && !S.playPending))) dropPending('autoplay');
+  else if (p.mode === 'related' && (S.repeat !== 'off' || (!S.playing && !S.playPending))) dropPending('related');
  }
 
- if (newEntry && nowKey && (S.playing || S.playPending) && !S.up.length && S.repeat === 'off' && store.settings.autoplay) {
+ // A search pick asked for related songs: they follow once, when it shows up as the current song. Its wait ends otherwise.
+ let related = false;
+ if (RADIO.related) {
+  if (performance.now() > RADIO.related.until) RADIO.related = null;
+  else if (newEntry && S.cur && S.cur.song === RADIO.related.song) { RADIO.related = null; related = true; }
+ }
+ const autoplay = store.settings.autoplay && !PLAY.bounded;
+ if (newEntry && nowKey && (S.playing || S.playPending) && !S.up.length && S.repeat === 'off' && (autoplay || related)) {
   if (cur && cur.sc) {
-   toast(AUTOPLAY_UNAVAILABLE_SC);
+   if (autoplay) toast(AUTOPLAY_UNAVAILABLE_SC);
   } else if (cur && cur.apple) {
-   startAppleRequest(S.cur.song, 'autoplay');
+   startAppleRequest(S.cur.song, related ? 'related' : 'autoplay');
   } else if (cur) {
    const ids = localAutoplayBatch(S.cur.song);
-   if (ids.length) appendAutoplay(ids);
+   if (ids.length) appendAutoplay(ids, related);
   }
  }
  RADIO.lastKey = nowKey;
@@ -297,4 +341,7 @@ export function resetRadioState() {
  RADIO.seenSnapshot = false;
  RADIO.expect.clear();
  RADIO.marks.clear();
+ RADIO.related = null;
+ RADIO.relatedMarks.clear();
+ RADIO.expectRelated.clear();
 }
