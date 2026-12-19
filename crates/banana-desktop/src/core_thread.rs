@@ -330,7 +330,7 @@ impl RequestGate {
                 }
                 run
             }
-            LibraryRequest::RemoveFolder(_) => true,
+            LibraryRequest::RemoveFolder(_) | LibraryRequest::RescanArtwork => true,
         }
     }
 
@@ -401,6 +401,10 @@ fn apply_request(
     if !gate.admit(request, Instant::now()) {
         return true;
     }
+    // Every scan reads the artwork choice as it is now, whichever request starts it.
+    library.set_scan_options(banana_library::ScanOptions {
+        prefer_embedded: router.preferences().prefer_embedded_art,
+    });
     match request {
         LibraryRequest::PickFolder => sink(CoreEvent::PickFolder {
             roots: library.roots().to_vec(),
@@ -409,7 +413,7 @@ fn apply_request(
             let outcome = library.remove_root(index);
             roots_changed(router, library, outcome, sink)
         }
-        LibraryRequest::Rescan => {
+        LibraryRequest::Rescan | LibraryRequest::RescanArtwork => {
             library.rescan();
             deliver(sink, library_host::scan_progress(router, 0))
         }

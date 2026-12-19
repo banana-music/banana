@@ -317,6 +317,7 @@ impl Router {
             },
             keep_in_tray: self.prefs.close_to_tray,
             media_keys: self.prefs.media_keys,
+            prefer_embedded: self.prefs.prefer_embedded_art,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked: LOCKED_SETTINGS.to_vec(),
@@ -329,10 +330,15 @@ impl Router {
         let slot = match key {
             SettingKey::KeepInTray => &mut self.prefs.close_to_tray,
             SettingKey::MediaKeys => &mut self.prefs.media_keys,
+            SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
         };
         if *slot != value {
             *slot = value;
             self.prefs_dirty = true;
+            // The artwork of the library already scanned is chosen by the scan, so a change reads the folders again.
+            if key == SettingKey::PreferEmbedded && self.mode == HostMode::Local {
+                self.shell_requests.push(ShellRequest::RescanArtwork);
+            }
         }
         vec![Outbound::Settings(self.settings_snapshot())]
     }

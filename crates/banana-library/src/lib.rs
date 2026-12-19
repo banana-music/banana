@@ -11,6 +11,22 @@ pub use art::{ArtFile, ArtIndex};
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
 
+/// What one scan is asked to do beyond reading the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanOptions {
+    /// Use the cover inside a file before cover.jpg, folder.jpg and front.png in its folder. With this off the folder
+    /// picture comes first and the embedded cover is the fallback.
+    pub prefer_embedded: bool,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            prefer_embedded: true,
+        }
+    }
+}
+
 use banana_core::ids::LocalId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -82,6 +98,26 @@ pub fn scan(
     previous: &ScanCache,
     art_dir: &Path,
     cancel: &AtomicBool,
+    progress: impl FnMut(u32),
+) -> ScanOutput {
+    scan_with(
+        roots,
+        previous,
+        art_dir,
+        cancel,
+        ScanOptions::default(),
+        progress,
+    )
+}
+
+/// [`scan`] with options. The choice is kept in the returned cache, so a library rebuilt from that cache picks its artwork
+/// the same way.
+pub fn scan_with(
+    roots: &[PathBuf],
+    previous: &ScanCache,
+    art_dir: &Path,
+    cancel: &AtomicBool,
+    options: ScanOptions,
     mut progress: impl FnMut(u32),
 ) -> ScanOutput {
     if cancel.load(Ordering::Relaxed) {
@@ -93,6 +129,7 @@ pub fn scan(
     media::configure_tags();
     let mut cache = ScanCache::default();
     cache.roots = canonical_roots(roots, &mut cache.skipped);
+    cache.folder_art_first = !options.prefer_embedded;
     let mut entries = 0;
     let mut tracks = 0;
     let mut folders = HashMap::new();
@@ -176,7 +213,9 @@ pub fn scan(
                         .embedded_art
                         .as_deref()
                         .is_some_and(|route| reusable.is_none() || old_art.get(route).is_some());
-                    if !has_embedded
+                    // With embedded artwork preferred, the folder picture is only read for a song with no cover of its
+                    // own; otherwise it is read for every folder, because it comes first.
+                    if (!has_embedded || !options.prefer_embedded)
                         && !cancel.load(Ordering::Relaxed)
                         && let Some(parent) = path.parent()
                     {
