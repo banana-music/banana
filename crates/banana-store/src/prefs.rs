@@ -27,6 +27,9 @@ pub struct Preferences {
     /// Media keys control playback. Files written before this field existed
     /// load as `true`.
     pub media_keys: bool,
+    /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
+    /// load as `true`.
+    pub prefer_embedded_art: bool,
 }
 
 impl Default for Preferences {
@@ -39,6 +42,7 @@ impl Default for Preferences {
             tour_dismissed: false,
             close_to_tray: true,
             media_keys: true,
+            prefer_embedded_art: true,
         }
     }
 }

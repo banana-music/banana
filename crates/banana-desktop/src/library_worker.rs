@@ -17,7 +17,8 @@ use crate::art::{ArtFile, ArtKey, ArtKind, ArtSource};
 use banana_audio::{NativeEngine, PathResolver, SinkFactory};
 use banana_core::ids::LocalId;
 use banana_library::{
-    ArtIndex, LocalLibrary, PathIndex, ScanCache, ScanOutput, Skipped, scan as scan_disk,
+    ArtIndex, LocalLibrary, PathIndex, ScanCache, ScanOptions, ScanOutput, Skipped,
+    scan_with as scan_disk,
 };
 use banana_playback::PlaybackEngine;
 use banana_store::{LibraryRoots, MAX_LIBRARY_ROOTS, PrefsBackend, save_roots};
@@ -145,9 +146,22 @@ pub trait Scanner: Send + Sync {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u32),
     ) -> ScanOutput;
+
+    /// [`Scanner::scan`] with the choices of this run. A scanner that has nothing to choose ignores them.
+    fn scan_with(
+        &self,
+        roots: &[PathBuf],
+        previous: &ScanCache,
+        art_dir: &Path,
+        cancel: &AtomicBool,
+        _options: ScanOptions,
+        progress: &mut dyn FnMut(u32),
+    ) -> ScanOutput {
+        self.scan(roots, previous, art_dir, cancel, progress)
+    }
 }
 
-/// Scans the file system with `banana_library::scan`.
+/// Scans the file system with `banana_library::scan_with`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DiskScanner;
 
@@ -160,7 +174,26 @@ impl Scanner for DiskScanner {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u32),
     ) -> ScanOutput {
-        scan_disk(roots, previous, art_dir, cancel, progress)
+        self.scan_with(
+            roots,
+            previous,
+            art_dir,
+            cancel,
+            ScanOptions::default(),
+            progress,
+        )
+    }
+
+    fn scan_with(
+        &self,
+        roots: &[PathBuf],
+        previous: &ScanCache,
+        art_dir: &Path,
+        cancel: &AtomicBool,
+        options: ScanOptions,
+        progress: &mut dyn FnMut(u32),
+    ) -> ScanOutput {
+        scan_disk(roots, previous, art_dir, cancel, options, progress)
     }
 }
 
@@ -215,6 +248,7 @@ struct ScanCommand {
     generation: u64,
     roots: Vec<PathBuf>,
     previous: ScanCache,
+    options: ScanOptions,
     cancel: Arc<AtomicBool>,
 }
 
@@ -258,11 +292,12 @@ impl LibraryWorker {
                     }
                     let mut throttle = Throttle::new(PROGRESS_INTERVAL);
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                        scanner.scan(
+                        scanner.scan_with(
                             &command.roots,
                             &command.previous,
                             &art_dir,
                             &command.cancel,
+                            command.options,
                             &mut |found| {
                                 if newest.load(Ordering::Acquire) == generation
                                     && throttle.admit(Instant::now())
@@ -305,6 +340,16 @@ impl LibraryWorker {
 
     /// Cancels the running scan and queues a new one. Returns its generation.
     pub fn start(&self, roots: Vec<PathBuf>, previous: ScanCache) -> u64 {
+        self.start_with(roots, previous, ScanOptions::default())
+    }
+
+    /// [`LibraryWorker::start`] with the choices of this scan.
+    pub fn start_with(
+        &self,
+        roots: Vec<PathBuf>,
+        previous: ScanCache,
+        options: ScanOptions,
+    ) -> u64 {
         let flag = Arc::new(AtomicBool::new(false));
         let old = {
             let mut slot = self.cancel.lock().unwrap_or_else(|e| e.into_inner());
@@ -316,6 +361,7 @@ impl LibraryWorker {
             generation,
             roots,
             previous,
+            options,
             cancel: flag,
         });
         generation
@@ -355,6 +401,8 @@ pub struct LibrarySetup {
     pub art_dir: PathBuf,
     pub indexes: Arc<Indexes>,
     pub scanner: Arc<dyn Scanner>,
+    /// The choices every scan of this run starts with: which cover artwork comes first.
+    pub scan_options: ScanOptions,
     /// Builds the audio engine the host keeps ready for Local mode.
     pub engine: EngineFactory,
 }
@@ -399,6 +447,7 @@ pub struct LibraryRuntime {
     art_dir: PathBuf,
     indexes: Arc<Indexes>,
     worker: LibraryWorker,
+    scan_options: ScanOptions,
     initial: Option<LocalLibrary>,
     engine: Option<Box<dyn PlaybackEngine + Send>>,
     /// Song count and skipped counts of the library the host is showing.
@@ -430,6 +479,7 @@ impl LibraryRuntime {
             art_dir,
             indexes,
             scanner,
+            scan_options,
             engine,
         } = setup;
         let paths: Vec<PathBuf> = roots.roots.iter().map(PathBuf::from).collect();
@@ -452,6 +502,7 @@ impl LibraryRuntime {
             art_dir,
             indexes,
             worker,
+            scan_options,
             initial,
             engine: Some(engine),
             idle,
@@ -524,7 +575,13 @@ impl LibraryRuntime {
     /// Cancels the running scan and starts a new one over the saved folders.
     pub fn rescan(&self) -> u64 {
         let paths = self.roots.iter().map(PathBuf::from).collect();
-        self.worker.start(paths, self.cache.clone())
+        self.worker
+            .start_with(paths, self.cache.clone(), self.scan_options)
+    }
+
+    /// The choices the next scan starts with. A change does not start a scan by itself.
+    pub fn set_scan_options(&mut self, options: ScanOptions) {
+        self.scan_options = options;
     }
 
     /// Deletes the cached artwork files, empties the artwork table, forgets the
