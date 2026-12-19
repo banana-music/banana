@@ -883,6 +883,25 @@ test('a redraw keeps each Home shelf scrolled where it was, by shelf key, with i
     [tp] = redraw([mk('tp', 6, 720)], [mk('tp', 3, 0)]);
     assert.equal(tp.scrollLeft, 660, 'card 3 is first at three columns');
     assert.equal(tp.flags['paria-disabled'], 'false');
+    // An arrow's glide that a redraw cuts short is finished afterwards, once, and not when it had already arrived.
+    const glide = mk('tp', 6, 0), scrolls = [];
+    glide.scrollBy = o => scrolls.push(o);
+    const arrow = { dataset: { dir: '1' }, getAttribute: () => 'false', closest: () => ({ querySelector: () => glide }) };
+    assert.equal(browseAct('shelfScroll', arrow), true);
+    assert.deepEqual(scrolls, [{ left: 1170, behavior: 'smooth' }], 'the arrow still scrolls by most of the row');
+    glide.scrollLeft = 500; // mid-glide
+    const asked = [], resumed = mk('tp', 6, 0);
+    resumed.scrollTo = o => asked.push(o);
+    redraw([glide], [resumed]);
+    assert.equal(resumed.scrollLeft, 500, 'the redraw puts the row where the glide had got to');
+    assert.deepEqual(asked, [{ left: 880, behavior: 'smooth' }], 'and carries on to the end of the row, the farthest it could go');
+    resumed.scrollLeft = 880;
+    browse.syncShelfNav(resumed); // arrived
+    const later = mk('tp', 6, 0);
+    later.scrollTo = o => asked.push(o);
+    redraw([resumed], [later]);
+    assert.equal(later.scrollLeft, 880);
+    assert.equal(asked.length, 1, 'an arrival leaves nothing to finish');
     // Leaving Home and coming back draws the row where it was left (a page without shelves keeps what was saved).
     redraw([mk('tp', 3, 660)], []);
     [tp] = redraw([], [mk('tp', 3, 0)]);

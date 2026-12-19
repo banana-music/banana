@@ -112,6 +112,12 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   assert.equal(find('.nowin>.nowfix', 'grid-area', stack), 'fix');
   assert.equal(find('.nowin>.nowfix', 'display', stack), 'flex');
   assert.equal(find('.nowin>.barcover', 'grid-area', stack), 'art');
+  // Stacked, an unavailable SoundCloud song has four lines (title, uploader, logo, Skip and Retry) in the 88px bar: measured at
+  // 1280x800 they were 89px tall and Skip and Retry were cut off; the tightened stack is 83px.
+  assert.equal(find('.nowin', 'row-gap', stack), '2px');
+  assert.equal(find('.nowin .sclogo-bar', 'padding-block', stack), '1px');
+  assert.equal(find('.nowin .tl', 'line-height', stack), '18px');
+  assert.equal(find('.nowin .ar', 'line-height', stack), '16px');
   // With the big cover in the sidebar the small cover leaves the bar, so the text takes the full row.
   assert.equal(find('.nowin.no-cover', 'grid-template-areas', stack), '"tx" "fix"');
   assert.equal(find('.nowin.no-cover', 'grid-template-columns', stack), 'minmax(0,1fr)');
@@ -122,7 +128,14 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   for (const s of ['.nowin>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // Nothing in these tiers touches the available bar or the centre and right controls.
-  for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(?:[.>]|$)/, s + ' in ' + m);
+  for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(?:[.> ]|$)/, s + ' in ' + m);
+});
+
+test('the Now playing header buttons sit in one row, so the mini player button is never pushed off the top', () => {
+  // .nphbtns is a bare span: without a rule its buttons stacked vertically (the markup shipped with the full screen and mini buttons).
+  assert.equal(find('.nphbtns', 'display'), 'flex');
+  assert.equal(find('.nphbtns', 'align-items'), 'center');
+  assert.equal(find('.nphbtns', 'gap'), '4px');
 });
 
 test('the desktop window minimum leaves the main area usable beside the fixed sidebar', () => {
