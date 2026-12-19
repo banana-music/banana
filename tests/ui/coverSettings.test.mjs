@@ -697,3 +697,41 @@ test('main.js wires every Settings entry without a sidebar Settings element', ()
 
 // Put the process timer back; main.js already holds the stubbed interval and will not keep the test run alive.
 globalThis.setInterval = realSetInterval;
+
+test('local output picker uses host devices and reports the actual stream format', async () => {
+ const {H} = await import('../../ui/js/state.js');
+ const {cleanSettings} = await import('../../ui/js/logic/settingsModel.js');
+ const {sectionHtml, setSetting} = await import('../../ui/js/views/settings.js');
+ const old = H.settings;
+ const previous = window.banana.setSetting;
+ const sent = [];
+ window.banana.setSetting = p => sent.push(p);
+ try {
+  H.settings = cleanSettings({
+   mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false,
+   audioOutput: {
+    selected: 'headphones',
+    devices: [{id: 'speakers', name: 'Speakers <USB>', systemDefault: true}, {id: 'headphones', name: 'Headphones'}],
+    path: {sourceRate: 44100, streamRate: 48000, usedSystemFallback: true}
+   }
+  });
+  const html = sectionHtml('audio');
+  assert.match(html, /data-set="outputDevice"[^>]*><option/);
+  assert.match(html, /value="headphones" selected/);
+  assert.match(html, /Speakers &lt;USB&gt; \(system default\)/);
+  assert.match(html, /Source 44\.1 kHz, output stream 48 kHz\. Resampled by Banana/);
+  assert.match(html, /Using the system default because the selected device is unavailable/);
+  assert.match(html, /data-set="exclusive"[^>]* disabled/);
+  setSetting('outputDevice', 'speakers');
+  setSetting('outputDevice', '');
+  assert.deepEqual(sent, [{key: 'outputDevice', value: 'speakers'}, {key: 'outputDevice', value: ''}]);
+  H.settings.audioOutput.path.streamRate = 44100;
+  assert.match(sectionHtml('audio'), /No resampling by Banana/);
+  H.settings.audioOutput.devices.pop();
+  assert.match(sectionHtml('audio'), /value="headphones" selected>Saved device unavailable/);
+ } finally {
+  H.settings = old;
+  if (previous) window.banana.setSetting = previous;
+  else delete window.banana.setSetting;
+ }
+});

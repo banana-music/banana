@@ -44,8 +44,10 @@ export function soundLockOf(k) {
 export const lockOf = k => {
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  // While an Apple Music song is current, the local-only settings are locked for it and say why.
+ if (k === 'outputDevice' && H.settings?.audioOutput && hasOp('setSetting')) return null;
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
+ if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
@@ -56,7 +58,7 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : k === 'outputDevice' ? H.settings.audioOutput.selected : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
 const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
@@ -128,10 +130,11 @@ export function sectionHtml(id) {
    sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
   ]);
   case 'audio': return group('Output', [
-   pick('outputDevice', 'Output device', '', outputDevices()),
-   sw('exclusive', 'Exclusive mode', 'Takes over the device so nothing else changes your audio. Other apps go silent while Banana plays.')
+   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Changes apply on the next local track load, seek or resume.' : '', outputDevices()),
+   sw('exclusive', 'Exclusive mode', ''),
+   audioPathRow()
   ]) + group('Format', [
-   seg('sampleRate', 'Sample rate', 'Match source plays each file at its own rate, with no resampling.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
+   seg('sampleRate', 'Sample rate', 'Local playback matches the source rate when the device can open a stream at that rate.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
    seg('bitDepth', 'Bit depth', '', [['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
    seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
@@ -185,7 +188,29 @@ export function sectionHtml(id) {
  }
  return '';
 }
-export function outputDevices() { const list = [['default', 'System default']]; for (const d of (Lib.data && Lib.data.outputDevices) || []) if (d && d.id) list.push([String(d.id), String(d.name || d.id)]); return list; }
+export function outputDevices() {
+ const audio = H.settings?.audioOutput;
+ const list = [[audio ? '' : 'default', 'System default']];
+ for (const d of audio?.devices || []) {
+  list.push([d.id, d.name + (d.systemDefault ? ' (system default)' : '')]);
+ }
+ if (audio?.selected && !list.some(([id]) => id === audio.selected)) {
+  list.push([audio.selected, 'Saved device unavailable']);
+ }
+ return list;
+}
+function audioPathRow() {
+ const audio = H.settings?.audioOutput;
+ if (!audio) return '';
+ const p = audio.path;
+ const detail = p
+  ? 'Source ' + p.sourceRate / 1000 + ' kHz, output stream ' + p.streamRate / 1000 + ' kHz. ' +
+    (p.sourceRate === p.streamRate ? 'No resampling by Banana.' : 'Resampled by Banana.') +
+    ' The system mixer may still convert the stream.' +
+    (p.usedSystemFallback === true ? ' Using the system default because the selected device is unavailable.' : '')
+  : 'Play a local file to see its source and output rates.';
+ return row('outputPath', 'Local playback format', detail, '');
+}
 export function renderSettings(focusTab) {
  const d = $('#settings');
  const title = SECTIONS.find(s => s[0] === settingsTab)[1];
@@ -198,21 +223,26 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if (settingsTab === 'audio' && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
+ const tabFocused = !!a && a === $('#tab-' + settingsTab);
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
  renderSettings();
- const target = panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
  if (isLocked(k) || hostOwned(k)) return store.settings;
+ if (k === 'outputDevice') {
+  if (outputDevices().some(([id]) => id === v)) send('setSetting', {key: k, value: v});
+  return store.settings;
+ }
  if (k === 'zoom') v = cleanZoom(v);
  store.settings[k] = v; save(); flushSave();
  const st = store.settings;
@@ -297,6 +327,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { settingsTab = t; }
+export function setSettingsTab(t) { settingsTab = t; if (t === 'audio' && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

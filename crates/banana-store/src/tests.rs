@@ -73,6 +73,7 @@ fn save_then_load_round_trips() {
         close_to_tray: false,
         media_keys: false,
         sound: SoundSettings::default(),
+        output_device: Some("wasapi:example".into()),
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);

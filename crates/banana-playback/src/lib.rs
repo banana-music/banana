@@ -23,7 +23,37 @@ pub enum EngineError {
     Rejected,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputDevice {
+    pub id: String,
+    pub name: String,
+    pub system_default: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputPath {
+    #[serde(skip)]
+    pub entry: EntryId,
+    pub source_rate: u32,
+    pub stream_rate: u32,
+    pub used_system_fallback: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeOutput {
+    pub devices: Vec<OutputDevice>,
+    pub path: Option<OutputPath>,
+}
+
 pub trait PlaybackEngine {
+    fn native_output(&self) -> Option<NativeOutput> {
+        None
+    }
+    fn refresh_output_devices(&mut self) {}
+    fn select_output_device(&mut self, _device: Option<String>) {}
+
     fn kind(&self) -> EngineKind;
     fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError>;
     /// Drains reports in the order they happened.

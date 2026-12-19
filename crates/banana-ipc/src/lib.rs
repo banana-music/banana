@@ -118,6 +118,7 @@ pub enum Inbound {
     RequestDiagnostics,
     RequestLibrary,
     RequestSettings,
+    SelectOutputDevice(Option<String>),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -198,6 +199,7 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::SignOut => f.write_str("SignOut"),
             Self::RequestLibrary => f.write_str("RequestLibrary"),
+            Self::SelectOutputDevice(_) => f.write_str("SelectOutputDevice"),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -1431,6 +1433,20 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestSettings
+        }
+        SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OutputPayload {
+                #[serde(rename = "key")]
+                _key: String,
+                value: String,
+            }
+            let OutputPayload { value, .. } = parse(payload)?;
+            if value.len() > 512 || value.chars().any(char::is_control) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SelectOutputDevice((!value.is_empty()).then_some(value))
         }
         SetSetting => {
             let SettingPayload { key, value } = parse(payload)?;

@@ -913,6 +913,28 @@ fn request_settings_accepts_only_ui_and_an_empty_payload() {
 }
 
 #[test]
+fn output_selection_is_a_bounded_ui_setting() {
+    let frame = |value| {
+        input(&envelope(
+            "ui",
+            "setSetting",
+            json!({"key": "outputDevice", "value": value}),
+        ))
+    };
+    assert!(
+        matches!(decode(&frame("wasapi:headphones"), Sender::Ui), Ok((7, Inbound::SelectOutputDevice(Some(id)))) if id == "wasapi:headphones")
+    );
+    assert!(matches!(
+        decode(&frame(""), Sender::Ui),
+        Ok((7, Inbound::SelectOutputDevice(None)))
+    ));
+    assert_eq!(
+        decode(&frame(&"x".repeat(513)), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
+    );
+}
+
+#[test]
 fn set_setting_decodes_only_the_two_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
@@ -1161,6 +1183,7 @@ fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
 #[test]
 fn settings_serialize_to_the_agreed_json() {
     let snapshot = SettingsSnapshot {
+        audio_output: None,
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
@@ -1182,6 +1205,7 @@ fn settings_serialize_to_the_agreed_json() {
     );
 
     let local = SettingsSnapshot {
+        audio_output: None,
         mode: LibMode::Local,
         keep_in_tray: false,
         media_keys: false,

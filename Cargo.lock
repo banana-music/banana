@@ -244,6 +244,7 @@ name = "banana-ipc"
 version = "0.0.0"
 dependencies = [
  "banana-core",
+ "banana-playback",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

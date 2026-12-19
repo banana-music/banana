@@ -31,6 +31,8 @@ pub struct Preferences {
     /// The equalizer and loudness normalization for local playback. Files written before
     /// these existed load with the equalizer off and normalization off.
     pub sound: SoundSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_device: Option<String>,
 }
 
 impl Default for Preferences {
@@ -44,6 +46,7 @@ impl Default for Preferences {
             close_to_tray: true,
             media_keys: true,
             sound: SoundSettings::default(),
+            output_device: None,
         }
     }
 }
