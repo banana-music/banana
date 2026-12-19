@@ -264,6 +264,7 @@ export function bandInput(t) {
  if (!bandTimer) sendBands();
 }
 export function bandEnd() {
+ if (!bandHeld) return;
  clearTimeout(bandTimer); bandTimer = 0;
  const last = bandQueued ? bandDraft : null, stale = bandStale;
  // Let go first, so an answer that comes back at once is drawn instead of held.
@@ -305,7 +306,7 @@ export function settingControl(b) {
 }
 export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { bandEnd(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { settingsTab = t; }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.

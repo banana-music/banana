@@ -451,8 +451,17 @@ impl Analyzer {
                             if known {
                                 continue;
                             }
-                            let measured = measure(&key.0, &|| stop() || !still_wanted(&key));
-                            if measured.is_none() && !still_wanted(&key) {
+                            // The song may be wanted again by the time this ends, after a seek, so a
+                            // measurement that was told to stop is forgotten whatever the list says now.
+                            let told_to_stop = std::cell::Cell::new(false);
+                            let measured = measure(&key.0, &|| {
+                                let give_up = stop() || !still_wanted(&key);
+                                if give_up {
+                                    told_to_stop.set(true);
+                                }
+                                give_up
+                            });
+                            if measured.is_none() && (told_to_stop.get() || !still_wanted(&key)) {
                                 forget(&key);
                             } else if let Ok(mut map) = results.lock() {
                                 map.insert(key, Entry::Done(measured));
@@ -781,6 +790,46 @@ mod tests {
         let norm = tagged.norm(&tags, Some(&song), &analyzer, Normalization::Track);
         assert_eq!(norm.source, LoudnessSource::Tags);
         assert_eq!(analyzer.lookup(&song), None);
+    }
+
+    #[test]
+    fn a_measurement_told_to_stop_is_forgotten_even_if_its_song_is_wanted_again() {
+        let started = Arc::new(AtomicBool::new(false));
+        let seen_stop = Arc::new(AtomicBool::new(false));
+        let go_on = Arc::new(AtomicBool::new(false));
+        let (begun, seen, go) = (started.clone(), seen_stop.clone(), go_on.clone());
+        let analyzer = Analyzer::with_measure(
+            || false,
+            move |_, stop| {
+                begun.store(true, Ordering::Release);
+                while !stop() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                seen.store(true, Ordering::Release);
+                while !go.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                None
+            },
+        );
+        let song = key("seek.flac");
+        analyzer.request(&song);
+        until("the measurement to start", || {
+            started.load(Ordering::Acquire)
+        });
+        // A seek empties the list while the song is measured, then puts the song back.
+        analyzer.set_wanted(Vec::new());
+        until("the stop", || seen_stop.load(Ordering::Acquire));
+        analyzer.set_wanted(vec![song.clone()]);
+        go_on.store(true, Ordering::Release);
+        until("the entry to be forgotten", || {
+            analyzer.lookup(&song).is_none()
+        });
+        // It is not kept as "cannot be measured", so asking again starts a new measurement.
+        analyzer.request(&song);
+        assert_eq!(analyzer.lookup(&song), Some(Entry::Pending));
+        analyzer.set_wanted(Vec::new());
+        go_on.store(true, Ordering::Release);
     }
 
     #[test]

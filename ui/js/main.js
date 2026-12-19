@@ -248,6 +248,8 @@ document.addEventListener('change', e => {
  // A band slider that is let go sends its last value and lets the window follow the host again.
  if (t.matches('input[type=range][data-band]')) bandEnd();
 });
+// A band slider that is dragged away and back fires no change event, and the pointer can be let go off the slider.
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => bandEnd(), true);
 document.addEventListener('focusout', e => {
  const t = e.target;
  if (t.id === 'plTitle') {

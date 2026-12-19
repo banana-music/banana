@@ -109,7 +109,8 @@ impl Equalizer {
     }
 
     /// Sets the curve. A band moves its filter and keeps its state, and a band that returns
-    /// to zero drops out. The whole chain is lowered by its largest boost so the sum cannot clip.
+    /// to zero drops out. The whole chain is lowered by its largest boost. That headroom covers one band
+    /// on its own, so neighbouring boosts can still add up past it, and the limiter catches the rest.
     pub(crate) fn set_steps(&mut self, steps: &Steps) {
         if *steps == self.steps {
             return;
