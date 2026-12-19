@@ -207,3 +207,18 @@ test('problem links say what is wrong and never reach the host', () => {
   }
   assert.ok(!viewSearch('https://on.soundcloud.com/' + BAD).includes('<img src=x'), 'the pasted text is escaped');
 });
+
+test('a SoundCloud Up next row shows the small cloud, linked, and Skip and Retry are not hidden by the mini player rule', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = f => readFileSync(new URL('../../ui/styles/' + f, import.meta.url), 'utf8');
+  // The row link keeps its address and its label but carries the cloud, not the wordmark images.
+  const mark = sc.scLogo(SONG, 'Open Song by Curator on SoundCloud', 'sclogo-row', true);
+  assert.match(mark, /^<a class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song" target="_blank" rel="noopener noreferrer" aria-label="Open Song by Curator on SoundCloud"><svg class="scmark"[^>]*aria-hidden="true">/);
+  assert.doesNotMatch(mark, /<img/);
+  assert.match(sc.scLogo(SONG, 'x', ''), /<img class="logo-dark"/, 'Now playing keeps the wordmark');
+  // The mini player's root rule reaches only that section. The class mini is also on the Skip and Retry buttons.
+  const views = css('nowplaying-views.css');
+  assert.match(views, /(^|\n)section\.mini\{position:fixed;inset:0;[^}]*display:none/);
+  assert.doesNotMatch(views, /(^|\n)\.mini\{position:fixed/);
+  assert.match(views, /html\.mini-mode section\.mini:not\(\[hidden\]\)\{display:flex\}/);
+});

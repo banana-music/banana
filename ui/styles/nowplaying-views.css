@@ -72,8 +72,8 @@
 /* The window keeps its own size (the shell sets it), so the page ignores the Appearance zoom here and fills the window. */
 html.mini-mode{zoom:1!important}
 html.mini-mode .app>:not(.mini){display:none!important}
-.mini{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;justify-content:center;gap:6px;padding:10px 14px;background:var(--bar-bg);color:var(--text);overflow:hidden}
-html.mini-mode .mini:not([hidden]){display:flex}
+section.mini{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;justify-content:center;gap:6px;padding:10px 14px;background:var(--bar-bg);color:var(--text);overflow:hidden}
+html.mini-mode section.mini:not([hidden]){display:flex}
 .mini-row{display:flex;align-items:center;gap:12px;min-width:0}
 .mini-art{flex:none;width:56px;height:56px}
 .mini-art .art{width:56px;height:56px;border-radius:6px}
@@ -95,7 +95,7 @@ html.mini-mode .mini:not([hidden]){display:flex}
 .mini-win{display:flex;gap:2px;flex:none}
 .mini-win .iconbtn[disabled]{opacity:.4}
 @media (max-width:340px){.mini [data-ctl="shuffle"],.mini [data-ctl="repeat"]{display:none}}
-@media (min-width:520px){.mini{padding:16px calc(50% - 240px)}}
+@media (min-width:520px){section.mini{padding:16px calc(50% - 240px)}}
 
 /* Reduced motion (the setting or the OS): nothing in either view animates or transitions, and every control keeps working. */
 .reduce-motion .fs,.reduce-motion .fs *,.reduce-motion .fs *::before,.reduce-motion .fs *::after,.reduce-motion .mini *,.reduce-motion .mini *::before,.reduce-motion .mini *::after{animation:none!important;transition:none!important}

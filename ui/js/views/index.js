@@ -1,5 +1,5 @@
 import {ensureAppleSearch} from '../apple.js';
-import {clearReg, ensureHome, recoverBrokenArt, viewOn} from '../appleBrowse.js';
+import {clearReg, ensureHome, recoverBrokenArt, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
@@ -61,11 +61,13 @@ export function renderView(opts = {}) {
  }
  // A redraw for any reason other than going to a page keeps the focused control: a late cover must not drop the keyboard.
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
+ saveShelves(v);
  v.innerHTML = html;
  const hero = route.name === 'search' && v.querySelector?.('.findTop');
  if (hero?.dataset?.accent && /^#[0-9a-f]{6}$/i.test(hero.dataset.accent)) hero.style.setProperty('--glow', hero.dataset.accent + '57');
  const kept = restoreFk(v, fk);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
+ restoreShelves(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,
  // and an Apple album or playlist page its tint from the header cover that replaced the placeholder.
