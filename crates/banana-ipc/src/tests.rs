@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -661,6 +661,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Search,
         OpName::AddSoundCloudLink,
         OpName::PlayNext,
+        OpName::PlayNextRun,
         OpName::AddToEnd,
         OpName::PlayNow,
         OpName::StartCollection,
@@ -714,7 +715,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 43);
+    assert_eq!(actual.len(), 44);
     assert_eq!(
         actual
             .into_iter()

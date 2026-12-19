@@ -1781,3 +1781,68 @@ fn keep_queue_add_all_goes_after_the_add_to_queue_tail() {
     undo(&mut s, UndoScope::Global);
     assert_eq!(titles(&s.queue.tail), ["Z", "M", "N"]);
 }
+
+fn run_song(session: &mut Session, name: &str, join: bool) -> Vec<Effect> {
+    command(
+        session,
+        Command::PlayNextRun {
+            track: track(name),
+            join,
+        },
+    )
+}
+
+#[test]
+fn a_play_next_run_sent_in_order_plays_in_order_even_between_batches() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "Old");
+    // First batch: songs 1 to 3 of a longer list. The first song starts the run, the others join it.
+    run_song(&mut s, "S1", false);
+    run_song(&mut s, "S2", true);
+    run_song(&mut s, "S3", true);
+    assert_eq!(titles(&s.queue.picks), ["S1", "S2", "S3", "Old"]);
+    // The batch that follows lands behind the songs already sent and ahead of the older queue.
+    run_song(&mut s, "S4", true);
+    run_song(&mut s, "S5", true);
+    assert_eq!(
+        titles(&s.queue.picks),
+        ["S1", "S2", "S3", "S4", "S5", "Old"]
+    );
+    for expected in ["S1", "S2", "S3", "S4", "S5", "Old", "B"] {
+        command(&mut s, Command::Next);
+        assert_eq!(
+            s.queue.current.as_ref().unwrap().track.title.as_str(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_new_run_starts_at_the_front_and_a_lost_tail_falls_back_to_the_front() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    run_song(&mut s, "S1", false);
+    run_song(&mut s, "S2", true);
+    // A second run starts at the front, ahead of the first.
+    run_song(&mut s, "T1", false);
+    run_song(&mut s, "T2", true);
+    assert_eq!(titles(&s.queue.picks), ["T1", "T2", "S1", "S2"]);
+    // Its tail is removed: a late song of that run goes to the front instead of behind a stale position.
+    let tail = s.queue.picks[1].id;
+    command(&mut s, Command::Remove { entry: tail });
+    run_song(&mut s, "T3", true);
+    assert_eq!(titles(&s.queue.picks), ["T3", "T1", "S1", "S2"]);
+}
+
+#[test]
+fn every_run_song_is_undoable_and_says_what_it_added() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let effects = run_song(&mut s, "S1", false);
+    assert_eq!(notice(&effects).kind.text(), "Added S1 \u{b7} Then B");
+    assert!(notice(&effects).undo.is_some());
+    run_song(&mut s, "S2", true);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(titles(&s.queue.picks), ["S1"]);
+}
