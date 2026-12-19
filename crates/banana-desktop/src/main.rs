@@ -47,6 +47,7 @@ mod desktop {
         },
         taskbar::{self, TaskbarControls},
         tray::Tray,
+        window_mode::WindowModes,
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, UI_ORIGIN, to_ui_script};
@@ -182,26 +183,8 @@ mod desktop {
         art: Arc<ArtReader>,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         light: bool,
-        /// The window as it was before the mini player shrank it; `Some` while the mini player is on.
-        normal: Option<NormalWindow>,
-        /// Where the mini player last sat, so it comes back to the same spot.
-        mini_at: Option<PhysicalPosition<i32>>,
-    }
-
-    /// The mini player's inner size, its smallest size, and the normal window's smallest size (the same 720 by 560 the window
-    /// is built with). All logical pixels.
-    const MINI_SIZE: (f64, f64) = (380.0, 176.0);
-    const MINI_MIN: (f64, f64) = (300.0, 140.0);
-    const NORMAL_MIN: (f64, f64) = (720.0, 560.0);
-    /// The gap the mini player keeps from the usable screen's right and bottom edges the first time it opens.
-    const MINI_MARGIN: (f64, f64) = (24.0, 24.0);
-
-    /// What leaving the mini player puts back.
-    struct NormalWindow {
-        /// Logical, so a restore on a screen with another scale factor comes back the same size on screen.
-        size: LogicalSize<f64>,
-        position: Option<PhysicalPosition<i32>>,
-        maximized: bool,
+        /// What the mini player remembers about the normal window (window_mode.rs).
+        modes: WindowModes,
     }
 
     fn ui_response(
@@ -321,71 +304,9 @@ mod desktop {
             }
         }
 
-        /// Shrinks the window into the compact mini player (and keeps it above other windows when asked), or puts the normal
-        /// window back exactly as it was: size, place and maximized state. Playback is not touched: the page stays loaded.
+        /// Shrinks the window into the compact mini player, or puts the normal window back (window_mode.rs).
         fn apply_window_mode(&mut self, mode: WindowMode) {
-            if mode.mini {
-                if self.normal.is_none() {
-                    // Take the window out of the maximized state first: the size to come back to is the restored one.
-                    let maximized = self.window.is_maximized();
-                    if maximized {
-                        self.window.set_maximized(false);
-                    }
-                    self.normal = Some(NormalWindow {
-                        size: self
-                            .window
-                            .inner_size()
-                            .to_logical(self.window.scale_factor()),
-                        position: self.window.outer_position().ok(),
-                        maximized,
-                    });
-                    // The smallest size goes down before the size does, so the window can reach the mini size.
-                    self.window
-                        .set_min_inner_size(Some(LogicalSize::new(MINI_MIN.0, MINI_MIN.1)));
-                    self.window
-                        .set_inner_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1));
-                    if let Some(at) = self.mini_at.or_else(|| self.corner()) {
-                        self.window.set_outer_position(at);
-                    }
-                }
-                self.window.set_always_on_top(mode.on_top);
-            } else if let Some(normal) = self.normal.take() {
-                self.mini_at = self.window.outer_position().ok();
-                self.window.set_always_on_top(false);
-                // The smallest size goes back up first, then the old size, place and state.
-                self.window
-                    .set_min_inner_size(Some(LogicalSize::new(NORMAL_MIN.0, NORMAL_MIN.1)));
-                self.window.set_inner_size(normal.size);
-                if let Some(at) = normal.position {
-                    self.window.set_outer_position(at);
-                }
-                if normal.maximized {
-                    self.window.set_maximized(true);
-                }
-            }
-        }
-
-        /// The bottom right corner of the usable screen the window is on (the work area, clear of a taskbar on any side), for
-        /// the mini player's first place. Without a work area it falls back to the whole monitor.
-        fn corner(&self) -> Option<PhysicalPosition<i32>> {
-            let (left, top, right, bottom) = match banana_win32::work_area::of_window(&self.window)
-            {
-                Some(area) => area,
-                None => {
-                    let monitor = self.window.current_monitor()?;
-                    let (at, size) = (monitor.position(), monitor.size());
-                    (
-                        at.x,
-                        at.y,
-                        at.x + i32::try_from(size.width).ok()?,
-                        at.y + i32::try_from(size.height).ok()?,
-                    )
-                }
-            };
-            let (size, scale) = (self.window.outer_size(), self.window.scale_factor());
-            let x = right - i32::try_from(size.width).ok()? - (MINI_MARGIN.0 * scale) as i32;
-            let y = bottom - i32::try_from(size.height).ok()? - (MINI_MARGIN.1 * scale) as i32;
-            Some(PhysicalPosition::new(x.max(left), y.max(top)))
+            self.modes.apply(&self.window, mode.mini, mode.on_top);
         }
 
         fn deliver(&self, messages: Vec<Outbound>) {
@@ -722,8 +643,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             light: false,
-            normal: None,
-            mini_at: None,
+            modes: WindowModes::default(),
         };
         let clock = Instant::now();
         let mut probe = Probe::default();
