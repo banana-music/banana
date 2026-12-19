@@ -106,14 +106,25 @@ export function failureHtml(entries, line) {
 }
 
 const shelfId = n => 'ash' + n;
+/* A Home shelf shows up to this many cards and scrolls sideways past the first row. See all still opens the full grid page
+   whenever there is more than that first row. */
+export const HOME_SHELF_ITEMS = 20;
+/* Recommendation groups shown below Top picks, Recently played, Most played and Heavy rotation. */
+export const HOME_MORE_SHELVES = 8;
 function shelfHtml(n, key, title, items, entry, see) {
- const id = shelfId(n), preview = items.slice(0, shelfCols);
+ const id = shelfId(n), preview = items.slice(0, HOME_SHELF_ITEMS);
  let head = '<h3 id="' + id + '">' + esc(title) + '</h3>';
+ let end = '';
  if (see) {
   const x = reg({see});
-  head += '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + x + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>';
+  end += '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + x + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>';
  }
- return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf" data-cols="' + shelfCols + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
+ // The arrows only exist when there is more than one row of cards to scroll to. They stay focusable at an end and say so.
+ if (preview.length > shelfCols) {
+  end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh' + n + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh' + n + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
+ }
+ if (end) head += '<span class="shelfend">' + end + '</span>';
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + shelfCols + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)))).join('') + '</div></section>';
 }
 
 /* Artist circles are circles, not album cards, so an artist card never becomes a square Home card. */
@@ -157,7 +168,7 @@ export function homeShelves() {
  const top = groups.find(g => !isHistory(g));
  const heavy = groups.find(g => g !== top && isHeavyRotation(g));
  const mark = items => {
-  for (const it of items.slice(0, shelfCols)) for (const k of previewKeys(it)) shown.add(k);
+  for (const it of items.slice(0, HOME_SHELF_ITEMS)) for (const k of previewKeys(it)) shown.add(k);
  };
  function addGroup(g, key, title, items = previewItems(g.items)) {
   if (!items.length) return false;
@@ -193,7 +204,7 @@ export function homeShelves() {
  if (heavy) addGroup(heavy, 'hr', heavy.title);
  let more = 0;
  for (const g of groups) {
-  if (more >= 2) break;
+  if (more >= HOME_MORE_SHELVES) break;
   if (g === top || g === heavy || !g.title || isHistory(g)) continue;
   if (addGroup(g, 'g' + refKey(g.ref), g.title, previewItems(g.items, shown))) more++;
  }

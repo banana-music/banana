@@ -47,6 +47,10 @@ const ORDERED = ['playlistTracks', 'albumTracks', 'librarySongs', 'favorites'];
 export const LIBRARY_FIRST_TARGET = 100;
 export const LIBRARY_FOLLOW_MAX_PAGES = 8;
 const AUTO_FOLLOW_VIEWS = new Set(['librarySongs', 'libraryAlbums', 'libraryArtists', 'libraryPlaylists', 'favorites']);
+/* Home reads Apple's recommendation groups two at a time. It quietly follows the host's verified cursor until this many groups
+   are loaded or this many pages were read, so Home can show more than Top picks and one or two groups. */
+export const HOME_GROUP_TARGET = 10;
+export const HOME_FOLLOW_MAX_PAGES = 5;
 
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
@@ -764,9 +768,10 @@ export function ensureLiked(filter = 'all') {
 /* Library and Liked first loads quietly follow cursors until enough rows are loaded for the initial view. The host cooldown
    is respected through followLater; the page bound mirrors the sidebar follow. */
 function autoFollow(entry) {
- if (!AUTO_FOLLOW_VIEWS.has(entry.view) || entry.detail || isSidebar(entry)) return;
+ const home = entry.view === 'recommendations';
+ if (!(home || AUTO_FOLLOW_VIEWS.has(entry.view)) || entry.detail || isSidebar(entry)) return;
  if (!appleConnected() || entry.reqId !== null || entry.follow || entry.state !== 'done' || entry.more !== 'idle') return;
- if (entry.items.length >= LIBRARY_FIRST_TARGET || entry.cursor === null || (entry.pages || 1) >= LIBRARY_FOLLOW_MAX_PAGES) return;
+ if (entry.items.length >= (home ? HOME_GROUP_TARGET : LIBRARY_FIRST_TARGET) || entry.cursor === null || (entry.pages || 1) >= (home ? HOME_FOLLOW_MAX_PAGES : LIBRARY_FOLLOW_MAX_PAGES)) return;
  followLater(entry, entry.cursor, true, false);
 }
 /* quiet: asked by the sidebar, so a page it brings moves no focus and says nothing. */
@@ -1389,8 +1394,24 @@ export function openAppleArtistContextMenu(target, at, opts = {}) {
  return true;
 }
 
+/* A Home shelf's arrows scroll it by most of its width. An arrow at an end is aria-disabled and does nothing. */
+export function syncShelfNav(shelf) {
+ const sec = shelf && shelf.closest ? shelf.closest('.sec') : null;
+ if (!sec) return;
+ const prev = sec.querySelector('[data-act="shelfScroll"][data-dir="-1"]'), next = sec.querySelector('[data-act="shelfScroll"][data-dir="1"]');
+ const room = shelf.scrollWidth - shelf.clientWidth;
+ if (prev) prev.setAttribute('aria-disabled', shelf.scrollLeft <= 1 ? 'true' : 'false');
+ if (next) next.setAttribute('aria-disabled', shelf.scrollLeft >= room - 1 ? 'true' : 'false');
+}
 /* Clicks on Apple controls. True when the action was one of these. */
 export function browseAct(act, el) {
+ if (act === 'shelfScroll') {
+  const sec = el.closest ? el.closest('.sec') : null, shelf = sec ? sec.querySelector('.shelf.hs') : null;
+  if (!shelf || el.getAttribute('aria-disabled') === 'true' || typeof shelf.scrollBy !== 'function') return true;
+  const step = Math.max(1, Math.floor(shelf.clientWidth * 0.9));
+  shelf.scrollBy({left: (el.dataset.dir === '-1' ? -1 : 1) * step, behavior: document.documentElement.classList.contains('reduce-motion') ? 'auto' : 'smooth'});
+  return true;
+ }
  const x = regOf(el);
  switch (act) {
   // A sidebar row opens its Apple playlist page exactly as its Library card does, with the read as the card's owner.

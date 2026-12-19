@@ -240,14 +240,15 @@ test('each feed shows as soon as it arrives; shelves follow the plan order and A
   page(rec, 'recommendations', REC());
   html = view();
   // Top picks is the first group with supported items; the empty first group is skipped. Heavy Rotation comes from Apple;
-  // two more named groups follow, the untitled one is skipped and the third extra is not shown.
-  assert.deepEqual(h3s(html), ['Top picks for you', 'Recently played', 'Heavy Rotation', 'Chill', 'Rock']);
-  assert.doesNotMatch(html, /Third extra|Nothing usable|class="card skel"/);
+  // every other named group follows (up to HOME_MORE_SHELVES), and the untitled and the empty ones are skipped.
+  assert.deepEqual(h3s(html), ['Top picks for you', 'Recently played', 'Heavy Rotation', 'Chill', 'Rock', 'Third extra']);
+  assert.doesNotMatch(html, /Nothing usable|class="card skel"/);
   assert.doesNotMatch(html, /aria-busy/);
   const shelves = homeShelves();
   assert.deepEqual(shelves[2].items.map(i => i.ref.id), ['a1', 'h1'], 'Heavy rotation keeps Apple\'s items');
   assert.deepEqual(shelves[3].items.map(i => i.ref.id), ['x1'], 'an item already shown above is left out');
   assert.deepEqual(shelves[4].items.map(i => i.ref.id), ['r1']);
+  assert.deepEqual(shelves[5].items.map(i => i.ref.id), ['t1'], 'a third group is no longer dropped');
   // Top picks keeps Apple's order and its first six items.
   assert.deepEqual(shelves[0].items.slice(0, 6).map(i => i.kind === 'song' ? i.track.title : i.ref.id), ['a1', 'p1', 'Song 1', 'a2', 'a3', 'a4']);
   assert.match(html, /<button class="linkbtn" data-act="appleSeeAll" data-ai="a\d+" data-fk="see:catalog.shelf.g1" aria-label="See all Top picks for you">See all<\/button>/);
@@ -780,14 +781,99 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
     v.clientWidth = width;
     renderView({ keepFocus: true });
     const html = view();
-    assert.match(html, new RegExp('<div class="shelf" data-cols="' + cols + '">'), 'width ' + width);
-    assert.equal((html.match(/<div class="card acard">/g) || []).length, cols, 'one row at ' + width);
+    assert.match(html, new RegExp('<div class="shelf hs" data-cols="' + cols + '">'), 'width ' + width);
+    // The row is `cols` wide and the other cards wait off to the side, so each shelf scrolls sideways with arrows.
+    assert.equal((html.match(/<div class="card acard">/g) || []).length, 10, 'all ten cards are in the scrolling row at ' + width);
+    assert.equal((html.match(/data-act="shelfScroll"/g) || []).length, 2, 'back and forward arrows at ' + width);
     assert.match(html, /aria-label="See all Top picks for you"/, 'more items than fit gives See all at ' + width);
   }
   v.clientWidth = 1340;
   const css = read('ui/styles/components.css');
   assert.match(css, /\.shelf\{display:grid;grid-template-columns:repeat\(var\(--cols,6\),minmax\(0,1fr\)\);gap:20px\}/);
   assert.equal(shared.SHELF_MAX, 6);
+  // A Home shelf keeps the grid's column width and scrolls sideways past it, with no visible bar.
+  assert.match(css, /\.shelf\.hs\{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc\(\(100% - \(var\(--cols,6\) - 1\) \* 20px\) \/ var\(--cols,6\)\);overflow-x:auto;/);
+  assert.match(css, /\.shelf\.hs\{[^}]*scrollbar-width:none/);
+  assert.match(css, /\.shelfnav \.iconbtn\[aria-disabled="true"\]\{opacity:\.35;cursor:default\}/);
+});
+
+test('Home shelves: groups beyond the first two load on their own, scroll sideways, and cap at 8 extra groups and 20 list cards', () => {
+  const real = globalThis.setTimeout;
+  const waits = [];
+  const capture = fn => {
+    globalThis.setTimeout = (f, ms, ...a) => {
+      if (ms !== browse.BROWSE_FOLLOW_MS) return real(f, ms, ...a);
+      const t = { unref() {} };
+      waits.push([t, f]);
+      return t;
+    };
+    try { return fn(); } finally { globalThis.setTimeout = real; }
+  };
+  const { rec } = connect();
+  const group = n => shelf('gr' + n, 'Group ' + n, Array.from({ length: 25 }, (_, i) => card('q' + n + '_' + i)));
+  capture(() => page(rec, 'recommendations', [group(0), group(1)], { next_cursor: 'c2' }));
+  assert.equal(waits.length, 1, 'the first page of groups schedules one quiet follow');
+  let pageNo = 1;
+  while (waits.length && pageNo < 8) {
+    const [, fire] = waits.shift();
+    capture(() => fire());
+    const sent = browses().slice(-1)[0];
+    assert.deepEqual(sent, { view: 'recommendations', cursor: 'c' + (pageNo + 1), refresh: false }, 'asked with the host\'s verified cursor');
+    const col = { collection: { provider: 'appleMusic', key: 'k' + rec, revision: 0 } };
+    capture(() => page(lastId('recommendations'), 'recommendations', [group(pageNo * 2), group(pageNo * 2 + 1)], { ...col, next_cursor: 'c' + (pageNo + 2), more: true }));
+    pageNo++;
+  }
+  const entry = browse.colOf('recommendations');
+  assert.equal(entry.items.length, browse.HOME_GROUP_TARGET, 'following stops once ten groups are loaded');
+  assert.equal(waits.length, 0, 'no further page is read on its own');
+  assert.equal(pageNo, 5, 'five pages of two groups');
+  const shelves = homeShelves();
+  assert.equal(shelves.length, 1 + 8, 'Top picks plus at most eight more groups');
+  const html = view();
+  assert.equal((html.match(/<div class="shelf hs"/g) || []).length, 9);
+  assert.equal(shelves[0].items.length, 10, 'the wire keeps ten items of a group');
+  const top = /<section class="sec" aria-labelledby="ash0">.*?<\/section>/.exec(html)[0];
+  assert.equal((top.match(/<div class="card acard">/g) || []).length, 10, 'all ten are in the scrolling row, not only the first row');
+  // Recently played is a plain list rather than a group: its row of cards stops at twenty, and See all has the rest.
+  page(lastId('recent'), 'recent', Array.from({ length: 25 }, (_, n) => row(200 + n)));
+  const recent = /<section class="sec" aria-labelledby="ash1">.*?<\/section>/.exec(view())[0];
+  assert.equal((recent.match(/<div class="card acard">/g) || []).length, 20, 'a list shelf draws at most twenty cards');
+  assert.match(recent, /aria-label="See all recently played"/);
+  assert.match(top, /aria-label="See all Top picks for you"/, 'See all still opens the whole group');
+  assert.match(top, /<span class="shelfnav" role="group" aria-label="Scroll Top picks for you"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh0:p" aria-disabled="true" aria-label="Scroll Top picks for you back">/);
+  assert.match(top, /data-dir="1" data-fk="sh0:n" aria-label="Scroll Top picks for you forward">/);
+  assert.doesNotMatch(top, /data-dir="1"[^>]*aria-disabled/, 'forward starts enabled');
+});
+
+test('Home shelf arrows scroll by most of the row, dim at either end, and a short shelf has none', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', Array.from({ length: 12 }, (_, n) => card('m' + n))), shelf('g2', 'Few', [card('f1'), card('f2')])]);
+  const html = view();
+  assert.equal((html.match(/data-act="shelfScroll"/g) || []).length, 2, 'only the long shelf has arrows');
+  assert.doesNotMatch(html, /Scroll Few/);
+  const calls = [];
+  const flags = {};
+  const mkBtn = dir => {
+    const b = { dataset: { dir }, getAttribute: k => flags[dir + k] ?? null, setAttribute: (k, v) => { flags[dir + k] = v; }, closest: () => sec };
+    return b;
+  };
+  const prev = mkBtn('-1'), next = mkBtn('1');
+  const shelfEl = { clientWidth: 1000, scrollWidth: 2500, scrollLeft: 0, scrollBy: o => calls.push(o), closest: () => sec };
+  const sec = { querySelector: s => s === '.shelf.hs' ? shelfEl : s.includes('data-dir="-1"') ? prev : s.includes('data-dir="1"') ? next : null };
+  assert.equal(browseAct('shelfScroll', next), true);
+  assert.deepEqual(calls.pop(), { left: 900, behavior: 'smooth' }, 'forward moves 90% of the row');
+  assert.equal(browseAct('shelfScroll', prev), true);
+  assert.deepEqual(calls.pop(), { left: -900, behavior: 'smooth' });
+  browse.syncShelfNav(shelfEl);
+  assert.equal(flags['-1aria-disabled'], 'true', 'at the start back is dim');
+  assert.equal(flags['1aria-disabled'], 'false');
+  shelfEl.scrollLeft = 1500;
+  browse.syncShelfNav(shelfEl);
+  assert.equal(flags['-1aria-disabled'], 'false');
+  assert.equal(flags['1aria-disabled'], 'true', 'at the end forward is dim');
+  flags['1aria-disabled'] = 'true';
+  assert.equal(browseAct('shelfScroll', next), true, 'a dim arrow is consumed and does nothing');
+  assert.equal(calls.length, 0);
 });
 
 test('at 760px and below a list page header stacks and its actions wrap, so Shuffle never runs off the pane', () => {
