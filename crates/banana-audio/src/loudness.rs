@@ -20,8 +20,10 @@ use crate::output::Format;
 
 /// The loudness every gain aims at, in LUFS.
 pub(crate) const TARGET_LUFS: f64 = -18.0;
-/// Apple states that Sound Check aims at about -16 LUFS. Its gain is lowered by the
-/// difference so that it lands at the reference above.
+/// Apple publishes no loudness figure for Sound Check. About -16 LUFS is the value widely quoted by third parties and has not
+/// been confirmed by Apple, so this 2 dB is an assumption: a Sound Check gain is lowered by the difference to the reference
+/// above so that songs with either kind of tag play at about the same level. The tag value itself converts as
+/// -10 * log10(value / 1000), the community convention checked against iTunes' own display.
 const SOUND_CHECK_OFFSET_DB: f32 = 2.0;
 /// A tag gain further than this from zero is taken as a broken value.
 const MAX_TAG_GAIN_DB: f32 = 60.0;
