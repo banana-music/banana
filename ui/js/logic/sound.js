@@ -9,9 +9,11 @@ export const NORMALIZATION = [['off', 'Off'], ['track', 'Track'], ['album', 'Alb
 const IDS = list => list.map(x => x[0]);
 export const PRESET_IDS = IDS(EQ_PRESETS), NORMALIZATION_IDS = IDS(NORMALIZATION);
 /* The settings keys the sound controls use. eqBands is the row of ten sliders. */
-export const SOUND_KEYS = ['eq', 'eqPreset', 'eqBands', 'normalization'];
+export const SOUND_KEYS = ['eq', 'eqPreset', 'eqBands', 'normalization', 'crossfade', 'crossfadeSec'];
+/* Crossfade lasts 1 to 12 seconds and is off until the listener turns it on. */
+export const CROSSFADE_MIN = 1, CROSSFADE_MAX = 12, CROSSFADE_DEFAULT = 6;
 /* What the controls show when the host has not said anything: nothing is applied. */
-export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off'};
+export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off', crossfade: false, crossfadeSec: CROSSFADE_DEFAULT};
 const SOURCES = ['idle', 'tags', 'soundCheck', 'measured', 'measuring', 'unavailable'];
 const LOCKS = ['apple', 'soundCloud'];
 
@@ -21,8 +23,15 @@ export const SOUND_NOTES = {
  soundCloud: 'SoundCloud plays through its own player, so the equalizer and loudness settings do not apply to it.',
  demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use the equalizer and loudness settings.'
 };
+/* The same three reasons for crossfade, which is about the change between two songs rather than the sound of one. */
+export const CROSSFADE_NOTES = {
+ apple: 'Apple Music plays through its own player, so Banana cannot fade its songs into each other.',
+ soundCloud: 'SoundCloud plays through its own player, so Banana cannot fade its songs into each other.',
+ demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use crossfade.'
+};
 
 const int = v => Number.isInteger(v) ? v : 0;
+const secs = v => Number.isInteger(v) && v >= CROSSFADE_MIN && v <= CROSSFADE_MAX;
 const steps = v => Array.isArray(v) && v.length === EQ_BANDS ? v.map(x => clamp(int(x), -EQ_MAX, EQ_MAX)) : null;
 
 /* The host's sound state, or null when it sent none (an older host) or sent something malformed. */
@@ -32,7 +41,9 @@ export function cleanSound(p) {
  const bands = Array.isArray(p.bands) && p.bands.length === EQ_BANDS && p.bands.every(x => Number.isSafeInteger(x) && x > 0) ? p.bands.slice() : null;
  const l = p.loudness && typeof p.loudness === 'object' ? p.loudness : {};
  if (typeof p.available !== 'boolean' || typeof p.eqOn !== 'boolean' || !PRESET_IDS.includes(p.preset) || !NORMALIZATION_IDS.includes(p.normalization) || !st || !custom || !bands) return null;
- return {available: p.available, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, normalization: p.normalization, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
+ // An older host does not send crossfade: its rows stay locked while the equalizer works.
+ const fade = typeof p.crossfade === 'boolean' && secs(p.crossfadeSecs) ? {crossfade: p.crossfade, crossfadeSecs: p.crossfadeSecs} : {crossfade: null, crossfadeSecs: null};
+ return {available: p.available, lock, eqOn: p.eqOn, preset: p.preset, steps: st, custom, normalization: p.normalization, ...fade, bands, loudness: {source: SOURCES.includes(l.source) ? l.source : 'idle', albumFallback: l.albumFallback === true}};
 }
 
 /* "31", "62", ... "1k", "16k": the band centres as they are printed under the sliders. */
@@ -73,6 +84,8 @@ export function soundValue(sound, k) {
   case 'eq': return sound.eqOn;
   case 'eqPreset': return sound.preset;
   case 'eqBands': return bandSteps(sound);
+  case 'crossfade': return sound.crossfade === true;
+  case 'crossfadeSec': return sound.crossfadeSecs ?? CROSSFADE_DEFAULT;
   default: return sound.normalization;
  }
 }
@@ -92,6 +105,8 @@ export function soundMessage(k, v) {
  if (k === 'eq') return typeof v === 'boolean' ? {eqOn: v} : null;
  if (k === 'eqPreset') return PRESET_IDS.includes(v) ? (v === 'flat' ? {preset: v} : {preset: v, eqOn: true}) : null;
  if (k === 'normalization') return NORMALIZATION_IDS.includes(v) ? {normalization: v} : null;
+ if (k === 'crossfade') return typeof v === 'boolean' ? {crossfade: v} : null;
+ if (k === 'crossfadeSec') return secs(v) ? {crossfadeSecs: v} : null;
  if (k === 'eqBands') { const s = steps(v); return s ? {preset: 'custom', custom: s, eqOn: true} : null; }
  return null;
 }

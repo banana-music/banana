@@ -13,9 +13,11 @@ use banana_core::player::{
 use banana_core::sound::{Normalization, ResamplerQuality};
 
 use crate::decode::Decoder;
-use crate::loudness::{Analyzer, Key, Settling, Tags, key_of};
+use crate::fade::{Fade, Levels, mix_with};
+use crate::loudness::{Analyzer, Key, Norm, Settling, Tags, key_of};
 use crate::output::{
-    self, Controls, DeviceEvent, Frame, LiveStream, OutputRequest, Pipe, StreamChoice,
+    self, Controls, DeviceEvent, Frame, LiveStream, MAX_CHANNELS, OutputRequest, Pipe,
+    StreamChoice, loudness_ease,
 };
 use crate::{EngineCmd, OutputSettings, PathResolver};
 use banana_playback::{OutputMode, OutputPath};
@@ -24,6 +26,10 @@ const RESUME_SWITCH_WAIT: Duration = Duration::from_secs(1);
 const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+/// A song that ended earlier than its length said lets the next song reach full level over this long, so it does not jump.
+const FADE_RELEASE: Duration = Duration::from_millis(5);
+/// A crossfade shorter than this is not worth starting.
+const FADE_MIN: Duration = Duration::from_millis(100);
 type Resolver = dyn PathResolver + Send + Sync;
 type OpenedOutput = (LiveStream, Pipe);
 
@@ -60,6 +66,26 @@ struct Slot {
     key: Option<Key>,
     /// Where the song's gains stand. Nothing waits for them.
     settling: Settling,
+    /// The length the library knows, which says when a crossfade out of this song starts.
+    duration_ms: Option<u32>,
+}
+
+/// The end of one song fading into the start of the next, while both are decoded.
+struct Overlap {
+    /// The fade curve, how many output frames the mix runs to (fewer than the curve's when it ends early) and how many are done.
+    fade: Fade,
+    end: u64,
+    done: u64,
+    /// The next song's decoded audio that has not been used yet.
+    next: Vec<f32>,
+    cursor: usize,
+    next_finished: bool,
+    /// Set when the first song ran out before the fade did: the frame it ended at and the next song's level then.
+    first_ended: Option<(u64, f32)>,
+    /// Set when the next song ran out before the fade did: the frame it ended at and the first song's level then.
+    next_ended: Option<(u64, f32)>,
+    /// The loudness gains of both songs as they move through the fade; set at the first mixed frame.
+    levels: Option<Levels>,
 }
 
 struct Span {
@@ -105,6 +131,11 @@ struct Worker {
     continuing: Option<EntryId>,
     retry: Option<(Instant, usize)>,
     unavailable: bool,
+    /// Frames of the song at the front of `pending` that have gone to the output, counted from its start.
+    fed: u64,
+    overlap: Option<Overlap>,
+    /// The next song a crossfade was ruled out for, so it is asked once.
+    overlap_declined: Option<EntryId>,
     /// The resampler quality new decoders get.
     resampler: ResamplerQuality,
 }
@@ -152,6 +183,9 @@ pub(crate) fn run(
         continuing: None,
         retry: None,
         unavailable: false,
+        fed: 0,
+        overlap: None,
+        overlap_declined: None,
         resampler: ResamplerQuality::default(),
     };
     worker.report(PlayerReport::Ready);
@@ -206,7 +240,27 @@ impl Worker {
         self.update_resampler();
         self.update_device_switch();
         self.fill();
+        #[cfg(test)]
+        self.report_feed();
         true
+    }
+
+    /// Test only: says how far ahead of the sink the queue is (see [`output::Feed`]).
+    #[cfg(test)]
+    fn report_feed(&self) {
+        let rendered = self.pipe.as_ref().map_or(self.written, |pipe| {
+            pipe.progress.submitted.load(Ordering::Acquire)
+        });
+        let feed = &self.controls.feed;
+        feed.ahead
+            .store(self.written.saturating_sub(rendered), Ordering::Release);
+        feed.drained.store(
+            self.pending.is_empty()
+                && self.overlap.is_none()
+                && self.sample_cursor >= self.samples.len(),
+            Ordering::Release,
+        );
+        feed.turns.fetch_add(1, Ordering::Release);
     }
 
     /// Applies a new resampler quality. Songs not yet converting take it as they start. When the song playing is being
@@ -338,6 +392,8 @@ impl Worker {
     fn flush(&mut self) {
         self.retry = None;
         self.continuing = None;
+        self.overlap = None;
+        self.overlap_declined = None;
         if let Some(settings) = &self.output_settings {
             settings.lock().unwrap().info.path = None;
         }
@@ -449,9 +505,12 @@ impl Worker {
     }
 
     fn matches_buffered_order(&self, window: &PlayerWindow) -> bool {
+        // While a crossfade runs, the first song of `pending` is only the last of its audio: it has ended.
+        let fading = usize::from(self.overlap.is_some());
         let remaining = self.spans.iter().map(|span| span.entry).chain(
             self.pending
                 .iter()
+                .skip(fading)
                 .filter(|slot| !self.spans.iter().any(|span| span.entry == slot.entry))
                 .map(|slot| slot.entry),
         );
@@ -479,6 +538,7 @@ impl Worker {
             tags: decoder.tags(),
             key: key_of(&path),
             settling: Settling::default(),
+            duration_ms: slot.track.duration_ms,
             decoder,
         })
     }
@@ -779,8 +839,18 @@ impl Worker {
             return;
         }
         for _ in 0..32 {
+            if self.overlap.is_some() {
+                if !self.run_overlap() {
+                    break;
+                }
+                continue;
+            }
             if !self.prepare_output() {
                 break;
+            }
+            self.maybe_start_overlap();
+            if self.overlap.is_some() {
+                continue;
             }
             let Some(pipe) = &mut self.pipe else { return };
             let space = pipe.ring.slots();
@@ -823,30 +893,14 @@ impl Worker {
                         0
                     },
                     started: false,
-                    output: self.stream.as_ref().and_then(|stream| {
-                        let source_rate = slot.decoder.probe_rate().ok().flatten()?;
-                        Some(OutputPath {
-                            entry: slot.entry,
-                            source_rate,
-                            stream_rate: pipe.format.rate,
-                            used_system_fallback: stream.fallback,
-                            source_bits: slot.decoder.bits(),
-                            source_channels: slot
-                                .decoder
-                                .channels()
-                                .and_then(|count| u16::try_from(count).ok()),
-                            stream_channels: u16::try_from(channels).unwrap_or(u16::MAX),
-                            mode: if stream.is_exclusive() {
-                                OutputMode::Exclusive
-                            } else {
-                                OutputMode::Shared
-                            },
-                            stream_bits: stream.exclusive.map(|samples| samples.bits),
-                            stream_float: stream.exclusive.is_some_and(|samples| samples.float),
-                            exclusive_refused: stream.refused,
-                        })
-                    }),
+                    output: span_output(self.stream.as_ref(), pipe.format, slot),
                 });
+                // A song that starts part way in has already used up that much of its length.
+                self.fed = if Some(slot.entry) == self.current {
+                    u64::from(self.position_ms) * u64::from(pipe.format.rate) / 1000
+                } else {
+                    0
+                };
             }
             // Decided per file: a stream that outlives a song treats the next one by its own depth and rate.
             let exact16 = slot.decoder.exact_16_bit(pipe.format);
@@ -865,6 +919,7 @@ impl Worker {
                 }
                 self.sample_cursor = end;
                 self.written += 1;
+                self.fed += 1;
             }
             if self.decoder_finished && self.sample_cursor == self.samples.len() {
                 if let Some(span) = self.spans.back_mut() {
@@ -883,6 +938,235 @@ impl Worker {
                 self.controls.playing.store(true, Ordering::Release);
             }
         }
+    }
+
+    /// Starts fading the song at the front into the one behind it, once the fade-out would begin and the next song can
+    /// play on the stream that is open. Without a known length, without crossfade, or when the rates differ, the songs
+    /// follow each other without a gap as before.
+    fn maybe_start_overlap(&mut self) {
+        let fade_ms = self.controls.sound.crossfade_ms();
+        if fade_ms == 0 || self.pending.len() < 2 || self.decoder_finished {
+            return;
+        }
+        let Some(format) = self.pipe.as_ref().map(|pipe| pipe.format) else {
+            return;
+        };
+        let stream_rate = format.rate;
+        let (first, duration_ms) = (self.pending[0].entry, self.pending[0].duration_ms);
+        let next = self.pending[1].entry;
+        let Some(duration_ms) = duration_ms else {
+            return;
+        };
+        if self.spans.back().is_none_or(|span| span.entry != first)
+            || self.overlap_declined == Some(next)
+        {
+            return;
+        }
+        let rate = u64::from(stream_rate);
+        let total = u64::from(duration_ms) * rate / 1000;
+        let mut wanted = (u64::from(fade_ms) * rate / 1000).min(total / 2);
+        // A short next song is not faded over its whole length either: it would run out inside the fade.
+        if let Some(next_ms) = self.pending[1].duration_ms {
+            wanted = wanted.min(u64::from(next_ms) * rate / 1000 / 2);
+        }
+        let remaining = total.saturating_sub(self.fed);
+        if remaining > wanted {
+            return;
+        }
+        let frames = wanted.min(remaining);
+        if frames < FADE_MIN.as_millis() as u64 * rate / 1000 {
+            self.overlap_declined = Some(next);
+            return;
+        }
+        // Only a song the open stream carries as it is can be mixed in: one that needs another rate or depth waits for the
+        // stream to be reopened, as it always did.
+        let next_rate = self.pending[1].decoder.probe_rate();
+        let next_bits = self.pending[1].decoder.bits();
+        let same_stream = match (&next_rate, &self.stream, &self.stream_request) {
+            (Ok(Some(rate)), Some(stream), Some(active)) => {
+                stream.carries(active, *rate, next_bits)
+            }
+            (Ok(Some(_)), _, _) => true,
+            _ => false,
+        };
+        if !same_stream {
+            self.overlap_declined = Some(next);
+            return;
+        }
+        let output = span_output(self.stream.as_ref(), format, &mut self.pending[1]);
+        // The first song ends where the fade starts and the next one begins there, so both are announced together.
+        if let Some(span) = self.spans.back_mut() {
+            span.end = Some(self.written);
+        }
+        self.spans.push_back(Span {
+            entry: next,
+            start: self.written,
+            end: None,
+            failure: None,
+            position_ms: 0,
+            started: false,
+            output,
+        });
+        self.overlap = Some(Overlap {
+            fade: Fade::new(frames),
+            end: frames,
+            done: 0,
+            next: Vec::new(),
+            cursor: 0,
+            next_finished: false,
+            first_ended: None,
+            next_ended: None,
+            levels: None,
+        });
+    }
+
+    /// Mixes the end of the first song with the start of the next into the output. Returns true once the fade is over and
+    /// the next song plays on alone, false while it waits for room in the output or for the decoders.
+    fn run_overlap(&mut self) -> bool {
+        let Some(mut overlap) = self.overlap.take() else {
+            return true;
+        };
+        let Some(pipe) = self.pipe.as_mut() else {
+            self.overlap = Some(overlap);
+            return false;
+        };
+        let format = pipe.format;
+        let channels = format.channels;
+        let mode = self.controls.sound.mode();
+        let (first, rest) = self.pending.make_contiguous().split_at_mut(1);
+        let (first, next) = (&mut first[0], &mut rest[0]);
+        let norm_first = first
+            .settling
+            .norm(&first.tags, first.key.as_ref(), &self.analyzer, mode);
+        let norm_next = next
+            .settling
+            .norm(&next.tags, next.key.as_ref(), &self.analyzer, mode);
+        // The output eases its own gain toward the one it is told, so it is told one that moves from the first song's to the
+        // next one's with the fade, and each song is scaled to keep its own gain over that (see `Levels`).
+        let targets = (gain_of(norm_first, mode), gain_of(norm_next, mode));
+        let eases = (
+            loudness_ease(norm_first.late, format.rate),
+            loudness_ease(norm_next.late, format.rate),
+        );
+        let mut levels = overlap
+            .levels
+            .take()
+            .unwrap_or_else(|| Levels::new(targets.0, targets.1));
+        let release = (u64::from(format.rate) * FADE_RELEASE.as_millis() as u64 / 1000).max(1);
+        let space = pipe.ring.slots();
+        let mut pushed = 0;
+        let mut mixed = [0.0_f32; MAX_CHANNELS];
+        while pushed < space && overlap.done < overlap.end {
+            if self.sample_cursor == self.samples.len() && !self.decoder_finished {
+                match first.decoder.read(format, &mut self.samples) {
+                    Ok(done) => self.decoder_finished = done,
+                    Err(_) => {
+                        // A song that cannot be read to its end is treated as ended there.
+                        self.samples.clear();
+                        self.decoder_finished = true;
+                    }
+                }
+                self.sample_cursor = 0;
+                if self.samples.is_empty() && !self.decoder_finished {
+                    break;
+                }
+            }
+            if overlap.cursor == overlap.next.len() && !overlap.next_finished {
+                match next.decoder.read(format, &mut overlap.next) {
+                    Ok(done) => overlap.next_finished = done,
+                    Err(reason) => {
+                        overlap.next.clear();
+                        overlap.next_finished = true;
+                        if let Some(span) = self.spans.back_mut() {
+                            span.failure = Some(reason);
+                        }
+                    }
+                }
+                overlap.cursor = 0;
+                if overlap.next.is_empty() && !overlap.next_finished {
+                    break;
+                }
+            }
+            let first_has = self.sample_cursor < self.samples.len();
+            let next_has = overlap.cursor < overlap.next.len();
+            let (mut first_gain, mut next_gain) = overlap.fade.gains(overlap.done);
+            let scaled;
+            if !next_has {
+                // The next song ended inside the fade. What is left of the first one is not cut dead: it fades out over a
+                // few milliseconds, at the output gain the last mixed frame had.
+                if !first_has {
+                    overlap.end = overlap.done;
+                    break;
+                }
+                let (at, level) = *overlap.next_ended.get_or_insert((overlap.done, first_gain));
+                let into = overlap.done - at;
+                if into >= release {
+                    overlap.end = overlap.done;
+                    break;
+                }
+                first_gain = level * (1.0 - into as f32 / release as f32);
+                next_gain = 0.0;
+                scaled = levels.hold();
+            } else {
+                if !first_has {
+                    let (at, level) = *overlap.first_ended.get_or_insert((overlap.done, next_gain));
+                    let into = overlap.done - at;
+                    if into >= release {
+                        overlap.end = overlap.done;
+                        break;
+                    }
+                    first_gain = 0.0;
+                    next_gain = level + (1.0 - level) * (into as f32 / release as f32);
+                }
+                scaled = levels.step(targets, eases, next_gain);
+            }
+            let incoming = if next_has {
+                &overlap.next[overlap.cursor..overlap.cursor + channels]
+            } else {
+                &[]
+            };
+            mix_with(
+                first_gain,
+                next_gain * scaled.next,
+                first_has.then(|| &self.samples[self.sample_cursor..self.sample_cursor + channels]),
+                scaled.first,
+                incoming,
+                &mut mixed[..channels],
+            );
+            // A mixed frame is not either file's own samples, so it is never exact: the 16-bit exclusive output dithers it.
+            let gains = Norm {
+                track: scaled.output,
+                album: scaled.output,
+                late: false,
+                ..norm_next
+            };
+            let frame = Frame::new(self.generation, self.written + 1, &mixed[..channels], gains)
+                .exact16(false);
+            if pipe.ring.push(frame).is_err() {
+                break;
+            }
+            if first_has {
+                self.sample_cursor += channels;
+            }
+            if next_has {
+                overlap.cursor += channels;
+            }
+            overlap.done += 1;
+            self.written += 1;
+            pushed += 1;
+        }
+        overlap.levels = Some(levels);
+        if overlap.done < overlap.end {
+            self.overlap = Some(overlap);
+            return false;
+        }
+        // The fade is over: the first song is finished with and the next one plays on from where the mix left it.
+        self.pending.pop_front();
+        self.samples = overlap.next;
+        self.sample_cursor = overlap.cursor;
+        self.decoder_finished = overlap.next_finished;
+        self.fed = overlap.done;
+        true
     }
 
     fn decode_failed(&mut self, entry: EntryId, reason: UnavailableReason) {
@@ -977,6 +1261,45 @@ impl Worker {
             });
             self.last_position += intervals * interval;
         }
+    }
+}
+
+/// Where a song's audio reaches the device, when the output is a real stream.
+fn span_output(
+    stream: Option<&LiveStream>,
+    format: output::Format,
+    slot: &mut Slot,
+) -> Option<OutputPath> {
+    let stream = stream?;
+    let source_rate = slot.decoder.probe_rate().ok().flatten()?;
+    Some(OutputPath {
+        entry: slot.entry,
+        source_rate,
+        stream_rate: format.rate,
+        used_system_fallback: stream.fallback,
+        source_bits: slot.decoder.bits(),
+        source_channels: slot
+            .decoder
+            .channels()
+            .and_then(|count| u16::try_from(count).ok()),
+        stream_channels: u16::try_from(format.channels).unwrap_or(u16::MAX),
+        mode: if stream.is_exclusive() {
+            OutputMode::Exclusive
+        } else {
+            OutputMode::Shared
+        },
+        stream_bits: stream.exclusive.map(|samples| samples.bits),
+        stream_float: stream.exclusive.is_some_and(|samples| samples.float),
+        exclusive_refused: stream.refused,
+    })
+}
+
+/// The gain the output applies to a song with these loudness gains, for the mode in use.
+fn gain_of(norm: Norm, mode: Normalization) -> f32 {
+    match mode {
+        Normalization::Off => 1.0,
+        Normalization::Track => norm.track,
+        Normalization::Album => norm.album,
     }
 }
 

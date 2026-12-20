@@ -15,7 +15,7 @@ const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
 const { REASONS: QUEUE_REASON_TEXT, reasonShort, reasonText } = await import('../../ui/js/logic/availability.js');
 const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
-const { SOUND_NOTES } = await import('../../ui/js/logic/sound.js');
+const { SOUND_NOTES, CROSSFADE_NOTES } = await import('../../ui/js/logic/sound.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
@@ -1171,13 +1171,15 @@ test('local-only controls are locked while an Apple item plays, with the existin
   }
   assert.ok(audio.includes(esc(words.APPLE_LOCK_NOTE)));
   // The equalizer and normalization are locked too, with their own sentence about Apple Music.
-  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization', 'crossfade', 'crossfadeSec']) {
     assert.ok(lockOf(key), key + ' is locked');
     assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
   }
   assert.equal(lockOf('eq').note, SOUND_NOTES.apple);
   assert.equal(lockOf('normalization').note, SOUND_NOTES.apple);
+  assert.equal(lockOf('crossfade').note, CROSSFADE_NOTES.apple);
   assert.ok(audio.includes(esc(SOUND_NOTES.apple)));
+  assert.ok(audio.includes(esc(CROSSFADE_NOTES.apple)));
   assert.equal(lockOf('eq').value, false, 'the value shown is the real one');
   assert.deepEqual(words.LOCAL_ONLY_KEYS.filter(k => !(k in ENGINE_LOCKS)), [], 'every local-only key is one the engine already locks');
   // Keys that are not local-only are left alone.

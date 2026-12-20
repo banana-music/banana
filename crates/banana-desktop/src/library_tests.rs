@@ -1455,13 +1455,15 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         start_sound_core(&scratch, Preferences::default(), store.clone(), log.clone());
     core.send(ui_frame(
         "setSound",
-        json!({"eqOn": true, "preset": "jazz", "normalization": "album"}),
+        json!({"eqOn": true, "preset": "jazz", "normalization": "album", "crossfade": true, "crossfadeSecs": 4}),
     ))
     .unwrap();
     let settings = wait_settings(&events, |s| s.sound.eq_on);
     assert!(settings.sound.available);
     assert_eq!(settings.sound.preset, EqPreset::Jazz);
     assert_eq!(settings.sound.normalization, Normalization::Album);
+    assert!(settings.sound.crossfade);
+    assert_eq!(settings.sound.crossfade_secs, 4);
     core.shutdown().unwrap();
     worker.join().unwrap();
 
@@ -1470,6 +1472,8 @@ fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() 
         preset: EqPreset::Jazz,
         custom: [0; 10],
         normalization: Normalization::Album,
+        crossfade: true,
+        crossfade_secs: 4,
     };
     assert_eq!(log.0.lock().unwrap().last().copied(), Some(chosen));
     let (saved, warning) = load_prefs(&store);
