@@ -339,6 +339,25 @@ test('the sound sentences are plain: no dashes, no emoji and one sentence each',
   assert.doesNotMatch(source, /[\u2013\u2014]/);
 });
 
+test('the output device picker and the equalizer share the Audio page and keep their own state', () => {
+  const payload = (sound) => ({ mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, sound,
+    audioOutput: { selected: 'headphones', devices: [{ id: 'speakers', name: 'Speakers', systemDefault: true }, { id: 'headphones', name: 'Headphones' }], path: { sourceRate: 44100, streamRate: 44100, usedSystemFallback: false } } });
+  onBridge({ op: 'settings', payload: payload(hostSound({ eqOn: true, preset: 'rock', steps: ROCK.slice() })) });
+  let page = sectionHtml('audio');
+  assert.match(page, /data-set="outputDevice"[^>]*><option/);
+  assert.match(page, /value="headphones" selected/);
+  assert.equal(control(page, 'eq').length, 1, 'the equalizer switch is on the same page');
+  assert.equal(control(page, 'eqBands').length, 10);
+  assert.doesNotMatch(control(page, 'eq')[0], /disabled/);
+  // While Apple Music plays the equalizer locks and says why; the device picker still names its own scope.
+  onBridge({ op: 'settings', payload: payload(hostSound({ lock: 'apple', eqOn: true, preset: 'rock', steps: ROCK.slice() })) });
+  page = sectionHtml('audio');
+  assert.ok(control(page, 'eq').every(tag => /disabled|data-locked/.test(tag)), 'the equalizer switch is locked');
+  assert.match(page, /data-set="outputDevice"/);
+  assert.match(page, /For local files\./);
+  assert.match(page, new RegExp(esc(sound.SOUND_NOTES.apple).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
 test('the page wires the sliders, the let go and the lock for a SoundCloud song', () => {
   const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
   assert.match(read('ui/js/main.js'), /input\[type=range\]\[data-band\]'\)\) bandEnd\(\)/);

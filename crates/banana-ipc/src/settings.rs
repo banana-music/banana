@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub enum SettingKey {
     KeepInTray,
     MediaKeys,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again.
+    Resume,
     /// Whether Windows opens Banana when the user signs in. The host reads and writes the system's own setting.
     OpenAtStartup,
     /// Use the cover inside a music file before the picture in its folder.
@@ -113,6 +115,8 @@ pub struct SettingsSnapshot {
     pub mode: LibMode,
     pub keep_in_tray: bool,
     pub media_keys: bool,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again.
+    pub resume: bool,
     /// Whether Windows will open Banana at sign in, read from the system when the snapshot was made. False, and listed in
     /// `locked`, where this PC cannot say.
     pub open_at_startup: bool,
@@ -129,6 +133,17 @@ pub struct SettingsSnapshot {
     pub folders: Vec<PlainText>,
     pub scan: ScanStatus,
     pub sound: SoundSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<AudioOutputSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOutputSnapshot {
+    pub selected: Option<String>,
+    pub devices: Vec<banana_playback::OutputDevice>,
+    pub path: Option<banana_playback::OutputPath>,
+    pub switch_failed: bool,
 }
 
 /// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.

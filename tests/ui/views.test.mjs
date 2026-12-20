@@ -676,3 +676,28 @@ test('folder watching needs a host that sends the saved choice', () => {
   settings({ watchFolders: 'yes' });
   assert.equal(isLocked('watchFolders'), true);
 });
+
+test('resume needs a local host that sends the saved choice', () => {
+  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
+  const press = () => settingControl({ dataset: { set: 'resume' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  settings({});
+  assert.equal(isLocked('resume'), true, 'an older host does not send it');
+  env.take();
+  press();
+  assert.deepEqual(env.take(), []);
+  settings({ resume: true, mode: 'demo' });
+  assert.equal(isLocked('resume'), true, 'only a local library has a queue to bring back');
+  settings({ resume: true });
+  assert.equal(isLocked('resume'), false);
+  assert.equal(valueOf('resume'), true);
+  assert.match(sectionHtml('playback'), /data-set="resume" aria-checked="true"/);
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: false }]]);
+  assert.equal(valueOf('resume'), true, 'the page shows what the host says');
+  settings({ resume: false });
+  assert.equal(valueOf('resume'), false);
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'resume', value: true }]]);
+  settings({ resume: 'yes' });
+  assert.equal(isLocked('resume'), true);
+});

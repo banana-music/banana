@@ -81,6 +81,7 @@ struct Band {
     states: [State; MAX_CHANNELS],
 }
 
+#[derive(Clone)]
 pub(crate) struct Equalizer {
     rate: f64,
     steps: Steps,
@@ -101,6 +102,10 @@ impl Equalizer {
                 states: [State::default(); MAX_CHANNELS],
             }; BANDS],
         }
+    }
+
+    pub(crate) fn steps(&self) -> Steps {
+        self.steps
     }
 
     /// True when no band changes the sound.
@@ -155,6 +160,7 @@ impl Equalizer {
 
 /// A peak limiter with instant attack and a smooth release. It lowers the gain just
 /// enough that no sample passes the ceiling, and lets it climb back afterwards.
+#[derive(Clone)]
 pub(crate) struct Limiter {
     gain: f64,
     release: f64,

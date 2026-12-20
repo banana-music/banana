@@ -17,7 +17,7 @@ use banana_ipc::{
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 mod apple;
 mod demo_library;
@@ -75,8 +75,16 @@ pub struct Router {
     /// loaded and takes the changes back to save.
     prefs: Preferences,
     prefs_dirty: bool,
+    /// The saved queue, held until the library can name its songs. Dropped when the user starts anything first.
+    pending_resume: Option<banana_core::session::ResumeState>,
+    /// The session revision right after the saved queue came back. Until it moves, the user has done nothing, so there
+    /// is nothing new to save, and the saved file is left as it was.
+    resume_baseline: Option<u64>,
+    /// The saved queue has to be deleted: the switch went off or the queue was cleared.
+    clear_resume: bool,
     /// The sound lock and loudness source the page was last told about.
     sound_seen: (Option<SoundLock>, Loudness),
+    last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
     /// The system's open-at-sign-in entry, when the shell supplies one.
@@ -175,7 +183,11 @@ impl Router {
             log: Vec::new(),
             prefs: Preferences::default(),
             prefs_dirty: false,
+            pending_resume: None,
+            resume_baseline: None,
+            clear_resume: false,
             sound_seen: (None, Loudness::default()),
+            last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
             startup: None,
@@ -252,6 +264,78 @@ impl Router {
         self.local.set_library(library);
     }
 
+    /// Holds the queue saved by the last run until the library is ready. Only a Local router with the switch on keeps it.
+    pub fn stage_resume(&mut self, state: Option<banana_core::session::ResumeState>) {
+        if self.mode == HostMode::Local && self.prefs.resume {
+            self.pending_resume = state;
+        }
+    }
+
+    /// Puts the saved queue back, paused, once the scan has installed the library and the engine's file index. Songs that
+    /// are gone are skipped; when the current song is gone the next one that exists starts at 0:00. Does nothing when the
+    /// user already started something, or when there is nothing saved.
+    pub fn restore_paused(&mut self) -> Vec<Outbound> {
+        let Some(state) = self
+            .pending_resume
+            .take()
+            .filter(|_| self.mode == HostMode::Local)
+        else {
+            return Vec::new();
+        };
+        let mut up_next: VecDeque<_> = state
+            .up_next
+            .iter()
+            .filter_map(|id| self.local.track(id).cloned())
+            .collect();
+        let mut current = state
+            .current
+            .as_ref()
+            .and_then(|id| self.local.track(id).cloned());
+        let mut position_ms = state.position_ms;
+        if current.is_none() {
+            position_ms = 0;
+            if state.current.is_some() {
+                current = up_next.pop_front();
+            }
+        }
+        let outbound = self
+            .apply(Input::RestorePaused {
+                current,
+                position_ms,
+                up_next: up_next.into(),
+                shuffle: state.shuffle,
+                repeat: state.repeat,
+            })
+            .0;
+        self.resume_baseline = Some(self.session.resume_revision());
+        outbound
+    }
+
+    /// The session revision to save, or None when there is nothing to save yet: the switch is off or the route is not
+    /// Local, the saved queue has not come back, or it has come back and nothing has happened since.
+    pub fn resume_revision(&self) -> Option<u64> {
+        if self.mode != HostMode::Local || !self.prefs.resume || self.pending_resume.is_some() {
+            return None;
+        }
+        Some(self.session.resume_revision())
+            .filter(|revision| Some(*revision) != self.resume_baseline)
+    }
+
+    pub fn resume_state(
+        &self,
+    ) -> Option<(
+        Option<banana_core::ids::EntryId>,
+        bool,
+        banana_core::session::ResumeState,
+    )> {
+        self.session.resume_state(banana_store::RESUME_QUEUE_CAP)
+    }
+
+    /// True once after the switch went off or the queue was cleared: the saved file has to go.
+    pub fn take_clear_resume(&mut self) -> bool {
+        std::mem::take(&mut self.clear_resume)
+    }
+
     /// Updates folder display labels and switches modes at the empty boundary.
     /// Returns settings and, on a switch, the empty queue snapshot.
     pub fn set_roots(&mut self, roots: Vec<PlainText>) -> Vec<Outbound> {
@@ -300,6 +384,9 @@ impl Router {
         self.prefs.volume = self.prefs.volume.min(100);
         self.prefs.sound = self.prefs.sound.sanitized();
         self.prefs_dirty = false;
+        if let Some(engine) = &mut self.local_engine {
+            engine.select_output_device(self.prefs.output_device.clone());
+        }
         self.apply_saved_volume();
         self.apply_sound();
     }
@@ -344,6 +431,7 @@ impl Router {
             },
             keep_in_tray: self.prefs.close_to_tray,
             media_keys: self.prefs.media_keys,
+            resume: self.prefs.resume,
             open_at_startup: startup.unwrap_or(false),
             prefer_embedded: self.prefs.prefer_embedded_art,
             watch_folders: self.prefs.watch_folders,
@@ -353,6 +441,7 @@ impl Router {
             locked,
             folders: self.roots.clone(),
             scan: self.scan,
+            audio_output: self.audio_output(),
         }
     }
 
@@ -439,10 +528,49 @@ impl Router {
         vec![Outbound::Settings(self.settings_snapshot())]
     }
 
+    fn audio_output(&self) -> Option<banana_ipc::settings::AudioOutputSnapshot> {
+        let output = self.local_engine.as_ref()?.native_output()?;
+        let path = output.path.filter(|path| {
+            self.mode == HostMode::Local && self.session.is_visible_current(path.entry)
+        });
+        Some(banana_ipc::settings::AudioOutputSnapshot {
+            selected: self.prefs.output_device.clone(),
+            devices: output.devices,
+            switch_failed: path.is_some() && output.switch_failed,
+            path,
+        })
+    }
+
+    fn select_output_device(&mut self, device: Option<String>) -> Vec<Outbound> {
+        let Some(engine) = &mut self.local_engine else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        let Some(output) = engine.native_output() else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        if device
+            .as_ref()
+            .is_some_and(|id| !output.devices.iter().any(|item| &item.id == id))
+        {
+            return vec![Outbound::Settings(self.settings_snapshot())];
+        }
+        if self.prefs.output_device != device {
+            engine.select_output_device(device.clone());
+            self.prefs.output_device = device;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
     fn set_setting(&mut self, key: SettingKey, value: bool) -> Vec<Outbound> {
         let slot = match key {
             SettingKey::KeepInTray => &mut self.prefs.close_to_tray,
             SettingKey::MediaKeys => &mut self.prefs.media_keys,
+            SettingKey::Resume => &mut self.prefs.resume,
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
@@ -451,6 +579,11 @@ impl Router {
         if *slot != value {
             *slot = value;
             self.prefs_dirty = true;
+            if key == SettingKey::Resume && !value {
+                self.pending_resume = None;
+                self.resume_baseline = None;
+                self.clear_resume = true;
+            }
             // The artwork of the library already scanned is chosen by the scan, so a change reads the folders again.
             if key == SettingKey::PreferEmbedded && self.mode == HostMode::Local {
                 self.shell_requests.push(ShellRequest::RescanArtwork);
@@ -554,10 +687,14 @@ impl Router {
                 }];
             }
             Inbound::RequestSettings => {
+                if let Some(engine) = &mut self.local_engine {
+                    engine.refresh_output_devices();
+                }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 return outbound;
             }
+            Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
@@ -666,6 +803,11 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        let audio_output = self.audio_output();
+        if audio_output != self.last_audio_output {
+            self.last_audio_output = audio_output;
+            outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.
@@ -889,6 +1031,15 @@ impl Router {
         players: &mut Vec<PlayerCommand>,
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
+        // Clearing the queue also clears what was saved, and what was still waiting to come back.
+        if self.mode == HostMode::Local
+            && let Input::Command(command @ Command::ClearQueue) = &input
+            && self.session.validate(command).is_ok()
+        {
+            self.pending_resume = None;
+            self.resume_baseline = None;
+            self.clear_resume = true;
+        }
         for effect in self.session.handle(input) {
             match &effect {
                 Effect::Player(PlayerCommand::SetVolume { percent, muted })
@@ -917,6 +1068,10 @@ impl Router {
                     continue;
                 }
             });
+        }
+        // Whatever the user started first wins: the saved queue is dropped and never put on top of it.
+        if self.pending_resume.is_some() && self.session.has_queue() {
+            self.pending_resume = None;
         }
     }
 

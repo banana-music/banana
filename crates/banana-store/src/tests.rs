@@ -7,9 +7,12 @@ use crate::prefs::{
     LibrarySyncChoice, MAX_PREFS_BYTES, MemoryPrefsBackend, Preferences, PrefsBackend,
     PrefsWarning, load_prefs, save_prefs,
 };
+use crate::resume::{RESUME_QUEUE_CAP, load_resume, resume_backend, save_resume};
 use crate::search::SearchIndex;
 use banana_core::account::{AccountScoped, WipeReason};
-use banana_core::ids::{AccountId, CatalogId, TrackIdentity};
+use banana_core::ids::{AccountId, CatalogId, LocalId, TrackIdentity};
+use banana_core::queue::RepeatMode;
+use banana_core::session::ResumeState;
 use banana_core::sound::{EqPreset, Normalization, SoundSettings};
 use banana_core::track::{PlainText, TrackMeta};
 use std::time::Instant;
@@ -50,6 +53,7 @@ fn preferences_defaults_match_contract() {
     assert_eq!(p.library_sync, LibrarySyncChoice::Ask);
     assert!(!p.tour_dismissed);
     assert!(p.close_to_tray);
+    assert!(p.resume);
     assert_eq!(MAX_PREFS_BYTES, 16_384);
 }
 
@@ -72,7 +76,9 @@ fn save_then_load_round_trips() {
         tour_dismissed: true,
         close_to_tray: false,
         media_keys: false,
+        resume: false,
         sound: SoundSettings::default(),
+        output_device: Some("wasapi:example".into()),
         prefer_embedded_art: false,
         watch_folders: true,
         discord: true,
@@ -204,6 +210,7 @@ fn legacy_partial_json_fills_missing_fields_with_defaults() {
     );
     assert!(!loaded.watch_folders);
     assert_eq!(loaded.library_sync, LibrarySyncChoice::Ask);
+    assert!(loaded.resume, "resuming is on until the user turns it off");
 }
 
 #[test]
@@ -781,4 +788,94 @@ fn local_likes_toggle_contains_and_wipe() {
     let _ = likes.toggle(&catalog);
     likes.wipe_account_state(WipeReason::SignOut);
     assert!(!likes.contains(&catalog));
+}
+
+fn resume_state(songs: usize) -> ResumeState {
+    let id = |n: usize| LocalId::from_bytes((n as u128).to_be_bytes());
+    ResumeState {
+        current: Some(id(0)),
+        position_ms: 61_500,
+        up_next: (1..=songs).map(id).collect(),
+        shuffle: true,
+        repeat: RepeatMode::One,
+    }
+}
+
+#[test]
+fn the_playback_file_round_trips_beside_the_other_files_and_leaves_no_temp_file() {
+    let scratch = Scratch::new("resume");
+    let mut backend = resume_backend(&scratch.0);
+    assert_eq!(backend.path(), scratch.file("playback.json"));
+    assert_eq!(load_resume(&backend), None, "nothing saved yet");
+    let state = resume_state(40);
+    save_resume(&mut backend, &state).unwrap();
+    assert_eq!(scratch.names(), ["playback.json"]);
+    assert_eq!(load_resume(&resume_backend(&scratch.0)), Some(state));
+    // The newest write wins, and removing the file is not an error when it is already gone.
+    let newer = resume_state(2);
+    save_resume(&mut backend, &newer).unwrap();
+    assert_eq!(load_resume(&backend), Some(newer));
+    backend.remove().unwrap();
+    backend.remove().unwrap();
+    assert_eq!(load_resume(&backend), None);
+}
+
+#[test]
+fn a_broken_oversized_newer_or_overlong_playback_file_is_ignored() {
+    let scratch = Scratch::new("resume-bad");
+    let mut backend = resume_backend(&scratch.0);
+    let good = serde_json::to_string(&serde_json::json!({
+        "version": 1, "current": null, "positionMs": 0, "upNext": [], "shuffle": false, "repeat": "off"
+    }))
+    .unwrap();
+    backend.write_atomic(good.as_bytes()).unwrap();
+    assert!(load_resume(&backend).is_some());
+
+    let id = "l.00000000000000000000000000000001";
+    let wrong = |body: &str| {
+        let mut backend = resume_backend(&scratch.0);
+        backend.write_atomic(body.as_bytes()).unwrap();
+        load_resume(&backend)
+    };
+    assert_eq!(wrong("not json"), None);
+    assert_eq!(wrong(""), None);
+    assert_eq!(wrong("[]"), None);
+    // A newer file format is left alone, not guessed at.
+    assert_eq!(
+        wrong(
+            r#"{"version":2,"current":null,"positionMs":0,"upNext":[],"shuffle":false,"repeat":"off"}"#
+        ),
+        None
+    );
+    // Ids that are not ours, a wrong type, and a missing field.
+    assert_eq!(
+        wrong(
+            r#"{"version":1,"current":"x","positionMs":0,"upNext":[],"shuffle":false,"repeat":"off"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        wrong(&format!(
+            r#"{{"version":1,"current":"{id}","positionMs":-1,"upNext":[],"shuffle":false,"repeat":"off"}}"#
+        )),
+        None
+    );
+    assert_eq!(wrong(r#"{"version":1,"current":null}"#), None);
+    // Far too big: it is not even read whole.
+    let big = format!(
+        r#"{{"version":1,"current":null,"positionMs":0,"upNext":[{}],"shuffle":false,"repeat":"off"}}"#,
+        vec![format!("\"{id}\""); 6_000].join(",")
+    );
+    assert!(big.len() > 192 * 1024);
+    assert_eq!(wrong(&big), None);
+    // Too many songs is refused when saving too, and the file on disk stays as it was.
+    let mut backend = resume_backend(&scratch.0);
+    backend.write_atomic(good.as_bytes()).unwrap();
+    let error = save_resume(&mut backend, &resume_state(RESUME_QUEUE_CAP + 1)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(load_resume(&backend).is_some());
+    // The most it keeps still fits in the limit.
+    let most = resume_state(RESUME_QUEUE_CAP);
+    save_resume(&mut backend, &most).unwrap();
+    assert_eq!(load_resume(&backend), Some(most));
 }

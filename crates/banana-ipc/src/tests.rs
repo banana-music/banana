@@ -932,11 +932,34 @@ fn request_settings_accepts_only_ui_and_an_empty_payload() {
 }
 
 #[test]
+fn output_selection_is_a_bounded_ui_setting() {
+    let frame = |value| {
+        input(&envelope(
+            "ui",
+            "setSetting",
+            json!({"key": "outputDevice", "value": value}),
+        ))
+    };
+    assert!(
+        matches!(decode(&frame("wasapi:headphones"), Sender::Ui), Ok((7, Inbound::SelectOutputDevice(Some(id)))) if id == "wasapi:headphones")
+    );
+    assert!(matches!(
+        decode(&frame(""), Sender::Ui),
+        Ok((7, Inbound::SelectOutputDevice(None)))
+    ));
+    assert_eq!(
+        decode(&frame(&"x".repeat(513)), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
+    );
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
         (SettingKey::KeepInTray, "keepInTray"),
         (SettingKey::MediaKeys, "mediaKeys"),
+        (SettingKey::Resume, "resume"),
         (SettingKey::OpenAtStartup, "openAtStartup"),
         (SettingKey::PreferEmbedded, "preferEmbedded"),
         (SettingKey::WatchFolders, "watchFolders"),
@@ -1183,9 +1206,11 @@ fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
 #[test]
 fn settings_serialize_to_the_agreed_json() {
     let snapshot = SettingsSnapshot {
+        audio_output: None,
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
+        resume: true,
         open_at_startup: false,
         prefer_embedded: true,
         watch_folders: false,
@@ -1204,10 +1229,11 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"volume":70,"muted":false,"locked":["openAtStartup","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"volume":70,"muted":false,"locked":["openAtStartup","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
+        audio_output: None,
         mode: LibMode::Local,
         keep_in_tray: false,
         media_keys: false,
