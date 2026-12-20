@@ -102,6 +102,23 @@ test('the grip drags an Up next row like the song does; Remove next to it never 
  assert.match(read('ui/styles/player.css'), /\.upgrip\{[^}]*cursor:grab/);
 });
 
+test('closing a list drops pending presses and refuses presses during the fade', () => {
+ const U = fakeUp(4);
+ let shown = true, drops = 0;
+ motion.bindListDrag(U.root, upHooks({canDrag: () => shown, onDrop: () => { drops++; }}));
+ press(U, 1, 200);
+ shown = false;
+ win('pointermove', {clientY: 260});
+ assert.equal(motion.isDragging(), false, 'a press from before closing cannot lift a row');
+ assert.equal(winHandlers.get('pointermove').size, 0, 'the pending press is released');
+ win('pointerup', {});
+ press(U, 1, 200);
+ win('pointermove', {clientY: 260});
+ assert.equal(motion.isDragging(), false, 'a press during closing cannot lift a row');
+ win('pointerup', {});
+ assert.equal(drops, 0);
+});
+
 test('press can refuse a drag (a held modifier), ignore keeps buttons inside a row clickable, a skipped row never drags, Escape cancels and asks for the held-back redraw', () => {
  const U = fakeUp(4);
  let cancelled = 0, finished = 0;

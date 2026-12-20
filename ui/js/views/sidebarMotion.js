@@ -177,7 +177,12 @@ export function bindListDrag(list, userHooks) {
   let started = false;
   const move = ev => {
    const dy = ev.clientY - y0;
-   if (!started) { if (Math.abs(dy) < MOTION.dragThreshold) return; started = true; begin(list, row, hooks); }
+   if (!started) {
+    if (Math.abs(dy) < MOTION.dragThreshold) return;
+    if (drag || !hooks.canDrag() || !list.contains(row)) { stop(); return; }
+    started = true;
+    begin(list, row, hooks);
+   }
    follow(dy, ev.clientY);
   };
   const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', abort); window.removeEventListener('keydown', key, true); };

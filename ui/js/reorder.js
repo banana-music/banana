@@ -1,6 +1,7 @@
 import {A} from './host.js';
 import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
+import {fsOpen} from './player/fullscreen.js';
 import {route} from './router.js';
 import {ROW, isSelected} from './selection.js';
 import {Lib, S, loadLibrary, save, song, store} from './state.js';
@@ -140,7 +141,7 @@ export function initReorder() {
  const fsEl = $('#fs');
  if (fsEl) bindListDrag(fsEl, {
   row: '.uprow', handle: '.upbtn, .upgrip', pitch: 60,
-  canDrag: () => A.canMove() && S.up.length > 1,
+  canDrag: () => fsOpen() && A.canMove() && S.up.length > 1,
   press: noMods,
   skip: r => !keyOf(r),
   idOf: keyOf,
