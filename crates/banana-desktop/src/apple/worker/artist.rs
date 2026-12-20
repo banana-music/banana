@@ -1,0 +1,386 @@
+//! Artist pages and the artists of songs: core page, optional views, and artist links for rows.
+
+use super::*;
+
+/// Catalog slots that the optional artist lookups after a search leave free.
+pub(super) const ARTIST_REF_RESERVE: usize = 2;
+/// Bounded queue of artist pages whose optional extras could not start because the catalog was busy.
+pub(super) const MAX_QUEUED_ARTIST_EXTRAS: usize = 8;
+
+/// One artist core page waiting for a free optional-views read. `plain` asks for the extras without the editorial
+/// artwork extension after Apple refused it, keeping latest release and similar artists.
+pub(super) struct QueuedArtistExtras {
+    pub(super) request: u32,
+    pub(super) deadline: Instant,
+    pub(super) page: Box<AppleArtist>,
+    pub(super) plain: bool,
+}
+
+/// The most song-to-artist links the worker remembers (and song ids it has asked about). Past this the memory starts over;
+/// a song asked about again only costs one more lookup.
+pub(super) const MAX_ARTIST_LINKS: usize = 4096;
+
+pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArtistCredit>)> {
+    songs
+        .iter()
+        .filter_map(|song| match &song.track.identity {
+            TrackIdentity::Catalog(id) if !song.artists.is_empty() => Some((
+                id.clone(),
+                song.artists
+                    .iter()
+                    .map(|a| AppleArtistCredit {
+                        id: a.id.clone(),
+                        name: a.name.clone(),
+                    })
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+impl<P: HelperPort> Worker<P> {
+    /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
+    /// budget allow. A busy catalog defers the extras in a bounded queue instead of skipping them; the wait ends at a
+    /// deadline inside the page's budget, so a slow or lost optional read never costs the core page.
+    pub(super) fn artist_core_ready(
+        &mut self,
+        request: u32,
+        started: Instant,
+        page: AppleArtist,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let now = Instant::now();
+        let deadline =
+            (now + self.artist_policy.extras_wait).min(started + self.artist_policy.page_budget);
+        if now >= deadline {
+            out.push(WorkerOut::Log(
+                "apple artist extras skipped: out of time".into(),
+            ));
+            self.emit_artist_page(request, page, out);
+            return;
+        }
+        if self.storefront.is_none() {
+            out.push(WorkerOut::Log(
+                "apple artist extras skipped: no storefront".into(),
+            ));
+            self.emit_artist_page(request, page, out);
+            return;
+        }
+        if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+            self.defer_artist_extras(request, deadline, page, false, out);
+            return;
+        }
+        let extras = self
+            .storefront
+            .clone()
+            .ok_or(CatalogError::Stopped)
+            .and_then(|storefront| self.catalog.artist_extras(&storefront, &page.id));
+        match extras {
+            Ok(pending) => {
+                self.waiting.push(Waiting::ArtistExtras(
+                    request,
+                    deadline,
+                    Box::new(page),
+                    pending,
+                    false,
+                ));
+            }
+            Err(error) => {
+                out.push(WorkerOut::Log(format!(
+                    "apple artist extras not sent: {}",
+                    error_name(&error)
+                )));
+                self.emit_artist_page(request, page, out);
+            }
+        }
+    }
+
+    /// Queues one core page for optional views while the catalog has no room, bounded by [`MAX_QUEUED_ARTIST_EXTRAS`].
+    /// If the queue is full its oldest page goes out without extras instead of growing without a bound.
+    pub(super) fn defer_artist_extras(
+        &mut self,
+        request: u32,
+        deadline: Instant,
+        page: AppleArtist,
+        plain: bool,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if Instant::now() >= deadline {
+            self.emit_artist_page(request, page, out);
+            return;
+        }
+        while self.queued_artist_extras.len() >= MAX_QUEUED_ARTIST_EXTRAS {
+            let Some(old) = self.queued_artist_extras.pop_front() else {
+                break;
+            };
+            out.push(WorkerOut::Log(
+                "apple artist extras dropped: queue full".into(),
+            ));
+            self.emit_artist_page(old.request, *old.page, out);
+        }
+        out.push(WorkerOut::Log(if plain {
+            "apple artist extras deferred: retrying without editorial art".into()
+        } else {
+            "apple artist extras deferred: catalog busy".into()
+        }));
+        self.queued_artist_extras.push_back(QueuedArtistExtras {
+            request,
+            deadline,
+            page: Box::new(page),
+            plain,
+        });
+    }
+
+    /// Starts queued optional artist reads once the catalog and browse scheduler have room, and lets expired ones go
+    /// out as their core page alone.
+    pub(super) fn drive_artist_extras(&mut self, out: &mut Vec<WorkerOut>) {
+        loop {
+            let Some(front) = self.queued_artist_extras.front() else {
+                return;
+            };
+            if Instant::now() >= front.deadline {
+                let Some(queued) = self.queued_artist_extras.pop_front() else {
+                    return;
+                };
+                out.push(WorkerOut::Log(
+                    "apple artist extras gave up: out of time".into(),
+                ));
+                self.emit_artist_page(queued.request, *queued.page, out);
+                continue;
+            }
+            if self.catalog.in_flight() >= 2 || self.browse_in_flight() >= 2 {
+                return;
+            }
+            let Some(queued) = self.queued_artist_extras.pop_front() else {
+                return;
+            };
+            let Some(storefront) = self.storefront.clone() else {
+                self.emit_artist_page(queued.request, *queued.page, out);
+                continue;
+            };
+            let read = if queued.plain {
+                self.catalog
+                    .artist_extras_plain(&storefront, &queued.page.id)
+            } else {
+                self.catalog.artist_extras(&storefront, &queued.page.id)
+            };
+            match read {
+                Ok(pending) => self.waiting.push(Waiting::ArtistExtras(
+                    queued.request,
+                    queued.deadline,
+                    queued.page,
+                    pending,
+                    queued.plain,
+                )),
+                Err(error) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple artist extras not sent: {}",
+                        error_name(&error)
+                    )));
+                    self.emit_artist_page(queued.request, *queued.page, out);
+                }
+            }
+        }
+    }
+    /// Reports one artist page, the artists of its songs and the request for its pictures.
+    pub(super) fn emit_artist_page(
+        &mut self,
+        request: u32,
+        page: AppleArtist,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        self.register_artist_page(&page);
+        let mut recordings = ArtistRecordings::default();
+        let mut selected = HashSet::new();
+        let mut play_excluded = Vec::new();
+        for song in &page.songs {
+            if (song.artists.is_empty() || credit_matches(song, &page.id))
+                && recordings.insert(song)
+            {
+                selected.insert(song.track.identity.clone());
+            } else if let TrackIdentity::Catalog(id) = &song.track.identity
+                && !selected.contains(&song.track.identity)
+            {
+                play_excluded.push(id.clone());
+            }
+        }
+        self.artist_play_seeds
+            .retain(|(artist, ..)| artist != &page.id);
+        self.artist_play_seeds
+            .push_back((page.id.clone(), recordings, selected.len()));
+        if self.artist_play_seeds.len() > 16 {
+            self.artist_play_seeds.pop_front();
+        }
+        let songs: Vec<TrackMeta> = page.songs.iter().map(|song| song.track.clone()).collect();
+        // One reference per album of this page, so the latest release and its entry among the albums open the same page.
+        let (owner, scope) = self.browse.start_artist_refs(page.id.as_str());
+        let mut refs: HashMap<CatalogId, Option<ResourceRef>> = HashMap::new();
+        let mut wire_album = |album: &apple_json::AppleAlbum| AppleAlbum {
+            id: album.id.clone(),
+            name: album.name.clone(),
+            year: album.year,
+            released: album.released.map(|date| date.iso()),
+            track_count: album.track_count,
+            reference: refs
+                .entry(album.id.clone())
+                .or_insert_with(|| {
+                    self.browse
+                        .artist_album_ref(&owner, scope, album.id.as_str())
+                })
+                .clone(),
+        };
+        let albums: Vec<AppleAlbum> = page.albums.iter().map(&mut wire_album).collect();
+        let latest = page
+            .latest
+            .as_ref()
+            .map(|album| Box::new(wire_album(album)));
+        let similar: Vec<AppleSimilarArtist> = page
+            .similar
+            .iter()
+            .map(|other| AppleSimilarArtist {
+                id: other.id.clone(),
+                name: other.name.clone(),
+            })
+            .collect();
+        let years: Vec<AppleSongYear> = page
+            .songs
+            .iter()
+            .filter_map(|song| match (&song.track.identity, song.year) {
+                (TrackIdentity::Catalog(id), Some(year)) => Some(AppleSongYear {
+                    id: id.clone(),
+                    year,
+                }),
+                _ => None,
+            })
+            .collect();
+        out.push(WorkerOut::Event(AppleEvent::ArtistPage {
+            request,
+            artist: page.id.clone(),
+            name: page.name.clone(),
+            songs,
+            albums,
+            latest,
+            similar,
+            years,
+            play_excluded,
+        }));
+        let pairs = artist_pairs(&page.songs);
+        self.remember_artists(&pairs);
+        if !pairs.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+        }
+        let pictures = self.artist_pictures(&page);
+        self.tell_pictures(ArtPage::Artist { request }, pictures, out);
+    }
+
+    pub(super) fn artist_failed(request: u32, error: &CatalogError) -> WorkerOut {
+        WorkerOut::Event(AppleEvent::ArtistFailed {
+            request,
+            failure: match error {
+                _ if is_busy(error) => AppleArtistFailure::AppleBusy,
+                CatalogError::NotFound => AppleArtistFailure::NotFound,
+                _ => AppleArtistFailure::AppleUnavailable,
+            },
+        })
+    }
+
+    /// Asks Apple for the artists of the results that did not come with one. Only a lookup that fits the catalog's limits
+    /// is sent; one that cannot be sent (too many requests waiting) is simply not made, the links just stay off.
+    pub(super) fn request_artist_refs(&mut self, songs: &[AppleSong]) {
+        self.remember_artists(&artist_pairs(songs));
+        let ids: Vec<CatalogId> = songs
+            .iter()
+            .filter(|song| song.artist.is_none())
+            .filter_map(|song| match &song.track.identity {
+                TrackIdentity::Catalog(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.ask_artists(ids);
+    }
+
+    /// Looks up the first artist of catalog songs not known or asked yet, a chunk at a time.
+    pub(super) fn ask_artists(&mut self, ids: Vec<CatalogId>) {
+        let Some(storefront) = self.storefront.clone() else {
+            return;
+        };
+        let mut ids: Vec<CatalogId> = ids
+            .into_iter()
+            .filter(|id| !self.artist_of.contains_key(id) && !self.artist_asked.contains(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for chunk in ids.chunks(MAX_LOOKUP_IDS) {
+            // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
+            // artist page, which the user is waiting for. Songs not asked now are asked when their page shows again.
+            if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
+                break;
+            }
+            match self.catalog.songs_with_artists(&storefront, chunk) {
+                Ok(pending) => {
+                    if self.artist_asked.len() + chunk.len() > MAX_ARTIST_LINKS {
+                        self.artist_asked.clear();
+                    }
+                    self.artist_asked.extend(chunk.iter().cloned());
+                    self.waiting.push(Waiting::Artists(chunk.to_vec(), pending));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Keeps the artist links a lookup, a search or an artist page named.
+    pub(super) fn remember_artists(&mut self, pairs: &[(CatalogId, Vec<AppleArtistCredit>)]) {
+        if self.artist_of.len() + pairs.len() > MAX_ARTIST_LINKS {
+            self.artist_of.clear();
+        }
+        for (song, artist) in pairs {
+            self.artist_of.insert(song.clone(), artist.clone());
+        }
+    }
+
+    /// The artist links for the playable catalog rows of a browse page: the known ones go out right after the page, so
+    /// its songs link to their artist pages, and the rest are looked up. The host forwards a link only for a song it gave
+    /// the page, so unplayable and upload-only rows are left out here as well.
+    pub(super) fn browse_artist_links(
+        &mut self,
+        items: &[AppleBrowseItem],
+        out: &mut Vec<WorkerOut>,
+    ) {
+        fn rows(items: &[AppleBrowseItem], ids: &mut Vec<CatalogId>) {
+            for item in items {
+                match item {
+                    AppleBrowseItem::Song(row)
+                        if row.availability == AppleRowAvailability::Playable =>
+                    {
+                        if let TrackIdentity::Catalog(id) = &row.track.identity {
+                            ids.push(id.clone());
+                        }
+                    }
+                    AppleBrowseItem::Shelf(shelf) => rows(&shelf.items, ids),
+                    _ => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        rows(items, &mut ids);
+        self.artist_links_for(ids, out);
+    }
+
+    /// The artist links of catalog songs the page already holds: the credits known so far go out now and the songs with
+    /// none are looked up. Used for browse rows and for songs that start playing or are about to, however they were queued.
+    pub(super) fn artist_links_for(&mut self, ids: Vec<CatalogId>, out: &mut Vec<WorkerOut>) {
+        if ids.is_empty() {
+            return;
+        }
+        let known: Vec<(CatalogId, Vec<AppleArtistCredit>)> = ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.artist_of.get(id)?.clone())))
+            .collect();
+        if !known.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::TrackArtists(known)));
+        }
+        self.ask_artists(ids);
+    }
+}

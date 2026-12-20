@@ -1,0 +1,241 @@
+//! Work that needs the storefront first, and the account evidence read with it.
+
+use super::*;
+
+/// One playback lookup waiting for a shared catalog slot: account generation, window revision and entry/queries.
+pub(super) type DeferredLookup = (u32, WindowRev, Vec<(EntryId, String)>);
+
+/// What a storefront read was for.
+pub(super) enum AfterStorefront {
+    Account,
+    Search(u32, String),
+    Artist(u32, CatalogId, Instant),
+    Mix {
+        request: u32,
+        artist: CatalogId,
+        started: Instant,
+    },
+    Lookup(u32, WindowRev, Vec<(EntryId, String)>),
+    Browse(u32, AppleBrowseRequest),
+}
+
+impl<P: HelperPort> Worker<P> {
+    /// Runs `then` now when the storefront is known, or after a storefront read. Storefront reads are tagged with
+    /// the account generation they were asked in so a read overtaken by a sign-out, account change, expired
+    /// authorization or helper replacement is retired.
+    pub(super) fn with_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
+        let generation = self.account_gen;
+        let storefront = match (&then, &self.storefront) {
+            (AfterStorefront::Account, _) | (_, None) => None,
+            (_, Some(storefront)) => Some(storefront.clone()),
+        };
+        match storefront {
+            Some(storefront) => self.after_storefront(&storefront, then, out),
+            None => match self.catalog.storefront() {
+                Ok(pending) => {
+                    self.waiting
+                        .push(Waiting::Storefront(generation, pending, then));
+                }
+                Err(error) => self.storefront_failed(generation, then, &error, out),
+            },
+        }
+    }
+
+    pub(super) fn after_storefront(
+        &mut self,
+        storefront: &StorefrontId,
+        then: AfterStorefront,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        match then {
+            AfterStorefront::Account => match self.catalog.library_fingerprint() {
+                Ok(pending) => self
+                    .waiting
+                    .push(Waiting::Library(storefront.clone(), pending)),
+                Err(error) => self.evidence(storefront, None, Some(&error), out),
+            },
+            AfterStorefront::Search(query_id, query) => {
+                match self
+                    .catalog
+                    .search_songs(storefront, &query, MAX_SEARCH_LIMIT, 0)
+                {
+                    Ok(pending) => self.waiting.push(Waiting::Search(query_id, pending)),
+                    Err(error) => out.push(Self::search_failed(query_id, &error)),
+                }
+            }
+            AfterStorefront::Artist(request, artist, started) => {
+                match self.catalog.artist(storefront, &artist) {
+                    Ok(pending) => {
+                        self.waiting.push(Waiting::Artist(
+                            request,
+                            ArtistRead::Full,
+                            artist,
+                            started,
+                            pending,
+                        ));
+                    }
+                    Err(error) => out.push(Self::artist_failed(request, &error)),
+                }
+            }
+            AfterStorefront::Mix {
+                request,
+                artist,
+                started: _,
+            } => {
+                if self.mix.as_ref().map(|job| job.request) != Some(request) {
+                    return;
+                }
+                match self.catalog.artist_extras_plain(storefront, &artist) {
+                    Ok(pending) => {
+                        self.waiting.push(Waiting::Mix(MixPhase::Extras, pending));
+                    }
+                    Err(error) => {
+                        out.push(WorkerOut::Log(format!(
+                            "apple mix not sent: {}",
+                            error_name(&error)
+                        )));
+                        self.fail_mix(&error, out);
+                    }
+                }
+            }
+            AfterStorefront::Lookup(generation, rev, items) => {
+                // Asked in an earlier account: nothing is read for it. The engine may ask again for what it still waits for.
+                if generation != self.account_gen {
+                    self.lookup_failed(&items);
+                    return;
+                }
+                let ids: Vec<CatalogId> = items
+                    .iter()
+                    .filter_map(|(_, id)| CatalogId::new(id.as_str()).ok())
+                    .collect();
+                if ids.is_empty() {
+                    self.lookup_failed(&items);
+                    return;
+                }
+                match self.catalog.songs(storefront, &ids) {
+                    Ok(pending) => {
+                        self.waiting
+                            .push(Waiting::Lookup(generation, rev, items, pending));
+                    }
+                    Err(error)
+                        if error == CatalogError::TooManyInFlight
+                            && self.deferred_lookups.len() < 8 =>
+                    {
+                        // Background pages and artist links fill the catalog briefly: wait for a slot without using up
+                        // the engine's retry budget or dropping the upcoming-item confirmation.
+                        self.deferred_lookups.push_back((generation, rev, items));
+                    }
+                    Err(error) => {
+                        out.push(WorkerOut::Log(format!(
+                            "apple lookup not sent: {}",
+                            error_name(&error)
+                        )));
+                        self.lookup_failed(&items);
+                    }
+                }
+            }
+            AfterStorefront::Browse(id, request) => {
+                self.browse_start(id, request, out);
+            }
+        }
+    }
+
+    /// A storefront read overtaken by an account change. Its answer is not cached and no account evidence comes
+    /// from it. A playback lookup is sent back to the engine to retry; a browse read of the old account is closed
+    /// calmly. Searches and artist pages were already dropped with the account.
+    pub(super) fn stale_storefront(&mut self, then: AfterStorefront, out: &mut Vec<WorkerOut>) {
+        match then {
+            AfterStorefront::Account
+            | AfterStorefront::Search(_, _)
+            | AfterStorefront::Artist(..)
+            | AfterStorefront::Mix { .. } => {}
+            AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
+            AfterStorefront::Browse(id, request) => {
+                let code = if self.browse.connected {
+                    AppleBrowseFailure::Stale
+                } else {
+                    AppleBrowseFailure::NotConnected
+                };
+                out.push(self.browse_failed(id, request.view, request.detail, code));
+            }
+        }
+    }
+
+    pub(super) fn storefront_failed(
+        &mut self,
+        generation: u32,
+        then: AfterStorefront,
+        error: &CatalogError,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if generation != self.account_gen {
+            self.stale_storefront(then, out);
+            return;
+        }
+        out.push(WorkerOut::Log(format!(
+            "apple storefront read failed: {}",
+            error_name(error)
+        )));
+        match then {
+            // Unknown evidence: the router fails closed on a later sign-in.
+            AfterStorefront::Account => {
+                out.push(WorkerOut::Event(AppleEvent::Account(
+                    AppleAccount::SignedIn(None),
+                )));
+            }
+            AfterStorefront::Search(query_id, _) => out.push(Self::search_failed(query_id, error)),
+            AfterStorefront::Artist(request, ..) => out.push(Self::artist_failed(request, error)),
+            AfterStorefront::Mix { .. } => self.fail_mix(error, out),
+            AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
+            AfterStorefront::Browse(id, request) => {
+                let code = match error {
+                    CatalogError::Unauthorized => AppleBrowseFailure::Expired,
+                    CatalogError::RateLimited
+                    | CatalogError::TooManyInFlight
+                    | CatalogError::Busy => AppleBrowseFailure::Busy,
+                    _ => AppleBrowseFailure::Offline,
+                };
+                out.push(self.browse_failed(id, request.view, request.detail, code));
+            }
+        }
+    }
+
+    /// The engine may ask again for these items later.
+    pub(super) fn lookup_failed(&mut self, items: &[(EntryId, String)]) {
+        let entries: Vec<EntryId> = items.iter().map(|(entry, _)| *entry).collect();
+        self.engine.lookup_failed(self.now(), &entries);
+    }
+
+    /// The evidence of a sign-in. A library that could not be read leaves the fingerprint unknown, and the router treats an
+    /// unknown as a possible switch of account (it fails closed).
+    pub(super) fn evidence(
+        &mut self,
+        storefront: &StorefrontId,
+        library_fingerprint: Option<String>,
+        error: Option<&CatalogError>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        if let Some(error) = error {
+            out.push(WorkerOut::Log(format!(
+                "apple library read failed: {}",
+                error_name(error)
+            )));
+        }
+        let evidence = AccountEvidence {
+            storefront: storefront.clone(),
+            library_fingerprint,
+        };
+        // A fresh authorization always starts a new browse account generation: it may be another account, another
+        // storefront, or the same account after an authorization loss or helper replacement. Old reads are retired.
+        let cancelled = self.reset_browse();
+        self.browse.evidence = Some(evidence.clone());
+        self.browse.connected = true;
+        out.push(WorkerOut::Event(AppleEvent::Account(
+            AppleAccount::SignedIn(Some(evidence)),
+        )));
+        out.push(self.browse_state_event());
+        for job in cancelled {
+            self.emit_browse_failures(job, AppleBrowseFailure::Stale, out);
+        }
+    }
+}
