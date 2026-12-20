@@ -791,7 +791,7 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.equal(H.settings.audioOutput.quality.exclusive, false);
 
   // Exclusive and bit-perfect: a 16-bit file in a 24-bit stream at its own rate, full volume, nothing in the path.
-  const exclusivePath = {sourceRate: 44100, streamRate: 44100, usedSystemFallback: false, sourceBits: 16, mode: 'exclusive', streamBits: 24, streamFloat: false, exclusiveRefused: null};
+  const exclusivePath = {sourceRate: 44100, streamRate: 44100, usedSystemFallback: false, sourceBits: 16, sourceChannels: 2, streamChannels: 2, mode: 'exclusive', streamBits: 24, streamFloat: false, exclusiveRefused: null};
   H.settings = host({...shared, exclusive: true}, exclusivePath);
   html = sectionHtml('audio');
   assert.match(control(html, 'exclusive')[0], /aria-checked="true"/);
@@ -803,6 +803,10 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.deepEqual(notBitPerfect({...exclusivePath, streamRate: 48000, streamBits: 16, sourceBits: 24}, {volume: 100, muted: false, sound: flat}),
    ['the file is resampled', 'the stream has fewer bits than the file']);
   assert.deepEqual(notBitPerfect({...exclusivePath, sourceBits: null}, {volume: 100, muted: false, sound: flat}), ['the file has no fixed bit depth']);
+  // Changed channels are named too: a mono file copied to two, or a surround file cut to two.
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceChannels: 1}, {volume: 100, muted: false, sound: flat}), ['the file has 1 channel and the stream 2']);
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceChannels: 6}, {volume: 100, muted: false, sound: flat}), ['the file has 6 channels and the stream 2']);
+  assert.equal(cleanSettings({mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false, audioOutput: {devices: [], path: {...exclusivePath, sourceChannels: 99}}}).audioOutput.path.sourceChannels, null);
   assert.deepEqual(notBitPerfect({...exclusivePath, sourceBits: 24, streamBits: 32, streamFloat: true}, {volume: 100, muted: true, sound: {...flat, eqOn: true}}),
    ['the volume is below 100%'], 'a flat equalizer that is on changes nothing; 32-bit float carries 24 bits');
   H.settings = host({...shared, exclusive: true}, exclusivePath, {volume: 60});

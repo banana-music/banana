@@ -11,9 +11,8 @@
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -157,6 +156,67 @@ impl Drop for ExclusiveOutput {
     }
 }
 
+/// The answer of the opening thread, handed over under one lock so that the caller's timeout and a late answer cannot
+/// cross: either the caller takes the answer, or the thread learns it was given up and starts nothing.
+struct Reply<T> {
+    abandoned: Arc<Mutex<bool>>,
+    send: mpsc::Sender<T>,
+}
+
+struct Waiter<T> {
+    abandoned: Arc<Mutex<bool>>,
+    receive: mpsc::Receiver<T>,
+}
+
+fn handoff<T>() -> (Reply<T>, Waiter<T>) {
+    let abandoned = Arc::new(Mutex::new(false));
+    let (send, receive) = mpsc::channel();
+    (
+        Reply {
+            abandoned: abandoned.clone(),
+            send,
+        },
+        Waiter { abandoned, receive },
+    )
+}
+
+impl<T> Reply<T> {
+    fn abandoned(&self) -> bool {
+        *self
+            .abandoned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hands `answer` over, unless the caller gave up. False when it did.
+    fn deliver(&self, answer: T) -> bool {
+        let abandoned = self
+            .abandoned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !*abandoned && self.send.send(answer).is_ok()
+    }
+}
+
+impl<T> Waiter<T> {
+    /// The answer, or None after `timeout`, from which point the thread is told it was given up.
+    fn wait(&self, timeout: Duration) -> Option<T> {
+        if let Ok(answer) = self.receive.recv_timeout(timeout) {
+            return Some(answer);
+        }
+        let mut abandoned = self
+            .abandoned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // An answer handed over while the lock was being taken still counts.
+        if let Ok(answer) = self.receive.try_recv() {
+            return Some(answer);
+        }
+        *abandoned = true;
+        None
+    }
+}
+
 /// Opens `endpoint` (a Windows audio endpoint id; None for the default output) in exclusive mode.
 ///
 /// `choose` gets the device's own layout and lists the formats to offer, best first; the first one the device takes is
@@ -170,46 +230,58 @@ pub fn open_exclusive(
     timeout: Duration,
 ) -> Result<ExclusiveOutput, ExclusiveError> {
     let stop = Arc::new(AtomicBool::new(false));
-    let (reply, opened) = mpsc::channel();
+    let (reply, waiter) = handoff();
     let thread_stop = stop.clone();
     let thread = thread::Builder::new()
         .name("banana-exclusive".into())
         .spawn(move || {
             let Some(_com) = Com::init() else {
-                let _ = reply.send(Err(ExclusiveError::Failed));
+                reply.deliver(Err(ExclusiveError::Failed));
                 return;
             };
-            match Stream::open(endpoint.as_deref(), choose) {
+            let result = Stream::open(endpoint.as_deref(), choose);
+            // A driver that answered after the caller gave up must not keep or start the device: the caller may
+            // already be playing in shared mode on it. Returning drops the stream, which gives the device back.
+            if reply.abandoned() {
+                return;
+            }
+            match result {
                 Ok(stream) => {
                     let format = stream.format;
                     let mut render = make_render(format);
-                    if stream.fill(&mut render).is_err() || stream.start().is_err() {
-                        let _ = reply.send(Err(ExclusiveError::Failed));
+                    if stream.fill(&mut render).is_err() {
+                        reply.deliver(Err(ExclusiveError::Failed));
                         return;
                     }
-                    let _ = reply.send(Ok(format));
+                    if !reply.deliver(Ok(format)) {
+                        return;
+                    }
+                    if stream.start().is_err() {
+                        failed.store(true, Ordering::Release);
+                        return;
+                    }
                     stream.run(render, &thread_stop, &failed);
                 }
                 Err(error) => {
-                    let _ = reply.send(Err(error));
+                    reply.deliver(Err(error));
                 }
             }
         })
         .map_err(|_| ExclusiveError::Failed)?;
-    match opened.recv_timeout(timeout) {
-        Ok(Ok(format)) => Ok(ExclusiveOutput {
+    let Some(answer) = waiter.wait(timeout) else {
+        // The thread ends once the driver call returns, without starting anything.
+        stop.store(true, Ordering::Release);
+        return Err(ExclusiveError::Failed);
+    };
+    match answer {
+        Ok(format) => Ok(ExclusiveOutput {
             stop,
             thread: Some(thread),
             format,
         }),
-        Ok(Err(error)) => {
+        Err(error) => {
             let _ = thread.join();
             Err(error)
-        }
-        Err(_) => {
-            // A driver that hangs keeps its thread; it ends by itself once the call returns, because `stop` is set.
-            stop.store(true, Ordering::Release);
-            Err(ExclusiveError::Failed)
         }
     }
 }
@@ -550,6 +622,40 @@ mod tests {
             ..format
         };
         assert_eq!({ float.wave().SubFormat }, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+    }
+
+    #[test]
+    fn an_open_that_answers_after_the_timeout_is_told_to_start_nothing() {
+        // In time: the answer is taken.
+        let (reply, waiter) = handoff::<u32>();
+        assert!(reply.deliver(1));
+        assert_eq!(waiter.wait(Duration::from_millis(10)), Some(1));
+
+        // Too late: the caller gives up first, so the thread learns it and its answer is refused.
+        let (reply, waiter) = handoff::<u32>();
+        let late = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            (reply.abandoned(), reply.deliver(2))
+        });
+        assert_eq!(waiter.wait(Duration::from_millis(20)), None);
+        assert_eq!(
+            late.join().unwrap(),
+            (true, false),
+            "a late open neither keeps nor starts the device"
+        );
+
+        // Answers racing the timeout: whichever side takes the lock first decides, and both agree.
+        for _ in 0..200 {
+            let (reply, waiter) = handoff::<u32>();
+            let racer = thread::spawn(move || reply.deliver(3));
+            let taken = waiter.wait(Duration::from_micros(1));
+            let delivered = racer.join().unwrap();
+            assert_eq!(
+                taken.is_some(),
+                delivered,
+                "the caller has the stream exactly when the thread starts it"
+            );
+        }
     }
 
     #[test]

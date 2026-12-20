@@ -1252,19 +1252,20 @@ fn a_16_and_a_24_bit_file_reach_an_exclusive_stream_bit_for_bit() {
         let controls = Arc::new(output::Controls::default());
         controls.playing.store(true, Ordering::Release);
         let (_stream, mut pipe, render) = output::LiveStream::fake(44_100, &controls);
+        // The worker's own per-file decision.
+        let exact16 = decoder.exact_16_bit(format);
+        assert_eq!(exact16, bits == 16);
         for (index, sample) in decoded.iter().enumerate() {
             assert!(
                 pipe.ring
-                    .push(Frame::new(
-                        0,
-                        index as u64 + 1,
-                        &[*sample],
-                        loudness::Norm::UNITY
-                    ))
+                    .push(
+                        Frame::new(0, index as u64 + 1, &[*sample], loudness::Norm::UNITY)
+                            .exact16(exact16)
+                    )
                     .is_ok()
             );
         }
-        let mut fill = ExclusiveRender::new(render, kind, Some(bits));
+        let mut fill = ExclusiveRender::new(render, kind);
         let mut bytes = vec![0_u8; samples.len() * kind.bytes()];
         fill.fill(&mut bytes, Duration::from_millis(5));
         let received: Vec<i32> = bytes
@@ -1408,6 +1409,7 @@ fn exclusive_mode_switches_live_at_the_same_second_and_never_beside_another_stre
     let path = engine.native_output().unwrap().path.unwrap();
     assert_eq!(path.mode, banana_playback::OutputMode::Exclusive);
     assert_eq!((path.source_bits, path.stream_bits), (Some(16), Some(24)));
+    assert_eq!((path.source_channels, path.stream_channels), (Some(1), 1));
     assert_eq!(path.exclusive_refused, None);
 
     // Pausing gives the device back; nothing is opened while paused; Play takes it again.

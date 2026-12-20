@@ -47,6 +47,7 @@ pub(crate) struct Decoder {
     source_rate: Option<u32>,
     /// The bits per sample the file declares: lossless files do, compressed ones have none.
     bits: Option<u16>,
+    source_channels: Option<usize>,
     eof: bool,
 }
 
@@ -131,6 +132,7 @@ impl Decoder {
             resampler: ResamplerQuality::default(),
             source_rate: None,
             bits,
+            source_channels: None,
             eof: false,
         })
     }
@@ -138,6 +140,23 @@ impl Decoder {
     /// The file's bit depth, when it declares one.
     pub(crate) fn bits(&self) -> Option<u16> {
         self.bits
+    }
+
+    /// The decoded channel count, once a packet was decoded.
+    pub(crate) fn channels(&self) -> Option<usize> {
+        self.source_channels
+            .or(self.first_packet.map(|(_, channels, _)| channels))
+    }
+
+    /// Whether the samples this decoder hands over for `output` are the file's own 16-bit (or narrower) values: no rate
+    /// conversion and no mix of several channels into one.
+    pub(crate) fn exact_16_bit(&self, output: Format) -> bool {
+        let rate = self
+            .source_rate
+            .or(self.first_packet.map(|(rate, _, _)| rate));
+        self.bits.is_some_and(|bits| bits <= 16)
+            && rate == Some(output.rate)
+            && !(output.channels == 1 && self.channels().is_some_and(|channels| channels > 1))
     }
 
     /// Sets the quality of a rate conversion that has not started yet. One already running keeps its own until the
@@ -264,6 +283,7 @@ impl Decoder {
         let Some((rate, source_channels, pts)) = packet else {
             return Ok(());
         };
+        self.source_channels = Some(source_channels);
         match self.source_rate {
             Some(old) if old != rate => return Err(DecodeFailed),
             None => {

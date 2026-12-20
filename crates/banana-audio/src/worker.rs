@@ -831,6 +831,11 @@ impl Worker {
                             stream_rate: pipe.format.rate,
                             used_system_fallback: stream.fallback,
                             source_bits: slot.decoder.bits(),
+                            source_channels: slot
+                                .decoder
+                                .channels()
+                                .and_then(|count| u16::try_from(count).ok()),
+                            stream_channels: u16::try_from(channels).unwrap_or(u16::MAX),
                             mode: if stream.is_exclusive() {
                                 OutputMode::Exclusive
                             } else {
@@ -843,6 +848,8 @@ impl Worker {
                     }),
                 });
             }
+            // Decided per file: a stream that outlives a song treats the next one by its own depth and rate.
+            let exact16 = slot.decoder.exact_16_bit(pipe.format);
             let available = (self.samples.len() - self.sample_cursor) / channels;
             for _ in 0..space.min(available) {
                 let end = self.sample_cursor + channels;
@@ -851,7 +858,8 @@ impl Worker {
                     self.written + 1,
                     &self.samples[self.sample_cursor..end],
                     norm,
-                );
+                )
+                .exact16(exact16);
                 if pipe.ring.push(frame).is_err() {
                     break;
                 }

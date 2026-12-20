@@ -109,6 +109,20 @@ fn sound_choices_default_to_off_and_flat_and_an_older_file_loads_with_them() {
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(warning, None);
     assert_eq!(loaded.sound, defaults);
+    // A choice from a newer build resets only the output choices; the rest of the file stays.
+    let mut newer = MemoryPrefsBackend::default();
+    newer
+        .write_atomic(
+            br#"{"schema":1,"volume":44,"outputQuality":{"exclusive":true,"sampleRate":"384000"}}"#,
+        )
+        .expect("write works");
+    let (kept, warning) = load_prefs(&newer);
+    assert_eq!(warning, None);
+    assert_eq!(kept.volume, 44);
+    assert_eq!(
+        kept.output_quality,
+        banana_core::sound::OutputQuality::default()
+    );
     // A file from before the output choices existed plays as before: shared mode, balanced resampler.
     assert_eq!(
         loaded.output_quality,

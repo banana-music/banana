@@ -242,6 +242,8 @@ const kHz = r => r / 1000 + ' kHz';
 export function notBitPerfect(p, settings) {
  const why = [];
  if (p.sourceRate !== p.streamRate) why.push('the file is resampled');
+ // A mono file is copied to every channel; a wider file keeps only the first channels of the stream.
+ if (p.sourceChannels && p.streamChannels && p.sourceChannels !== p.streamChannels) why.push('the file has ' + p.sourceChannels + (p.sourceChannels === 1 ? ' channel' : ' channels') + ' and the stream ' + p.streamChannels);
  if (!p.sourceBits) why.push('the file has no fixed bit depth');
  else if (p.streamFloat ? p.sourceBits > 24 : !p.streamBits || p.streamBits < p.sourceBits) why.push('the stream has fewer bits than the file');
  if (settings.muted || settings.volume < 100) why.push('the volume is below 100%');

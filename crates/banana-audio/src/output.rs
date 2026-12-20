@@ -45,6 +45,9 @@ pub(crate) struct Frame {
     pub(crate) index: u64,
     /// The loudness gains of the song this frame belongs to.
     norm: Norm,
+    /// The samples are a file's own 16-bit (or narrower) values at its own rate, so a 16-bit stream can carry them
+    /// exactly. Decided per file by the worker; anything else is dithered when it is rounded to 16 bits.
+    exact16: bool,
     samples: [f32; MAX_CHANNELS],
 }
 
@@ -54,10 +57,17 @@ impl Frame {
             generation,
             index,
             norm,
+            exact16: false,
             samples: [0.0; MAX_CHANNELS],
         };
         frame.samples[..samples.len()].copy_from_slice(samples);
         frame
+    }
+
+    /// Marks the frame as a file's own 16-bit samples.
+    pub(crate) fn exact16(mut self, exact: bool) -> Self {
+        self.exact16 = exact;
+        self
     }
 }
 
@@ -319,6 +329,8 @@ pub(crate) struct Render {
     gain_step: f32,
     ramp_left: u32,
     shaper: Shaper,
+    /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
+    exact16: bool,
 }
 
 impl Render {
@@ -336,6 +348,7 @@ impl Render {
             gain_step: 0.0,
             ramp_left: 0,
             shaper: Shaper::new(format),
+            exact16: true,
         };
         (
             render,
@@ -367,6 +380,7 @@ impl Render {
         }
 
         let mut last = None;
+        let mut exact16 = true;
         for (offset, output) in data.chunks_mut(self.format.channels).enumerate() {
             let frame = if playing
                 && self.controls.playing.load(Ordering::Acquire)
@@ -388,6 +402,7 @@ impl Render {
                     }
                 }
                 last = Some((frame.index, offset + 1));
+                exact16 &= frame.exact16;
             }
             let gain = self.next_gain();
             let mut shaped = frame.as_ref().map(|frame| frame.samples);
@@ -409,6 +424,7 @@ impl Render {
                 });
             }
         }
+        self.exact16 = exact16;
 
         if let Some((index, frames)) = last {
             self.progress
@@ -430,6 +446,12 @@ impl Render {
     /// equalizer and normalization out of the path.
     pub(crate) fn untouched(&self) -> bool {
         self.gain == 1.0 && self.ramp_left == 0 && !self.shaper.active()
+    }
+
+    /// True when the last block was untouched and every frame in it was a file's own 16-bit samples: a 16-bit stream
+    /// then carries it exactly, and needs no dither.
+    pub(crate) fn exact_16_bit(&self) -> bool {
+        self.exact16 && self.untouched()
     }
 
     fn update_gain_target(&mut self) {
@@ -826,18 +848,17 @@ pub(crate) struct ExclusiveRender {
     kind: PcmKind,
     scratch: Vec<f32>,
     dither: Tpdf,
-    /// The stream is narrower than the file, or the file has no fixed depth: 16-bit output is always dithered.
-    coarse: bool,
 }
 
 impl ExclusiveRender {
-    pub(crate) fn new(render: Render, kind: PcmKind, source_bits: Option<u16>) -> Self {
+    /// Whether a block is dithered is decided from the frames in it, each marked by the file it came from, so a stream
+    /// that outlives one song treats the next one by its own depth.
+    pub(crate) fn new(render: Render, kind: PcmKind) -> Self {
         Self {
             render,
             kind,
             scratch: Vec::new(),
             dither: Tpdf::default(),
-            coarse: source_bits.is_none_or(|bits| bits > 16),
         }
     }
 
@@ -848,7 +869,7 @@ impl ExclusiveRender {
         self.render
             .write(&mut self.scratch, latency.max(Duration::from_millis(1)));
         // A 16-bit stream carries the file's own 16-bit samples untouched; anything else is rounded, so it is dithered.
-        let dither = self.kind == PcmKind::I16 && (self.coarse || !self.render.untouched());
+        let dither = self.kind == PcmKind::I16 && !self.render.exact_16_bit();
         encode(
             self.kind,
             &self.scratch,
@@ -922,7 +943,7 @@ mod exclusive {
                 };
                 let (render, opened) = Render::new(layout, controls);
                 *slot.lock().unwrap() = Some(opened);
-                let mut fill = ExclusiveRender::new(render, kind, source_bits);
+                let mut fill = ExclusiveRender::new(render, kind);
                 Box::new(move |bytes: &mut [u8], latency| fill.fill(bytes, latency))
             },
             failed.clone(),
@@ -1171,10 +1192,11 @@ mod tests {
                 index as u64 + 1,
                 &[f32::from(*value) / 32_768.0],
                 Norm::UNITY,
-            );
+            )
+            .exact16(true);
             assert!(pipe.ring.push(frame).is_ok());
         }
-        let mut fill = ExclusiveRender::new(render, PcmKind::I16, Some(16));
+        let mut fill = ExclusiveRender::new(render, PcmKind::I16);
         let mut bytes = vec![0_u8; 2_000 * 2];
         fill.fill(&mut bytes, Duration::from_millis(5));
         let out: Vec<i16> = bytes
@@ -1204,6 +1226,64 @@ mod tests {
         assert!(
             moved > 0,
             "dither is applied once the samples are no longer the file's"
+        );
+    }
+
+    fn i16s(bytes: &[u8]) -> Vec<i16> {
+        bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    /// One 16-bit stream outliving a song: a 16-bit file passes exactly, and the next file, deeper or compressed, is
+    /// dithered by its own marking, whatever the stream was opened for.
+    #[test]
+    fn dither_follows_each_files_own_depth_on_a_shared_16_bit_stream() {
+        let controls = Arc::new(Controls::default());
+        controls.playing.store(true, Ordering::Release);
+        let (_stream, mut pipe, render) = LiveStream::fake(44_100, &controls);
+        // 2,000 frames of a 16-bit file, then 2,000 of a file whose samples fall between 16-bit steps (24-bit or lossy).
+        let first: Vec<i16> = (0..2_000).map(|n| (n * 13 - 13_000) as i16).collect();
+        for (index, value) in first.iter().enumerate() {
+            let frame = Frame::new(
+                0,
+                index as u64 + 1,
+                &[f32::from(*value) / 32_768.0],
+                Norm::UNITY,
+            )
+            .exact16(true);
+            assert!(pipe.ring.push(frame).is_ok());
+        }
+        let deeper: Vec<f32> = (0..2_000)
+            .map(|n| (n as f32 * 13.0 + 0.5 - 13_000.0) / 32_768.0)
+            .collect();
+        for (index, value) in deeper.iter().enumerate() {
+            let frame = Frame::new(0, 2_001 + index as u64, &[*value], Norm::UNITY);
+            assert!(pipe.ring.push(frame).is_ok());
+        }
+        let mut fill = ExclusiveRender::new(render, PcmKind::I16);
+        let mut bytes = vec![0_u8; 2_000 * 2];
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        assert_eq!(i16s(&bytes), first, "the 16-bit file arrives unchanged");
+        assert!(fill.render.exact_16_bit());
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        assert!(!fill.render.exact_16_bit());
+        let out = i16s(&bytes);
+        // Undithered rounding of x.5 would land every sample on the same side; dither spreads them across both.
+        let up = out
+            .iter()
+            .zip(&deeper)
+            .filter(|(o, d)| f32::from(**o) > **d * 32_768.0)
+            .count();
+        assert!(
+            up > 400 && up < 1_600,
+            "dithered, not truncated: {up} of 2000 rounded up"
+        );
+        assert!(
+            out.iter()
+                .zip(&deeper)
+                .all(|(o, d)| (f32::from(*o) - d * 32_768.0).abs() <= 1.5)
         );
     }
 

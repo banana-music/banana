@@ -70,6 +70,10 @@ pub struct OutputPath {
     pub used_system_fallback: bool,
     /// The file's own bit depth. None for compressed files, which have none, or when the file does not say.
     pub source_bits: Option<u16>,
+    /// The file's channel count, once known, and the stream's. When they differ Banana copies a mono file to every
+    /// channel or keeps only the first channels of a wider file.
+    pub source_channels: Option<u16>,
+    pub stream_channels: u16,
     pub mode: OutputMode,
     /// The bits of each sample the device receives. Only known in exclusive mode: in shared mode Windows does not report
     /// what its mixer sends on.

@@ -32,10 +32,11 @@ export function cleanQuality(q) {
  return {exclusive: q.exclusive, sampleRate: q.sampleRate, bitDepth: q.bitDepth, resampler: q.resampler};
 }
 const bitsOf = b => Number.isInteger(b) && b >= 8 && b <= 32 ? b : null;
+const channelsOf = c => Number.isInteger(c) && c >= 1 && c <= 32 ? c : null;
 function cleanPath(p) {
  if (!p || ![p.sourceRate, p.streamRate].every(r => Number.isInteger(r) && r >= 8000 && r <= 384000)) return null;
  return {sourceRate: p.sourceRate, streamRate: p.streamRate, usedSystemFallback: p.usedSystemFallback === true,
-  sourceBits: bitsOf(p.sourceBits), mode: p.mode === 'exclusive' ? 'exclusive' : 'shared', streamBits: p.mode === 'exclusive' ? bitsOf(p.streamBits) : null,
+  sourceBits: bitsOf(p.sourceBits), sourceChannels: channelsOf(p.sourceChannels), streamChannels: channelsOf(p.streamChannels), mode: p.mode === 'exclusive' ? 'exclusive' : 'shared', streamBits: p.mode === 'exclusive' ? bitsOf(p.streamBits) : null,
   streamFloat: p.mode === 'exclusive' && p.streamFloat === true, exclusiveRefused: REFUSALS.includes(p.exclusiveRefused) ? p.exclusiveRefused : null};
 }
 function cleanAudioOutput(raw) {
