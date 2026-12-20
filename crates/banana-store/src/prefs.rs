@@ -1,6 +1,6 @@
 //! Device preferences: an allowlisted JSON document with clamping and reset-on-bad-input.
 
-use banana_core::sound::SoundSettings;
+use banana_core::sound::{OutputQuality, SoundSettings};
 use serde::{Deserialize, Serialize};
 
 /// Whether the listener wants their Apple library indexed into local search.
@@ -35,6 +35,11 @@ pub struct Preferences {
     pub sound: SoundSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_device: Option<String>,
+    /// Exclusive mode, rate, bit depth and resampler for local files. Files written before this field existed load
+    /// with shared mode, the file's own rate and depth, and the balanced resampler Banana always used.
+    /// A value this build does not know (from a newer Banana) resets these choices only, not the whole file.
+    #[serde(deserialize_with = "or_default")]
+    pub output_quality: OutputQuality,
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
@@ -57,11 +62,22 @@ impl Default for Preferences {
             resume: true,
             sound: SoundSettings::default(),
             output_device: None,
+            output_quality: OutputQuality::default(),
             prefer_embedded_art: true,
             watch_folders: false,
             discord: false,
         }
     }
+}
+
+/// Reads a field, or its default when the stored value does not fit this build.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(T::deserialize(value).unwrap_or_default())
 }
 
 /// Hard cap on the stored preference document in bytes.

@@ -4,7 +4,7 @@ use banana_core::player::{PlayerWindow, WindowRev, WindowSlot};
 
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, UnavailableReason};
-use banana_core::sound::{Loudness, SoundSettings};
+use banana_core::sound::{Loudness, OutputQuality, SoundSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
@@ -31,6 +31,35 @@ pub struct OutputDevice {
     pub system_default: bool,
 }
 
+/// How the output stream reaches the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputMode {
+    /// Through the Windows mixer, with every other app's sound.
+    #[default]
+    Shared,
+    /// WASAPI exclusive mode: Banana alone, and nothing mixes or converts the samples on the way.
+    Exclusive,
+}
+
+/// Why the device was not opened in exclusive mode when the listener asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExclusiveRefusal {
+    /// Windows is set not to let apps take this device ("Allow applications to take exclusive control" is off).
+    NotAllowed,
+    /// Another app already has the device in exclusive mode.
+    InUse,
+    /// The device took none of the formats Banana offered.
+    NoFormat,
+    /// The device could not be opened, or stopped answering while it opened.
+    Failed,
+    /// This system has no exclusive mode.
+    Unsupported,
+}
+
+/// What the engine knows about the stream the current local song plays through. Nothing here is a guess: what Windows
+/// does not say is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputPath {
@@ -39,6 +68,20 @@ pub struct OutputPath {
     pub source_rate: u32,
     pub stream_rate: u32,
     pub used_system_fallback: bool,
+    /// The file's own bit depth. None for compressed files, which have none, or when the file does not say.
+    pub source_bits: Option<u16>,
+    /// The file's channel count, once known, and the stream's. When they differ Banana copies a mono file to every
+    /// channel or keeps only the first channels of a wider file.
+    pub source_channels: Option<u16>,
+    pub stream_channels: u16,
+    pub mode: OutputMode,
+    /// The bits of each sample the device receives. Only known in exclusive mode: in shared mode Windows does not report
+    /// what its mixer sends on.
+    pub stream_bits: Option<u16>,
+    /// The stream carries 32-bit floating point samples rather than integers.
+    pub stream_float: bool,
+    /// Exclusive mode was asked for but not given, so the stream is shared.
+    pub exclusive_refused: Option<ExclusiveRefusal>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,6 +97,9 @@ pub trait PlaybackEngine {
     }
     fn refresh_output_devices(&mut self) {}
     fn select_output_device(&mut self, _device: Option<String>) {}
+    /// Hands the engine the listener's output choices for local files: exclusive mode, rate, bit depth and resampler.
+    /// An engine without its own output ignores them.
+    fn set_output_quality(&mut self, _quality: OutputQuality) {}
 
     fn kind(&self) -> EngineKind;
     fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError>;

@@ -18,5 +18,9 @@ cpal = "0.18.2"
 rubato = { version = "5.1.1", default-features = false }
 rtrb = "0.4.1"
 
+[target.'cfg(windows)'.dependencies]
+# WASAPI exclusive mode. Win32 calls live in banana-win32, the one crate allowed to make them.
+banana-win32.workspace = true
+
 [lints]
 workspace = true

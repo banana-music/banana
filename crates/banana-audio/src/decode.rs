@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use banana_core::player::UnavailableReason::{self, DecodeFailed, FileMissing, UnsupportedFormat};
+use banana_core::sound::ResamplerQuality;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
     Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
@@ -41,7 +42,12 @@ pub(crate) struct Decoder {
     input: VecDeque<f32>,
     first_packet: Option<(u32, usize, Timestamp)>,
     resample: Option<Conversion>,
+    /// How carefully a rate conversion is done. Read when the conversion is built, at the first packet after an open or a seek.
+    resampler: ResamplerQuality,
     source_rate: Option<u32>,
+    /// The bits per sample the file declares: lossless files do, compressed ones have none.
+    bits: Option<u16>,
+    source_channels: Option<usize>,
     eof: bool,
 }
 
@@ -106,6 +112,10 @@ impl Decoder {
         let codec = codecs
             .make_audio_decoder(params, &Default::default())
             .map_err(|_| DecodeFailed)?;
+        let bits = params
+            .bits_per_sample
+            .filter(|bits| (8..=32).contains(bits))
+            .and_then(|bits| u16::try_from(bits).ok());
 
         Ok(Self {
             tags,
@@ -119,9 +129,40 @@ impl Decoder {
             input: VecDeque::new(),
             first_packet: None,
             resample: None,
+            resampler: ResamplerQuality::default(),
             source_rate: None,
+            bits,
+            source_channels: None,
             eof: false,
         })
+    }
+
+    /// The file's bit depth, when it declares one.
+    pub(crate) fn bits(&self) -> Option<u16> {
+        self.bits
+    }
+
+    /// The decoded channel count, once a packet was decoded.
+    pub(crate) fn channels(&self) -> Option<usize> {
+        self.source_channels
+            .or(self.first_packet.map(|(_, channels, _)| channels))
+    }
+
+    /// Whether the samples this decoder hands over for `output` are the file's own 16-bit (or narrower) values: no rate
+    /// conversion and no mix of several channels into one.
+    pub(crate) fn exact_16_bit(&self, output: Format) -> bool {
+        let rate = self
+            .source_rate
+            .or(self.first_packet.map(|(rate, _, _)| rate));
+        self.bits.is_some_and(|bits| bits <= 16)
+            && rate == Some(output.rate)
+            && !(output.channels == 1 && self.channels().is_some_and(|channels| channels > 1))
+    }
+
+    /// Sets the quality of a rate conversion that has not started yet. One already running keeps its own until the
+    /// next seek.
+    pub(crate) fn set_resampler(&mut self, quality: ResamplerQuality) {
+        self.resampler = quality;
     }
 
     /// The loudness tags the file carries.
@@ -242,12 +283,13 @@ impl Decoder {
         let Some((rate, source_channels, pts)) = packet else {
             return Ok(());
         };
+        self.source_channels = Some(source_channels);
         match self.source_rate {
             Some(old) if old != rate => return Err(DecodeFailed),
             None => {
                 self.source_rate = Some(rate);
                 if rate != output.rate {
-                    self.resample = Some(Conversion::new(rate, output)?);
+                    self.resample = Some(Conversion::new(rate, output, self.resampler)?);
                 }
             }
             Some(_) => {}
@@ -302,18 +344,43 @@ struct Conversion {
     output: Vec<f32>,
 }
 
+/// The sinc filter for each quality. Balanced is what Banana used before the choice existed. Best uses a filter twice as
+/// long with a finer, cubic-interpolated table, for a steeper cut and less aliasing; Fast a short one.
+pub(crate) fn sinc_parameters(quality: ResamplerQuality) -> SincInterpolationParameters {
+    let (sinc_len, oversampling_factor, interpolation, window) = match quality {
+        ResamplerQuality::Fast => (64, 32, SincInterpolationType::Linear, WindowFunction::Hann2),
+        ResamplerQuality::Balanced => (
+            128,
+            64,
+            SincInterpolationType::Linear,
+            WindowFunction::BlackmanHarris2,
+        ),
+        ResamplerQuality::Best => (
+            256,
+            256,
+            SincInterpolationType::Cubic,
+            WindowFunction::BlackmanHarris2,
+        ),
+    };
+    SincInterpolationParameters {
+        sinc_len,
+        f_cutoff: None,
+        interpolation,
+        oversampling_factor,
+        window,
+    }
+}
+
 impl Conversion {
-    fn new(source_rate: u32, format: Format) -> Result<Self, UnavailableReason> {
+    fn new(
+        source_rate: u32,
+        format: Format,
+        quality: ResamplerQuality,
+    ) -> Result<Self, UnavailableReason> {
         let resampler = Async::new_sinc(
             f64::from(format.rate) / f64::from(source_rate),
             1.0,
-            &SincInterpolationParameters {
-                sinc_len: 128,
-                f_cutoff: None,
-                interpolation: SincInterpolationType::Linear,
-                oversampling_factor: 64,
-                window: WindowFunction::BlackmanHarris2,
-            },
+            &sinc_parameters(quality),
             CHUNK,
             format.channels,
             FixedAsync::Input,
