@@ -8,7 +8,7 @@ export const FIELD_TAGS = [
  {field: 'genre', example: 'genre:Disco'},
  {field: 'year', example: 'year:2013'}
 ];
-const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+export const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const words = s => fold(s).split(' ').filter(Boolean);
 const wordHit = (word, query) => word === query || word.startsWith(query);

@@ -7,6 +7,7 @@ import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {installArtRegistry} from './ui/artRegistry.js';
+import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -87,6 +88,7 @@ document.addEventListener('click', e => {
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
  if (listToolsAction(act, b)) return;
+ if (genreAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; go(r); break; }
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
@@ -429,6 +431,7 @@ initShellResize();
 initShellZoom();
 installHiRes(document);
 installArtRegistry(document);
+installGenreTiles(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
