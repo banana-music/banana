@@ -1,5 +1,7 @@
 //! Dormant desktop-side setup for the Apple Music helper.
 
+/// Which cover belongs to which Apple item.
+pub(crate) mod art_registry;
 /// Catalog reads through the helper. Nothing outside tests uses it while the gates are off.
 pub mod catalog;
 pub(crate) mod engine;
