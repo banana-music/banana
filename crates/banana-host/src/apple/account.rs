@@ -1,0 +1,127 @@
+//! Apple account changes: sign in, a different account, sign out and expiry.
+
+use super::*;
+
+impl Router {
+    pub(super) fn apple_account(&mut self, account: AppleAccount) -> Vec<Outbound> {
+        match account {
+            AppleAccount::SignedIn(evidence) => {
+                self.queue_art_due();
+                let first = !self.apple.signed_in && self.apple.evidence.is_none();
+                self.apple.signed_in = true;
+                if first {
+                    // The first sign-in of this run has nothing to compare with.
+                    self.apple.evidence = evidence;
+                    return Vec::new();
+                }
+                let result = match (&self.apple.evidence, &evidence) {
+                    (Some(known), Some(newer)) => known.compare(newer),
+                    _ => AccountMatch::Unknown,
+                };
+                let mut outbound = if result != AccountMatch::Confirmed {
+                    self.forget_apple_account()
+                } else {
+                    Vec::new()
+                };
+                self.apple.evidence = evidence;
+                outbound.extend(
+                    self.apply(Input::Account(AccountEvent::Reauthorized { result }))
+                        .0,
+                );
+                outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound
+            }
+            AppleAccount::SignedOut => {
+                if !std::mem::take(&mut self.apple.signed_in) {
+                    return Vec::new();
+                }
+                self.apple_wipe()
+            }
+            AppleAccount::Expired => {
+                if !self.apple.signed_in {
+                    return Vec::new();
+                }
+                let mut outbound = self.apply(Input::Account(AccountEvent::Suspended)).0;
+                outbound.push(self.snapshot_message(self.session.snapshot()));
+                outbound
+            }
+        }
+    }
+
+    /// Account data the route holds: the remembered tracks and artists. The evidence stays, to compare the next sign-in with.
+    /// The searches and artist requests still waiting end with a calm failure each, so a page does not wait for an answer that
+    /// is dropped.
+    pub(super) fn forget_apple_account(&mut self) -> Vec<Outbound> {
+        let artist_play = self.apple.artist_play;
+        self.cancel_artist_play();
+        self.apple.allowed.clear();
+        self.apple.allowed_order.clear();
+        // Covers of an earlier account's searches are not sent on, and its artists can no longer be opened.
+        self.apple.search_art.clear();
+        self.apple.artists.clear();
+        self.apple.artist_order.clear();
+        self.apple.artist_art.clear();
+        self.apple.browse_art.clear();
+        // A large cover the old account asked for is never answered: the page keeps the cover it shows.
+        self.apple.hires_requests.clear();
+        self.apple.browse_enabled = AppleBrowseEnabled::NONE;
+        let covers = self.forget_queue_art();
+        let searches =
+            self.apple
+                .search_requests
+                .drain(..)
+                .map(|query_id| Outbound::AppleSearchFailed {
+                    query_id,
+                    code: AppleSearchFailure::AppleUnavailable,
+                });
+        let artists =
+            self.apple
+                .artist_requests
+                .drain(..)
+                .map(|(request, _)| Outbound::AppleArtistFailed {
+                    request,
+                    code: AppleArtistFailure::AppleUnavailable,
+                });
+        let mixes =
+            self.apple
+                .mix_requests
+                .drain(..)
+                .map(|(request, _, _)| Outbound::AppleMixFailed {
+                    request,
+                    code: AppleMixFailure::AppleUnavailable,
+                });
+        covers
+            .into_iter()
+            .chain(searches)
+            .chain(artists)
+            .chain(mixes)
+            .chain(artist_play.map(|request| Outbound::AppleArtistPlay {
+                request,
+                tracks: Vec::new(),
+                done: true,
+            }))
+            .collect()
+    }
+
+    /// The existing wipe order for a sign-out, then the queue opens again empty so local music keeps working.
+    pub(super) fn apple_wipe(&mut self) -> Vec<Outbound> {
+        let mut outbound = self.forget_apple_account();
+        self.apple.signed_in = false;
+        self.apple.evidence = None;
+        outbound.extend(self.apply(Input::Account(AccountEvent::SignedOut)).0);
+        outbound.extend(
+            self.apply(Input::Account(AccountEvent::Reauthorized {
+                result: AccountMatch::Confirmed,
+            }))
+            .0,
+        );
+        outbound.push(self.snapshot_message(self.session.snapshot()));
+        outbound
+    }
+
+    pub(crate) fn cancel_artist_play(&mut self) {
+        if self.apple.artist_play.take().is_some() {
+            self.apple.requests.push(AppleRequest::CancelArtistPlay);
+        }
+    }
+}
