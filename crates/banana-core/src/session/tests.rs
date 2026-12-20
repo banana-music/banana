@@ -1955,3 +1955,202 @@ fn artist_appends_never_use_up_or_break_the_undo_steps() {
         assert_eq!(current(&s), want, "add, {count}");
     }
 }
+
+fn local_track(n: u8) -> TrackMeta {
+    TrackMeta {
+        identity: TrackIdentity::Local(LocalId::from_bytes([n; 16])),
+        library_id: None,
+        title: PlainText::sanitize(&format!("L{n}")),
+        artist: PlainText::sanitize("Artist"),
+        album: None,
+        duration_ms: Some(10_000),
+    }
+}
+
+fn restore(s: &mut Session, current: Option<u8>, position_ms: u32, up_next: &[u8]) -> Vec<Effect> {
+    s.handle(Input::RestorePaused {
+        current: current.map(local_track),
+        position_ms,
+        up_next: up_next.iter().copied().map(local_track).collect(),
+        shuffle: true,
+        repeat: RepeatMode::All,
+    })
+}
+
+#[test]
+fn a_restored_session_is_paused_at_the_saved_second_with_the_saved_queue() {
+    let mut s = session();
+    let effects = restore(&mut s, Some(1), 4_000, &[2, 3]);
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "L1");
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
+    assert!(s.shuffle);
+    assert_eq!(s.repeat, RepeatMode::All);
+    assert!(!s.playing);
+    assert_eq!(s.position_ms, 4_000);
+    let loaded = window(&effects);
+    assert!(!loaded.playing, "a restored song never starts by itself");
+    assert_eq!(loaded.position_ms, 4_000);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Play)))
+    );
+
+    // Play continues from there.
+    let effects = command(&mut s, Command::TogglePlay);
+    assert!(s.playing);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Play)))
+    );
+    assert_eq!(s.position_ms, 4_000);
+}
+
+#[test]
+fn a_restore_keeps_the_position_inside_the_song_and_works_with_nothing_current() {
+    let mut s = session();
+    restore(&mut s, Some(1), 99_000, &[2]);
+    assert!(s.position_ms <= 10_000);
+
+    // Nothing current, a local queue: nothing plays until Play, which starts the first song.
+    let mut s = session();
+    restore(&mut s, None, 5_000, &[2, 3]);
+    assert!(s.queue.current.is_none());
+    assert_eq!(s.position_ms, 0);
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "L2");
+}
+
+#[test]
+fn a_restore_only_fills_an_empty_session() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let before = titles(&s.queue.lane).len();
+    let effects = restore(&mut s, Some(1), 4_000, &[2, 3]);
+    assert!(effects.is_empty(), "the user's own queue wins");
+    assert_eq!(titles(&s.queue.lane).len(), before);
+    assert!(s.queue.tail.is_empty());
+    assert!(!s.shuffle);
+}
+
+#[test]
+fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 4_000,
+        up_next: vec![local_track(2), local_track(3)],
+        shuffle: false,
+        repeat: RepeatMode::All,
+    });
+    assert_eq!(
+        s.queue
+            .lane_source
+            .as_ref()
+            .map(|source| source.title.as_str()),
+        Some("Your last queue")
+    );
+    let now = |s: &Session| {
+        s.queue
+            .current
+            .as_ref()
+            .unwrap()
+            .track
+            .title
+            .as_str()
+            .to_owned()
+    };
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L2");
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L3");
+    // Past the last restored song the whole cycle starts again, from the song that was restored first.
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L1");
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L1", "and again");
+
+    // With Repeat off the same queue ends after its last song.
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 0,
+        up_next: vec![local_track(2)],
+        shuffle: false,
+        repeat: RepeatMode::Off,
+    });
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    assert!(s.queue.upcoming().next().is_none());
+    assert_eq!(now(&s), "L2", "nothing starts the first song again");
+}
+
+#[test]
+fn only_local_songs_are_kept_for_the_next_start() {
+    let mut s = session();
+    restore(&mut s, Some(1), 4_000, &[2, 3]);
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: track("AppleX"),
+        },
+    );
+    command(
+        &mut s,
+        Command::AddToEnd {
+            track: local_track(4),
+        },
+    );
+    let (entry, playing, state) = s.resume_state(10).unwrap();
+    assert_eq!(entry, s.queue.current.as_ref().map(|current| current.id));
+    assert!(!playing);
+    assert_eq!(state.current, Some(LocalId::from_bytes([1; 16])));
+    assert_eq!(state.position_ms, 4_000);
+    assert_eq!(
+        state.up_next,
+        [2u8, 3, 4].map(|n| LocalId::from_bytes([n; 16]))
+    );
+    assert!(state.shuffle);
+    assert_eq!(state.repeat, RepeatMode::All);
+    assert_eq!(
+        s.resume_state(2).unwrap().2.up_next.len(),
+        2,
+        "the limit cuts Up next"
+    );
+
+    // An Apple Music song is now current: no current song and no position, the local queue is kept.
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: track("AppleY"),
+            origin: Origin::Pick,
+        },
+    );
+    let (_, _, state) = s.resume_state(10).unwrap();
+    assert_eq!(state.current, None);
+    assert_eq!(state.position_ms, 0);
+    assert_eq!(
+        state.up_next,
+        [2u8, 3, 4].map(|n| LocalId::from_bytes([n; 16]))
+    );
+}
+
+#[test]
+fn the_resume_revision_moves_with_every_change_and_not_without_one() {
+    let mut s = session();
+    let first = s.resume_revision();
+    restore(&mut s, Some(1), 0, &[2]);
+    let restored = s.resume_revision();
+    assert_ne!(first, restored);
+    assert_eq!(s.resume_revision(), restored);
+    command(&mut s, Command::TogglePlay);
+    assert_ne!(s.resume_revision(), restored);
+    assert!(s.has_queue());
+    assert!(!session().has_queue());
+}

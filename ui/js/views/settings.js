@@ -30,7 +30,6 @@ export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
-// Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
    while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
    which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
@@ -52,7 +51,7 @@ export const lockOf = k => {
  if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
- if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
+ if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
  if (!own(LOCKED, k)) return null;
  if (H.settings) {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
@@ -139,7 +138,7 @@ export function sectionHtml(id) {
    row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + valueOf('crossfadeSec') + '" aria-labelledby="lbl-crossfadeSec" disabled data-locked="true"><output id="xfOut">' + valueOf('crossfadeSec') + ' s</output></div>', 'off')
   ]) + group('Volume', [
    normalizationRow(),
-   sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
+   sw('resume', 'Resume where you left off', 'Reopen Banana with your local queue and last local song paused where you left it.')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', '', outputDevices()),
@@ -228,7 +227,9 @@ export function setSetting(k, v) {
  if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
  if (isLocked(k) || hostOwned(k)) return store.settings;
  if (k === 'zoom') v = cleanZoom(v);
- store.settings[k] = v; save(); flushSave();
+ store.settings[k] = v;
+ if (k === 'resume' && !v) store.resume = null;
+ save(); flushSave();
  const st = store.settings;
  applySettings();
  return st;
