@@ -104,17 +104,23 @@ impl FolderWatch {
         }
         for (root, slot) in &mut self.roots {
             let Some(directory) = slot.watch.as_mut() else {
-                if retry && let Some(directory) = open(root, &self.excluded) {
-                    slot.watch = Some(directory);
-                    if slot.catch_up {
-                        self.changes.note(now);
+                if retry {
+                    if let Some(directory) = open(root, &self.excluded) {
+                        slot.watch = Some(directory);
+                        if slot.catch_up {
+                            self.changes.note(now);
+                        }
+                        slot.catch_up = false;
+                    } else {
+                        // Whatever changes while the folder cannot be watched is only found by a scan once it opens.
+                        slot.catch_up = true;
                     }
-                    slot.catch_up = false;
                 }
                 continue;
             };
-            // An unplugged drive may not fail the pending read, so a watched folder is also checked for.
-            let polled = if retry && !root.is_dir() {
+            // An unplugged drive may not fail the pending read, and a folder swapped for another one at the same path
+            // keeps the old one watched, so on the retry beat the folder at the path must still be the one that is watched.
+            let polled = if retry && !directory.is_same_folder_as(root) {
                 Err(io::ErrorKind::NotFound.into())
             } else {
                 directory.poll()

@@ -428,6 +428,44 @@ pub enum RootsOutcome {
     SaveFailed,
 }
 
+/// The first wait before a scan looks again at files another program held locked, and the longest wait.
+#[cfg(windows)]
+const BUSY_FIRST_WAIT: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const BUSY_LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// How many times in a row a scan is repeated for locked files, so a file that stays locked cannot cause endless scans.
+#[cfg(windows)]
+const BUSY_TRIES: u32 = 8;
+
+/// Looks again, with a growing wait and a limit, at files that were locked while a scan read the folders. Closing a file
+/// that was only read or left unchanged sends no folder notification, so nothing else would bring the song in.
+#[cfg(windows)]
+#[derive(Default)]
+struct BusyRetry {
+    at: Option<Instant>,
+    tries: u32,
+}
+
+#[cfg(windows)]
+impl BusyRetry {
+    /// A scan finished and met `busy` locked files.
+    fn scanned(&mut self, busy: u32, now: Instant) {
+        if busy == 0 {
+            *self = Self::default();
+        } else if self.tries < BUSY_TRIES {
+            let wait = (BUSY_FIRST_WAIT * 2u32.saturating_pow(self.tries)).min(BUSY_LONGEST_WAIT);
+            self.tries += 1;
+            self.at = Some(now + wait);
+        } else {
+            self.at = None;
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.at.is_some_and(|at| now >= at)
+    }
+}
+
 /// What a finished scan means for the core thread.
 #[derive(Debug)]
 pub enum ScanResult {
@@ -458,6 +496,9 @@ pub struct LibraryRuntime {
     watch_failed: bool,
     #[cfg(windows)]
     watch_exclusion: PathBuf,
+    /// Files another program held locked in the last scan: when to look again, and how many times it has been tried.
+    #[cfg(windows)]
+    busy_retry: BusyRetry,
     scan_options: ScanOptions,
     initial: Option<LocalLibrary>,
     engine: Option<Box<dyn PlaybackEngine + Send>>,
@@ -522,6 +563,8 @@ impl LibraryRuntime {
             watch_failed: false,
             #[cfg(windows)]
             watch_exclusion,
+            #[cfg(windows)]
+            busy_retry: BusyRetry::default(),
             scan_options,
             initial,
             engine: Some(engine),
@@ -625,12 +668,14 @@ impl LibraryRuntime {
     }
 
     /// Follows the Settings switch on each core tick: starts or stops watching the saved folders, and starts a scan when
-    /// files changed and no scan is running. True when it started one, so the page can show it.
+    /// files changed, or when a file that was locked is due to be read again, and no scan is running. True when it
+    /// started one, so the page can show it.
     #[cfg(windows)]
-    pub fn watch_for_changes(&mut self, enabled: bool) -> bool {
+    pub fn watch_for_changes(&mut self, enabled: bool, now: Instant) -> bool {
         if !enabled {
             self.watch = None;
             self.watch_failed = false;
+            self.busy_retry = BusyRetry::default();
             return false;
         }
         if self.watch.is_none() && !self.watch_failed {
@@ -644,11 +689,18 @@ impl LibraryRuntime {
             }
         }
         // A finished batch waits for the running scan, so changes made during it are not lost.
-        if self.active_scan.is_some()
-            || !self.watch.as_ref().is_some_and(FolderWatcher::take_changed)
-        {
+        if self.active_scan.is_some() {
             return false;
         }
+        let changed = self.watch.as_ref().is_some_and(FolderWatcher::take_changed);
+        if changed {
+            // New activity in the folders gets a fresh set of tries for locked files.
+            self.busy_retry.tries = 0;
+        }
+        if !changed && !self.busy_retry.due(now) {
+            return false;
+        }
+        self.busy_retry.at = None;
         self.rescan();
         true
     }
@@ -676,11 +728,16 @@ impl LibraryRuntime {
             art,
             skipped,
             cache,
+            busy,
             cancelled,
         } = output;
         if cancelled {
             return ScanResult::Cancelled;
         }
+        #[cfg(windows)]
+        self.busy_retry.scanned(busy, Instant::now());
+        #[cfg(not(windows))]
+        let _ = busy;
         self.indexes.swap(paths, art);
         self.cache = cache;
         self.idle = (song_count(&library), skipped);

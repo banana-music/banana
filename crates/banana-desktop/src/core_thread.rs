@@ -629,7 +629,7 @@ fn run(
         if now >= next_tick {
             #[cfg(windows)]
             if let Some(runtime) = library.as_mut()
-                && runtime.watch_for_changes(router.preferences().watch_folders)
+                && runtime.watch_for_changes(router.preferences().watch_folders, now)
                 && !deliver(&mut sink, library_host::scan_progress(&mut router, 0))
             {
                 break;

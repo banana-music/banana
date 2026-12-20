@@ -114,7 +114,14 @@ fn open_media(path: &Path) -> Result<File, Failure> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(path).map_err(|_| Failure::Unreadable)?;
+    let file = options.open(path).map_err(|error| {
+        // Windows: 32 is a sharing violation and 33 a lock violation. The file belongs to another program for now.
+        if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+            Failure::Busy
+        } else {
+            Failure::Unreadable
+        }
+    })?;
     let metadata = file.metadata().map_err(|_| Failure::Unreadable)?;
     if !metadata.is_file() || crate::hidden(path, &metadata) {
         return Err(Failure::Unreadable);

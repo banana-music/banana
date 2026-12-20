@@ -17,10 +17,11 @@ use windows::{
     Win32::{
         Foundation::{ERROR_IO_INCOMPLETE, ERROR_NOTIFY_ENUM_DIR, HANDLE},
         Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
-            FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-            FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, ReadDirectoryChangesW,
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
+            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+            ReadDirectoryChangesW,
         },
         System::{
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -44,9 +45,13 @@ pub enum Changes {
 #[repr(align(4))]
 struct Buffer([u8; BUFFER_BYTES]);
 
+/// Which folder this is: the volume serial number and the folder index on that volume.
+type FolderId = (u32, u64);
+
 /// A pending recursive directory read. The buffers stay valid until cancellation completes.
 pub struct DirectoryWatch {
     root: PathBuf,
+    id: FolderId,
     directory: File,
     _event: OwnedHandle,
     // These allocations stay fixed and are written by Windows until the request completes.
@@ -61,6 +66,26 @@ impl fmt::Debug for DirectoryWatch {
     }
 }
 
+fn open_folder(path: &Path, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags(flags.0)
+        .open(path)
+}
+
+#[allow(unsafe_code)]
+fn folder_id(directory: &File) -> io::Result<FolderId> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is an open file owned by `directory` and `info` is a writable record of the right type.
+    unsafe { GetFileInformationByHandle(HANDLE(directory.as_raw_handle()), &mut info) }
+        .map_err(os_error)?;
+    Ok((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
 fn os_error(error: windows::core::Error) -> io::Error {
     // A Win32 error code travels in the low 16 bits of its HRESULT.
     io::Error::from_raw_os_error(i32::from(error.code().0 as u16))
@@ -70,11 +95,8 @@ impl DirectoryWatch {
     /// Opens `root` for watching. The folder stays deletable and renamable while it is watched.
     #[allow(unsafe_code)]
     pub fn open(root: PathBuf) -> io::Result<Self> {
-        let directory = OpenOptions::new()
-            .access_mode(FILE_LIST_DIRECTORY.0)
-            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED).0)
-            .open(&root)?;
+        let directory = open_folder(&root, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED)?;
+        let id = folder_id(&directory)?;
         // SAFETY: no attributes and no name: a new private manual-reset event.
         let handle =
             unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(os_error)?;
@@ -82,6 +104,7 @@ impl DirectoryWatch {
         let event = unsafe { OwnedHandle::from_raw_handle(handle.0) };
         let mut watch = Self {
             root,
+            id,
             directory,
             request: Box::new(UnsafeCell::new(OVERLAPPED {
                 hEvent: HANDLE(event.as_raw_handle()),
@@ -93,6 +116,16 @@ impl DirectoryWatch {
         };
         watch.arm()?;
         Ok(watch)
+    }
+
+    /// Is `path` still the folder this watch follows? A folder renamed away and replaced by another one at the same path
+    /// is not: the watch keeps following the old one. A volume that gives no folder index cannot tell, and says yes.
+    pub fn is_same_folder_as(&self, path: &Path) -> bool {
+        let Ok(directory) = open_folder(path, FILE_FLAG_BACKUP_SEMANTICS) else {
+            return false;
+        };
+        folder_id(&directory)
+            .is_ok_and(|id| id.0 == self.id.0 && (id.1 == 0 || self.id.1 == 0 || id.1 == self.id.1))
     }
 
     fn handle(&self) -> HANDLE {
