@@ -8,7 +8,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use banana_core::sound::{BANDS, Loudness, Normalization, SoundSettings};
+use banana_core::sound::{BANDS, Loudness, Normalization, SoundSettings, Steps};
 
 use crate::dsp::{Equalizer, Limiter};
 use crate::loudness::{Norm, loudness_from_status};
@@ -129,13 +129,33 @@ fn smoothing(seconds: f64, rate: u32) -> f32 {
     (1.0 - (-1.0 / (seconds * f64::from(rate))).exp()) as f32
 }
 
+#[derive(Clone)]
+struct EqStage {
+    eq: Equalizer,
+    limiter: Limiter,
+}
+
+impl EqStage {
+    fn process(&mut self, samples: &mut [f32], normalize: bool) {
+        if normalize || !self.eq.is_flat() {
+            self.eq.process(samples);
+            self.limiter.process(samples);
+        } else {
+            self.limiter.reset();
+        }
+    }
+}
+
 /// The equalizer, the loudness gain and the limiter, run on every frame the listener hears.
 /// While the equalizer is flat and normalization is off, a frame passes untouched.
 struct Shaper {
     rev: Option<u32>,
     mode: Normalization,
-    eq: Equalizer,
-    limiter: Limiter,
+    stage: EqStage,
+    next_stage: Option<EqStage>,
+    steps: Steps,
+    fade_frames: u32,
+    fade_position: u32,
     gain: f32,
     smoothing: f32,
     late_smoothing: f32,
@@ -147,8 +167,14 @@ impl Shaper {
         Self {
             rev: None,
             mode: Normalization::Off,
-            eq: Equalizer::new(format.rate),
-            limiter: Limiter::new(format.rate),
+            stage: EqStage {
+                eq: Equalizer::new(format.rate),
+                limiter: Limiter::new(format.rate),
+            },
+            next_stage: None,
+            steps: [0; BANDS],
+            fade_frames: (format.rate / 50).max(1), // 20 ms
+            fade_position: 0,
             gain: 1.0,
             smoothing: smoothing(LOUDNESS_RAMP_SECONDS, format.rate),
             late_smoothing: smoothing(LATE_LOUDNESS_RAMP_SECONDS, format.rate),
@@ -162,17 +188,21 @@ impl Shaper {
         if self.rev == Some(rev) {
             return;
         }
-        self.rev = Some(rev);
-        let mut steps = [0; BANDS];
-        for (step, slot) in steps.iter_mut().zip(&controls.steps) {
+        for (step, slot) in self.steps.iter_mut().zip(&controls.steps) {
             *step = slot.load(Ordering::Relaxed);
         }
-        self.eq.set_steps(&steps);
+        if self.rev.is_none() {
+            self.stage.eq.set_steps(&self.steps);
+        }
+        self.rev = Some(rev);
         self.mode = controls.mode();
     }
 
     fn active(&self) -> bool {
-        self.mode != Normalization::Off || !self.eq.is_flat() || self.gain != 1.0
+        self.mode != Normalization::Off
+            || self.next_stage.is_some()
+            || !self.stage.eq.is_flat()
+            || self.gain != 1.0
     }
 
     fn process(&mut self, samples: &mut [f32], norm: &Norm, controls: &SoundControls) {
@@ -181,8 +211,20 @@ impl Shaper {
             self.status = status;
             controls.status.store(status, Ordering::Relaxed);
         }
+        // Finish the current fade before applying the latest edit. Restarting from
+        // either endpoint in mid-fade would introduce another discontinuity.
+        if self.next_stage.is_none() && self.steps != self.stage.eq.steps() {
+            let mut next = self.stage.clone();
+            next.eq.set_steps(&self.steps);
+            if !self.stage.eq.is_flat() || !next.eq.is_flat() {
+                self.next_stage = Some(next);
+                self.fade_position = 0;
+            } else {
+                self.stage = next;
+            }
+        }
         if !self.active() {
-            self.limiter.reset();
+            self.stage.limiter.reset();
             return;
         }
         for sample in samples.iter_mut() {
@@ -209,8 +251,28 @@ impl Shaper {
                 *sample *= self.gain;
             }
         }
-        self.eq.process(samples);
-        self.limiter.process(samples);
+        let normalize = self.mode != Normalization::Off || self.gain != 1.0;
+        if let Some(next) = &mut self.next_stage {
+            // Include peak limiting in the crossfade so switching to dry audio
+            // cannot remove the limiter from a loud signal in one frame.
+            let mut alternate = [0.0; MAX_CHANNELS];
+            let alternate = &mut alternate[..samples.len()];
+            alternate.copy_from_slice(samples);
+            next.process(alternate, normalize);
+            self.fade_position += 1;
+            if self.fade_position == self.fade_frames {
+                samples.copy_from_slice(alternate);
+                self.stage = self.next_stage.take().unwrap();
+            } else {
+                self.stage.process(samples, normalize);
+                let mix = self.fade_position as f32 / self.fade_frames as f32;
+                for (sample, next) in samples.iter_mut().zip(alternate) {
+                    *sample += (*next - *sample) * mix;
+                }
+            }
+        } else {
+            self.stage.process(samples, normalize);
+        }
     }
 }
 
@@ -663,6 +725,46 @@ mod tests {
             album_fallback: true,
             late,
         }
+    }
+
+    #[test]
+    fn changing_and_disabling_eq_ramps_before_exact_bypass() {
+        let controls = SoundControls::default();
+        let mut shaper = Shaper::new(Format {
+            rate: 48_000,
+            channels: 2,
+        });
+        shaper.sync(&controls);
+        let mut previous = [1.0_f32, 0.5];
+        for (step, frames) in [(12, 400), (24, 4_800), (0, 4_800)] {
+            let mut custom = [0; BANDS];
+            custom[0] = step;
+            controls.set(&SoundSettings {
+                eq_on: step != 0,
+                preset: banana_core::sound::EqPreset::Custom,
+                custom,
+                ..SoundSettings::default()
+            });
+            shaper.sync(&controls);
+            for _ in 0..frames {
+                let mut frame = [1.0, 0.5];
+                shaper.process(&mut frame, &Norm::UNITY, &controls);
+                for (sample, last) in frame.into_iter().zip(previous) {
+                    assert!((sample - last).abs() < 0.01, "{last} -> {sample}");
+                }
+                previous = frame;
+            }
+            if step == 24 {
+                assert!(
+                    previous[0] < 0.4,
+                    "latest curve did not settle: {previous:?}"
+                );
+            }
+        }
+        assert!(!shaper.active());
+        let mut frame = [1.0, -0.0_f32];
+        shaper.process(&mut frame, &Norm::UNITY, &controls);
+        assert_eq!(frame.map(f32::to_bits), [1.0, -0.0_f32].map(f32::to_bits));
     }
 
     #[test]
