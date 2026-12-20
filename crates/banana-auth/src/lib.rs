@@ -1,4 +1,4 @@
-//! banana-auth: developer and user token separation, BYO validation, credential store. Lane: Orca.
+//! banana-auth: developer and user token separation, BYO validation, credential store.
 
 #[cfg(test)]
 mod helper_tests;
