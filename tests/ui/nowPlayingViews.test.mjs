@@ -491,7 +491,7 @@ test('the drawer drags and steps exactly like the panel: the same drag binding o
  assert.deepEqual(env.take(), [['moveTo', { entry: 10, before: 13 }]]);
  // source: the binding, the scroller and the redraw guard
  const src = read('ui/js/reorder.js');
- assert.match(src, /if \(fsEl\) bindListDrag\(fsEl, \{\n  row: '\.uprow', handle: '\.upbtn, \.upgrip'[^]*scroller: list => list\.querySelector\('\.fs-uplist'\)/);
+ assert.match(src, /if \(fsEl\) bindListDrag\(fsEl, \{\n  row: '\.uprow', handle: '\.uprow', ignore: queueControls[^]*scroller: list => list\.querySelector\('\.fs-uplist'\)/);
  assert.match(src, /if \(fsEl\) fsEl\.addEventListener\('keydown', altStep\)/);
  assert.match(src, /const queueRoot = \(\) =>[^]*'#fsQueue' : '#np'/, 'keyboard focus goes back into the drawer when the step happened there');
  assert.match(read('ui/js/player/fullscreen.js'), /cache\.queue = qk; cancelWithin\(q\);/);

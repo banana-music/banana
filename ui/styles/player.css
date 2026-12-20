@@ -31,21 +31,24 @@
 .uprow .tl{font-size:14px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uprow .ar{font-size:12px;color:var(--text2);line-height:16px;margin-top:2px}
 .autotag{display:inline-block;margin-left:4px;padding:0 5px;border:1px solid var(--b2);border-radius:4px;font-size:10px;line-height:14px;font-weight:600;color:var(--text2);vertical-align:1px;white-space:nowrap}
-.uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums}
-/* Per-row queue controls, at the end of the row: the duration with the remove button under it, then the grip that drags the
-   row. Reordering by keyboard stays Alt+Up and Alt+Down on the song. */
-.upend{display:flex;align-items:center;gap:6px;flex:none}
-.upside{display:flex;flex-direction:column;align-items:center;gap:0;min-width:44px}
-.upact{display:grid;place-items:center;width:22px;height:24px;border-radius:6px;color:var(--text2);flex:none;transition:background var(--t-fast),color var(--t-fast)}
+.uprow .tm{font-size:13px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap;transition:opacity 100ms}
+/* Duration and Remove share one grid cell. The hidden button stays in the tab order. */
+.upend{display:flex;align-items:center;gap:4px;flex:none}
+.upside{display:grid;align-items:center;justify-items:end;min-width:38px}
+.upside>.tm,.upside>.upact{grid-area:1/1}
+.upside>.tm{pointer-events:none}
+.upact{display:grid;place-items:center;width:22px;height:24px;border-radius:6px;color:var(--text2);opacity:0;pointer-events:none;transition:opacity 100ms}
 .upact:not(:disabled):hover,.upact:not(:disabled).hv{background:var(--hover2);color:var(--text)}
-.upact:disabled{opacity:.35;cursor:default}
+.upact:disabled{cursor:default}
 .upact svg{width:14px;height:14px}
-.upgrip{position:relative;flex:none;width:14px;height:28px;border-radius:4px;color:var(--faint);cursor:grab;touch-action:none}
-.upgrip::before,.upgrip::after{content:"";position:absolute;top:6px;bottom:6px;width:2px;border-radius:1px;background:currentColor}
-.upgrip::before{left:4px}
-.upgrip::after{right:4px}
-.uprow:hover .upgrip,.uprow.hv .upgrip{color:var(--text2)}
-.upgrip:active{cursor:grabbing}
+.upgrip{position:relative;flex:none;width:10px;height:14px;margin-right:-6px;color:var(--text2);opacity:0;transition:opacity 100ms}
+.upgrip::before{content:"";position:absolute;top:1px;left:1px;width:3px;height:3px;border-radius:50%;background:currentColor;box-shadow:5px 0,0 5px,5px 5px,0 10px,5px 10px}
+.uprow:has(.upbtn[data-key]){cursor:grab}
+.uprow:hover .upbtn[data-key] .upgrip,.uprow.hv .upbtn[data-key] .upgrip,.uprow:focus-within .upbtn[data-key] .upgrip,.uprow.lifted .upbtn[data-key] .upgrip{opacity:1}
+.uprow:hover:has(.upact:not(:disabled)) .tm,.uprow.hv:has(.upact:not(:disabled)) .tm,.uprow:focus-within:has(.upact:not(:disabled)) .tm{opacity:0}
+.uprow:hover .upact:not(:disabled),.uprow.hv .upact:not(:disabled),.uprow:focus-within .upact:not(:disabled){opacity:1;pointer-events:auto}
+.uprow .autotag{opacity:0}
+.uprow:hover .autotag,.uprow.hv .autotag,.uprow:focus-within .autotag{opacity:1}
 /* An unavailable row also holds Skip and Retry, so its short status may wrap to a second line instead of being cut
    ("Blocked by Apple" must stay whole); the controls sit on the next flex line below so the title keeps its width.
    Past two lines the status ends in an ellipsis; the full sentence stays the tooltip and screen-reader text. */
@@ -55,7 +58,7 @@
 .uprow:has(>.mini) .upbtn{flex:1 1 calc(100% - 90px)}
 .uprow:has(>.mini) .upend{order:1}
 .uprow:has(>.mini) .mini,.uprow:has(>.mini) .iconbtn{order:2}
-.uprow:has(>.mini) .mini[data-act="skipU"]{margin-left:52px}
+.uprow:has(>.mini) .mini[data-act="skipU"]{margin-left:68px}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
@@ -67,16 +70,18 @@
 .sclinks .textlink{font-size:13px;color:var(--text2)}
 /* The credit sentence wraps; a long uploader name breaks rather than being cut off. */
 .sccredit .scby{white-space:normal;overflow-wrap:anywhere}
-/* A SoundCloud row shows the small cloud, linked, beside the remove button in the end column, so the title keeps the width
-   other rows have. */
-.scmeta{display:flex;align-items:center;justify-content:flex-end}
+/* The linked SoundCloud credit stays visible beside the duration and remove control. */
 .uprow .sclogo-row{padding:2px;border-radius:5px;color:var(--text2)}
 .uprow .scmark{display:block;width:16px;height:16px}
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
 .uprow:hover .iconbtn,.uprow:focus-within .iconbtn,.uprow .iconbtn[aria-expanded="true"],.uprow.hv .iconbtn{opacity:1}
-@media (hover:none){.uprow .iconbtn{opacity:1}}
-@media (max-width:760px){.uprow .iconbtn{opacity:1}}
+@media (hover:none){
+ .uprow .iconbtn{opacity:1}
+ .uprow .upside{display:flex;gap:4px}
+ .uprow .upside>.tm{opacity:1!important}
+ .uprow .upside>.upact:not(:disabled){opacity:1;pointer-events:auto}
+}
 /* Bar: the logo sits under the uploader inside the text column, so the title and uploader keep the
    column's width at every bar tier. The column clips, so the focus ring is drawn inside the link. */
 .now .sctext{flex:1 1 auto}

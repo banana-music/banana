@@ -24,6 +24,7 @@ const noMods = e => !e.ctrlKey && !e.metaKey && !e.shiftKey;
 
 /* ---------- Up next ---------- */
 const keyOf = row => { const b = row.querySelector('.upbtn[data-key]'); return b ? b.dataset.key : null; };
+const queueControls = 'button:not(.upbtn), a';
 export function moveQueueEntry(ids, info) {
  const key = +info.id;
  // Just before the entry that follows it; at the end of the rows on screen, before whatever the queue holds after them.
@@ -128,7 +129,7 @@ function unmarkGroup() {
 export function initReorder() {
  const np = $('#np'), view = $('#view');
  bindListDrag(np, {
-  row: '.uprow', handle: '.upbtn, .upgrip', pitch: 60,
+  row: '.uprow', handle: '.uprow', ignore: queueControls, pitch: 60,
   canDrag: () => A.canMove() && S.up.length > 1,
   press: noMods,
   skip: r => !keyOf(r),
@@ -140,7 +141,7 @@ export function initReorder() {
  // #fs is the page's own element (the drawer inside it is drawn while the view is open), so one binding covers every open.
  const fsEl = $('#fs');
  if (fsEl) bindListDrag(fsEl, {
-  row: '.uprow', handle: '.upbtn, .upgrip', pitch: 60,
+  row: '.uprow', handle: '.uprow', ignore: queueControls, pitch: 60,
   canDrag: () => fsOpen() && A.canMove() && S.up.length > 1,
   press: noMods,
   skip: r => !keyOf(r),

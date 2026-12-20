@@ -286,8 +286,13 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.uprow', 'min-height'), '52px');
   assert.equal(find('.uprow', 'flex'), 'none', 'full queues never shrink a row so its controls stay inside it');
   assert.equal(find('.uprow', 'flex-wrap'), 'wrap');
-  assert.equal(find('.upend', 'flex'), 'none', 'the duration, remove and grip keep their size at the end of the row');
-  assert.equal(find('.upside', 'flex-direction'), 'column', 'Remove sits under the duration');
+  assert.equal(find('.upend', 'flex'), 'none', 'the end of the row keeps its width');
+  assert.equal(find('.upside', 'display'), 'grid', 'Remove and the duration share a grid cell');
+  assert.equal(find('.upside>.tm', 'grid-area'), '1/1');
+  assert.equal(find('.upside>.tm', 'pointer-events'), 'none', 'duration text cannot intercept Remove');
+  assert.equal(find('.upside>.upact', 'grid-area'), '1/1');
+  assert.equal(find('.uprow .autotag', 'opacity'), '0', 'queue labels stay hidden at rest');
+  assert.equal(find('.uprow .upside>.upact:not(:disabled)', 'pointer-events', '@media (hover:none)'), 'auto');
   assert.equal(find('.upacts', 'flex'), null, 'the old own-line arrow strip is gone');
   assert.equal(find('.uplist', 'gap'), '8px');
   assert.equal(find('.uprow .art', 'width'), '40px');
