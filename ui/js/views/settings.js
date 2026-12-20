@@ -8,7 +8,8 @@ import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
-import {H, HOST_KEYS, Lib, curSong, flushSave, save, store} from '../state.js';
+import {H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
+import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
@@ -142,6 +143,21 @@ function crossfadeLengthRow() {
  const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
  return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
 }
+export const PLAY_FROM_NOTE = 'When a song is on more than one service, Banana plays it from this one. If the song isn\'t on it, Banana goes down this list.';
+/* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
+   the chosen one. It is the page's own setting, saved with the others, and search follows it at once. */
+function playFromHtml() {
+ // Apple Music is listed only while Banana has it, as everywhere else. Without it the check sits on the service songs
+ // really play from: the next one down the list.
+ const shown = PLAY_FROM.filter(id => id !== 'apple' || appleOn());
+ const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
+ const cur = [saved, ...PLAY_FROM].find(id => shown.includes(id));
+ const rows = shown.map(id => {
+  const s = sources.find(x => x.id === id), on = id === cur;
+  return '<button role="radio" class="pfrow" data-set="playFrom" data-val="' + id + '" aria-checked="' + on + '" tabindex="' + (on ? 0 : -1) + '" aria-labelledby="pf-' + id + '"><svg class="pflogo" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="' + s.logo + '"/></svg><span id="pf-' + id + '">' + esc(s.name) + '</span>' + icon('check', 2.2).replace('<svg', '<svg class="tick"') + '</button>';
+ }).join('');
+ return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
+}
 function appVersionLabel() {
  const version = document.documentElement.getAttribute?.('data-app-version');
  return version ? 'Banana ' + version : 'Browser preview';
@@ -163,7 +179,7 @@ function eqBandsRow() {
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
-  case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
+  case 'accounts': return group('Music services', [accountRowsHtml()]) + playFromHtml() + group('Playlists', [
    seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
   ]);
   case 'playback': return group('Between songs', [
@@ -333,6 +349,7 @@ export function setSetting(k, v) {
   return store.settings;
  }
  if (k === 'zoom') v = cleanZoom(v);
+ if (k === 'playFrom' && !PLAY_FROM.includes(v)) return store.settings;
  store.settings[k] = v;
  if (k === 'resume' && !v) store.resume = null;
  save(); flushSave();

@@ -834,3 +834,119 @@ fn high_resolution_covers_are_bounded_apart_and_go_with_the_account() {
     );
     assert!(serve_art(&sources, "GET", &url(hex_of(&playing), "jpg")).is_some());
 }
+
+// ---------- leases, and what goes with the Apple account ----------
+
+fn cover_source(name: &str, n: usize) -> String {
+    format!("is1.mzstatic.com/image/thumb/{name}-{n}/{{w}}x{{h}}bb.jpg")
+}
+
+#[test]
+fn leased_covers_survive_a_run_of_cold_ones_and_go_like_any_other_once_released() {
+    let memory = MemoryArt::default();
+    let queue: Vec<String> = (0..26).map(|n| cover_source("queue", n)).collect();
+    let visible: Vec<String> = (0..80).map(|n| cover_source("visible", n)).collect();
+    for source in queue.iter().chain(&visible) {
+        // A lease may come before the bytes do.
+        memory.lease(source);
+        memory.insert_thumb(source, ArtKind::Jpeg, vec![1]);
+    }
+    let room = THUMB_ART_CAP - queue.len() - visible.len();
+    for n in 0..THUMB_ART_CAP + 60 {
+        memory.insert_thumb(&cover_source("cold", n), ArtKind::Jpeg, vec![2]);
+    }
+    let lost = queue
+        .iter()
+        .chain(&visible)
+        .filter(|source| memory.find_source(source).is_none())
+        .count();
+    assert_eq!(lost, 0, "no leased cover was pushed out");
+    assert_eq!(memory.len(), THUMB_ART_CAP);
+    let newest_gone = THUMB_ART_CAP + 60 - room - 1;
+    assert!(
+        memory
+            .find_source(&cover_source("cold", newest_gone))
+            .is_none()
+    );
+    assert!(
+        memory
+            .find_source(&cover_source("cold", newest_gone + 1))
+            .is_some(),
+        "cold covers leave oldest first"
+    );
+    // Two consumers: the first release changes nothing, the second makes it an ordinary, and the oldest, cover.
+    memory.lease(&queue[0]);
+    memory.release(&queue[0]);
+    memory.insert_thumb(&cover_source("late", 0), ArtKind::Jpeg, vec![3]);
+    assert!(memory.find_source(&queue[0]).is_some());
+    memory.release(&queue[0]);
+    memory.insert_thumb(&cover_source("late", 1), ArtKind::Jpeg, vec![3]);
+    assert!(memory.find_source(&queue[0]).is_none());
+    assert!(memory.find_source(&queue[1]).is_some());
+}
+
+#[test]
+fn leases_never_lift_the_memory_caps_and_hold_in_the_main_list_and_for_small_covers_too() {
+    let memory = MemoryArt::default();
+    // 256 KiB each: 128 fill the 32 MiB cover list. All of them leased, the oldest still goes.
+    for n in 0..140 {
+        let source = cover_source("big", n);
+        memory.lease(&source);
+        memory.insert_thumb(&source, ArtKind::Jpeg, vec![1; 256 * 1024]);
+    }
+    assert_eq!(memory.len(), 128);
+    assert!(memory.held_bytes() <= THUMB_ART_MAX_BYTES);
+    assert!(memory.find_source(&cover_source("big", 11)).is_none());
+    assert!(memory.find_source(&cover_source("big", 12)).is_some());
+
+    let memory = MemoryArt::default();
+    memory.lease("playing");
+    memory.insert("playing", ArtKind::Jpeg, vec![1]);
+    memory.lease("tiny");
+    let tiny = format!("tiny{SMALL_COVER_SUFFIX}");
+    memory.insert_thumb(&tiny, ArtKind::Jpeg, vec![1]);
+    for n in 0..THUMB_ART_CAP + 5 {
+        memory.insert(&format!("main-{n}"), ArtKind::Jpeg, vec![1]);
+        memory.insert_thumb(&format!("thumb-{n}"), ArtKind::Jpeg, vec![1]);
+    }
+    assert!(memory.find_source("playing").is_some());
+    assert!(memory.find_source(&tiny).is_some());
+}
+
+#[test]
+fn an_account_reset_purges_apple_images_from_the_main_list_and_keeps_soundcloud_ones() {
+    let memory = MemoryArt::default();
+    let epoch = memory.epoch();
+    let soundcloud = memory.insert("https://i1.sndcdn.com/a.jpg", ArtKind::Jpeg, vec![1; 10]);
+    memory
+        .insert_thumb_at(epoch, "adopted", ArtKind::Jpeg, vec![2; 100])
+        .expect("held");
+    let adopted = memory.adopt("adopted").expect("adopted");
+    let playing = memory
+        .insert_at(epoch, "playing", ArtKind::Jpeg, vec![3; 1000])
+        .expect("held");
+    memory.lease("playing");
+    assert_eq!(
+        memory.held_bytes(),
+        1110,
+        "adopted bytes are shared, and count once"
+    );
+    memory.clear_thumbs();
+    assert!(
+        !memory.holds(&adopted),
+        "a cover copied for the playing song goes too"
+    );
+    assert!(!memory.holds(&playing));
+    assert!(memory.holds(&soundcloud));
+    assert_eq!(memory.len(), 1);
+    assert_eq!(
+        memory.insert_at(epoch, "playing", ArtKind::Jpeg, vec![3]),
+        None
+    );
+    // The lease went with the account: the same source is an ordinary image for the next one.
+    memory.insert_thumb("playing", ArtKind::Jpeg, vec![4]);
+    for n in 0..THUMB_ART_CAP {
+        memory.insert_thumb(&format!("next-{n}"), ArtKind::Jpeg, vec![1]);
+    }
+    assert!(memory.find_source("playing").is_none());
+}

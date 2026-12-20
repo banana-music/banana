@@ -153,10 +153,15 @@ pub const HIRES_ART_CAP: usize = 4;
 /// Total bytes the high-resolution list may hold. A 3000 px cover at Apple's highest JPEG quality is about 9.5 MB.
 pub const HIRES_ART_MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// Ends the source name of a smaller rendition of a cover whose usual one was over the cover byte limit. It is kept apart,
+/// so the playing song never takes the small one for its own larger picture, and a lease on the cover holds both.
+pub const SMALL_COVER_SUFFIX: &str = "#small-cover";
+
 /// Artwork the host downloaded for a SoundCloud link or an Apple item, kept in memory only:
 /// never written to disk, bounded by [`MEMORY_ART_CAP`] images and [`MEMORY_ART_MAX_BYTES`] bytes in the main list,
 /// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes, plus
-/// [`HIRES_ART_CAP`] high-resolution covers and [`HIRES_ART_MAX_BYTES`] bytes. Each list evicts only its own entries.
+/// [`HIRES_ART_CAP`] high-resolution covers and [`HIRES_ART_MAX_BYTES`] bytes. Each list evicts only its own entries: the
+/// oldest one nobody leases ([`MemoryArt::lease`]), and a leased one only when every entry of the list is leased.
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
@@ -173,6 +178,41 @@ struct MemoryArtState {
     epoch: u64,
     /// High-resolution covers for the large surfaces, oldest first.
     hires: std::collections::VecDeque<MemoryArtEntry>,
+    /// How many consumers (queue entries, visible covers) need the image of each source. Counted by source, so a lease can
+    /// be taken before the bytes arrive and covers the image in both the main and the cover list.
+    leases: HashMap<String, u32>,
+}
+
+impl MemoryArtState {
+    fn leased(leases: &HashMap<String, u32>, entry: &MemoryArtEntry) -> bool {
+        let source = entry
+            .source
+            .strip_suffix(SMALL_COVER_SUFFIX)
+            .unwrap_or(&entry.source);
+        leases.contains_key(source)
+    }
+
+    /// Makes room for `incoming` bytes in one list. The caps always hold: with nothing unleased left, the oldest goes.
+    fn make_room(
+        entries: &mut std::collections::VecDeque<MemoryArtEntry>,
+        leases: &HashMap<String, u32>,
+        incoming: usize,
+        cap: usize,
+        max_bytes: usize,
+    ) {
+        let mut total = list_bytes(entries);
+        while !entries.is_empty()
+            && (entries.len() >= cap || total.saturating_add(incoming) > max_bytes)
+        {
+            let victim = entries
+                .iter()
+                .position(|entry| !Self::leased(leases, entry))
+                .unwrap_or(0);
+            if let Some(old) = entries.remove(victim) {
+                total = total.saturating_sub(old.bytes.len());
+            }
+        }
+    }
 }
 
 fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
@@ -188,6 +228,8 @@ struct MemoryArtEntry {
     bytes: Arc<[u8]>,
     /// The checked Apple address the image was downloaded from, when it came from one: a large cover is derived from it.
     origin: Option<String>,
+    /// Whether the image was fetched for the Apple account. Those go when the account does; a SoundCloud image stays.
+    apple: bool,
 }
 
 impl Default for MemoryArt {
@@ -212,7 +254,7 @@ impl MemoryArt {
     /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
     pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_main(&mut state, source, kind, bytes.into(), None)
+        self.insert_main(&mut state, source, kind, bytes.into(), None, false)
     }
 
     /// The current cleanup epoch. A fetch captures this before it starts and passes it to [`MemoryArt::insert_at`] or
@@ -231,7 +273,7 @@ impl MemoryArt {
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         (state.epoch == epoch)
-            .then(|| self.insert_main(&mut state, source, kind, bytes.into(), None))
+            .then(|| self.insert_main(&mut state, source, kind, bytes.into(), None, true))
     }
 
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
@@ -263,21 +305,20 @@ impl MemoryArt {
             return route_path(&found.key, kind);
         }
         let key = self.fresh_key(state);
-        let mut total = list_bytes(&state.thumbs);
-        while !state.thumbs.is_empty()
-            && (state.thumbs.len() >= THUMB_ART_CAP
-                || total.saturating_add(bytes.len()) > THUMB_ART_MAX_BYTES)
-        {
-            if let Some(old) = state.thumbs.pop_front() {
-                total = total.saturating_sub(old.bytes.len());
-            }
-        }
+        MemoryArtState::make_room(
+            &mut state.thumbs,
+            &state.leases,
+            bytes.len(),
+            THUMB_ART_CAP,
+            THUMB_ART_MAX_BYTES,
+        );
         state.thumbs.push_back(MemoryArtEntry {
             key,
             kind,
             source: source.to_owned(),
             bytes: bytes.into(),
             origin: None,
+            apple: true,
         });
         route_path(&key, kind)
     }
@@ -350,6 +391,7 @@ impl MemoryArt {
             source: source.to_owned(),
             bytes: bytes.into(),
             origin: None,
+            apple: true,
         });
         Some(route_path(&key, kind))
     }
@@ -370,13 +412,60 @@ impl MemoryArt {
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
     }
 
-    /// Drops every shared search, artist and browse cover and every high-resolution cover, and bumps the cleanup epoch
-    /// atomically, leaving the main list alone. Fetches that started before this reset can no longer insert their bytes
+    /// Takes a lease on the image of `source`, whether or not it is held yet. Leases add up, one per consumer.
+    pub fn lease(&self, source: &str) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let count = state.leases.entry(source.to_owned()).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    /// Gives one lease back. With the last one gone the image is evicted like any other.
+    pub fn release(&self, source: &str) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = state.leases.get_mut(source) {
+            *count -= 1;
+            if *count == 0 {
+                state.leases.remove(source);
+            }
+        }
+    }
+
+    /// Whether the main or cover list still holds the image served at `path`.
+    pub fn holds(&self, path: &str) -> bool {
+        let Some((key, kind)) = parse_path(path) else {
+            return false;
+        };
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .any(|entry| entry.key == key && entry.kind == kind)
+    }
+
+    /// The bytes held in all three lists. An image the main list shares with the cover list counts once.
+    pub fn held_bytes(&self) -> usize {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut seen = std::collections::HashSet::new();
+        state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .chain(state.hires.iter())
+            .filter(|entry| seen.insert(Arc::as_ptr(&entry.bytes).cast::<u8>()))
+            .map(|entry| entry.bytes.len())
+            .sum()
+    }
+
+    /// Drops every shared search, artist and browse cover, every high-resolution cover, every Apple image in the main list
+    /// and every lease, and bumps the cleanup epoch atomically. SoundCloud images stay. Fetches that started before this reset can no longer insert their bytes
     /// when they complete, so one account's covers cannot be reused by the next.
     pub fn clear_thumbs(&self) {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         state.thumbs.clear();
         state.hires.clear();
+        state.entries.retain(|entry| !entry.apple);
+        state.leases.clear();
         state.epoch = state.epoch.wrapping_add(1);
     }
 
@@ -402,7 +491,7 @@ impl MemoryArt {
             .iter()
             .find(|entry| entry.source == source)
             .map(|entry| (entry.kind, Arc::clone(&entry.bytes), entry.origin.clone()))?;
-        Some(self.insert_main(&mut state, source, kind, bytes, origin))
+        Some(self.insert_main(&mut state, source, kind, bytes, origin, true))
     }
 
     fn find<'a>(
@@ -435,30 +524,31 @@ impl MemoryArt {
         kind: ArtKind,
         bytes: Arc<[u8]>,
         origin: Option<String>,
+        apple: bool,
     ) -> String {
         if let Some(found) = state
             .entries
-            .iter()
+            .iter_mut()
             .find(|entry| entry.source == source && entry.kind == kind)
         {
+            found.apple &= apple;
             return route_path(&found.key, kind);
         }
         let key = self.fresh_key(state);
-        let mut total = list_bytes(&state.entries);
-        while !state.entries.is_empty()
-            && (state.entries.len() >= MEMORY_ART_CAP
-                || total.saturating_add(bytes.len()) > MEMORY_ART_MAX_BYTES)
-        {
-            if let Some(old) = state.entries.pop_front() {
-                total = total.saturating_sub(old.bytes.len());
-            }
-        }
+        MemoryArtState::make_room(
+            &mut state.entries,
+            &state.leases,
+            bytes.len(),
+            MEMORY_ART_CAP,
+            MEMORY_ART_MAX_BYTES,
+        );
         state.entries.push_back(MemoryArtEntry {
             key,
             kind,
             source: source.to_owned(),
             bytes,
             origin,
+            apple,
         });
         route_path(&key, kind)
     }

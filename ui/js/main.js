@@ -39,7 +39,7 @@ import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
-import {onSearchInput, searchAction, searchKeys} from './views/search.js';
+import {onSearchInput, renderSourcePill, searchAction, searchKeys} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
@@ -217,6 +217,8 @@ document.addEventListener('click', e => {
  if (!setEl || e.target.closest('[data-act]')) return;
  settingControl(setEl);
  if (setEl.dataset.set === 'autoplay') onPlayerChange({repaintOnly: true});
+ // Merged search results change which version they play and the order of their logos at once.
+ if (setEl.dataset.set === 'playFrom' && route.name === 'search') renderView({keepFocus: true});
 });
 document.addEventListener('dblclick', e => {
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
@@ -442,6 +444,7 @@ $('#shortcutHelpBtn').innerHTML = icon('help', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
 $('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); });
 $('#searchIcon').outerHTML = icon('search');
+renderSourcePill();
 loadLibrary(DEMO);
 renderDemoNote();
 renderPlSearch();

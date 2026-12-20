@@ -21,6 +21,8 @@ export const SEARCH_RULES = {
   playlistPerHit: 5, // plus this per matching song, counted up to 3
   playlistNamePartial: 60, // some query words match a playlist name in a multi-word query
   kindOrder: ['artist', 'song', 'album', 'playlist'], // tie break for the top result
+  mergeSeconds: 2,   // same song without ISRC: lengths may differ by up to this
+  defaultPrefer: ['apple', 'spotify', 'soundcloud', 'local'], // order of the sources
 };
 const R = SEARCH_RULES;
 
@@ -104,10 +106,60 @@ export function textScore(text, query) {
   return 0;
 }
 
-// catalog: { artists, songs, albums, playlists }; source: 'all' or a source id.
+/* The same recording on several services is one result. Same ISRC = same song; two different ISRCs never merge. When
+   either version has no ISRC (a local file, for example): same normalized title and artist, and lengths (`len`, seconds)
+   within mergeSeconds. A version whose length is unknown never merges on title alone. */
+export function sameSong(a, b) {
+ if (a.isrc && b.isrc) return a.isrc === b.isrc;
+ if (!Number.isFinite(a.len) || a.len <= 0 || !Number.isFinite(b.len) || b.len <= 0) return false;
+ return normalize(a.title) === normalize(b.title) && normalize(a.artist) === normalize(b.artist) && Math.abs(a.len - b.len) <= R.mergeSeconds;
+}
+
+const SOURCE_IDS = R.defaultPrefer;
+export const cleanPlayFrom = v => SOURCE_IDS.includes(v) ? v : SOURCE_IDS[0];
+// The user's preferred source first, then the others in defaultPrefer order.
+export function preferOrder(preferred) {
+ const first = cleanPlayFrom(preferred);
+ return [first, ...SOURCE_IDS.filter((s) => s !== first)];
+}
+
+/* songs: already scored. Each result keeps the details of the version it plays from (the first in `prefer`), lists every
+   version in versions[] and srcs[] in that order, and takes the best score and pop of its versions. Same grouping as the
+   design board's mergeSongs (a song joins the first group holding a version it is the same song as), found through two
+   indexes instead of comparing every pair, so a whole local library stays quick. */
+export function mergeSongs(songs, prefer) {
+ const groups = [], byIsrc = new Map(), byName = new Map();
+ const note = (map, key, gi, s) => { if (!map.has(key)) map.set(key, []); map.get(key).push([gi, s]); };
+ for (const s of songs) {
+  const name = normalize(s.title) + '\u0000' + normalize(s.artist);
+  let gi = -1;
+  const candidates = new Set();
+  for (const [g] of [...(s.isrc ? byIsrc.get(s.isrc) || [] : []), ...(byName.get(name) || [])]) {
+   candidates.add(g);
+  }
+  for (const g of [...candidates].sort((a, b) => a - b)) {
+   if (groups[g].every(v => sameSong(v, s))) { gi = g; break; }
+  }
+  if (gi < 0) { gi = groups.length; groups.push([]); }
+  groups[gi].push(s);
+  if (s.isrc) note(byIsrc, s.isrc, gi, s);
+  note(byName, name, gi, s);
+ }
+ const rank = src => { const i = prefer.indexOf(src); return i < 0 ? prefer.length : i; };
+ return groups.map((vs) => {
+  if (vs.length === 1) return {...vs[0], versions: vs, srcs: [vs[0].src]};
+  vs.sort((a, b) => rank(a.src) - rank(b.src));
+  // Two copies on one service (the album and a compilation, say) still name that service once.
+  return {...vs[0], versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
+   score: Math.max(...vs.map((v) => v.score)), pop: Math.max(...vs.map((v) => v.pop || 0))};
+ });
+}
+
+// catalog: { artists, songs, albums, playlists }; source: 'all' or a source id; preferred: the source merged songs play from.
 // Every item has pop (0 to 30): local play counts or the provider's shelf order (higher is earlier).
 // Songs and albums have one src, artists have srcs[], playlists have src ('library' for the user's own) and songs[] (song ids).
-export function search(catalog, query, source) {
+// Songs may carry isrc and len (seconds) so that the same song from two sources shows once (see sameSong).
+export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
   const parsed = parseSearchQuery(query);
   const ok = (it) => source === 'all' || (it.srcs ? it.srcs.includes(source) : it.src === source);
   const none = (lyricsUnavailable = false) => ({top: null, songs: [], artists: [], albums: [], yours: [], others: [],
@@ -131,7 +183,7 @@ export function search(catalog, query, source) {
     .sort((a, b) => (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
   const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
 
-  const songs = ranked(catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
+  const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
     const cover = coverOf([s.title, s.artist, s.album]);
     const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album);
@@ -158,10 +210,12 @@ export function search(catalog, query, source) {
       score = tiered(base, full);
     }
     return { ...s, kind: 'song', score };
-  }));
+  }).filter((s) => s.score > 0);
+  // The same song from several sources is one result that plays from the preferred one.
+  const songs = ranked(mergeSongs(scored, preferOrder(preferred)));
   // Songs whose own title matches a non-stop-word query word (or the whole query) drive related artists and albums.
   const titleHit = (title) => qualifies(coverOf([title]), allStop) || hasContains(title);
-  const titleHits = browseAll ? [] : songs.filter((s) => titleHit(s.title));
+  const titleHits = browseAll ? [] : scored.filter((s) => titleHit(s.title));
   const hitAlbums = new Set(titleHits.map((s) => s.album));
   const artists = ranked(catalog.artists.filter(ok).filter((a) => byFields('artist', a)).map((a) => {
     if (browseAll) return {...a, kind: 'artist', score: 1};
@@ -206,7 +260,8 @@ export function search(catalog, query, source) {
     if (hitAlbums.has(al.title)) score = Math.max(score, R.albumBySong);
     return { ...al, kind: 'album', score };
   }));
-  const hitIds = new Set(songs.map((s) => s.id));
+  // Every version counts as a hit, so a playlist holding another source's copy of a song matches too.
+  const hitIds = new Set(scored.map((s) => s.id));
   // The user's own playlists ignore the source filter; their hits only count songs that passed it.
   const playlists = ranked(catalog.playlists.filter((p) => p.src === 'library' || ok(p)).filter((p) => byFields('playlist', p)).map((p) => {
     if (browseAll) return {...p, kind: 'playlist', hits: 0, score: 1};
