@@ -21,7 +21,7 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml, SECTIONS, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
 const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -94,7 +94,7 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, /Use Rescan now to find new files\. Coming in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /Adds, updates and removes songs when files in your music folders change\. Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
   assert.match(lib, /Uses the cover inside the file before cover\.jpg\. Changing it reads your folders again\. Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
@@ -645,4 +645,25 @@ test('slingshot: a long throw gets the far class, and every other move, leave an
   quiet.sling.over(quiet.ev(q[0], 30)); quiet.sling.over(quiet.ev(q[1], 330));
   assert.doesNotMatch(quiet.hl.className, /far/);
   assert.equal(quiet.hl.className, 'sling on dn');
+});
+
+test('folder watching needs a host that sends the saved choice', () => {
+  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
+  const press = () => settingControl({ dataset: { set: 'watchFolders' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  settings({});
+  assert.equal(isLocked('watchFolders'), true);
+  env.take();
+  press();
+  assert.deepEqual(env.take(), []);
+  settings({ watchFolders: false });
+  assert.equal(isLocked('watchFolders'), false);
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'watchFolders', value: true }]]);
+  assert.equal(valueOf('watchFolders'), false);
+  settings({ watchFolders: true });
+  assert.equal(valueOf('watchFolders'), true);
+  press();
+  assert.deepEqual(env.take(), [['setSetting', { key: 'watchFolders', value: false }]]);
+  settings({ watchFolders: 'yes' });
+  assert.equal(isLocked('watchFolders'), true);
 });

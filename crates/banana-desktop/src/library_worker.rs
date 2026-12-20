@@ -14,6 +14,8 @@
 //!   and the worker, and is used from the core thread only.
 
 use crate::art::{ArtFile, ArtKey, ArtKind, ArtSource};
+#[cfg(windows)]
+use crate::folder_watch::FolderWatcher;
 use banana_audio::{NativeEngine, PathResolver, SinkFactory};
 use banana_core::ids::LocalId;
 use banana_library::{
@@ -447,6 +449,15 @@ pub struct LibraryRuntime {
     art_dir: PathBuf,
     indexes: Arc<Indexes>,
     worker: LibraryWorker,
+    /// The scan whose reports are current. Reports of an older scan are dropped.
+    active_scan: Option<u64>,
+    /// Watches the saved folders while Settings asks for it. Its thread ends when this is dropped.
+    #[cfg(windows)]
+    watch: Option<FolderWatcher>,
+    #[cfg(windows)]
+    watch_failed: bool,
+    #[cfg(windows)]
+    watch_exclusion: PathBuf,
     scan_options: ScanOptions,
     initial: Option<LocalLibrary>,
     engine: Option<Box<dyn PlaybackEngine + Send>>,
@@ -494,14 +505,23 @@ impl LibraryRuntime {
                 library
             });
         let engine = engine(&indexes);
+        #[cfg(windows)]
+        let watch_exclusion = data_dir.clone();
         let worker = LibraryWorker::spawn(scanner, data_dir, art_dir.clone(), report)?;
-        let runtime = Self {
+        let mut runtime = Self {
             roots: roots.roots,
             roots_store,
             cache,
             art_dir,
             indexes,
             worker,
+            active_scan: None,
+            #[cfg(windows)]
+            watch: None,
+            #[cfg(windows)]
+            watch_failed: false,
+            #[cfg(windows)]
+            watch_exclusion,
             scan_options,
             initial,
             engine: Some(engine),
@@ -563,6 +583,10 @@ impl LibraryRuntime {
             },
         );
         // The list applies for this run even when the write fails.
+        #[cfg(windows)]
+        if let Some(watch) = &self.watch {
+            watch.set_roots(&self.roots);
+        }
         self.rescan();
         if saved.is_ok() {
             RootsOutcome::Saved
@@ -573,10 +597,60 @@ impl LibraryRuntime {
     }
 
     /// Cancels the running scan and starts a new one over the saved folders.
-    pub fn rescan(&self) -> u64 {
+    pub fn rescan(&mut self) -> u64 {
         let paths = self.roots.iter().map(PathBuf::from).collect();
-        self.worker
-            .start_with(paths, self.cache.clone(), self.scan_options)
+        let generation = self
+            .worker
+            .start_with(paths, self.cache.clone(), self.scan_options);
+        self.active_scan = Some(generation);
+        generation
+    }
+
+    /// Whether a report belongs to the scan that is current. A scan that a newer one replaced can still have reports
+    /// waiting in the queue; they must not change the library or the page.
+    pub fn accept_scan_event(&mut self, event: &WorkerEvent) -> bool {
+        let (generation, finished) = match event {
+            WorkerEvent::Progress { generation, .. } => (*generation, false),
+            WorkerEvent::Done { generation, .. } | WorkerEvent::Failed { generation } => {
+                (*generation, true)
+            }
+        };
+        if self.active_scan != Some(generation) {
+            return false;
+        }
+        if finished {
+            self.active_scan = None;
+        }
+        true
+    }
+
+    /// Follows the Settings switch on each core tick: starts or stops watching the saved folders, and starts a scan when
+    /// files changed and no scan is running. True when it started one, so the page can show it.
+    #[cfg(windows)]
+    pub fn watch_for_changes(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            self.watch = None;
+            self.watch_failed = false;
+            return false;
+        }
+        if self.watch.is_none() && !self.watch_failed {
+            match FolderWatcher::start(&self.roots, &self.watch_exclusion) {
+                Ok(watch) => self.watch = Some(watch),
+                Err(_) => {
+                    // Tried once per time the switch is turned on, not on every tick.
+                    log("library folder watch unavailable");
+                    self.watch_failed = true;
+                }
+            }
+        }
+        // A finished batch waits for the running scan, so changes made during it are not lost.
+        if self.active_scan.is_some()
+            || !self.watch.as_ref().is_some_and(FolderWatcher::take_changed)
+        {
+            return false;
+        }
+        self.rescan();
+        true
     }
 
     /// The choices the next scan starts with. A change does not start a scan by itself.

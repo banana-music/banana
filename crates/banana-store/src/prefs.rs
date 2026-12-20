@@ -34,6 +34,8 @@ pub struct Preferences {
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
+    /// Scan the library again when files change in a saved music folder. Off until the user turns it on.
+    pub watch_folders: bool,
 }
 
 impl Default for Preferences {
@@ -48,6 +50,7 @@ impl Default for Preferences {
             media_keys: true,
             sound: SoundSettings::default(),
             prefer_embedded_art: true,
+            watch_folders: false,
         }
     }
 }

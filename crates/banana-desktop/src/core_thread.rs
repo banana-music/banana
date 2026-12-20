@@ -446,6 +446,9 @@ fn on_scan_event(
     library: &mut LibraryRuntime,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
+    if !library.accept_scan_event(&event) {
+        return true;
+    }
     match event {
         WorkerEvent::Progress { found, .. } => {
             deliver(sink, library_host::scan_progress(router, found))
@@ -624,6 +627,13 @@ fn run(
 
         let now = Instant::now();
         if now >= next_tick {
+            #[cfg(windows)]
+            if let Some(runtime) = library.as_mut()
+                && runtime.watch_for_changes(router.preferences().watch_folders)
+                && !deliver(&mut sink, library_host::scan_progress(&mut router, 0))
+            {
+                break;
+            }
             let now_ms = now
                 .duration_since(clock)
                 .as_millis()

@@ -74,6 +74,7 @@ fn save_then_load_round_trips() {
         media_keys: false,
         sound: SoundSettings::default(),
         prefer_embedded_art: false,
+        watch_folders: true,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
@@ -200,6 +201,7 @@ fn legacy_partial_json_fills_missing_fields_with_defaults() {
         loaded.prefer_embedded_art,
         "files written before the choice existed prefer the cover inside the file"
     );
+    assert!(!loaded.watch_folders);
     assert_eq!(loaded.library_sync, LibrarySyncChoice::Ask);
 }
 

@@ -1814,6 +1814,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "mediaKeys": true,
                 "openAtStartup": false,
                 "preferEmbedded": true,
+                "watchFolders": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],

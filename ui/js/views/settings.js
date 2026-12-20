@@ -25,8 +25,8 @@ export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, 
 export const LOCK_NOTE = 'Not adjustable in the demo yet.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-// The scanner does not do these yet, so each shows what it really does and cannot be changed.
-export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, syncPlaylists: {value: null, note: LATER_NOTE}};
+// Banana does not do this yet, so it shows what it really does and cannot be changed.
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -49,6 +49,7 @@ export const lockOf = k => {
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'preferEmbedded') return artworkLock();
+ if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
@@ -163,7 +164,7 @@ export function sectionHtml(id) {
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
+     sw('watchFolders', 'Watch folders for changes', 'Adds, updates and removes songs when files in your music folders change.'),
      sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg. Changing it reads your folders again.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
