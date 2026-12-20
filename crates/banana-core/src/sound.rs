@@ -5,6 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The shortest and longest crossfade the listener can choose, in seconds.
+pub const CROSSFADE_MIN_SECS: u8 = 1;
+pub const CROSSFADE_MAX_SECS: u8 = 12;
+/// The length a new install starts with, used once the switch is turned on.
+pub const CROSSFADE_DEFAULT_SECS: u8 = 6;
+
 /// Number of equalizer bands.
 pub const BANDS: usize = 10;
 
@@ -95,6 +101,10 @@ pub struct SoundSettings {
     /// The saved Custom curve. Kept while a named preset is selected.
     pub custom: Steps,
     pub normalization: Normalization,
+    /// Fade the end of a local song into the next one. Off means the songs follow each other without a gap.
+    pub crossfade: bool,
+    /// How long the fade lasts, from `CROSSFADE_MIN_SECS` to `CROSSFADE_MAX_SECS`.
+    pub crossfade_secs: u8,
 }
 
 impl Default for SoundSettings {
@@ -104,11 +114,25 @@ impl Default for SoundSettings {
             preset: EqPreset::Flat,
             custom: [0; BANDS],
             normalization: Normalization::Off,
+            crossfade: false,
+            crossfade_secs: CROSSFADE_DEFAULT_SECS,
         }
     }
 }
 
 impl SoundSettings {
+    /// The fade the engine applies, in milliseconds: zero while crossfade is off.
+    pub fn crossfade_ms(&self) -> u32 {
+        if self.crossfade {
+            u32::from(
+                self.crossfade_secs
+                    .clamp(CROSSFADE_MIN_SECS, CROSSFADE_MAX_SECS),
+            ) * 1000
+        } else {
+            0
+        }
+    }
+
     /// The curve of the selected preset.
     pub fn curve(&self) -> Steps {
         self.preset
@@ -124,6 +148,9 @@ impl SoundSettings {
     /// Brings stored values back inside their limits.
     pub fn sanitized(mut self) -> Self {
         self.custom = clamp_steps(self.custom);
+        self.crossfade_secs = self
+            .crossfade_secs
+            .clamp(CROSSFADE_MIN_SECS, CROSSFADE_MAX_SECS);
         self
     }
 }
@@ -301,6 +328,33 @@ mod tests {
         }
         .sanitized();
         assert_eq!(sound.custom, [24, -24, 0, 24, -24, 24, -24, 1, -1, 0]);
+    }
+
+    #[test]
+    fn crossfade_is_off_by_default_and_its_length_stays_in_range() {
+        let sound = SoundSettings::default();
+        assert!(!sound.crossfade);
+        assert_eq!(sound.crossfade_ms(), 0, "off means no fade at any length");
+        let on = SoundSettings {
+            crossfade: true,
+            ..sound
+        };
+        assert_eq!(on.crossfade_ms(), 6_000);
+        for (stored, expected) in [(0, 1), (1, 1), (12, 12), (13, 12), (255, 12)] {
+            let sound = SoundSettings {
+                crossfade: true,
+                crossfade_secs: stored,
+                ..sound
+            }
+            .sanitized();
+            assert_eq!(sound.crossfade_secs, expected);
+            assert_eq!(sound.crossfade_ms(), u32::from(expected) * 1000);
+        }
+        // A file saved before crossfade existed loads with it off and the default length.
+        let old: SoundSettings =
+            serde_json::from_str(r#"{"eqOn":true,"normalization":"track"}"#).unwrap();
+        assert!(old.eq_on && !old.crossfade);
+        assert_eq!(old.crossfade_secs, 6);
     }
 
     #[test]

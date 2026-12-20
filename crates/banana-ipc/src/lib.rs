@@ -1517,6 +1517,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 .custom
                 .as_ref()
                 .is_none_or(banana_core::sound::steps_in_range)
+                || !change.crossfade_secs.is_none_or(|secs| {
+                    (banana_core::sound::CROSSFADE_MIN_SECS
+                        ..=banana_core::sound::CROSSFADE_MAX_SECS)
+                        .contains(&secs)
+                })
             {
                 return Err(IpcError::Bounds);
             }

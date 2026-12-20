@@ -249,7 +249,12 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(lockOf('eq').note, LATER_NOTE);
   assert.equal(controls(html, 'eqBands').length, 10, 'one slider for each band');
   assert.match(controls(html, 'gapless')[0], /aria-checked="true"/, 'gapless shows the engine\'s real behaviour');
+  // Crossfade belongs to the host as well: without its word it is locked off, like the equalizer.
+  for (const key of ['crossfade', 'crossfadeSec']) {
+    for (const c of controls(html, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
+  }
   assert.match(controls(html, 'crossfade')[0], /aria-checked="false"/);
+  assert.equal(lockOf('crossfade').note, LATER_NOTE);
   assert.match(controls(html, 'eq')[0], /aria-checked="false"/);
   assert.match(controls(html, 'normalization').find(c => c.includes('data-val="off"')), /aria-checked="true"/);
   assert.equal(controls(html, 'normalization').filter(c => c.includes('aria-checked="true"')).length, 1);
@@ -257,7 +262,7 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
-  assert.ok(html.includes('Fades the end of one song into the next. ' + LATER_NOTE));
+  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. Off by default. ' + LATER_NOTE));
   // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
   assert.ok(html.includes('No silence between tracks, for live albums and DJ mixes. ' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);

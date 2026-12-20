@@ -809,6 +809,11 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.equal(cleanSettings({mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false, audioOutput: {devices: [], path: {...exclusivePath, sourceChannels: 99}}}).audioOutput.path.sourceChannels, null);
   assert.deepEqual(notBitPerfect({...exclusivePath, sourceBits: 24, streamBits: 32, streamFloat: true}, {volume: 100, muted: true, sound: {...flat, eqOn: true}}),
    ['the volume is below 100%'], 'a flat equalizer that is on changes nothing; 32-bit float carries 24 bits');
+  // A crossfade mixes the end of one song into the next, so the line cannot claim unchanged samples while it is on.
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: true}}), ['crossfade is on']);
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: false}}), []);
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: null}}), [], 'a host that does not send it fades nothing');
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 70, muted: false, sound: {...flat, crossfade: true}}), ['the volume is below 100%', 'crossfade is on']);
   H.settings = host({...shared, exclusive: true}, exclusivePath, {volume: 60});
   assert.match(sectionHtml('audio'), /Not bit-perfect because the volume is below 100%\./);
 

@@ -77,6 +77,8 @@ pub(crate) struct SoundControls {
     rev: AtomicU32,
     steps: [AtomicI8; BANDS],
     mode: AtomicU8,
+    /// The crossfade between two songs in milliseconds, zero while it is off. Read by the decoder thread.
+    crossfade_ms: AtomicU32,
     /// What the output thread last played: the loudness source and fallback flag.
     status: AtomicU8,
 }
@@ -87,6 +89,7 @@ impl Default for SoundControls {
             rev: AtomicU32::new(0),
             steps: std::array::from_fn(|_| AtomicI8::new(0)),
             mode: AtomicU8::new(0),
+            crossfade_ms: AtomicU32::new(0),
             status: AtomicU8::new(0),
         }
     }
@@ -103,7 +106,13 @@ impl SoundControls {
             Normalization::Album => 2,
         };
         self.mode.store(mode, Ordering::Relaxed);
+        self.crossfade_ms
+            .store(sound.crossfade_ms(), Ordering::Relaxed);
         self.rev.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn crossfade_ms(&self) -> u32 {
+        self.crossfade_ms.load(Ordering::Relaxed)
     }
 
     pub(crate) fn mode(&self) -> Normalization {
@@ -125,6 +134,23 @@ pub(crate) struct Controls {
     pub(crate) generation: AtomicU64,
     pub(crate) gain: AtomicU32,
     pub(crate) sound: SoundControls,
+    /// Test only: what the worker last said about how far ahead of the sink it is, so a test that moves the manual clock
+    /// can wait for the worker instead of racing it (a worker that falls behind a clock that runs faster than real time
+    /// leaves silence in the output).
+    #[cfg(test)]
+    pub(crate) feed: Feed,
+}
+
+/// The worker's report on its queue, once per turn of its loop.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Feed {
+    /// Turns of the worker's loop so far.
+    pub(crate) turns: AtomicU64,
+    /// Frames queued that the sink has not rendered, as of the last turn.
+    pub(crate) ahead: AtomicU64,
+    /// Nothing more to queue: no song waits and nothing is left of the one that played.
+    pub(crate) drained: AtomicBool,
 }
 
 impl Default for Controls {
@@ -135,6 +161,8 @@ impl Default for Controls {
             generation: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
             sound: SoundControls::default(),
+            #[cfg(test)]
+            feed: Feed::default(),
         }
     }
 }
@@ -142,6 +170,19 @@ impl Default for Controls {
 /// The share of the distance to a new gain covered by each frame, for a ramp with this time constant.
 fn smoothing(seconds: f64, rate: u32) -> f32 {
     (1.0 - (-1.0 / (seconds * f64::from(rate))).exp()) as f32
+}
+
+/// How far the output's loudness gain moves toward a new value in one frame, for a gain that arrived late or not. A mix of
+/// two songs eases each song's gain the same way, so the sound of each changes at the speed the output would.
+pub(crate) fn loudness_ease(late: bool, rate: u32) -> f32 {
+    smoothing(
+        if late {
+            LATE_LOUDNESS_RAMP_SECONDS
+        } else {
+            LOUDNESS_RAMP_SECONDS
+        },
+        rate,
+    )
 }
 
 #[derive(Clone)]

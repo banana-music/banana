@@ -3,7 +3,7 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
-import {DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -38,10 +38,19 @@ const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : null; };
 export function soundLockOf(k) {
  const lock = soundLock(soundOf(), streamingNow(), live);
+ // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
+ const sound = soundOf();
+ if (!lock && (k === 'crossfade' || k === 'crossfadeSec') && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
  if (!lock) return null;
  // The preset and the bands sit under the equalizer switch, which already says why.
  const note = lock.reason === 'older' ? LATER_NOTE : lock.note;
+ if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
+}
+/* Crossfade says its own reason. The length row is not locked while the switch is off; it is just not needed yet. */
+function crossfadeLock(k, lock) {
+ const note = lock.reason === 'older' ? LATER_NOTE : CROSSFADE_NOTES[lock.reason] || '';
+ return {value: soundValue(soundOf(), k), note: k === 'crossfade' ? note : ''};
 }
 /* Exclusive mode, rate, bit depth and resampler: the host's, for local files. They can be changed only when the host sends
    them (an older host keeps them locked as "coming later"), not while an Apple Music or SoundCloud song is current (that audio
@@ -129,6 +138,11 @@ function accountRowsHtml() {
  for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
  return rows.join('');
 }
+function crossfadeLengthRow() {
+ const locked = isLocked('crossfadeSec'), idle = !locked && !valueOf('crossfade'), v = valueOf('crossfadeSec');
+ const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
+ return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
+}
 export const PLAY_FROM_NOTE = 'When a song is on more than one service, Banana plays it from this one. If the song isn\'t on it, Banana goes down this list.';
 /* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
    the chosen one. It is the page's own setting, saved with the others, and search follows it at once. */
@@ -171,8 +185,8 @@ export function sectionHtml(id) {
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
    sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next. SoundCloud links have no autoplay source.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
-   row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + valueOf('crossfadeSec') + '" aria-labelledby="lbl-crossfadeSec" disabled data-locked="true"><output id="xfOut">' + valueOf('crossfadeSec') + ' s</output></div>', 'off')
+   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next, for songs from your folders. Off by default.'),
+   crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Reopen Banana with your local queue and last local song paused where you left it.')
@@ -270,6 +284,8 @@ export function notBitPerfect(p, settings) {
  const s = settings.sound;
  if (s && s.eqOn && s.steps.some(x => x !== 0)) why.push('the equalizer is on');
  if (s && s.normalization !== 'off') why.push('volume normalization is on');
+ // A crossfade changes the samples of both songs while they overlap, so the claim cannot hold with it on.
+ if (s && s.crossfade === true) why.push('crossfade is on');
  return why;
 }
 const joinWords = list => list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
@@ -353,6 +369,7 @@ export function soundSetting(k, v) {
 function soundControl(b) {
  const k = b.dataset.set;
  if (k === 'eq') soundSetting('eq', !valueOf('eq'));
+ else if (k === 'crossfade') soundSetting('crossfade', !valueOf('crossfade'));
  else if (b.dataset.val !== undefined) soundSetting(k, b.dataset.val);
 }
 /* A band slider sends the whole curve, at most once every BAND_GAP_MS while it moves and once more when it stops, so the
@@ -397,6 +414,7 @@ export function rangeSetting(t) {
  const k = t.dataset.set; if (t.disabled || isLocked(k) || hostOwned(k)) return;
  const v = +t.value;
  t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%');
+ if (k === 'crossfadeSec') { const o = $('#xfOut'); if (o) o.textContent = v + ' s'; soundSetting(k, v); return; }
  const out = k === 'zoom' ? $('#zoomOut') : k === 'crossfadeSec' ? $('#xfOut') : null;
  if (k === 'zoom') {
   $('[data-act="zoomOut"]').disabled = v <= ZOOM.min;

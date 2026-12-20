@@ -165,6 +165,8 @@ fn saved_choices_reach_the_engine_at_startup_without_being_saved_again() {
         preset: EqPreset::Custom,
         custom: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         normalization: Normalization::Track,
+        crossfade: true,
+        crossfade_secs: 9,
     };
     router.set_preferences(banana_store::Preferences {
         sound: chosen,
@@ -175,6 +177,8 @@ fn saved_choices_reach_the_engine_at_startup_without_being_saved_again() {
     let sound = router.settings_snapshot().sound;
     assert_eq!(sound.custom, chosen.custom);
     assert_eq!(sound.normalization, Normalization::Track);
+    assert!(sound.crossfade);
+    assert_eq!(sound.crossfade_secs, 9);
 }
 
 #[test]
@@ -303,4 +307,89 @@ fn a_tick_tells_the_page_once_when_the_loudness_source_or_the_lock_changes() {
     assert_eq!(settings(&locked), 1);
     assert_eq!(sound_of(&locked).lock, Some(SoundLock::SoundCloud));
     assert_eq!(settings(&router.tick(50)), 0);
+}
+
+#[test]
+fn crossfade_is_off_until_chosen_and_the_engine_hears_each_change() {
+    let (mut router, shared) = router();
+    let sound = router.settings_snapshot().sound;
+    assert!(!sound.crossfade, "off by default");
+    assert_eq!(sound.crossfade_secs, 6);
+
+    let answer = set(
+        &mut router,
+        SoundChange {
+            crossfade: Some(true),
+            ..SoundChange::default()
+        },
+    );
+    let sound = sound_of(&answer);
+    assert!(sound.crossfade);
+    assert_eq!(sound.crossfade_secs, 6, "the length did not move");
+    assert_eq!(
+        shared.lock().unwrap().sound.last().unwrap().crossfade_ms(),
+        6_000
+    );
+    assert_eq!(
+        router
+            .take_prefs_to_save()
+            .map(|prefs| prefs.sound.crossfade),
+        Some(true)
+    );
+
+    set(
+        &mut router,
+        SoundChange {
+            crossfade_secs: Some(10),
+            ..SoundChange::default()
+        },
+    );
+    assert_eq!(
+        shared.lock().unwrap().sound.last().unwrap().crossfade_ms(),
+        10_000
+    );
+    // A length that got past the page is held inside its range.
+    set(
+        &mut router,
+        SoundChange {
+            crossfade_secs: Some(200),
+            ..SoundChange::default()
+        },
+    );
+    assert_eq!(router.settings_snapshot().sound.crossfade_secs, 12);
+    set(
+        &mut router,
+        SoundChange {
+            crossfade: Some(false),
+            ..SoundChange::default()
+        },
+    );
+    let last = shared.lock().unwrap().sound.last().copied().unwrap();
+    assert_eq!(last.crossfade_ms(), 0, "off means no fade at any length");
+    assert_eq!(
+        last.crossfade_secs, 12,
+        "and the length is kept for next time"
+    );
+}
+
+#[test]
+fn crossfade_is_refused_while_a_streaming_song_plays_and_stores_nothing() {
+    let (mut router, shared) = router();
+    router.soundcloud.active = Some(EntryId::from_raw(1));
+    let answer = set(
+        &mut router,
+        SoundChange {
+            crossfade: Some(true),
+            ..SoundChange::default()
+        },
+    );
+    assert!(matches!(
+        answer[0],
+        Outbound::Error {
+            code: IpcError::NotAllowed
+        }
+    ));
+    assert!(!sound_of(&answer).crossfade);
+    assert!(router.take_prefs_to_save().is_none());
+    assert!(shared.lock().unwrap().sound.is_empty());
 }
