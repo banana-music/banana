@@ -1008,6 +1008,25 @@ test('opening an album from an artist page reads that album with the host refere
   delete window.banana.appleBrowse;
 });
 
+test('opening an album card or latest release from an artist page keeps its real art in the album header and clears it on account change', async () => {
+  const { cardArt, dropBrowse, reg } = await import('../../ui/js/appleBrowse.js');
+  const sent = [];
+  window.banana.appleBrowse = payload => { sent.push(payload); return 7200 + sent.length; };
+  reset();
+  onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 1, enabled: { recommendations: true, recent: true, librarySongs: true, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: true, playlistTracks: true, albumTracks: true, artistAlbums: false } } });
+  const ref = albumRef('d9');
+  const art = ART_A;
+  reg({ item: { kind: 'card', ref, title: 'Real Art Album', subtitle: 'Mitski · 2020', art }, entry: null });
+  assert.equal(cardArt(ref), art, 'cardArt falls back to registered card art for artist page cards');
+  browseAct('appleOpen', elOf(reg({ item: { kind: 'card', ref, title: 'Real Art Album', subtitle: 'Mitski · 2020', art }, entry: null })));
+  assert.equal(router.route.name, 'appleList');
+  assert.equal(router.route.view, 'albumTracks');
+  assert.ok(view().includes(art), 'album header renders the real cover instead of a placeholder');
+  dropBrowse(true);
+  assert.equal(cardArt(ref), undefined, 'remembered card art is dropped on browse reset / account change');
+  delete window.banana.appleBrowse;
+});
+
 test('a new browse generation drops the album and latest references a cached artist page holds, so no card opens a dead handle', () => {
   const sent = [];
   window.banana.appleBrowse = payload => { sent.push(payload); return 7100 + sent.length; };

@@ -132,8 +132,19 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, locked: [] } });
   assert.match(startup(), /aria-checked="false"[^>]* disabled data-locked="true"/);
   assert.deepEqual(lockOf('openAtStartup'), { value: false, note: 'Not available on this PC.' });
-  // The other three locked switches keep their own note.
-  assert.deepEqual(lockOf('discord'), { value: false, note: LATER_NOTE });
+  // Discord presence is locked honestly when the host lists it as locked, and live when available.
+  assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available on this PC.' });
+  onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['discord', 'autoUpdate'] } });
+  assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available in this build.' });
+  onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['autoUpdate'] } });
+  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('system'))[0];
+  assert.match(discordSw(), /aria-checked="false"/);
+  assert.doesNotMatch(discordSw(), /disabled|data-locked/);
+  env.take();
+  settingControl({ dataset: { set: 'discord' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  assert.deepEqual(env.take(), [['setSetting', { key: 'discord', value: true }]]);
+  onBridge({ op: 'settings', payload: { ...base, discord: true, locked: ['autoUpdate'] } });
+  assert.match(discordSw(), /aria-checked="true"/);
 });
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {

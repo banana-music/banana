@@ -40,6 +40,8 @@ pub struct Preferences {
     pub prefer_embedded_art: bool,
     /// Scan the library again when files change in a saved music folder. Off until the user turns it on.
     pub watch_folders: bool,
+    /// Show the current song in Discord via the local RPC named pipe. Off until the user turns it on.
+    pub discord: bool,
 }
 
 impl Default for Preferences {
@@ -57,6 +59,7 @@ impl Default for Preferences {
             output_device: None,
             prefer_embedded_art: true,
             watch_folders: false,
+            discord: false,
         }
     }
 }
