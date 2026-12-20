@@ -51,6 +51,10 @@ export const lockOf = k => {
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
  if (k === 'preferEmbedded') return artworkLock();
  if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ if (k === 'discord') {
+  if (Array.isArray(H.settings?.locked) && H.settings.locked.includes('discord')) return {value: false, note: 'Not available in this build.'};
+  return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ }
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
@@ -192,7 +196,7 @@ export function sectionHtml(id) {
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', 'Starts Banana by itself when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
-   sw('discord', 'Show what I am playing on Discord', '')
+   sw('discord', 'Show what I am playing on Discord', 'Shares the current song over Discord\'s local app connection when Discord is running.')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),

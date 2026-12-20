@@ -26,6 +26,7 @@ use std::{
 use crate::{
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
+    discord_rpc::{DiscordPresence, presence_from_snapshot},
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
@@ -669,6 +670,13 @@ fn run(
         PlaybackFile::new(backend, saved, enabled)
     });
     let mut gate = RequestGate::default();
+    let discord = if crate::discord_rpc::configured_client_id().is_some() {
+        router.enable_discord();
+        Some(DiscordPresence::start())
+    } else {
+        None
+    };
+    let mut last_discord_on = false;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -777,6 +785,18 @@ fn run(
             let messages = router.tick(now_ms);
             drain_log(&mut router);
             on_tick(now_ms);
+            if let Some(presence) = &discord {
+                let discord_on = router.preferences().discord;
+                if discord_on || last_discord_on {
+                    let track = if discord_on {
+                        presence_from_snapshot(&router.snapshot())
+                    } else {
+                        None
+                    };
+                    presence.update(discord_on, track);
+                    last_discord_on = discord_on;
+                }
+            }
             next_tick = now + TICK_INTERVAL;
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                 break;

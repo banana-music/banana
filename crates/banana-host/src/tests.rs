@@ -2055,6 +2055,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "openAtStartup": false,
                 "preferEmbedded": true,
                 "watchFolders": false,
+                "discord": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -2140,7 +2141,7 @@ fn set_setting_works_in_every_mode_and_rejects_locked_keys_and_other_senders() {
         );
         assert!(router.take_prefs_to_save().is_some());
 
-        for key in ["discord", "autoUpdate", "volume"] {
+        for key in ["autoUpdate", "volume"] {
             let bad = wire(
                 "ui",
                 54,

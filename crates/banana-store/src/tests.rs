@@ -81,6 +81,7 @@ fn save_then_load_round_trips() {
         output_device: Some("wasapi:example".into()),
         prefer_embedded_art: false,
         watch_folders: true,
+        discord: true,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);

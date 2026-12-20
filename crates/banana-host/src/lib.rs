@@ -89,6 +89,8 @@ pub struct Router {
     apple: apple::Apple,
     /// The system's open-at-sign-in entry, when the shell supplies one.
     startup: Option<Box<dyn StartupRegistration>>,
+    /// True when the build supplies a public Discord application ID for local RPC.
+    discord_available: bool,
 }
 
 impl std::fmt::Debug for Router {
@@ -191,6 +193,7 @@ impl Router {
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
             startup: None,
+            discord_available: false,
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -210,6 +213,11 @@ impl Router {
     /// Hands the router the system's open-at-sign-in entry. Without one the setting stays locked off.
     pub fn set_startup_registration(&mut self, control: Box<dyn StartupRegistration>) {
         self.startup = Some(control);
+    }
+
+    /// Marks local Discord Rich Presence as available in this build (public client ID configured).
+    pub fn enable_discord(&mut self) {
+        self.discord_available = true;
     }
 
     /// Switches from Local to Demo. Returns the new snapshot and settings.
@@ -420,7 +428,10 @@ impl Router {
             .and_then(|control| control.registered());
         let locked = LOCKED_SETTINGS
             .into_iter()
-            .filter(|setting| startup.is_none() || *setting != LockedSetting::OpenAtStartup)
+            .filter(|setting| {
+                (startup.is_none() || *setting != LockedSetting::OpenAtStartup)
+                    && (!self.discord_available || *setting != LockedSetting::Discord)
+            })
             .collect();
         SettingsSnapshot {
             sound: self.sound_snapshot(),
@@ -435,6 +446,7 @@ impl Router {
             open_at_startup: startup.unwrap_or(false),
             prefer_embedded: self.prefs.prefer_embedded_art,
             watch_folders: self.prefs.watch_folders,
+            discord: self.discord_available && self.prefs.discord,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -573,6 +585,12 @@ impl Router {
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
+            SettingKey::Discord => {
+                if !self.discord_available {
+                    return vec![Outbound::Settings(self.settings_snapshot())];
+                }
+                &mut self.prefs.discord
+            }
         };
         if *slot != value {
             *slot = value;

@@ -21,6 +21,8 @@ pub enum SettingKey {
     PreferEmbedded,
     /// Scan the library again when files change in a saved music folder.
     WatchFolders,
+    /// Show the current song in Discord via the local RPC named pipe.
+    Discord,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -122,6 +124,8 @@ pub struct SettingsSnapshot {
     pub prefer_embedded: bool,
     /// Scan the library again when files change in a saved music folder.
     pub watch_folders: bool,
+    /// Show the current song in Discord via the local RPC named pipe.
+    pub discord: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,
