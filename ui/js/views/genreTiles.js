@@ -5,7 +5,7 @@ import {fold} from '../logic/searchDiscovery.js';
 import {go, route} from '../router.js';
 import {Lib, song, store} from '../state.js';
 import {artHtml} from '../ui/art.js';
-import {scheduleDemand} from '../ui/artRegistry.js';
+import {demandSources, pageHooks, scheduleDemand} from '../ui/artRegistry.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {coverOf, failureHtml} from './appleBrowse.js';
@@ -15,18 +15,21 @@ import {renderView} from './index.js';
    Browse by genre (Apple Music) and Genres on this PC are rows of 2:1 tiles, five to a page, each with a name and up to three
    fanned album covers. The row slides one page at a time; tiles on other pages stay in the page (so Tab can reach them) but
    only the shown page draws covers. The covers of an Apple genre are the albums played most, then the albums of that genre's
-   most played songs: one genre is read at a time, only once the Home feeds have settled, and a genre is never asked twice.
+   most played songs: two genres are read at once, only once the Home feeds have settled, and a genre is never asked twice.
    Rows are drawn as markup; paging, focus and late covers change the page in place, so focus, scroll and hover stay. */
 export const GENRE = {
  rows: new Map(),      // row id -> {tiles, kind}: the tiles each row was drawn with
  page: new Map(),      // row id -> shown page, kept across redraws
  models: new Map(),    // genre id -> the Apple tile as last drawn
  per: PER_PAGE,       // tiles to a page as last measured: five, fewer in a narrow window
- gen: null, covers: new Map(), want: [], busy: null, busyTimer: 0, watch: 0, observer: null,
+ gen: null, covers: new Map(), want: [], busy: new Map(), watch: 0, observer: null,   // busy: genre id -> the timer of a read that is out
  seen: new Set()       // genre ids of the See all tiles that came into view: a redraw draws their covers at once
 };
-/* How long a genre read may take before the next genre is tried, how often a late cover is looked for, and how a read that
-   failed is tried once more: not before this long, and no more than this many times. */
+/* How many genre reads are out at once: the host works on two reads at a time, so a second one keeps it busy while the first
+   is answered, and a third would only wait in its queue. How long a genre read may take before the next genre is tried, how
+   often a late cover is looked for, and how a read that failed is tried once more: not before this long, and no more than
+   this many times. */
+export const READS_AT_ONCE = 2;
 export const READ_TIMEOUT_MS = 20000;
 export const RETRY_MS = 30000;
 export const RETRIES = 1;
@@ -42,7 +45,8 @@ export function coversHtml(list) {
  const slots = fanSlots(list);
  const order = ['f1', 'f3', 'f2'].filter(k => slots[k]);
  if (!order.length) return '';
- return '<span class="gcovers" aria-hidden="true">' + order.map(k => '<span class="gc ' + k + '">' + artHtml(coverSrc(slots[k]), 'gcart') + '</span>').join('') + '</span>';
+ // A tile cover is 64px and takes no part in the page's tint: it is not sampled when it loads (that reads the whole picture).
+ return '<span class="gcovers" aria-hidden="true">' + order.map(k => '<span class="gc ' + k + '">' + artHtml(coverSrc(slots[k]), 'gcart', {tint: false}) + '</span>').join('') + '</span>';
 }
 const localCover = album => ({key: 'l:' + album.id, src: {cover: album.cover, art: album.art}});
 
@@ -70,8 +74,10 @@ function appleCovers(model) {
 function sync() {
  if (GENRE.gen === AB.gen) return;
  GENRE.gen = AB.gen;
- GENRE.covers.clear(); GENRE.want.length = 0; GENRE.busy = null; GENRE.seen.clear();
- clearTimeout(GENRE.busyTimer); clearTimeout(GENRE.watch); GENRE.watch = 0;
+ GENRE.covers.clear(); GENRE.want.length = 0; GENRE.seen.clear();
+ for (const timer of GENRE.busy.values()) clearTimeout(timer);
+ GENRE.busy.clear();
+ clearTimeout(GENRE.watch); GENRE.watch = 0;
 }
 export function dropGenreCovers() { GENRE.gen = undefined; sync(); GENRE.models.clear(); }
 const feedsSettled = () => HOME_FEEDS.every(v => { const e = colOf(v); return !e || (e.state !== 'loading' && e.state !== 'idle'); });
@@ -92,8 +98,8 @@ function wantCovers(models) {
 function keepHome() { for (const v of [...HOME_FEEDS, 'genres']) if (colOf(v)) ensureCol(v); }
 function pump() {
  sync();
- if (GENRE.busy !== null || !viewOn('charts') || !feedsSettled()) return;
- while (GENRE.want.length) {
+ if (!viewOn('charts') || !feedsSettled()) return;
+ while (GENRE.busy.size < READS_AT_ONCE && GENRE.want.length) {
   const m = GENRE.want.shift();
   const old = GENRE.covers.get(m.gid);
   if (old && !retryable(old)) continue;
@@ -104,21 +110,20 @@ function pump() {
   // The list that failed before is asked again, quietly: a redraw never does that by itself.
   if (entry && entry.state === 'failed' && old) retryCol(entry, {quiet: true});
   if (!entry || entry.state === 'failed') { failRec(rec); continue; }
-  GENRE.busy = m.gid;
   const done = e => { if (GENRE.covers.get(m.gid) === rec && rec.state === 'loading') settle(m, rec, e); };
-  if (entry.state === 'done') { done(entry); return; }
   const run = e => done(e);
   run.fail = () => { if (GENRE.covers.get(m.gid) === rec && rec.state === 'loading') settle(m, rec, null); };
+  GENRE.busy.set(m.gid, 0);
+  // A list that is already in settles at once, and settling asks for the next genre.
+  if (entry.state === 'done') { done(entry); continue; }
   entry.after.push(run);
   // A list that is dropped from the page while it loads never answers.
-  clearTimeout(GENRE.busyTimer);
-  GENRE.busyTimer = unref(setTimeout(() => run.fail(), READ_TIMEOUT_MS));
-  return;
+  GENRE.busy.set(m.gid, unref(setTimeout(() => run.fail(), READ_TIMEOUT_MS)));
  }
 }
 function settle(m, rec, entry) {
- clearTimeout(GENRE.busyTimer);
- GENRE.busy = null;
+ clearTimeout(GENRE.busy.get(m.gid));
+ GENRE.busy.delete(m.gid);
  if (entry) {
   rec.picks = chartAlbums(entry.items);
   rec.state = 'done';
@@ -128,6 +133,37 @@ function settle(m, rec, entry) {
  } else failRec(rec);
  pump();
 }
+/* A page names covers: the tiles whose picks just got a token are drawn with it now, not when the page is next drawn in full,
+   so their covers are asked for at once. */
+function onArtNamed() {
+ for (const [gid, rec] of GENRE.covers) {
+  if (rec.state !== 'done') continue;
+  let changed = false;
+  for (const p of rec.picks) {
+   coverNow(p);
+   const sig = artSig(p);
+   if (sig !== p.sig) { p.sig = sig; changed = true; }
+  }
+  if (changed) paintGenre(gid);
+ }
+}
+/* The Browse by genre tiles are far down Home, below the shelves, where a scroll would only bring them into view later. Their
+   covers are asked for as soon as they are named, as `near` (the host fetches those after what is on screen), for the page each
+   row shows. The covers of local albums are plain pictures and carry no token. */
+function shownTokens() {
+ const out = [];
+ if (route.name !== 'home') return out;
+ for (const [id, r] of GENRE.rows) {
+  if (r.kind !== 'apple') continue;
+  const [a, b] = pageRange(GENRE.page.get(id) ?? 0, r.tiles.length, r.per);
+  for (const m of r.tiles.slice(a, b)) {
+   const rec = GENRE.covers.get(m.gid);
+   if (rec && rec.state === 'done') for (const p of rec.picks) { const token = coverNow(p).token; if (token) out.push(token); }
+  }
+ }
+ return out;
+}
+
 /* A cover arrives after the list: the tiles that show the genre are drawn again with it, a bounded number of times. */
 function watchArt() {
  if (GENRE.watch) return;
@@ -256,6 +292,9 @@ export function onGenreFocus(e) {
 let resizeFrame = 0;
 export function installGenreTiles(root) {
  root.addEventListener('focusin', onGenreFocus);
+ // Joined here, not when the module loads: the cover registry and this module import each other.
+ demandSources.add(shownTokens);
+ pageHooks.add(onArtNamed);
  // A narrower or wider window shows fewer or more tiles: the rows move to the page that still holds their first tile.
  if (typeof addEventListener === 'function') addEventListener('resize', () => {
   if (resizeFrame) return;
