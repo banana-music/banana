@@ -18,6 +18,8 @@ use crate::output::{self, Controls, DeviceEvent, Frame, LiveStream, Pipe};
 use crate::{EngineCmd, OutputSettings, PathResolver};
 use banana_playback::OutputPath;
 
+const RESUME_SWITCH_WAIT: Duration = Duration::from_secs(1);
+const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 type Resolver = dyn PathResolver + Send + Sync;
@@ -27,6 +29,7 @@ type OpenedOutput = (LiveStream, Pipe);
 struct DeviceSwitch {
     request: OutputRequest,
     generation: u64,
+    started: Instant,
     result: Receiver<Option<OpenedOutput>>,
 }
 
@@ -517,13 +520,25 @@ impl Worker {
         }
         let request = (selected, *rate);
         if let Some(switch) = &self.device_switch {
+            let still_current =
+                needs_switch && self.generation == switch.generation && switch.request == request;
+            let elapsed = switch.started.elapsed();
+            // A slow driver should not leave resume silent. Give it more time in the
+            // background, but let a newer selection replace a stale attempt sooner.
+            if elapsed >= RESUME_SWITCH_WAIT {
+                self.wait_to_resume = false;
+            }
+            let deadline = if still_current {
+                DEVICE_OPEN_TIMEOUT
+            } else {
+                RESUME_SWITCH_WAIT
+            };
             let result = match switch.result.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Disconnected) => None,
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) if elapsed < deadline => return,
+                Err(TryRecvError::Empty) => None,
             };
-            let still_current =
-                needs_switch && self.generation == switch.generation && switch.request == request;
             self.device_switch = None;
             if still_current {
                 self.wait_to_resume = false;
@@ -557,6 +572,7 @@ impl Worker {
             self.device_switch = Some(DeviceSwitch {
                 request,
                 generation: self.generation,
+                started: Instant::now(),
                 result,
             });
         }

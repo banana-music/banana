@@ -1129,7 +1129,7 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
     release.send(()).unwrap();
     let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(device.as_deref(), Some("slow"));
-    let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let (device, mut last) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(device.as_deref(), Some("last"));
     wait(|| engine.controls.generation.load(Ordering::Acquire) > generation);
     assert_eq!(
@@ -1144,13 +1144,19 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
             .iter()
             .any(|r| matches!(r, PlayerReport::Paused { .. }))
     });
-    engine.select_output_device(None);
+    engine.select_output_device(Some("slow".into()));
     assert!(matches!(
-        opened.recv_timeout(Duration::from_millis(50)),
+        opening_rx.recv_timeout(Duration::from_millis(50)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     ));
     assert!(!engine.controls.playing.load(Ordering::Acquire));
     engine.apply(&PlayerCommand::Play).unwrap();
+    opening_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    last.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+
+    engine.select_output_device(None);
     let (device, mut system) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(device, None);
     wait(|| engine.controls.playing.load(Ordering::Acquire));
@@ -1174,4 +1180,7 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
         entry: slot(1).entry
     }));
     assert!(opened.try_recv().is_err());
+    release.send(()).unwrap();
+    let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device.as_deref(), Some("slow"));
 }
