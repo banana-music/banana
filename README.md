@@ -1,3 +1,7 @@
+<h1 align="center">
+  Banana - Simple just like the fruit!
+</h1>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banana-hero-dark.png" />
   <img src="docs/assets/banana-hero-light.png" alt="Banana, one fast player for your music services and your own files, shown with Apple Music, Spotify, SoundCloud and your files. The app plays an album, with the 10-band equalizer open." width="100%" />
