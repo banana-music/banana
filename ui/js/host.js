@@ -10,7 +10,7 @@ import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, positio
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
-import {refreshSettings} from './views/settings.js';
+import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
@@ -519,7 +519,8 @@ export function onSettings(p) {
  renderVolume();
  // A finished scan or a switch between the demo and local music means a new library: ask for it.
  if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning')))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
- if ($('#settings').open) refreshSettings();
+ // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
+ if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }

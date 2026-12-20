@@ -3,11 +3,12 @@ import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
-import {plural} from '../logic/util.js';
+import {DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
-import {H, HOST_KEYS, Lib, flushSave, save, store} from '../state.js';
+import {H, HOST_KEYS, Lib, curSong, flushSave, save, store} from '../state.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
@@ -30,7 +31,20 @@ export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, syncPlayli
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
 // Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
+/* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
+   while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
+   which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
+const soundOf = () => (H.settings && H.settings.sound) || null;
+const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : null; };
+export function soundLockOf(k) {
+ const lock = soundLock(soundOf(), streamingNow(), live);
+ if (!lock) return null;
+ // The preset and the bands sit under the equalizer switch, which already says why.
+ const note = lock.reason === 'older' ? LATER_NOTE : lock.note;
+ return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
+}
 export const lockOf = k => {
+ if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  // While an Apple Music song is current, the local-only settings are locked for it and say why.
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
@@ -50,8 +64,8 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : hostOwned(k) ? H.settings[k] : store.settings[k]; };
-const describe = (k, desc) => { const lock = lockOf(k); return lock ? (desc ? desc + ' ' : '') + lock.note : desc; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
  const d = describe(k, desc);
@@ -98,6 +112,19 @@ function appVersionLabel() {
  return version ? 'Banana ' + version : 'Browser preview';
 }
 
+const NORMALIZATION_NOTE = 'Evens out loudness between songs with the ReplayGain or Sound Check tags in your files, and by measuring files that have none. Track puts every song at the same level. Album keeps the differences inside an album.';
+function normalizationRow() {
+ // Where the loudness of the song playing comes from is only said while the setting can apply.
+ const line = isLocked('normalization') ? '' : loudnessLine(soundOf());
+ return seg('normalization', 'Volume normalization', esc(NORMALIZATION_NOTE + (line ? ' ' + line : '')), NORMALIZATION);
+}
+// Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
+function eqBandsRow() {
+ const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
+ const d = describe('eqBands', 'Drag a band up or down. Moving a band switches the preset to Custom.');
+ const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
+ return '<div class="srow eqrow' + (off ? ' off' : '') + '"><div class="l"><div class="lt" id="lbl-eqBands">Bands</div><div class="ld" id="dsc-eqBands">' + d + '</div></div><div class="eqgrid" role="group" aria-labelledby="lbl-eqBands" aria-describedby="dsc-eqBands">' + cols + '</div></div>';
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
@@ -110,7 +137,7 @@ export function sectionHtml(id) {
    sw('crossfade', 'Crossfade', 'Fades the end of one song into the next.'),
    row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="1" max="12" step="1" data-set="crossfadeSec" value="' + valueOf('crossfadeSec') + '" aria-labelledby="lbl-crossfadeSec" disabled data-locked="true"><output id="xfOut">' + valueOf('crossfadeSec') + ' s</output></div>', 'off')
   ]) + group('Volume', [
-   seg('normalization', 'Volume normalization', 'Evens out loudness using ReplayGain tags.', [['off', 'Off'], ['track', 'Track'], ['album', 'Album']]),
+   normalizationRow(),
    sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
   ]);
   case 'audio': return group('Output', [
@@ -121,8 +148,9 @@ export function sectionHtml(id) {
    seg('bitDepth', 'Bit depth', '', [['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
    seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
-   sw('eq', 'Equalizer', 'Ten-band EQ with presets.'),
-   pick('eqPreset', 'Preset', '', [['flat', 'Flat'], ['bass', 'Bass boost'], ['treble', 'Treble boost'], ['vocal', 'Vocal'], ['loudness', 'Loudness'], ['late', 'Late night']])
+   sw('eq', 'Equalizer', 'Ten bands from 31 Hz to 16 kHz, for the music in your library.'),
+   pick('eqPreset', 'Preset', '', EQ_PRESETS),
+   eqBandsRow()
   ]);
   case 'library': {
    const hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
@@ -178,7 +206,7 @@ export function renderSettings(focusTab) {
  d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Settings are auto-saved.</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
- $$('#settings input[type=range]').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
+ $$('#settings input[type=range]:not(.eqrange)').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
  if (focusTab) $('#tab-' + settingsTab).focus();
 }
 export let settingsOpener = null;
@@ -189,13 +217,14 @@ export function closeSettings() { const d = $('#settings'); if (d.open) d.close(
 export function refreshSettings() {
  const a = document.activeElement, inside = a && a.closest && a.closest('#settings .sbody');
  const panelFocused = inside && a === inside;
- const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
+ const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') : null;
  renderSettings();
  const target = panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
 }
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
+ if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
  if (isLocked(k) || hostOwned(k)) return store.settings;
  if (k === 'zoom') v = cleanZoom(v);
  store.settings[k] = v; save(); flushSave();
@@ -203,8 +232,59 @@ export function setSetting(k, v) {
  applySettings();
  return st;
 }
+/* The sound controls send a message and wait for the host's answer, which redraws the window. Nothing is sent while the
+   control is locked, and the page keeps no copy of the choice. */
+export function soundSetting(k, v) {
+ if (isLocked(k) || !hasOp('setSound')) return false;
+ const m = soundMessage(k, v);
+ if (!m) return false;
+ send('setSound', m);
+ return true;
+}
+function soundControl(b) {
+ const k = b.dataset.set;
+ if (k === 'eq') soundSetting('eq', !valueOf('eq'));
+ else if (b.dataset.val !== undefined) soundSetting(k, b.dataset.val);
+}
+/* A band slider sends the whole curve, at most once every BAND_GAP_MS while it moves and once more when it stops, so the
+   host hears every stopping point. The window is not redrawn under the pointer while a slider is held. */
+export const BAND_GAP_MS = 40;
+let bandDraft = null, bandTimer = 0, bandQueued = false, bandHeld = false, bandStale = false;
+export const eqDragging = () => bandHeld;
+/* The host sent its settings while a band was held. The window is redrawn from them once the band is let go. */
+export function holdRefresh() { bandStale = true; }
+function sendBands() {
+ bandTimer = 0;
+ if (!bandQueued || !bandDraft) return;
+ bandQueued = false;
+ soundSetting('eqBands', bandDraft);
+ bandTimer = setTimeout(sendBands, BAND_GAP_MS);
+}
+export function bandInput(t) {
+ const i = +t.dataset.band;
+ if (t.disabled || isLocked('eqBands') || !Number.isInteger(i) || i < 0 || i >= bandSteps(soundOf()).length) return;
+ if (!bandHeld || !bandDraft) bandDraft = bandSteps(soundOf());
+ bandHeld = true;
+ bandDraft[i] = clamp(Math.round(+t.value), -EQ_MAX, EQ_MAX);
+ const out = $('#eqo-' + i);
+ if (out) out.textContent = gainText(bandDraft[i]);
+ t.setAttribute('aria-valuetext', gainWords(bandDraft[i]));
+ bandQueued = true;
+ if (!bandTimer) sendBands();
+}
+export function bandEnd() {
+ if (!bandHeld) return;
+ clearTimeout(bandTimer); bandTimer = 0;
+ const last = bandQueued ? bandDraft : null, stale = bandStale;
+ // Let go first, so an answer that comes back at once is drawn instead of held.
+ bandHeld = false; bandStale = false; bandQueued = false; bandDraft = null;
+ const sent = last ? soundSetting('eqBands', last) : false;
+ // With nothing more to send, no answer is coming: draw the one that was held back.
+ if (stale && !sent) refreshSettings();
+}
 // A settings slider: the same single writer as the switches, so a locked key is never written.
 export function rangeSetting(t) {
+ if (t.dataset.set === 'eqBands') { bandInput(t); return; }
  const k = t.dataset.set; if (t.disabled || isLocked(k) || hostOwned(k)) return;
  const v = +t.value;
  t.style.setProperty('--p', ((v - t.min) / (t.max - t.min) * 100) + '%');
@@ -228,13 +308,14 @@ export function setHostSetting(k) { if (hostOwned(k) && hasOp('setSetting')) sen
 export function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
+ if (SOUND_KEYS.includes(k)) { soundControl(b); return; }
  if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
 export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { bandEnd(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { settingsTab = t; }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.

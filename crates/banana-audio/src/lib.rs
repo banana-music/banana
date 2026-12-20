@@ -9,9 +9,12 @@ use std::time::Duration;
 
 use banana_core::ids::LocalId;
 use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_core::sound::{Loudness, SoundSettings};
 use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 
 mod decode;
+mod dsp;
+mod loudness;
 mod output;
 mod worker;
 
@@ -132,6 +135,18 @@ impl PlaybackEngine for NativeEngine {
 
     fn drain_reports(&mut self) -> Vec<PlayerReport> {
         self.reports.try_iter().collect()
+    }
+
+    fn set_sound(&mut self, sound: &SoundSettings) {
+        self.controls.sound.set(&sound.sanitized());
+    }
+
+    fn shapes_sound(&self) -> bool {
+        true
+    }
+
+    fn loudness(&self) -> Loudness {
+        self.controls.sound.loudness()
     }
 }
 

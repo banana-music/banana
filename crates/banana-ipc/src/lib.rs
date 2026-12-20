@@ -62,6 +62,8 @@ pub enum OpName {
     RequestLibrary,
     RequestSettings,
     SetSetting,
+    /// The equalizer and loudness normalization for local playback.
+    SetSound,
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
     WindowMode,
@@ -121,6 +123,8 @@ pub enum Inbound {
         key: SettingKey,
         value: bool,
     },
+    /// A change to the equalizer or to loudness normalization. Only the fields sent change.
+    SetSound(SoundChange),
     /// The app's current light theme (`true` = light, `false` = dark) so the desktop shell can paint its native caption
     /// and frame to match. Consumed by the desktop bridge; the host keeps no state for it.
     WindowTheme {
@@ -201,6 +205,7 @@ impl fmt::Debug for Inbound {
                 .field("key", key)
                 .field("value", value)
                 .finish(),
+            Self::SetSound(change) => f.debug_tuple("SetSound").field(change).finish(),
             Self::WindowTheme { light } => {
                 f.debug_struct("WindowTheme").field("light", light).finish()
             }
@@ -1156,6 +1161,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestLibrary
                 | RequestSettings
                 | SetSetting
+                | SetSound
                 | WindowTheme
                 | WindowMode
                 | AddFolder
@@ -1435,6 +1441,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         SetSetting => {
             let SettingPayload { key, value } = parse(payload)?;
             Inbound::SetSetting { key, value }
+        }
+        SetSound => {
+            let change: SoundChange = parse(payload)?;
+            if !change
+                .custom
+                .as_ref()
+                .is_none_or(banana_core::sound::steps_in_range)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetSound(change)
         }
         WindowTheme => {
             let WindowThemePayload { light } = parse(payload)?;

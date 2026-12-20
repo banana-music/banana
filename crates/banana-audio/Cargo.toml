@@ -11,6 +11,8 @@ banana-core.workspace = true
 banana-playback.workspace = true
 symphonia = { version = "0.6.1", default-features = false, features = [
     "flac", "alac", "pcm", "wav", "aiff", "mp3", "aac", "isomp4", "ogg", "vorbis",
+    # Tag readers, for the loudness values (ReplayGain, Sound Check) that files carry.
+    "id3v2", "ape",
 ] }
 cpal = "0.18.2"
 rubato = { version = "5.1.1", default-features = false }

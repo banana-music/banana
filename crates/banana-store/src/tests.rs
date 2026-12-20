@@ -10,6 +10,7 @@ use crate::prefs::{
 use crate::search::SearchIndex;
 use banana_core::account::{AccountScoped, WipeReason};
 use banana_core::ids::{AccountId, CatalogId, TrackIdentity};
+use banana_core::sound::{EqPreset, Normalization, SoundSettings};
 use banana_core::track::{PlainText, TrackMeta};
 use std::time::Instant;
 
@@ -71,12 +72,116 @@ fn save_then_load_round_trips() {
         tour_dismissed: true,
         close_to_tray: false,
         media_keys: false,
+        sound: SoundSettings::default(),
         prefer_embedded_art: false,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(loaded, prefs);
     assert_eq!(warning, None);
+}
+
+#[test]
+fn sound_choices_default_to_off_and_flat_and_an_older_file_loads_with_them() {
+    let defaults = Preferences::default().sound;
+    assert!(!defaults.eq_on);
+    assert_eq!(defaults.preset, EqPreset::Flat);
+    assert_eq!(defaults.custom, [0; 10]);
+    assert_eq!(defaults.normalization, Normalization::Off);
+
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(br#"{"schema":1,"volume":33,"muted":false,"closeToTray":false}"#)
+        .expect("write works");
+    let (loaded, warning) = load_prefs(&backend);
+    assert_eq!(warning, None);
+    assert_eq!(loaded.sound, defaults);
+    assert_eq!(loaded.volume, 33);
+}
+
+#[test]
+fn the_equalizer_curve_and_normalization_survive_a_restart() {
+    let scratch = Scratch::new("sound");
+    let mut backend = FileBackend::new(scratch.file("prefs.json"));
+    let chosen = Preferences {
+        sound: SoundSettings {
+            eq_on: true,
+            preset: EqPreset::Custom,
+            custom: [4, 3, 2, 1, 0, -1, -2, -3, -4, 12],
+            normalization: Normalization::Album,
+        },
+        ..Preferences::default()
+    };
+    save_prefs(&mut backend, &chosen).expect("save works");
+    let raw = String::from_utf8(backend.read().unwrap().unwrap()).unwrap();
+    assert!(raw.contains("\"eqOn\":true"), "{raw}");
+    assert!(raw.contains("\"preset\":\"custom\""), "{raw}");
+    assert!(raw.contains("\"normalization\":\"album\""), "{raw}");
+
+    // A new process reads the same file.
+    let reopened = FileBackend::new(scratch.file("prefs.json"));
+    let (loaded, warning) = load_prefs(&reopened);
+    assert_eq!(warning, None);
+    assert_eq!(loaded.sound, chosen.sound);
+    assert_eq!(loaded.sound.applied(), [4, 3, 2, 1, 0, -1, -2, -3, -4, 12]);
+}
+
+#[test]
+fn a_named_preset_is_remembered_with_the_custom_curve_kept_beside_it() {
+    let mut backend = MemoryPrefsBackend::default();
+    let chosen = Preferences {
+        sound: SoundSettings {
+            eq_on: true,
+            preset: EqPreset::BassBoost,
+            custom: [1; 10],
+            normalization: Normalization::Track,
+        },
+        ..Preferences::default()
+    };
+    save_prefs(&mut backend, &chosen).unwrap();
+    let (loaded, _) = load_prefs(&backend);
+    assert_eq!(loaded.sound.preset, EqPreset::BassBoost);
+    assert_eq!(loaded.sound.custom, [1; 10]);
+    assert_eq!(loaded.sound.applied(), EqPreset::BassBoost.steps().unwrap());
+}
+
+#[test]
+fn an_out_of_range_curve_is_clamped_on_load_and_on_save() {
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(
+            br#"{"schema":1,"sound":{"eqOn":true,"preset":"custom","custom":[100,-100,0,0,0,0,0,0,0,127]}}"#,
+        )
+        .unwrap();
+    let (loaded, warning) = load_prefs(&backend);
+    assert_eq!(warning, None);
+    assert_eq!(loaded.sound.custom, [24, -24, 0, 0, 0, 0, 0, 0, 0, 24]);
+
+    let wild = Preferences {
+        sound: SoundSettings {
+            custom: [-128, 127, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..SoundSettings::default()
+        },
+        ..Preferences::default()
+    };
+    save_prefs(&mut backend, &wild).unwrap();
+    let (again, _) = load_prefs(&backend);
+    assert_eq!(again.sound.custom, [-24, 24, 0, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_file_with_an_unknown_preset_or_mode_falls_back_to_all_defaults() {
+    for text in [
+        &br#"{"schema":1,"sound":{"preset":"surround"}}"#[..],
+        &br#"{"schema":1,"sound":{"normalization":"loud"}}"#[..],
+        &br#"{"schema":1,"sound":{"custom":[1,2,3]}}"#[..],
+    ] {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(text).unwrap();
+        let (loaded, warning) = load_prefs(&backend);
+        assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+        assert_eq!(loaded, Preferences::default());
+    }
 }
 
 #[test]

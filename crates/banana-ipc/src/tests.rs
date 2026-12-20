@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -688,6 +688,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestLibrary,
         OpName::RequestSettings,
         OpName::SetSetting,
+        OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::AddFolder,
@@ -715,7 +716,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 44);
+    assert_eq!(actual.len(), 45);
     assert_eq!(
         actual
             .into_iter()
@@ -1044,6 +1045,123 @@ fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
     }
 }
 
+fn quiet_sound() -> SoundSnapshot {
+    SoundSnapshot {
+        available: false,
+        lock: None,
+        eq_on: false,
+        preset: banana_core::sound::EqPreset::Flat,
+        steps: [0; 10],
+        custom: [0; 10],
+        normalization: banana_core::sound::Normalization::Off,
+        loudness: banana_core::sound::Loudness::default(),
+        bands: banana_core::sound::BAND_HZ,
+    }
+}
+
+#[test]
+fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
+    use banana_core::sound::{EqPreset, Loudness, LoudnessSource, Normalization};
+    let sound = SoundSnapshot {
+        available: true,
+        lock: Some(SoundLock::SoundCloud),
+        eq_on: true,
+        preset: EqPreset::BassBoost,
+        steps: EqPreset::BassBoost.steps().unwrap(),
+        custom: [1, 0, 0, 0, 0, 0, 0, 0, 0, -1],
+        normalization: Normalization::Album,
+        loudness: Loudness {
+            source: LoudnessSource::SoundCheck,
+            album_fallback: true,
+        },
+        ..quiet_sound()
+    };
+    let value = serde_json::to_value(&sound).unwrap();
+    assert_eq!(value["lock"], "soundCloud");
+    assert_eq!(value["preset"], "bassBoost");
+    assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
+    assert_eq!(value["normalization"], "album");
+    assert_eq!(
+        value["loudness"],
+        json!({"source": "soundCheck", "albumFallback": true})
+    );
+    assert_eq!(
+        serde_json::to_value(SoundLock::Apple).unwrap(),
+        json!("apple")
+    );
+}
+
+#[test]
+fn set_sound_decodes_from_the_page_only_and_each_field_is_optional() {
+    use banana_core::sound::{EqPreset, Normalization};
+    let send = |payload: Value, channel: &str, sender: Sender| {
+        decode(&input(&envelope(channel, "setSound", payload)), sender)
+    };
+    let (_, message) = send(json!({}), "ui", Sender::Ui).unwrap();
+    assert!(matches!(message, Inbound::SetSound(change) if change == SoundChange::default()));
+
+    let (_, message) = send(
+        json!({"eqOn": true, "preset": "custom", "custom": [1,2,3,4,5,6,7,8,9,-24], "normalization": "track"}),
+        "ui",
+        Sender::Ui,
+    )
+    .unwrap();
+    let Inbound::SetSound(change) = message else {
+        panic!("not a sound change");
+    };
+    assert_eq!(change.eq_on, Some(true));
+    assert_eq!(change.preset, Some(EqPreset::Custom));
+    assert_eq!(change.custom, Some([1, 2, 3, 4, 5, 6, 7, 8, 9, -24]));
+    assert_eq!(change.normalization, Some(Normalization::Track));
+
+    let (_, message) = send(json!({"preset": "trebleBoost"}), "ui", Sender::Ui).unwrap();
+    assert!(
+        matches!(message, Inbound::SetSound(c) if c.preset == Some(EqPreset::TrebleBoost) && c.eq_on.is_none())
+    );
+
+    for sender in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert_eq!(
+            send(json!({"eqOn": true}), sender.0, sender.1).unwrap_err(),
+            IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
+    let send = |payload: Value| decode(&input(&envelope("ui", "setSound", payload)), Sender::Ui);
+    for payload in [
+        json!({"eqOn": "yes"}),
+        json!({"preset": "surround"}),
+        json!({"normalization": "loud"}),
+        json!({"normalization": 1}),
+        json!({"custom": [0, 0, 0]}),
+        json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
+        json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, "x"]}),
+        json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 300]}),
+        json!({"gain": 3}),
+        json!({"eqOn": true, "extra": null}),
+    ] {
+        assert_eq!(
+            send(payload.clone()).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for payload in [
+        json!({"custom": [25, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
+        json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, -25]}),
+        json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 127]}),
+    ] {
+        assert_eq!(
+            send(payload.clone()).unwrap_err(),
+            IpcError::Bounds,
+            "{payload}"
+        );
+    }
+    assert!(send(json!({"custom": [24, -24, 0, 0, 0, 0, 0, 0, 0, 0]})).is_ok());
+}
+
 #[test]
 fn settings_serialize_to_the_agreed_json() {
     let snapshot = SettingsSnapshot {
@@ -1060,12 +1178,13 @@ fn settings_serialize_to_the_agreed_json() {
             songs: 0,
             skipped: Skipped::default(),
         },
+        sound: quiet_sound(),
     };
     let frame = encode(&Outbound::Settings(snapshot.clone())).unwrap();
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

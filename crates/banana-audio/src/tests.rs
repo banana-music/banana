@@ -654,3 +654,356 @@ fn unavailable_output_is_reported_for_the_current_entry() {
     });
     assert!(!engine.controls.playing.load(Ordering::Acquire));
 }
+
+// ---- Equalizer and loudness normalization ----
+
+use banana_core::sound::{EqPreset, LoudnessSource, Normalization, SoundSettings};
+
+fn tone(hz: f64, amplitude: f64) -> impl Fn(u32) -> i16 {
+    move |n| {
+        (amplitude * 32_767.0 * (std::f64::consts::TAU * hz * f64::from(n) / f64::from(RATE)).sin())
+            as i16
+    }
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+/// A WAV with an ID3v2.3 tag in front, the way tagged files reach the decoder.
+fn tagged(frames: &[(&str, &str)], audio: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (key, value) in frames {
+        let mut frame = vec![0_u8];
+        frame.extend_from_slice(key.as_bytes());
+        frame.push(0);
+        frame.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"TXXX");
+        body.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+        body.extend_from_slice(&[0, 0]);
+        body.extend_from_slice(&frame);
+    }
+    let size = body.len() as u32;
+    let mut bytes = b"ID3\x03\x00\x00".to_vec();
+    bytes.extend_from_slice(&[
+        (size >> 21) as u8 & 0x7f,
+        (size >> 14) as u8 & 0x7f,
+        (size >> 7) as u8 & 0x7f,
+        size as u8 & 0x7f,
+    ]);
+    bytes.extend_from_slice(&body);
+    bytes.extend_from_slice(audio);
+    bytes
+}
+
+/// Plays the file for `ms` with the given choices and returns what the output received.
+fn play(path: &Path, sound: Option<SoundSettings>, ms: u64) -> (Vec<f32>, Harness) {
+    let mut harness = Harness::new([(1, path.to_owned())]);
+    if let Some(sound) = sound {
+        harness.engine.set_sound(&sound);
+    }
+    harness.load(1, slot(1), [None, None], true);
+    harness.primed();
+    harness.advance(ms);
+    let captured = harness.clock.capture.lock().unwrap().0.clone();
+    (captured, harness)
+}
+
+fn custom(band: usize, steps: i8) -> SoundSettings {
+    let mut curve = [0; 10];
+    curve[band] = steps;
+    SoundSettings {
+        eq_on: true,
+        preset: EqPreset::Custom,
+        custom: curve,
+        normalization: Normalization::Off,
+    }
+}
+
+fn normalization(mode: Normalization) -> SoundSettings {
+    SoundSettings {
+        normalization: mode,
+        ..SoundSettings::default()
+    }
+}
+
+#[test]
+fn flat_equalizer_and_normalization_off_leave_every_sample_exactly_as_decoded() {
+    let files = Fixtures::new();
+    let path = files.write("tone.wav", &wav(RATE, RATE, tone(440.0, 0.4)));
+    let (plain, _plain) = play(&path, None, 200);
+    let flat = SoundSettings {
+        eq_on: true,
+        preset: EqPreset::Flat,
+        ..SoundSettings::default()
+    };
+    let (flat_on, _flat) = play(&path, Some(flat), 200);
+    // A named preset that is switched off, and a custom curve that is switched off.
+    let off = SoundSettings {
+        eq_on: false,
+        preset: EqPreset::BassBoost,
+        ..SoundSettings::default()
+    };
+    let (switched_off, _off) = play(&path, Some(off), 200);
+    assert!(plain.len() >= 9_600);
+    assert_eq!(plain, flat_on);
+    assert_eq!(plain, switched_off);
+    assert!(peak(&plain) > 0.35, "the tone really played");
+}
+
+#[test]
+fn a_cut_at_the_tone_band_lowers_it_and_a_band_far_away_leaves_it_alone() {
+    let files = Fixtures::new();
+    let path = files.write("tone.wav", &wav(RATE, RATE, tone(1_000.0, 0.4)));
+    let (plain, _p) = play(&path, None, 400);
+    // 1 kHz is band 5. A cut of 12 steps is 6 dB: half the level.
+    let (cut, _c) = play(&path, Some(custom(5, -12)), 400);
+    let ratio = peak(&cut[10_000..]) / peak(&plain[10_000..]);
+    assert!((ratio - 0.5).abs() < 0.02, "{ratio}");
+    // The 31 Hz band does nothing to a 1 kHz tone, up to the headroom of its own boost.
+    let (far, _f) = play(&path, Some(custom(0, -12)), 400);
+    let far_ratio = peak(&far[10_000..]) / peak(&plain[10_000..]);
+    assert!((far_ratio - 1.0).abs() < 0.02, "{far_ratio}");
+}
+
+#[test]
+fn a_boosted_band_is_lowered_by_its_headroom_so_the_chain_cannot_clip() {
+    let files = Fixtures::new();
+    let path = files.write("loud.wav", &wav(RATE, RATE, tone(1_000.0, 0.9)));
+    let (boosted, _b) = play(&path, Some(custom(5, 24)), 400);
+    // +12 dB at the band and -12 dB of headroom: the tone stays where it was.
+    let level = peak(&boosted[10_000..]);
+    assert!((level - 0.9).abs() < 0.03, "{level}");
+    assert!(peak(&boosted) <= 0.98 + f32::EPSILON);
+}
+
+#[test]
+fn changing_the_equalizer_while_playing_changes_the_next_samples() {
+    let files = Fixtures::new();
+    let path = files.write("tone.wav", &wav(RATE, 2 * RATE, tone(1_000.0, 0.4)));
+    let (before, mut harness) = play(&path, None, 200);
+    harness.engine.set_sound(&custom(5, -12));
+    // Wait until the output thread has taken the change.
+    harness.advance(100);
+    harness.advance(200);
+    let after = harness.clock.capture.lock().unwrap().0.clone();
+    let late = &after[before.len() + 8_000..];
+    assert!((peak(late) / peak(&before[2_000..]) - 0.5).abs() < 0.03);
+}
+
+#[test]
+fn replaygain_track_tags_set_the_level_and_album_mode_falls_back_to_the_track_value() {
+    let files = Fixtures::new();
+    let audio = wav(RATE, RATE, tone(440.0, 0.5));
+    let path = files.write(
+        "tagged.wav",
+        &tagged(
+            &[
+                ("REPLAYGAIN_TRACK_GAIN", "-6.00 dB"),
+                ("REPLAYGAIN_TRACK_PEAK", "0.500000"),
+            ],
+            &audio,
+        ),
+    );
+    let (off, off_harness) = play(&path, None, 300);
+    assert!((peak(&off) - 0.5).abs() < 0.01, "off leaves the level");
+    // The tags are found even while normalization is off, so the page can say so.
+    wait(|| off_harness.engine.loudness().source == LoudnessSource::Tags);
+
+    let (track, track_harness) = play(&path, Some(normalization(Normalization::Track)), 300);
+    assert!(
+        (peak(&track[2_000..]) - 0.5 * 0.501_187).abs() < 0.005,
+        "{}",
+        peak(&track)
+    );
+    let status = track_harness.engine.loudness();
+    assert_eq!(status.source, LoudnessSource::Tags);
+    assert!(status.album_fallback, "no album tag in the file");
+
+    let (album, album_harness) = play(&path, Some(normalization(Normalization::Album)), 300);
+    assert_eq!(
+        track[2_000..],
+        album[2_000..],
+        "album mode uses the track value"
+    );
+    assert!(album_harness.engine.loudness().album_fallback);
+}
+
+#[test]
+fn album_tags_are_used_in_album_mode_and_track_tags_in_track_mode() {
+    let files = Fixtures::new();
+    let audio = wav(RATE, RATE, tone(440.0, 0.5));
+    let path = files.write(
+        "album.wav",
+        &tagged(
+            &[
+                ("REPLAYGAIN_TRACK_GAIN", "-6.00 dB"),
+                ("REPLAYGAIN_TRACK_PEAK", "0.500000"),
+                ("REPLAYGAIN_ALBUM_GAIN", "-3.00 dB"),
+                ("REPLAYGAIN_ALBUM_PEAK", "0.800000"),
+            ],
+            &audio,
+        ),
+    );
+    let (track, _t) = play(&path, Some(normalization(Normalization::Track)), 300);
+    let (album, album_harness) = play(&path, Some(normalization(Normalization::Album)), 300);
+    assert!((peak(&track[2_000..]) - 0.5 * 0.501_187).abs() < 0.005);
+    assert!((peak(&album[2_000..]) - 0.5 * 0.707_946).abs() < 0.005);
+    assert!(!album_harness.engine.loudness().album_fallback);
+}
+
+#[test]
+fn a_boosting_gain_is_held_by_the_peak_tag_and_the_limiter_keeps_the_output_under_the_ceiling() {
+    let files = Fixtures::new();
+    let audio = wav(RATE, RATE, tone(440.0, 0.9));
+    // +12 dB on a song that peaks at 0.9 can only grow by 1 / 0.9.
+    let held = files.write(
+        "held.wav",
+        &tagged(
+            &[
+                ("REPLAYGAIN_TRACK_GAIN", "+12.00 dB"),
+                ("REPLAYGAIN_TRACK_PEAK", "0.900000"),
+            ],
+            &audio,
+        ),
+    );
+    let (out, _h) = play(&held, Some(normalization(Normalization::Track)), 300);
+    assert!(peak(&out) <= 0.98 + f32::EPSILON, "{}", peak(&out));
+    assert!(peak(&out) > 0.9, "the song did get louder");
+    // A wrong peak tag cannot make the output clip either.
+    let lying = files.write(
+        "lying.wav",
+        &tagged(
+            &[
+                ("REPLAYGAIN_TRACK_GAIN", "+12.00 dB"),
+                ("REPLAYGAIN_TRACK_PEAK", "0.100000"),
+            ],
+            &audio,
+        ),
+    );
+    let (out, _l) = play(&lying, Some(normalization(Normalization::Track)), 300);
+    assert!(peak(&out) <= 0.98 + f32::EPSILON, "{}", peak(&out));
+}
+
+#[test]
+fn an_itunes_sound_check_tag_is_read_when_there_is_no_replaygain() {
+    let files = Fixtures::new();
+    let audio = wav(RATE, RATE, tone(440.0, 0.5));
+    let mut body = Vec::new();
+    // A COMM frame: encoding, language, description "iTunNORM", then the value.
+    let mut frame = vec![0_u8];
+    frame.extend_from_slice(b"eng");
+    frame.extend_from_slice(b"iTunNORM\0");
+    // 2000 on both channels is a 3.01 dB cut for iTunes, and 5.01 dB against our reference.
+    frame.extend_from_slice(b" 000007D0 000007D0 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000");
+    body.extend_from_slice(b"COMM");
+    body.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+    body.extend_from_slice(&[0, 0]);
+    body.extend_from_slice(&frame);
+    let size = body.len() as u32;
+    let mut bytes = b"ID3\x03\x00\x00".to_vec();
+    bytes.extend_from_slice(&[
+        (size >> 21) as u8 & 0x7f,
+        (size >> 14) as u8 & 0x7f,
+        (size >> 7) as u8 & 0x7f,
+        size as u8 & 0x7f,
+    ]);
+    bytes.extend_from_slice(&body);
+    bytes.extend_from_slice(&audio);
+    let path = files.write("soundcheck.wav", &bytes);
+    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 300);
+    assert_eq!(harness.engine.loudness().source, LoudnessSource::SoundCheck);
+    let expected = 0.5 * 10.0_f32.powf(-(3.0103 + 2.0) / 20.0);
+    assert!(
+        (peak(&out[2_000..]) - expected).abs() < 0.005,
+        "{}",
+        peak(&out)
+    );
+}
+
+#[test]
+fn a_file_with_no_tags_is_measured_and_brought_to_the_reference_level() {
+    let files = Fixtures::new();
+    // A 997 Hz tone at -30 dBFS on both channels measures -30 LUFS and is raised to -18.
+    let amplitude = 10.0_f64.powf(-30.0 / 20.0);
+    let path = files.write("quiet.wav", &wav(RATE, 4 * RATE, tone(997.0, amplitude)));
+    // The song starts at its own level and eases up to the measured one over a second or two.
+    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 3_200);
+    wait(|| harness.engine.loudness().source == LoudnessSource::Measured);
+    let expected = amplitude as f32 * 10.0_f32.powf(12.0 / 20.0);
+    let tail = &out[out.len() - 2_000..];
+    assert!(
+        (peak(tail) - expected).abs() < expected * 0.04,
+        "{}",
+        peak(tail)
+    );
+    // Album mode has no album value for a measured file and says so.
+    assert!(harness.engine.loudness().album_fallback);
+}
+
+#[test]
+fn a_file_that_cannot_be_measured_plays_at_its_own_level_and_says_so() {
+    let files = Fixtures::new();
+    // Quieter than the -70 LUFS gate, so no block counts. It is longer than the output buffer,
+    // so the later part of it is played once the measurement has come back empty.
+    let path = files.write("hush.wav", &wav(RATE, 3 * RATE, tone(997.0, 0.0001)));
+    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 2_000);
+    wait(|| harness.engine.loudness().source == LoudnessSource::Unavailable);
+    assert!((peak(&out) - 0.0001).abs() < 0.00005, "{}", peak(&out));
+}
+
+#[test]
+fn a_file_too_short_to_measure_plays_at_its_own_level() {
+    let files = Fixtures::new();
+    // Under 400 ms there is no block to measure.
+    let path = files.write("short.wav", &wav(RATE, RATE / 5, tone(997.0, 0.3)));
+    let (out, _harness) = play(&path, Some(normalization(Normalization::Track)), 100);
+    assert!((peak(&out) - 0.3).abs() < 0.01);
+}
+
+#[test]
+fn an_untagged_file_is_not_measured_while_normalization_is_off() {
+    let files = Fixtures::new();
+    let path = files.write("quiet.wav", &wav(RATE, 2 * RATE, tone(997.0, 0.03)));
+    let (out, harness) = play(&path, None, 300);
+    assert!((peak(&out[2_000..]) - 0.03).abs() < 0.002);
+    assert_eq!(harness.engine.loudness().source, LoudnessSource::Idle);
+}
+
+#[test]
+fn the_engine_reports_that_it_shapes_sound() {
+    let files = Fixtures::new();
+    let path = files.write("tone.wav", &wav(RATE, RATE, tone(440.0, 0.4)));
+    let harness = Harness::new([(1, path)]);
+    assert!(harness.engine.shapes_sound());
+}
+
+#[test]
+fn untagged_songs_follow_each_other_without_a_gap_while_they_are_being_measured() {
+    let files = Fixtures::new();
+    let first = files.write("one.wav", &wav(RATE, RATE, tone(440.0, 0.3)));
+    let second = files.write("two.wav", &wav(RATE, RATE, tone(660.0, 0.3)));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness
+        .engine
+        .set_sound(&normalization(Normalization::Track));
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+    harness.advance(1_900);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    assert!(out.len() >= 18 * RATE as usize / 10);
+    let mut quiet = 0;
+    let mut longest = 0;
+    for sample in &out {
+        quiet = if sample.abs() < 1e-6 { quiet + 1 } else { 0 };
+        longest = longest.max(quiet);
+    }
+    // A tone only touches zero for a sample or two. A wait for the measurement would be thousands.
+    assert!(longest < 20, "{longest} quiet samples in a row");
+    assert!(
+        peak(&out[out.len() - 2_000..]) > 0.1,
+        "the second song plays on"
+    );
+}
