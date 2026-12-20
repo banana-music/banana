@@ -196,6 +196,35 @@ impl<T> Reply<T> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         !*abandoned && self.send.send(answer).is_ok()
     }
+
+    /// Like `deliver`, but makes the answer while holding the lock, so whatever `make` does (starting the device) happens
+    /// only when the caller is still waiting, and the caller then takes exactly what it did. Nothing runs when it gave up.
+    fn deliver_with(&self, make: impl FnOnce() -> T) -> bool {
+        let abandoned = self
+            .abandoned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !*abandoned && self.send.send(make()).is_ok()
+    }
+}
+
+/// Starts the opened stream and hands the outcome over in one step. A start that fails becomes an ordinary refusal, so
+/// the caller falls back to shared mode instead of holding a stream that never plays. True when the stream started and
+/// the caller has it.
+fn start_and_hand_over(
+    reply: &Reply<Result<ExclusiveFormat, ExclusiveError>>,
+    format: ExclusiveFormat,
+    start: impl FnOnce() -> Result<(), ()>,
+) -> bool {
+    let mut started = false;
+    let handed = reply.deliver_with(|| match start() {
+        Ok(()) => {
+            started = true;
+            Ok(format)
+        }
+        Err(()) => Err(ExclusiveError::Failed),
+    });
+    handed && started
 }
 
 impl<T> Waiter<T> {
@@ -253,11 +282,8 @@ pub fn open_exclusive(
                         reply.deliver(Err(ExclusiveError::Failed));
                         return;
                     }
-                    if !reply.deliver(Ok(format)) {
-                        return;
-                    }
-                    if stream.start().is_err() {
-                        failed.store(true, Ordering::Release);
+                    // Returning drops the stream, which stops it and gives the device back.
+                    if !start_and_hand_over(&reply, format, || stream.start()) {
                         return;
                     }
                     stream.run(render, &thread_stop, &failed);
@@ -655,6 +681,50 @@ mod tests {
                 delivered,
                 "the caller has the stream exactly when the thread starts it"
             );
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_is_a_refusal_the_caller_can_fall_back_from() {
+        let format = ExclusiveFormat {
+            rate: 44_100,
+            channels: 2,
+            channel_mask: 0x3,
+            container_bits: 16,
+            valid_bits: 16,
+            float: false,
+        };
+
+        // Initialize worked but Start did not: the caller gets an error, never a stream that does not play.
+        let (reply, waiter) = handoff();
+        assert!(!start_and_hand_over(&reply, format, || Err(())));
+        assert_eq!(
+            waiter.wait(Duration::from_millis(10)),
+            Some(Err(ExclusiveError::Failed))
+        );
+
+        // Start worked: the caller has the stream.
+        let (reply, waiter) = handoff();
+        assert!(start_and_hand_over(&reply, format, || Ok(())));
+        assert_eq!(waiter.wait(Duration::from_millis(10)), Some(Ok(format)));
+
+        // The caller gave up: the device is not started at all.
+        let (reply, waiter) = handoff();
+        assert_eq!(waiter.wait(Duration::from_micros(1)), None);
+        let mut ran = false;
+        assert!(!start_and_hand_over(&reply, format, || {
+            ran = true;
+            Ok(())
+        }));
+        assert!(!ran, "an abandoned open never starts the device");
+
+        // Starts racing the timeout: the caller has a stream exactly when one was started.
+        for _ in 0..200 {
+            let (reply, waiter) = handoff();
+            let racer = thread::spawn(move || start_and_hand_over(&reply, format, || Ok(())));
+            let taken = waiter.wait(Duration::from_micros(1));
+            let started = racer.join().unwrap();
+            assert_eq!(taken.is_some(), started);
         }
     }
 
