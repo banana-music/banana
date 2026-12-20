@@ -23,8 +23,8 @@
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
 
 use super::art_registry::{
-    ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace, ArtPriority,
-    ArtRegistry, ArtResource, ArtRole, ArtState, ArtToken, MAX_QUEUE_LEASES,
+    ART_COOLDOWN, ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace,
+    ArtPriority, ArtRegistry, ArtResource, ArtRole, ArtState, ArtToken, MAX_QUEUE_LEASES,
 };
 use super::catalog::{
     Catalog, CatalogError, MAX_IN_FLIGHT, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending,
@@ -47,15 +47,15 @@ use banana_core::account::AccountEvidence;
 use banana_core::ids::{CatalogId, EntryId, LibraryId, SourceId, StorefrontId, TrackIdentity};
 use banana_core::player::WindowRev;
 use banana_core::track::{PlainText, TrackMeta};
-use banana_host::{AppleAccount, AppleEvent, AppleRequest};
+use banana_host::{AppleAccount, AppleEvent, AppleRequest, QueueArtPlace, QueueArtRow};
 use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
     AppleBrowseSongRow, AppleBrowseView, AppleMixFailure, AppleRowAvailability, AppleSimilarArtist,
-    AppleSongYear, ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS,
-    MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS,
-    MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, ResourceKind, ResourceNamespace,
-    ResourceProvider, ResourceRef,
+    AppleSongYear, ArtRecord, ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind,
+    CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR,
+    MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, QueueArtBinding,
+    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -1108,6 +1108,18 @@ pub(crate) struct Worker<P: HelperPort> {
     art_registry: ArtRegistry,
     /// The playing song and the ones after it, as last pinned. Pinned again when a lookup brings a cover for one of them.
     art_queue_tracks: Vec<(TrackMeta, bool)>,
+    /// The Apple songs of the host's queue with the cover each one has now, and the host's account number for the answers.
+    /// Nothing is told before the host has sent its queue.
+    art_account: Option<u32>,
+    art_rows: Vec<(QueueArtRow, Option<ArtToken>)>,
+    /// The rows still have to be bound: they came before the storefront was known, or just now.
+    art_rows_due: bool,
+    /// The life of the page whose demand the registry holds.
+    art_subscription: Option<u32>,
+    /// The one running lookup of queued songs no answer has named a picture for.
+    art_lookup: Option<(Vec<CatalogId>, Pending<SongList>)>,
+    /// How often the lookup of a song failed, and when it may be asked for again.
+    art_lookup_failed: HashMap<CatalogId, (u8, Duration)>,
     /// Counts download starts, for [`ART_FAIR_TURN`].
     art_turn: u32,
     /// The background cover sources downloading now.
@@ -1194,6 +1206,35 @@ fn is_busy(error: &CatalogError) -> bool {
         error,
         CatalogError::TooManyInFlight | CatalogError::Busy | CatalogError::RateLimited
     )
+}
+
+/// How often the picture of a queued song is looked up before it rests.
+const ART_LOOKUP_TRIES: u8 = 3;
+/// The wait after a failed lookup, twice as long after the second.
+const ART_LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
+
+fn millis(time: Duration) -> u32 {
+    u32::try_from(time.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// A binding as it leaves the worker.
+fn art_record(binding: ArtBinding) -> ArtRecord {
+    ArtRecord {
+        token: ArtTokenText::from_bytes(binding.token.bytes()),
+        revision: binding.revision,
+        state: match binding.state {
+            ArtState::Registered => ArtStatus::Registered,
+            ArtState::Requested => ArtStatus::Requested,
+            ArtState::Deferred => ArtStatus::Deferred,
+            ArtState::Ready => ArtStatus::Ready,
+            ArtState::Absent => ArtStatus::Absent,
+            ArtState::Rejected => ArtStatus::Rejected,
+            ArtState::Stale => ArtStatus::Stale,
+            ArtState::TransientFailure => ArtStatus::Failed,
+        },
+        art_url: binding.path,
+        retry_ms: binding.retry_after.map(millis),
+    }
 }
 
 /// The thumbnail address of an artwork template, when there is one Banana may fetch.
@@ -1360,6 +1401,12 @@ impl<P: HelperPort> Worker<P> {
             art: Arc::new(art),
             art_deferred: VecDeque::new(),
             art_queue_tracks: Vec::new(),
+            art_account: None,
+            art_rows: Vec::new(),
+            art_rows_due: false,
+            art_subscription: None,
+            art_lookup: None,
+            art_lookup_failed: HashMap::new(),
             art_turn: 0,
             art_in_flight: HashSet::new(),
             art_queue: VecDeque::new(),
@@ -1521,7 +1568,9 @@ impl<P: HelperPort> Worker<P> {
         self.drive_deferred_lookups(out);
         self.drive_playlist_counts(out);
         self.drive_artist_play(out);
+        self.drive_art_lookup(out);
         self.drive_art_demand(out);
+        self.tell_art_states(out);
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
@@ -1608,6 +1657,18 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
+            AppleRequest::QueueArt { account, rows } => {
+                let now = self.now();
+                self.art_account = Some(account);
+                self.art_rows = rows.into_iter().map(|row| (row, None)).collect();
+                self.art_rows_due = true;
+                // A song given up on gets new tries with a queue change, after a rest.
+                self.art_lookup_failed
+                    .retain(|_, (tries, at)| *tries < ART_LOOKUP_TRIES || now < *at);
+                self.drive_art_demand(out);
+            }
+            AppleRequest::ArtDemand(demand) => self.art_demand(demand, out),
+            AppleRequest::ArtMiss(miss) => self.art_miss(miss, out),
         }
     }
 
@@ -2009,6 +2070,13 @@ impl<P: HelperPort> Worker<P> {
         self.art_registry.reset();
         self.art_queue_tracks.clear();
         self.art_deferred.clear();
+        // The host sends its queue again once the sign-in is confirmed.
+        self.art_account = None;
+        self.art_rows.clear();
+        self.art_rows_due = false;
+        self.art_subscription = None;
+        self.art_lookup = None;
+        self.art_lookup_failed.clear();
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -2054,6 +2122,8 @@ impl<P: HelperPort> Worker<P> {
             Notice::Event(received) => match &received.event {
                 Event::AuthStatus(auth) => {
                     let signed_in = auth.state == AuthState::SignedIn;
+                    // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
+                    // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
                     if signed_in && !self.signed_in {
                         // A new sign-in may be another account: read its storefront for the evidence.
                         self.storefront = None;
@@ -2827,8 +2897,16 @@ impl<P: HelperPort> Worker<P> {
     /// that only now became known.
     fn drive_art_demand(&mut self, out: &mut Vec<WorkerOut>) {
         let now = self.now();
-        if self.art_registry.take_fresh() && !self.art_queue_tracks.is_empty() {
-            self.pin_known_queue_tracks(now);
+        if self.art_rows_due && self.storefront.is_some() {
+            self.art_rows_due = false;
+            self.bind_queue_rows(now);
+            self.tell_queue_art(true, out);
+        }
+        if self.art_registry.take_fresh() {
+            if !self.art_queue_tracks.is_empty() {
+                self.pin_known_queue_tracks(now);
+            }
+            self.tell_queue_art(false, out);
         }
         self.art_registry.rearm(now);
         let mut queued = false;
@@ -3055,6 +3133,257 @@ impl<P: HelperPort> Worker<P> {
             })
             .collect();
         self.art_registry.pin_queue(&pins, now);
+    }
+
+    /// Gives every Apple song of the queue a token, also one no answer has named a picture for, and pins the playing one and
+    /// the first ones after it.
+    fn bind_queue_rows(&mut self, now: Duration) {
+        let unnamed: Vec<ArtItem> = self
+            .art_rows
+            .iter()
+            .filter(|(row, _)| self.track_token(&row.track).is_none())
+            .filter_map(|(row, _)| match &row.track.identity {
+                TrackIdentity::Catalog(id) => Some(self.art_item(
+                    ArtNamespace::Catalog,
+                    ArtResource::Song,
+                    id.as_str(),
+                    ArtRole::Cover,
+                )),
+                _ => None,
+            })
+            .collect();
+        for item in unnamed {
+            self.art_registry.register_unknown(item);
+        }
+        self.art_queue_tracks = self
+            .art_rows
+            .iter()
+            .filter(|(row, _)| row.place != QueueArtPlace::Later)
+            .map(|(row, _)| (row.track.clone(), row.place == QueueArtPlace::Current))
+            .take(MAX_QUEUE_LEASES)
+            .collect();
+        self.pin_known_queue_tracks(now);
+        self.art_registry.rearm_pins(now);
+    }
+
+    /// Tells the host the cover of each queue entry: of all of them, or of those that are another record's now.
+    fn tell_queue_art(&mut self, all: bool, out: &mut Vec<WorkerOut>) {
+        let Some(account) = self.art_account.filter(|_| !self.art_rows_due) else {
+            return;
+        };
+        let now = self.now();
+        let mut items = Vec::new();
+        for index in 0..self.art_rows.len() {
+            let (row, known) = &self.art_rows[index];
+            let token = self.track_token(&row.track);
+            if let Some(token) = token
+                && (all || *known != Some(token))
+            {
+                items.push(QueueArtBinding {
+                    entry: row.entry,
+                    art: art_record(self.art_registry.binding(token, now)),
+                });
+            }
+            self.art_rows[index].1 = token;
+        }
+        if !items.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::QueueArt { account, items }));
+        }
+    }
+
+    /// Sends on the states that changed for covers somebody needs, a bounded number per turn.
+    fn tell_art_states(&mut self, out: &mut Vec<WorkerOut>) {
+        let Some(account) = self.art_account else {
+            return;
+        };
+        let records: Vec<ArtRecord> = self
+            .art_state_updates()
+            .into_iter()
+            .map(art_record)
+            .collect();
+        if !records.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::ArtState { account, records }));
+        }
+    }
+
+    fn art_demand(&mut self, demand: banana_ipc::AppleArtDemand, out: &mut Vec<WorkerOut>) {
+        let Some(account) = self.art_account.filter(|known| *known == demand.generation) else {
+            return;
+        };
+        if self.art_subscription != Some(demand.subscription) {
+            self.art_subscription = Some(demand.subscription);
+            self.art_registry.release_demand();
+        }
+        let queued: HashSet<ArtToken> = self
+            .art_rows
+            .iter()
+            .filter_map(|(_, token)| *token)
+            .collect();
+        let add = demand.add.iter().map(|want| {
+            let token = ArtToken::from_bytes(want.token.bytes());
+            let priority = match want.visibility {
+                ArtVisibility::Near => ArtPriority::Prefetch,
+                ArtVisibility::Visible if queued.contains(&token) => ArtPriority::QueueVisible,
+                ArtVisibility::Visible => ArtPriority::Visible,
+            };
+            (token, want.revision, priority)
+        });
+        let batch = ArtDemand {
+            sequence: u64::from(demand.sequence),
+            add: add.collect(),
+            remove: demand
+                .remove
+                .iter()
+                .map(|token| ArtToken::from_bytes(token.bytes()))
+                .collect(),
+        };
+        let reply = self.apply_demand(batch, out);
+        // What was taken answers by itself when its state is told; only a refusal has to be said here.
+        let retry_ms = reply.retry_after.map(millis);
+        let refused = reply.refused.into_iter().map(|token| ArtRecord {
+            token: ArtTokenText::from_bytes(token.bytes()),
+            revision: 0,
+            state: ArtStatus::Deferred,
+            art_url: None,
+            retry_ms,
+        });
+        let now = self.now();
+        let forgotten = reply
+            .stale
+            .iter()
+            .any(|token| self.art_registry.binding(*token, now).state == ArtState::Stale);
+        let records: Vec<ArtRecord> = reply
+            .stale
+            .into_iter()
+            .map(|token| art_record(self.art_registry.binding(token, now)))
+            .chain(refused)
+            .collect();
+        if !records.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::ArtState { account, records }));
+        }
+        // A row far down the queue whose record was pushed out gets a new token, and the page asks with that one.
+        if forgotten {
+            self.art_rows_due = true;
+            self.drive_art_demand(out);
+        }
+    }
+
+    fn art_miss(&mut self, miss: banana_ipc::AppleArtMiss, out: &mut Vec<WorkerOut>) {
+        let Some(account) = self.art_account.filter(|known| *known == miss.generation) else {
+            return;
+        };
+        let token = ArtToken::from_bytes(miss.token.bytes());
+        let taken = self.report_miss(token, miss.revision, &miss.art_url, out);
+        // A report that is out of date, or about a cover nobody needs, is answered with how things stand.
+        if !taken || !self.art_registry.is_wanted(token) {
+            let record = art_record(self.art_registry.binding(token, self.now()));
+            out.push(WorkerOut::Event(AppleEvent::ArtState {
+                account,
+                records: vec![record],
+            }));
+        }
+    }
+
+    /// Looks up the needed songs no answer has named a picture for: one lookup at a time, at most [`MAX_LOOKUP_IDS`] songs,
+    /// and only while two catalog slots stay free for what the user waits for. A song another lookup already asks for is
+    /// left to that one.
+    fn drive_art_lookup(&mut self, out: &mut Vec<WorkerOut>) {
+        let now = self.now();
+        if let Some((asked, pending)) = self.art_lookup.take() {
+            match pending.try_result() {
+                None => {
+                    self.art_lookup = Some((asked, pending));
+                    return;
+                }
+                Some(Ok(list)) => {
+                    self.register_songs(&list.songs);
+                    for id in asked {
+                        self.art_lookup_failed.remove(&id);
+                        let item = self.art_item(
+                            ArtNamespace::Catalog,
+                            ArtResource::Song,
+                            id.as_str(),
+                            ArtRole::Cover,
+                        );
+                        // Apple does not have the song: it has no picture either.
+                        if self
+                            .art_registry
+                            .token_of(&item)
+                            .is_some_and(|token| self.art_registry.is_unknown(token))
+                        {
+                            self.art_registry.register(item, Err(ArtState::Absent));
+                        }
+                    }
+                }
+                Some(Err(error)) => {
+                    out.push(WorkerOut::Log(format!(
+                        "apple cover lookup failed: {}",
+                        error_name(&error)
+                    )));
+                    for id in asked {
+                        let (tries, at) = self.art_lookup_failed.entry(id).or_default();
+                        *tries += 1;
+                        *at = now
+                            + if *tries < ART_LOOKUP_TRIES {
+                                ART_LOOKUP_BACKOFF * u32::from(*tries)
+                            } else {
+                                ART_COOLDOWN
+                            };
+                    }
+                }
+            }
+        }
+        let Some(storefront) = self
+            .storefront
+            .clone()
+            .filter(|_| !self.art_rows.is_empty())
+        else {
+            return;
+        };
+        if self.catalog.in_flight() + ARTIST_REF_RESERVE >= MAX_IN_FLIGHT {
+            return;
+        }
+        let running: HashSet<&str> = self
+            .waiting
+            .iter()
+            .flat_map(|waiting| match waiting {
+                Waiting::Lookup(_, _, items, _) => {
+                    items.iter().map(|(_, id)| id.as_str()).collect()
+                }
+                Waiting::Artists(ids, _) => ids.iter().map(CatalogId::as_str).collect(),
+                _ => Vec::new(),
+            })
+            .chain(
+                self.deferred_lookups
+                    .iter()
+                    .flat_map(|(_, _, items)| items.iter().map(|(_, id)| id.as_str())),
+            )
+            .collect();
+        let ids: Vec<CatalogId> = self
+            .art_registry
+            .unknown()
+            .into_iter()
+            .filter(|id| !running.contains(id))
+            .filter_map(|id| CatalogId::new(id).ok())
+            .filter(|id| {
+                self.art_lookup_failed
+                    .get(id)
+                    .is_none_or(|(tries, at)| *tries < ART_LOOKUP_TRIES && *at <= now)
+            })
+            .take(MAX_LOOKUP_IDS)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        match self.catalog.songs(&storefront, &ids) {
+            Ok(pending) => self.art_lookup = Some((ids, pending)),
+            // No room right now is not the songs' fault; they are asked for again in a moment.
+            Err(_) => {
+                for id in ids {
+                    self.art_lookup_failed.entry(id).or_default().1 = now + ART_LOOKUP_BACKOFF;
+                }
+            }
+        }
     }
 
     /// Applies one batch of what a page shows and no longer shows.

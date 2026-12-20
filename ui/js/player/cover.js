@@ -2,6 +2,7 @@ import {bigArtHtml} from '../appleHiRes.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {albumTitle, curSong, flushSave, save, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
+import {patchCover} from '../ui/artRegistry.js';
 import {$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 
@@ -47,7 +48,10 @@ export function renderSideCover() {
  const s = curSong();
  const on = store.coverInSidebar === true && !!s;
  const html = on ? sideCoverHtml(s) : '';
- if (el._coverHtml !== html) { el.innerHTML = html; el._coverHtml = html; }
+ // Only the picture changed: it is laid on the cover that is there, so its arrow and link keep their focus.
+ const art = on ? bigCoverArt(s) : '', frame = html.replace(art, '');
+ if (el._coverHtml !== html && !(on && el._coverFrame === frame && patchCover(el.querySelector('.art:not(.song-ghost)'), art))) el.innerHTML = html;
+ el._coverHtml = html; el._coverFrame = frame;
  el.hidden = !on;
  const app = $('#app'); if (app && app.classList) app.classList.toggle('cover-side', on);
 }

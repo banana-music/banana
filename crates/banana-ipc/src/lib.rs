@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::fmt;
 
+pub mod art;
+pub use art::*;
+
 pub mod bridge;
 pub use bridge::*;
 
@@ -81,6 +84,8 @@ pub enum OpName {
     AppleMix,
     AppleBrowse,
     AppleHiResArt,
+    AppleArtDemand,
+    AppleArtMiss,
     // Player
     PlayerReport,
     Authorized,
@@ -185,6 +190,10 @@ pub enum Inbound {
     AppleHiResArt {
         art_url: String,
     },
+    /// Covers the page now shows, or no longer shows, by token.
+    AppleArtDemand(AppleArtDemand),
+    /// A cover the page was given and could not show.
+    AppleArtMiss(AppleArtMiss),
 }
 
 impl fmt::Debug for Inbound {
@@ -266,6 +275,12 @@ impl fmt::Debug for Inbound {
                 .field("refresh", &request.refresh)
                 .finish(),
             Self::AppleHiResArt { .. } => f.write_str("AppleHiResArt"),
+            Self::AppleArtDemand(demand) => f
+                .debug_struct("AppleArtDemand")
+                .field("add", &demand.add.len())
+                .field("remove", &demand.remove.len())
+                .finish(),
+            Self::AppleArtMiss(_) => f.write_str("AppleArtMiss"),
         }
     }
 }
@@ -559,6 +574,19 @@ pub enum Outbound {
         request: u32,
         art_url: String,
         hires_url: String,
+    },
+    /// The covers of queue entries: the playing song and the ones after it, at most [`MAX_ART_RECORDS`] in one message, and
+    /// only those that are new or changed. `reset` says the page forgets what it knew first. An entry keeps its cover
+    /// whichever page queued it. `generation` changes with the account; the page names it when it asks.
+    AppleArtBindings {
+        generation: u32,
+        reset: bool,
+        items: Vec<QueueArtBinding>,
+    },
+    /// Covers the page knows whose state changed, at most [`MAX_ART_RECORDS`] in one message.
+    AppleArtState {
+        generation: u32,
+        items: Vec<ArtRecord>,
     },
 }
 
@@ -1198,6 +1226,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleMix
                 | AppleBrowse
                 | AppleHiResArt
+                | AppleArtDemand
+                | AppleArtMiss
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1410,6 +1440,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::AppleHiResArt { art_url }
+        }
+        AppleArtDemand => {
+            let demand: crate::art::AppleArtDemand = parse(payload)?;
+            demand.validate()?;
+            Inbound::AppleArtDemand(demand)
+        }
+        AppleArtMiss => {
+            let miss: crate::art::AppleArtMiss = parse(payload)?;
+            miss.validate()?;
+            Inbound::AppleArtMiss(miss)
         }
         AppleSignOut | AppleRetry => {
             match payload {

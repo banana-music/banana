@@ -6,6 +6,7 @@ import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
 import {AB, browseAct, browseRowPlay, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
+import {installArtRegistry} from './ui/artRegistry.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send} from './host.js';
@@ -427,6 +428,7 @@ initHover();
 initShellResize();
 initShellZoom();
 installHiRes(document);
+installArtRegistry(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);

@@ -4,12 +4,13 @@ import {clamp, fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
 import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
+import {patchCover} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {logoLabel, scLogo, workLink} from '../soundcloud.js';
-import {barCoverHtml, coverInSidebar} from './cover.js';
+import {barCoverHtml, coverArt, coverInSidebar} from './cover.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
@@ -40,8 +41,9 @@ export function buildBar() {
 }
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
- const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, artKey(s.art), appleCreditKey(s)].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { $('#barNow').outerHTML = nowHtml(s); });
+ const s = curSong(), dur = s ? s.durationMs || 0 : 0, nowArt = s && s.apple ? artKey(s.art) : '';
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, appleCreditKey(s)].join('|') + '|' : '') + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { barCache.nowArt = nowArt; $('#barNow').outerHTML = nowHtml(s); });
+ setOnce('nowArt', nowArt, () => { if (!coverInSidebar() && !patchCover($('#barNow .barcover .art:not(.song-ghost)'), coverArt(s))) $('#barNow').outerHTML = nowHtml(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
  setOnce('next', !(s && S.canNext), v => { $('#nextBtn').disabled = v; });

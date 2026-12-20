@@ -46,6 +46,13 @@ export const artBroken = url => brokenArt.has(url);
    text, so a key built on the path alone would keep the placeholder drawn while it was broken. */
 export const artKey = url => url ? url + (brokenArt.has(url) ? '!' : '') : '';
 
+/* What an Apple song draws: the picture of its playing entry, else the one the host holds for its place in the queue, else the
+   newest thumbnail a page brought. One that failed to load gives way to the next that can be drawn. */
+export function settleArt(s) {
+ const all = [s.queueArt, s.boundArt, s.thumb].filter(Boolean);
+ s.art = all.find(url => !brokenArt.has(url)) || all[0];
+}
+
 export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
  // draws the cover.

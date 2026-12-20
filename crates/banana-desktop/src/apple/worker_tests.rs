@@ -20,7 +20,9 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 use banana_core::track::{PlainText, TrackMeta};
-use banana_ipc::{AppleArtistFailure, AppleBrowseArtKey, ArtistArtKind};
+use banana_ipc::{
+    AppleArtDemand, AppleArtMiss, AppleArtistFailure, AppleBrowseArtKey, ArtWant, ArtistArtKind,
+};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10169,4 +10171,307 @@ fn covers_asked_for_before_the_sign_in_is_confirmed_come_back_and_stay_held() {
     churn(&rig, "b");
     assert_eq!(state(&rig, covers[0].token), ArtState::Registered);
     assert_eq!(state(&rig, covers[1].token), ArtState::Ready);
+}
+
+// ---------- covers of the host's queue ----------
+
+/// The host's queue: the first id plays, the next 25 are pinned, the rest only have a token.
+fn queue_art(account: u32, ids: &[String]) -> WorkerMsg {
+    let rows = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| QueueArtRow {
+            entry: EntryId::from_raw(index as u64 + 1),
+            track: track(id),
+            place: match index {
+                0 => QueueArtPlace::Current,
+                1..=25 => QueueArtPlace::Next,
+                _ => QueueArtPlace::Later,
+            },
+        })
+        .collect();
+    WorkerMsg::Requests(vec![AppleRequest::QueueArt { account, rows }])
+}
+
+/// The last thing said about each entry: bindings first, then the states of their tokens.
+fn told(out: &[WorkerOut], known: &mut HashMap<u64, ArtRecord>) {
+    for event in events(out) {
+        match event {
+            AppleEvent::QueueArt { items, .. } => {
+                for item in items {
+                    known.insert(item.entry.get(), item.art.clone());
+                }
+            }
+            AppleEvent::ArtState { records, .. } => {
+                for record in records {
+                    for art in known.values_mut().filter(|art| art.token == record.token) {
+                        art.clone_from(record);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Polls until `done` holds for what was told. Fails after 20 s.
+fn told_until(
+    rig: &mut Rig,
+    known: &mut HashMap<u64, ArtRecord>,
+    done: impl Fn(&HashMap<u64, ArtRecord>) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done(known) {
+        assert!(Instant::now() < end, "never told: {known:?}");
+        let out = rig.drain(Duration::from_millis(10));
+        told(&out, known);
+    }
+}
+
+fn ready(art: &ArtRecord) -> bool {
+    art.state == ArtStatus::Ready && art.art_url.is_some()
+}
+
+fn song_lookups(rig: &Rig) -> usize {
+    rig.sent().iter().filter(|p| p.ends_with("/songs")).count()
+}
+
+#[test]
+fn the_playing_song_and_the_first_25_get_covers_also_when_nothing_ever_named_them() {
+    let ids = numbered("q", 40);
+    let playable: Vec<&'static str> = ids
+        .iter()
+        .map(|id| &*Box::leak(id.clone().into_boxed_str()))
+        .collect();
+    let mut rig = art_rig(&playable);
+    rig.link.0.lock().unwrap().lookup_art = Art::Own;
+    let mut known = HashMap::new();
+    let out = rig.send(queue_art(7, &ids));
+    told(&out, &mut known);
+    assert_eq!(known.len(), 40, "every entry has a token at once");
+    assert!(known.values().all(|art| art.state == ArtStatus::Registered));
+    told_until(&mut rig, &mut known, |known| {
+        (1..=26).all(|entry| ready(&known[&entry]))
+    });
+    assert!(
+        (27..=40).all(|entry| !ready(&known[&entry])),
+        "the rest is downloaded only while a page shows it"
+    );
+    assert_eq!(song_lookups(&rig), 2, "26 songs, 20 at most in one lookup");
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 26);
+    // The same queue again asks for nothing new.
+    let out = rig.send(queue_art(7, &ids));
+    told(&out, &mut known);
+    art_idle(&mut rig);
+    assert_eq!(song_lookups(&rig), 2);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 26);
+    // A row past them is on screen: looked up and downloaded, and released when it is gone.
+    let token = known[&30].token.clone();
+    let demand = |sequence, add: bool, revision| {
+        let want = ArtWant {
+            token: token.clone(),
+            revision,
+            visibility: ArtVisibility::Visible,
+        };
+        WorkerMsg::Requests(vec![AppleRequest::ArtDemand(AppleArtDemand {
+            generation: 7,
+            subscription: 5,
+            sequence,
+            add: if add { vec![want] } else { Vec::new() },
+            remove: if add { Vec::new() } else { vec![token.clone()] },
+        })])
+    };
+    rig.send(demand(1, true, known[&30].revision));
+    told_until(&mut rig, &mut known, |known| ready(&known[&30]));
+    assert_eq!(song_lookups(&rig), 3);
+    rig.send(demand(2, false, 0));
+    assert!(
+        !rig.worker
+            .art_registry
+            .is_wanted(ArtToken::from_bytes(token.bytes()))
+    );
+}
+
+#[test]
+fn a_queued_song_keeps_its_cover_after_its_page_and_shares_one_download_with_its_double() {
+    let mut rig = art_rig(&[]);
+    known_songs(&mut rig, &["101".to_owned(), "102".to_owned()]);
+    // The same song twice, under two entries. No page shows anything and no browse page is held.
+    let ids = ["101", "102", "101"].map(str::to_owned);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(1, &ids)), &mut known);
+    told_until(&mut rig, &mut known, |known| known.values().all(ready));
+    assert_eq!(known[&1], known[&3]);
+    assert_ne!(known[&1].token, known[&2].token);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+    assert_eq!(song_lookups(&rig), 0, "what is known is not looked up");
+    // Skip: the next song plays, the first one is gone but for its second entry. Nothing is downloaded again.
+    let out = rig.send(queue_art(1, &["102", "101"].map(str::to_owned)));
+    let mut after = HashMap::new();
+    told(&out, &mut after);
+    assert!(after.values().all(ready), "known at once: {after:?}");
+    art_idle(&mut rig);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_lost_cover_comes_back_once_and_a_foreign_or_old_report_is_answered_calmly() {
+    let mut rig = art_rig(&[]);
+    known_songs(&mut rig, &["101".to_owned()]);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(3, &["101".to_owned()])), &mut known);
+    told_until(&mut rig, &mut known, |known| ready(&known[&1]));
+    let first = known[&1].clone();
+    let miss = |generation, art: &ArtRecord| {
+        WorkerMsg::Requests(vec![AppleRequest::ArtMiss(AppleArtMiss {
+            generation,
+            token: art.token.clone(),
+            revision: art.revision,
+            art_url: art.art_url.clone().unwrap_or_default(),
+        })])
+    };
+    rig.worker.art.store.clear_thumbs();
+    rig.send(miss(3, &first));
+    told_until(&mut rig, &mut known, |known| {
+        ready(&known[&1]) && known[&1].art_url != first.art_url
+    });
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+    // The old path again: the answer is the cover as it stands, and nothing is downloaded.
+    let out = rig.send(miss(3, &first));
+    assert!(
+        events(&out).iter().any(|event| matches!(
+            event,
+            AppleEvent::ArtState { records, .. } if records[..] == [known[&1].clone()]
+        )),
+        "{out:?}"
+    );
+    // A token the worker never gave out is stale; another account's report is nobody's.
+    let foreign = ArtRecord {
+        token: ArtTokenText::from_bytes([9; 16]),
+        ..first.clone()
+    };
+    let out = rig.send(miss(3, &foreign));
+    assert!(
+        events(&out).iter().any(|event| matches!(
+            event,
+            AppleEvent::ArtState { records, .. } if records[0].state == ArtStatus::Stale
+        )),
+        "{out:?}"
+    );
+    assert!(rig.send(miss(2, &first)).is_empty());
+    art_idle(&mut rig);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn nothing_is_told_about_covers_after_a_sign_out_and_the_queue_waits_for_the_next_storefront() {
+    let mut rig = art_rig(&[]);
+    known_songs(&mut rig, &["101".to_owned()]);
+    rig.fetcher.delay.store(100, Ordering::SeqCst);
+    rig.send(queue_art(1, &["101".to_owned()]));
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    let mut late = art_idle(&mut rig);
+    late.extend(rig.drain(Duration::from_millis(150)));
+    let about_covers = |out: &[WorkerOut]| {
+        events(out).iter().any(|event| {
+            matches!(
+                event,
+                AppleEvent::QueueArt { .. } | AppleEvent::ArtState { .. }
+            )
+        })
+    };
+    assert!(!about_covers(&late), "{late:?}");
+    assert!(rig.worker.art.store.is_empty());
+    // A queue that comes before the storefront is known is bound as soon as it is.
+    let out = rig.send(queue_art(2, &["101".to_owned()]));
+    assert!(!about_covers(&out), "{out:?}");
+    rig.worker.storefront = Some(StorefrontId::new(FAKE_STOREFRONT).unwrap());
+    let out = rig.drain(Duration::from_millis(30));
+    assert!(
+        events(&out).iter().any(
+            |event| matches!(event, AppleEvent::QueueArt { account: 2, items } if items.len() == 1)
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_new_page_releases_what_the_old_one_asked_for_and_starts_its_own_count() {
+    let mut rig = art_rig(&[]);
+    let ids = numbered("p", 28);
+    known_songs(&mut rig, &ids);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(1, &ids)), &mut known);
+    let ask = |subscription, entry: u64| {
+        WorkerMsg::Requests(vec![AppleRequest::ArtDemand(AppleArtDemand {
+            generation: 1,
+            subscription,
+            sequence: 1,
+            add: vec![ArtWant {
+                token: known[&entry].token.clone(),
+                revision: known[&entry].revision,
+                visibility: ArtVisibility::Visible,
+            }],
+            remove: Vec::new(),
+        })])
+    };
+    let wanted = |rig: &Rig, entry: u64| {
+        let token = ArtToken::from_bytes(known[&entry].token.bytes());
+        rig.worker.art_registry.is_wanted(token)
+    };
+    rig.send(ask(1, 27));
+    assert!(wanted(&rig, 27));
+    rig.send(ask(1, 28));
+    assert!(!wanted(&rig, 28), "the same count again is an old batch");
+    rig.send(ask(2, 28));
+    assert!(wanted(&rig, 28) && !wanted(&rig, 27));
+}
+
+#[test]
+fn a_failed_cover_lookup_is_tried_again_and_a_song_apple_does_not_have_is_absent() {
+    let mut rig = art_rig(&["known"]);
+    rig.link.0.lock().unwrap().lookup_art = Art::Own;
+    let ids = ["known", "gone"].map(str::to_owned);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(1, &ids)), &mut known);
+    told_until(&mut rig, &mut known, |known| {
+        ready(&known[&1]) && known[&2].state == ArtStatus::Absent
+    });
+    let before = song_lookups(&rig);
+    rig.drain(Duration::from_millis(80));
+    assert_eq!(
+        song_lookups(&rig),
+        before,
+        "an answer is not asked for twice"
+    );
+}
+
+#[test]
+fn a_row_far_down_whose_record_was_pushed_out_gets_a_new_token_when_it_is_asked_for() {
+    let mut rig = art_rig(&[]);
+    let ids = numbered("r", 30);
+    known_songs(&mut rig, &ids);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(1, &ids)), &mut known);
+    let old = known[&30].clone();
+    rig.worker.register_songs(&songs_with_art(
+        &numbered("c", MAX_COLD_RECORDS + 10),
+        Art::Own,
+    ));
+    let out = rig.send(WorkerMsg::Requests(vec![AppleRequest::ArtDemand(
+        AppleArtDemand {
+            generation: 1,
+            subscription: 1,
+            sequence: 1,
+            add: vec![ArtWant {
+                token: old.token.clone(),
+                revision: old.revision,
+                visibility: ArtVisibility::Visible,
+            }],
+            remove: Vec::new(),
+        },
+    )]));
+    told(&out, &mut known);
+    assert_ne!(known[&30].token, old.token);
+    assert_eq!(known[&30].state, ArtStatus::Registered, "{:?}", known[&30]);
 }

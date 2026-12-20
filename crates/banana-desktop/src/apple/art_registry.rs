@@ -79,6 +79,16 @@ pub(crate) struct ArtItem {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ArtToken([u8; 16]);
 
+impl ArtToken {
+    pub(crate) fn from_bytes(raw: [u8; 16]) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 impl fmt::Debug for ArtToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ArtToken(..)")
@@ -87,7 +97,7 @@ impl fmt::Debug for ArtToken {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArtState {
-    /// Known, and nobody has asked for the image.
+    /// Known, and nobody has asked for the image. Also an item no answer has named a picture for yet.
     Registered,
     /// Waiting for a download slot, or downloading.
     Requested,
@@ -428,6 +438,40 @@ impl ArtRegistry {
         }
     }
 
+    /// Gives an item a token before any answer has said which picture it has, so a queue entry has one at once.
+    /// [`ArtRegistry::unknown`] lists the ones to look up.
+    pub(crate) fn register_unknown(&mut self, item: ArtItem) {
+        if !self.by_item.contains_key(&item) {
+            self.register(item, Err(ArtState::Registered));
+        }
+    }
+
+    /// The catalog songs somebody needs whose picture no answer has named yet, most urgent first.
+    pub(crate) fn unknown(&self) -> Vec<&str> {
+        let mut found: Vec<(ArtPriority, u64, &str)> = self
+            .queued
+            .union(&self.demanded)
+            .filter_map(|token| {
+                let record = self.records.get(token)?;
+                let song = record.item.namespace == ArtNamespace::Catalog
+                    && record.item.resource == ArtResource::Song;
+                (song && record.asset == Err(ArtState::Registered)).then_some((
+                    record.priority()?,
+                    record.tick,
+                    record.item.id.as_str(),
+                ))
+            })
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(_, _, id)| id).collect()
+    }
+
+    pub(crate) fn is_unknown(&self, token: ArtToken) -> bool {
+        self.records
+            .get(&token)
+            .is_some_and(|record| record.asset == Err(ArtState::Registered))
+    }
+
     pub(crate) fn token_of(&self, item: &ArtItem) -> Option<ArtToken> {
         self.by_item.get(item).copied()
     }
@@ -525,6 +569,34 @@ impl ArtRegistry {
             if !known {
                 self.want(token, now);
             }
+        }
+        self.evict_cold();
+    }
+
+    /// Asks again for pinned covers whose downloads all failed, once their rest is over.
+    pub(crate) fn rearm_pins(&mut self, now: Duration) {
+        let rested: Vec<String> = self
+            .queued
+            .iter()
+            .filter_map(|token| self.records.get(token)?.asset.as_ref().ok())
+            .filter(|source| {
+                self.assets.get(*source).is_some_and(|asset| {
+                    asset.state == ArtState::TransientFailure
+                        && asset.not_before.is_none_or(|at| at <= now)
+                })
+            })
+            .cloned()
+            .collect();
+        for source in rested {
+            self.want_source(&source, now);
+        }
+    }
+
+    /// Releases everything the page asked for: that page is gone, and the next one counts its batches from the start.
+    pub(crate) fn release_demand(&mut self) {
+        self.sequence = None;
+        for token in std::mem::take(&mut self.demanded) {
+            self.set_lease(token, |record| record.demand = None);
         }
         self.evict_cold();
     }
@@ -883,7 +955,7 @@ impl ArtRegistry {
         ArtToken(raw)
     }
 
-    fn is_wanted(&self, token: ArtToken) -> bool {
+    pub(crate) fn is_wanted(&self, token: ArtToken) -> bool {
         self.records
             .get(&token)
             .is_some_and(|record| record.priority().is_some())
@@ -935,10 +1007,10 @@ impl ArtRegistry {
                     .insert(token);
             }
             Err(reason) => {
-                if reason == ArtState::Rejected {
-                    self.counters.rejected += 1;
-                } else {
-                    self.counters.absent += 1;
+                match reason {
+                    ArtState::Rejected => self.counters.rejected += 1,
+                    ArtState::Absent => self.counters.absent += 1,
+                    _ => {}
                 }
                 record.asset = Err(reason);
             }

@@ -19,6 +19,7 @@ import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackAr
 import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated, cancelRelated} from './radio.js';
 import {onAppleBrowseArt, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
+import {onArtBindings, onArtState, settleQueueArt} from './ui/artRegistry.js';
 import {WIRE, cleanMix} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
@@ -385,7 +386,7 @@ export function applySnapshot(p) {
  // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
  // that changes the song (those default to Next).
  if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
- const artChanged = endQueueArt();
+ const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
  if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  S.playPending = open && !!field(p, 'playPending', 'play_pending');
@@ -608,6 +609,8 @@ export function onBridge(m) {
    case WIRE.out.browseArt: onAppleBrowseArt(m.payload); break;
    case WIRE.out.browseMeta: onAppleBrowseMeta(m.payload); break;
    case WIRE.out.hiResArt: onAppleHiResArt(m.payload); break;
+   case WIRE.out.artBindings: onArtBindings(m.payload); break;
+   case WIRE.out.artState: onArtState(m.payload); break;
    case 'error': if (onLinkError(m.payload && m.payload.code)) break; if (onAppleError(m.payload && m.payload.code)) break; if (!Q && !recentPull()) toast('Banana could not do that. Try again.'); break;
   }
  } catch { console.warn('banana bridge: message ' + m.op + ' ignored'); }

@@ -705,6 +705,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
+        OpName::AppleArtDemand,
+        OpName::AppleArtMiss,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -2916,4 +2918,139 @@ fn shared_reference_and_collection_fixtures_keep_providers_and_namespaces_distin
         handle,
     );
     assert_ne!(library_ref, catalog_ref);
+}
+
+/// A cover is asked for by token only: exact fields, bounded lists, and never an address.
+#[test]
+fn cover_demand_and_misses_decode_from_the_page_only_and_within_their_bounds() {
+    let token = "0123456789abcdef0123456789abcdef";
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+    let want = json!({"token": token, "revision": 1, "visibility": "visible"});
+    let demand = |add: Vec<Value>, remove: Vec<&str>| json!({"generation": 1, "subscription": 9, "sequence": 2, "add": add, "remove": remove});
+    let Ok((_, Inbound::AppleArtDemand(decoded))) =
+        run("appleArtDemand", demand(vec![want.clone()], vec![token]))
+    else {
+        panic!("a valid demand decodes");
+    };
+    assert_eq!(decoded.add[0].visibility, ArtVisibility::Visible);
+    assert_eq!(
+        ArtTokenText::from_bytes(decoded.remove[0].bytes()),
+        decoded.add[0].token,
+        "a token survives the way to bytes and back"
+    );
+    assert!(run("appleArtDemand", demand(vec![want.clone(); 64], vec![])).is_ok());
+    assert_eq!(
+        run(
+            "appleArtDemand",
+            demand(vec![want.clone(); 64], vec![token])
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    for bad in [
+        demand(
+            vec![json!({"token": token.to_uppercase(), "revision": 1, "visibility": "visible"})],
+            vec![],
+        ),
+        demand(
+            vec![json!({"token": token, "revision": 1, "visibility": "current"})],
+            vec![],
+        ),
+        demand(
+            vec![json!({"token": token, "revision": 1, "visibility": "near", "url": "https://x"})],
+            vec![],
+        ),
+        demand(vec![], vec!["https://is1-ssl.mzstatic.com/x.jpg"]),
+        json!({"generation": 1, "sequence": 2, "add": [], "remove": []}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            run("appleArtDemand", bad.clone()).unwrap_err(),
+            IpcError::Schema,
+            "{bad}"
+        );
+    }
+    let miss = |url: &str| json!({"generation": 1, "token": token, "revision": 1, "art_url": url});
+    let shown = "/art/0123456789abcdef0123456789abcdef.jpg";
+    let (_, message) = run("appleArtMiss", miss(shown)).unwrap();
+    assert!(matches!(&message, Inbound::AppleArtMiss(miss) if miss.art_url == shown));
+    assert!(
+        !format!("{message:?}").contains("0123"),
+        "neither the token nor the path is ever formatted"
+    );
+    assert_eq!(
+        run(
+            "appleArtMiss",
+            miss("https://is1-ssl.mzstatic.com/x/300x300bb.jpg")
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        for (op, payload) in [
+            ("appleArtDemand", demand(vec![], vec![])),
+            ("appleArtMiss", miss(shown)),
+        ] {
+            assert_eq!(
+                decode(&input(&envelope(name, op, payload)), sender).unwrap_err(),
+                IpcError::NotAllowed
+            );
+        }
+    }
+}
+
+#[test]
+fn a_full_cover_message_has_the_agreed_shape_and_fits_one_frame() {
+    let record = |n: u8| ArtRecord {
+        token: ArtTokenText::from_bytes([n; 16]),
+        revision: u32::MAX,
+        state: ArtStatus::Ready,
+        art_url: Some(format!("/art/{}.jpg", "f".repeat(32))),
+        retry_ms: Some(u32::MAX),
+    };
+    let one = Outbound::AppleArtBindings {
+        generation: 4,
+        reset: true,
+        items: vec![QueueArtBinding {
+            entry: banana_core::ids::EntryId::from_raw(7),
+            art: ArtRecord {
+                retry_ms: None,
+                ..record(1)
+            },
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&one).unwrap(),
+        json!({"op": "appleArtBindings", "payload": {"generation": 4, "reset": true, "items": [
+            {"entry": 7, "art": {"token": "01".repeat(16), "revision": u32::MAX, "state": "ready",
+             "artUrl": format!("/art/{}.jpg", "f".repeat(32))}}
+        ]}})
+    );
+    assert!(!format!("{one:?}").contains("ffff"), "{one:?}");
+    let full = Outbound::AppleArtBindings {
+        generation: u32::MAX,
+        reset: false,
+        items: (0..MAX_ART_RECORDS as u8)
+            .map(|n| QueueArtBinding {
+                entry: banana_core::ids::EntryId::from_raw(u64::MAX),
+                art: record(n),
+            })
+            .collect(),
+    };
+    assert!(encode(&full).unwrap().len() < MAX_FRAME_BYTES / 2);
+    let states = Outbound::AppleArtState {
+        generation: 4,
+        items: vec![ArtRecord {
+            state: ArtStatus::Failed,
+            art_url: None,
+            retry_ms: Some(1500),
+            ..record(2)
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&states).unwrap(),
+        json!({"op": "appleArtState", "payload": {"generation": 4, "items": [
+            {"token": "02".repeat(16), "revision": u32::MAX, "state": "failed", "retryMs": 1500}
+        ]}})
+    );
 }

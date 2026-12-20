@@ -22,10 +22,12 @@ use std::collections::{HashSet, VecDeque};
 mod apple;
 mod demo_library;
 mod local;
+mod queue_art;
 mod soundcloud;
 mod startup;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
+pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
 pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
 pub use startup::StartupRegistration;
 
@@ -708,7 +710,11 @@ impl Router {
             Inbound::AddSoundCloudLink(permalink) if embedded && self.soundcloud.enabled => {
                 return self.soundcloud.request_link(permalink);
             }
-            Inbound::Activate => return vec![self.snapshot_message(self.session.snapshot())],
+            Inbound::Activate => {
+                let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
+                outbound.extend(self.queue_art_messages());
+                return outbound;
+            }
             Inbound::Quit => {
                 self.quit = true;
                 return Vec::new();
@@ -734,6 +740,7 @@ impl Router {
                 }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
+                outbound.extend(self.queue_art_messages());
                 return outbound;
             }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
@@ -806,7 +813,9 @@ impl Router {
             | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleMix { .. }
             | Inbound::AppleBrowse(_)
-            | Inbound::AppleHiResArt { .. } => {
+            | Inbound::AppleHiResArt { .. }
+            | Inbound::AppleArtDemand(_)
+            | Inbound::AppleArtMiss(_) => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

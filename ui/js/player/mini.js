@@ -1,6 +1,7 @@
 import {hasOp, send} from '../host.js';
 import {S, artistName, curSong, save, store} from '../state.js';
-import {artHtml, songCover} from '../ui/art.js';
+import {artHtml, artKey, songCover} from '../ui/art.js';
+import {patchCover} from '../ui/artRegistry.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
@@ -43,7 +44,12 @@ export function renderMini() {
  if (!active) return;
  const r = $('#mini'); if (!r) return;
  const s = curSong();
- const key = JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s && s.art, S.cur && S.cur.key]);
+ const key = JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', S.cur && S.cur.key]), cover = s ? artKey(songCover(s.id).art) : '';
+ if (cache.song === key && cache.cover !== cover) {
+  const art = part('art');
+  if (art && !patchCover(art.querySelector('.art:not(.song-ghost)'), artHtml(songCover(s.id)))) art.innerHTML = artHtml(songCover(s.id));
+ }
+ cache.cover = cover;
  if (cache.song !== key) {
   cache.song = key;
   const art = part('art'), head = part('head');

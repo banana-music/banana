@@ -3,6 +3,7 @@ import {S, album, albumTitle, artistName, curSong} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {artKey, coverTint, songCover} from '../ui/art.js';
+import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
 import {parseColor, rgba} from '../logic/color.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -13,7 +14,7 @@ import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
 import {curFixButtons} from './bar.js';
 import {bigCoverArt} from './cover.js';
-import {UP_NEXT_CAP, restoreUpRowFocus, upFocusSpec, upRowHtml} from './nowplaying.js';
+import {restoreUpRowFocus, restoreUpScroll, upFocusSpec, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
@@ -119,7 +120,7 @@ export function toolsHtml() {
   '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>';
 }
 export function queueHtml() {
- const up = S.up.slice(0, UP_NEXT_CAP);
+ const up = S.up.slice(0, upShown.fs);
  return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
   '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued. Songs you play next show up here.') + '</div>') + '</div>';
 }
@@ -142,14 +143,20 @@ function tint(s) {
  const light = document.documentElement.classList.contains('light');
  r.style.setProperty('--fs-tint', rgb ? rgba(rgb, light ? .3 : .5) : 'transparent');
 }
-const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : '', s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
+const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art && !s.apple ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : '', s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
 
 /* Redraws what changed. Called by onPlayerChange with every player change; cheap and silent while closed. */
 export function renderFullscreen() {
  if (!open) return;
  const r = root(); if (!r) return;
  const s = curSong();
- const key = songKey(s);
+ const key = songKey(s), cover = s && s.apple ? artKey(s.art) : '';
+ if (cache.song === key && cache.cover !== cover) {
+  const art = part('art');
+  if (art && !patchCover(art.querySelector('.fsart:not(.song-ghost)'), artHtml(s))) art.innerHTML = artHtml(s);
+  tint(s);
+ }
+ cache.cover = cover;
  if (cache.song !== key) {
   cache.song = key;
   const art = part('art'), head = part('head');
@@ -167,8 +174,10 @@ export function renderFullscreen() {
  if (q) {
   q.hidden = !queueOpen;
   if (queueOpen) {
-   const qk = JSON.stringify([autoplayNotice(), ...S.up.slice(0, UP_NEXT_CAP).map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
-   if (cache.queue !== qk) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q); q.innerHTML = queueHtml(); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+   const qk = JSON.stringify([autoplayNotice(), ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || ''])]);
+   const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
+   if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+   cache.covers = covers;
   }
  }
  syncTransport(r, cache);

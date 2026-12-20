@@ -8,7 +8,8 @@ import {parseSearchQuery} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
-import {artArrived, artBroken} from './ui/art.js';
+import {artArrived, artBroken, settleArt} from './ui/art.js';
+import {dropArtRegistry} from './ui/artRegistry.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
@@ -61,7 +62,7 @@ export function onAppleStatus(p) {
  clearWait();
  if (st.state !== 'connected') { dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
- if (st.state === 'signedOut') forgetArtistLinks();
+ if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
  repaintCard();
  // Home changes with the connection: its Apple section appears or goes, and a signed out Home offers the way to connect.
  if (route.name === 'home' && was !== st.state) renderView({keepFocus: true});
@@ -205,7 +206,7 @@ export function setThumb(s, art) {
  if (art) artArrived(art);
  if (s.thumb === art) { if (revived) refreshPlayerFor(s); return revived; }
  s.thumb = art;
- s.art = s.queueArt || s.thumb;
+ settleArt(s);
  refreshPlayerFor(s);
  return true;
 }
@@ -282,7 +283,7 @@ export function appleEntrySong(v) {
 const QA = {open: false, arts: new Map(), held: new Set(), changed: false};
 function applyQueueArt(s, id, art) {
  const before = s.art;
- s.queueArt = art; s.art = art || s.thumb;
+ s.queueArt = art; settleArt(s);
  if (art) QA.held.add(id); else QA.held.delete(id);
  if (s.art !== before) QA.changed = true;
 }
