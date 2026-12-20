@@ -9447,6 +9447,38 @@ fn more_demanded_covers_than_the_queue_holds_are_deferred_and_all_arrive() {
 }
 
 #[test]
+fn a_cover_that_found_no_room_and_scrolled_away_arrives_when_it_is_shown_again() {
+    let mut rig = art_rig(&[]);
+    let bindings = known_songs(&mut rig, &numbered("d", MAX_BACKGROUND_ART_QUEUE + 40));
+    let mut sequence = 0;
+    for batch in bindings.chunks(MAX_DEMAND_BATCH) {
+        sequence += 1;
+        demand(&mut rig, sequence, batch, ArtPriority::Visible);
+    }
+    let waiting: Vec<ArtBinding> = bindings
+        .into_iter()
+        .filter(|binding| state(&rig, binding.token) == ArtState::Deferred)
+        .take(MAX_DEMAND_BATCH)
+        .collect();
+    assert!(!waiting.is_empty());
+    let away = ArtDemand {
+        sequence: sequence + 1,
+        add: Vec::new(),
+        remove: waiting.iter().map(|binding| binding.token).collect(),
+    };
+    assert!(rig.worker.apply_demand(away, &mut Vec::new()).accepted);
+    art_idle(&mut rig);
+    for binding in &waiting {
+        assert_eq!(state(&rig, binding.token), ArtState::Registered);
+    }
+    demand(&mut rig, sequence + 2, &waiting, ArtPriority::Visible);
+    art_idle(&mut rig);
+    for binding in &waiting {
+        assert_eq!(state(&rig, binding.token), ArtState::Ready);
+    }
+}
+
+#[test]
 fn search_covers_the_full_queue_had_no_room_for_still_arrive() {
     let mut rig = art_rig(&[]).showing();
     let mut out = Vec::new();

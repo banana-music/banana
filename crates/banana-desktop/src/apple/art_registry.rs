@@ -756,19 +756,23 @@ impl ArtRegistry {
         }
     }
 
-    /// The most urgent deferred source, oldest first, now that there is room.
+    /// The most urgent deferred source, oldest first, now that there is room. One nobody needs any more stops waiting, so
+    /// whoever asks for it again has it downloaded.
     pub(crate) fn next_deferred(&mut self) -> Option<ArtworkUrl> {
-        let waiting = std::mem::take(&mut self.deferred);
-        self.deferred = waiting
-            .into_iter()
-            .filter(|source| {
-                self.priority(source).is_some()
-                    && self
-                        .assets
-                        .get(source)
-                        .is_some_and(|asset| asset.state == ArtState::Deferred)
-            })
-            .collect();
+        for source in std::mem::take(&mut self.deferred) {
+            let needed = self.priority(&source).is_some();
+            let Some(asset) = self.assets.get_mut(&source) else {
+                continue;
+            };
+            if asset.state != ArtState::Deferred {
+                continue;
+            }
+            if needed {
+                self.deferred.push(source);
+            } else {
+                asset.state = ArtState::Registered;
+            }
+        }
         let best = (0..self.deferred.len())
             .min_by_key(|&index| (self.priority(&self.deferred[index]), index))?;
         let source = self.deferred.remove(best);
