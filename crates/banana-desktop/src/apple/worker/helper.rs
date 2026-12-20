@@ -1,0 +1,154 @@
+//! Helper commands and notices, account resets and supervisor diagnostics.
+
+use super::*;
+
+impl<P: HelperPort> Worker<P> {
+    /// Everything the worker holds for the account that is signing out: its storefront, its work in flight and the images that
+    /// its searches were waiting for. Run for the page's Sign out and for a sign-out the helper reports, before any answer is
+    /// settled.
+    pub(super) fn forget_account_work(&mut self) {
+        self.storefront = None;
+        self.drop_old_account_work();
+        // Nothing of the signed out account is waiting for an image any more; downloads already running fail the new store
+        // epoch when they finish, so they neither insert nor report.
+        self.art_queue.clear();
+        self.play_after_thumb.clear();
+    }
+
+    /// Searches, artist pages and artist lookups of an earlier account are not answered: the host forgot them with that
+    /// account, and a late answer must not give its songs or artists to the next one. Work for the player (the engine's
+    /// lookups) and the account's own reads go on.
+    pub(super) fn drop_old_account_work(&mut self) {
+        // Playback lookups in flight (or waiting for their storefront) belong to the account that asked: their answers are
+        // told apart by this number, since the engine may still be waiting for the item and asks again. Browse state
+        // reports the same generation, so old browse pages, cursors and allowlist entries retire with the account.
+        self.artist_play = None;
+        self.artist_play_seeds.clear();
+        self.account_gen = self.account_gen.wrapping_add(1);
+        self.browse.generation = u64::from(self.account_gen);
+        // Covers and in-flight artwork fetches of the retiring account do not survive the generation change: the
+        // shared cover list is dropped and the store epoch moves atomically, so downloads started before this point
+        // cannot insert their bytes when they finish.
+        self.art.store.clear_thumbs();
+        self.art_registry.reset();
+        self.art_queue_tracks.clear();
+        // The host sends its queue again once the sign-in is confirmed.
+        self.art_account = None;
+        self.art_rows.clear();
+        self.art_rows_due = false;
+        self.art_subscription = None;
+        self.art_lookup = None;
+        self.art_lookup_failed.clear();
+        self.picture_pages.clear();
+        self.waiting.retain(|waiting| {
+            !matches!(
+                waiting,
+                Waiting::Search(..)
+                    | Waiting::Artist(..)
+                    | Waiting::ArtistExtras(..)
+                    | Waiting::Mix(..)
+                    | Waiting::Artists(..)
+                    | Waiting::Storefront(_, _, AfterStorefront::Search(..))
+                    | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
+                    | Waiting::Storefront(_, _, AfterStorefront::Mix { .. })
+                    | Waiting::Library(..)
+            )
+        });
+        self.queued_artist_extras.clear();
+        self.mix = None;
+        self.artist_of.clear();
+        self.artist_asked.clear();
+        // Large covers asked by the old account: nobody waits for them any more and none is started. A download already
+        // running finishes and is dropped by its generation.
+        self.hires_queued = None;
+        self.hires_waiters.clear();
+        self.hires_failed.clear();
+    }
+
+    pub(super) fn send(&mut self, command: &HelperCommand, out: &mut Vec<WorkerOut>) {
+        if self.port.send(command).is_err() {
+            out.push(WorkerOut::Log("apple command not sent".into()));
+        }
+    }
+
+    pub(super) fn notice(&mut self, notice: Notice, out: &mut Vec<WorkerOut>) {
+        match &notice {
+            Notice::Status(Status::Recovering | Status::Unavailable(_)) => {
+                self.drain_diagnostics(out);
+                // The helper is being replaced or restarted: nothing read from the previous one may be reused. The
+                // account generation rises and old evidence reads, searches, artist pages, lookups and browse state
+                // are retired together.
+                self.forget_account_work();
+                self.signed_in = false;
+                self.invalidate_browse(AppleBrowseFailure::Expired, out);
+            }
+            Notice::Event(received) => match &received.event {
+                Event::AuthStatus(auth) => {
+                    let signed_in = auth.state == AuthState::SignedIn;
+                    // The helper names no account. Another account's sign-in is always preceded by a sign-out or a restart of
+                    // the helper, so a repeated "signed in" keeps everything; covers rely on that like the rest of this worker.
+                    if signed_in && !self.signed_in {
+                        // A new sign-in may be another account: read its storefront for the evidence.
+                        self.storefront = None;
+                        self.drop_old_account_work();
+                        self.invalidate_browse(AppleBrowseFailure::Stale, out);
+                        self.with_storefront(AfterStorefront::Account, out);
+                    }
+                    // A sign-out the helper reports ends the account as much as the page's Sign out does. Also when the worker
+                    // took the account for signed out already (an expired authorization), since the router wipes it either way.
+                    if auth.state == AuthState::SignedOut {
+                        self.forget_account_work();
+                        self.signed_in = false;
+                        self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
+                    }
+                    if matches!(auth.state, AuthState::SignedIn | AuthState::SignedOut) {
+                        self.signed_in = signed_in;
+                    }
+                }
+                Event::NowPlaying(NowPlaying::Item(track)) => {
+                    if let (Some((entry, id)), Some(url)) =
+                        (self.engine.current_item(), track.artwork.as_ref())
+                        && id == track.id
+                    {
+                        self.register_playing(&track.id, url);
+                        self.fetch_art(entry, url.clone(), out);
+                    }
+                    // The song now playing links to its artist even when no page of Banana showed it before: a restored
+                    // queue, a library or playlist row, a song started from Home.
+                    if let Some((_, id)) = self.engine.current_item()
+                        && id == track.id
+                        && let Ok(id) = CatalogId::new(id)
+                    {
+                        self.artist_links_for(vec![id], out);
+                    }
+                }
+                _ => {}
+            },
+            Notice::Status(_) | Notice::Dropped { .. } => {}
+        }
+        let engine_out = self.engine.notice(self.now(), notice, &mut self.port);
+        self.engine_out(engine_out, out);
+    }
+
+    pub(super) fn drain_diagnostics(&mut self, out: &mut Vec<WorkerOut>) {
+        let lines = (self.diagnostics)();
+        out.extend(
+            unseen(&self.logged_diagnostics, &lines)
+                .iter()
+                .map(|line| WorkerOut::Log(line.clone())),
+        );
+        self.logged_diagnostics = lines;
+    }
+
+    /// Starts a download thread. `false` when it did not start.
+    pub(super) fn spawn(&self, name: &'static str, job: impl FnOnce() + Send + 'static) -> bool {
+        #[cfg(test)]
+        if self.fail_spawn.contains(&name) {
+            return false;
+        }
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(job)
+            .is_ok()
+    }
+}

@@ -55,14 +55,82 @@ fn a_forwarded_notice_never_reaches_the_log_with_its_content() {
         assert!(!line.contains("eyJ") && !line.contains("private"), "{line}");
     }
     // The source never formats a value with Debug into a log line.
-    for (name, source) in [
-        ("worker.rs", include_str!("../../worker.rs")),
-        ("engine.rs", include_str!("../../engine.rs")),
-    ] {
-        let runtime = source.split("#[cfg(test)]").next().unwrap_or(source);
+    for (name, source) in RUNTIME_SOURCES {
         assert!(
-            !formats_with_debug(runtime),
+            !formats_with_debug(runtime(source)),
             "{name} formats a value with Debug"
+        );
+    }
+}
+
+/// The runtime source of the worker, each of its modules, and the engine.
+const RUNTIME_SOURCES: [(&str, &str); 17] = [
+    ("worker.rs", include_str!("../../worker.rs")),
+    ("worker/art.rs", include_str!("../art.rs")),
+    ("worker/artist.rs", include_str!("../artist.rs")),
+    ("worker/artist_play.rs", include_str!("../artist_play.rs")),
+    ("worker/browse.rs", include_str!("../browse.rs")),
+    ("worker/browse_jobs.rs", include_str!("../browse_jobs.rs")),
+    ("worker/browse_pages.rs", include_str!("../browse_pages.rs")),
+    ("worker/browse_state.rs", include_str!("../browse_state.rs")),
+    ("worker/helper.rs", include_str!("../helper.rs")),
+    ("worker/hires.rs", include_str!("../hires.rs")),
+    ("worker/mix.rs", include_str!("../mix.rs")),
+    ("worker/page_art.rs", include_str!("../page_art.rs")),
+    (
+        "worker/playlist_counts.rs",
+        include_str!("../playlist_counts.rs"),
+    ),
+    ("worker/queue_art.rs", include_str!("../queue_art.rs")),
+    ("worker/settle.rs", include_str!("../settle.rs")),
+    ("worker/storefront.rs", include_str!("../storefront.rs")),
+    ("engine.rs", include_str!("../../engine.rs")),
+];
+
+/// A source without its test module. Only a test module at the top level ends the runtime code: a `#[cfg(test)]` field
+/// or statement inside it does not.
+fn runtime(source: &str) -> &str {
+    let mut at = 0;
+    let mut lines = source.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.trim_end() == "#[cfg(test)]"
+            && lines.peek().is_some_and(|next| next.starts_with("mod "))
+        {
+            return &source[..at];
+        }
+        at += line.len();
+    }
+    source
+}
+
+/// A new worker module is scanned too: every `.rs` file beside `tests.rs` is in [`RUNTIME_SOURCES`].
+#[test]
+fn the_debug_scan_reads_every_worker_module() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/apple/worker");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".rs") && name != "tests.rs" {
+            found.push(format!("worker/{name}"));
+        }
+    }
+    assert!(!found.is_empty());
+    for name in &found {
+        assert!(
+            RUNTIME_SOURCES.iter().any(|(known, _)| known == name),
+            "{name} is not in the Debug scan"
+        );
+    }
+    // Each listed source is cut only at its test module, so the whole runtime part is read.
+    for (name, source) in RUNTIME_SOURCES {
+        let rest = &source[runtime(source).len()..];
+        assert!(
+            rest.is_empty() || rest.starts_with("#[cfg(test)]"),
+            "{name}"
+        );
+        assert!(
+            !runtime(source).contains("\nmod tests"),
+            "{name} keeps a test module in its runtime part"
         );
     }
 }
