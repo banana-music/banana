@@ -153,6 +153,12 @@ pub(crate) struct ArtDemandReply {
     pub(crate) retry_after: Option<Duration>,
 }
 
+/// Which page bindings the host needs again. A new account or a token older than our history needs every page.
+pub(crate) enum PageArtReplay {
+    All,
+    Items(HashSet<u64>),
+}
+
 /// How a background cover download ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ArtFetched {
@@ -239,6 +245,8 @@ pub(crate) struct ArtRegistry {
     /// Records nobody leases, least recently used first.
     cold: BTreeMap<u64, ArtToken>,
     cold_bytes: usize,
+    /// Recent evictions, oldest first. Keep only the opaque token and a fingerprint, never an id or URL.
+    evicted: VecDeque<(ArtToken, u64)>,
     demanded: HashSet<ArtToken>,
     queued: HashSet<ArtToken>,
     sequence: Option<u64>,
@@ -299,6 +307,7 @@ impl ArtRegistry {
             by_path: HashMap::new(),
             cold: BTreeMap::new(),
             cold_bytes: 0,
+            evicted: VecDeque::new(),
             demanded: HashSet::new(),
             queued: HashSet::new(),
             sequence: None,
@@ -1098,6 +1107,26 @@ impl ArtRegistry {
         }
     }
 
+    /// An old token can be reported more than once, including after its replacement reached another page.
+    pub(crate) fn page_replay(&self, forgotten: &[ArtToken]) -> PageArtReplay {
+        let mut items = HashSet::new();
+        for token in forgotten {
+            let Some((_, key)) = self.evicted.iter().rev().find(|(old, _)| old == token) else {
+                return PageArtReplay::All;
+            };
+            items.insert(*key);
+        }
+        PageArtReplay::Items(items)
+    }
+
+    /// A collision can only include an extra slot. Binding still uses the full item and its own source.
+    pub(crate) fn should_replay(&self, replay: &PageArtReplay, item: &ArtItem) -> bool {
+        match replay {
+            PageArtReplay::All => true,
+            PageArtReplay::Items(items) => items.contains(&self.by_item.hasher().hash_one(item)),
+        }
+    }
+
     fn evict_cold(&mut self) {
         while self.cold.len() > MAX_COLD_RECORDS || self.cold_bytes > MAX_COLD_BYTES {
             let Some((_, token)) = self.cold.pop_first() else {
@@ -1107,6 +1136,12 @@ impl ArtRegistry {
             if let Some(record) = self.records.remove(&token) {
                 self.cold_bytes -= record.bytes;
                 self.by_item.remove(&record.item);
+                // Remember up to one full set of live demands. Reset drops the history with the account.
+                if self.evicted.len() == MAX_LIVE_DEMAND {
+                    self.evicted.pop_front();
+                }
+                let key = self.by_item.hasher().hash_one(&record.item);
+                self.evicted.push_back((token, key));
                 self.counters.evicted += 1;
             }
         }
