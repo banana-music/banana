@@ -239,6 +239,7 @@ impl Worker {
         }
         self.update_resampler();
         self.update_device_switch();
+        self.release_idle_exclusive();
         self.fill();
         #[cfg(test)]
         self.report_feed();
@@ -319,6 +320,21 @@ impl Worker {
         }
     }
 
+    /// An exclusive device is held only while a song plays. Paused, at the end of the queue, after a song that failed or
+    /// with a queue loaded paused, it goes back to Windows so other apps can play through it, and Play opens it again
+    /// at the same second.
+    fn release_idle_exclusive(&mut self) {
+        if self.playing || !self.stream.as_ref().is_some_and(LiveStream::is_exclusive) {
+            return;
+        }
+        if self.current_ready {
+            self.restart_output();
+        } else {
+            // Nothing is ready to play from here, so there is no place to keep.
+            self.drop_stream();
+        }
+    }
+
     fn report(&self, report: PlayerReport) {
         let _ = self.reports.send(report);
     }
@@ -355,11 +371,7 @@ impl Worker {
                         position_ms: self.position_ms,
                     });
                 }
-                // A paused player gives an exclusive device back, so other apps can play through it. Play opens it
-                // again at the same second.
-                if self.stream.as_ref().is_some_and(LiveStream::is_exclusive) {
-                    self.restart_output();
-                }
+                // The step gives an exclusive device back (see `release_idle_exclusive`).
             }
             PlayerCommand::Seek { position_ms } => self.seek(position_ms),
             PlayerCommand::SetVolume { percent, muted } => {

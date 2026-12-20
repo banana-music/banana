@@ -902,15 +902,17 @@ mod wave5_local {
         assert_eq!(queue_of(&router), (None, false, 0, Vec::new()));
     }
 
+    /// An older Banana saved the local songs left waiting behind an Apple Music or SoundCloud song, with no current song.
+    /// Such a file is not the queue that was playing, so its songs stay out; Shuffle and Repeat come back.
     #[test]
-    fn with_no_local_song_current_the_local_queue_comes_back_with_nothing_playing() {
+    fn a_saved_queue_with_no_current_song_brings_back_no_songs() {
         let mut router = resuming_router();
         router.stage_resume(Some(saved(None, 0, &[2, 3])));
         router.restore_paused();
-        assert_eq!(queue_of(&router), (None, false, 0, local(&[2, 3])));
-        // Play starts the first of them.
-        ui(&mut router, "togglePlay", json!({}));
-        assert_eq!(queue_of(&router).0, Some(TrackIdentity::Local(song_id(2))));
+        assert_eq!(queue_of(&router), (None, false, 0, Vec::new()));
+        let state = router.resume_state().unwrap().2;
+        assert!(state.shuffle);
+        assert_eq!(state.repeat, banana_core::queue::RepeatMode::All);
     }
 
     #[test]

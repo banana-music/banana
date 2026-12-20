@@ -119,6 +119,8 @@ test('the Apple Music card shows the plan\'s line and at most the plan\'s button
   assert.match(card(), /<button class="btn ghost" data-act="appleRetry">Retry<\/button>/);
   status('connected');
   assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
+  // With the route on, Resume says Apple Music songs do not come back after a restart.
+  assert.match(sectionHtml('playback'), /Apple Music and SoundCloud songs are not saved, so they do not come back/);
 });
 
 test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {

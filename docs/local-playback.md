@@ -38,10 +38,14 @@ flowchart TD
 ```
 
 - **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. `decode.rs` refuses `.opus` files, so the scanner lists them but they play as unavailable.
-- **Output** goes through cpal, in shared mode by default. The listener can pick a device and turn on WASAPI exclusive mode with a chosen sample rate, bit depth and resampler quality. `pcm.rs` converts samples to the format the device takes in exclusive mode.
+- **Output** goes through cpal, in shared mode by default. The listener can pick a device and turn on WASAPI exclusive mode with a chosen sample rate, bit depth and resampler quality. `pcm.rs` converts samples to the format the device takes in exclusive mode. The worker holds an exclusive device only while a song plays: when it is paused, stopped at the end of the queue or loaded paused at start-up, `release_idle_exclusive` in `worker.rs` closes the stream, and Play opens it again at the same second.
 - **Ids, not paths.** The engine resolves a song id to a path through the shared indexes, so paths never pass through the page.
 
 The engine looks for an output device on its own thread, so building it is cheap. Demo mode uses the virtual-time fake engine from `banana-playback` instead and makes no sound.
+
+## Resume
+
+With "Resume where you left off" on, `PlaybackFile` in `crates/banana-desktop/src/core_thread.rs` keeps `playback.json` current: on every queue change, on pause, on quit and every 15 seconds while a song plays. `Session::resume_state` decides what goes in. Only local songs are saved, and only while the current song is local; Apple Music and SoundCloud songs are never written. With one of them current, the file keeps only Shuffle and Repeat, so local songs left waiting behind it do not come back later as the queue. `Router::restore_paused` puts the saved queue back, paused, after the first scan.
 
 ## Sound settings
 

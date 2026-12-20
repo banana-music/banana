@@ -774,8 +774,10 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.deepEqual(checked(html, 'resampler'), ['balanced']);
   assert.ok(control(html, 'bitDepth').every(c => c.includes('disabled')));
   assert.equal(lockOf('bitDepth').note, SHARED_DEPTH_NOTE);
-  assert.match(html, /Banana takes the output device for itself while a song plays/);
-  assert.match(html, /Other apps cannot play through that device until you pause/);
+  assert.match(html, /While a song plays, Banana takes the output device for itself/);
+  assert.match(html, /Other apps on that device go silent until you pause or the music stops/);
+  // Resume says which songs come back. Apple Music is named only when its route is on.
+  assert.match(sectionHtml('playback'), /your local Up next\. SoundCloud songs are not saved, so they do not come back/);
   // In shared mode nothing claims a bit depth Windows does not report, even if a host sent one.
   assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device/);
   const pathLine = /id="dsc-outputPath">([^<]*)</.exec(html)[1];

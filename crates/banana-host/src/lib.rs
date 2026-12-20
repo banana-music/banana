@@ -283,7 +283,8 @@ impl Router {
 
     /// Puts the saved queue back, paused, once the scan has installed the library and the engine's file index. Songs that
     /// are gone are skipped; when the current song is gone the next one that exists starts at 0:00. Does nothing when the
-    /// user already started something, or when there is nothing saved.
+    /// user already started something, or when there is nothing saved. A file with no current song brings back only
+    /// Shuffle and Repeat: an older Banana saved the local songs left behind an Apple Music or SoundCloud song that way.
     pub fn restore_paused(&mut self) -> Vec<Outbound> {
         let Some(state) = self
             .pending_resume
@@ -292,8 +293,12 @@ impl Router {
         else {
             return Vec::new();
         };
-        let mut up_next: VecDeque<_> = state
-            .up_next
+        let saved_up_next = if state.current.is_some() {
+            &state.up_next[..]
+        } else {
+            &[]
+        };
+        let mut up_next: VecDeque<_> = saved_up_next
             .iter()
             .filter_map(|id| self.local.track(id).cloned())
             .collect();
@@ -304,9 +309,7 @@ impl Router {
         let mut position_ms = state.position_ms;
         if current.is_none() {
             position_ms = 0;
-            if state.current.is_some() {
-                current = up_next.pop_front();
-            }
+            current = up_next.pop_front();
         }
         let outbound = self
             .apply(Input::RestorePaused {

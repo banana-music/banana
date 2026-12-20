@@ -2124,7 +2124,8 @@ fn only_local_songs_are_kept_for_the_next_start() {
         "the limit cuts Up next"
     );
 
-    // An Apple Music song is now current: no current song and no position, the local queue is kept.
+    // An Apple Music song is now current. The restored local songs still wait behind it, but they are not what is playing,
+    // so none of them is kept: the next start must not bring them back as the queue. Shuffle and Repeat are kept.
     command(
         &mut s,
         Command::PlayNow {
@@ -2132,9 +2133,24 @@ fn only_local_songs_are_kept_for_the_next_start() {
             origin: Origin::Pick,
         },
     );
+    assert_eq!(s.queue.upcoming().count(), 4, "the live queue is unchanged");
     let (_, _, state) = s.resume_state(10).unwrap();
     assert_eq!(state.current, None);
     assert_eq!(state.position_ms, 0);
+    assert!(state.up_next.is_empty());
+    assert!(state.shuffle);
+    assert_eq!(state.repeat, RepeatMode::All);
+
+    // A local song current again: its local Up next is kept again, the Apple song left out.
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: local_track(5),
+            origin: Origin::Pick,
+        },
+    );
+    let (_, _, state) = s.resume_state(10).unwrap();
+    assert_eq!(state.current, Some(LocalId::from_bytes([5; 16])));
     assert_eq!(
         state.up_next,
         [2u8, 3, 4].map(|n| LocalId::from_bytes([n; 16]))

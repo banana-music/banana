@@ -189,7 +189,7 @@ export function sectionHtml(id) {
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
-   sw('resume', 'Resume where you left off', 'Reopen Banana with your local queue and last local song paused where you left it.')
+   sw('resume', 'Resume where you left off', 'Reopen Banana with the local song you were playing, paused at the same second, and your local Up next. ' + (appleOn() ? 'Apple Music and SoundCloud songs are' : 'SoundCloud songs are') + ' not saved, so they do not come back.')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Switches devices while you listen. If paused, it switches when you resume.' : '', outputDevices()),
@@ -261,7 +261,7 @@ export function outputDevices() {
  }
  return list;
 }
-export const EXCLUSIVE_NOTE = 'For local files. Banana takes the output device for itself while a song plays, so Windows neither mixes nor converts the sound. Other apps cannot play through that device until you pause, and the Windows volume does not apply, only Banana\'s. If Windows refuses, Banana plays in shared mode and says why below.';
+export const EXCLUSIVE_NOTE = 'For local files. While a song plays, Banana takes the output device for itself, so Windows neither mixes nor converts the sound. Other apps on that device go silent until you pause or the music stops, and the Windows volume does not apply, only Banana\'s. If Windows refuses, Banana plays in shared mode and says why below.';
 /* Why Windows did not give exclusive mode, as the path line says it. */
 export const REFUSAL_TEXT = {
  notAllowed: 'Windows does not let apps take this device. Turn on "Allow applications to take exclusive control" in the device\'s Sound properties to use it',
