@@ -1,0 +1,21 @@
+name = "banana-soundcloud"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "APP"
+class_name = "App"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["App"]
+
+[[ratelimits]]
+name = "PER_IP"
+namespace_id = "1"
+simple = { limit = 12, period = 60 }
