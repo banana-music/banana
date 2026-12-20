@@ -12,7 +12,7 @@ localStorage.setItem('banana.ui.v1', JSON.stringify({settings: {playFrom: 'tidal
 const board = await import('./search-v2/boardRanking.js');
 const {search, mergeSongs, preferOrder, sameSong, cleanPlayFrom} = await import('../../ui/js/logic/searchRanking.js');
 const {store, KEY, loadLibrary} = await import('../../ui/js/state.js');
-const {resultsHtml, viewSearch, selectSource, searchSource, onSearchInput, searchAction, renderSourcePill, sourcePillHtml, PLACEHOLDER} = await import('../../ui/js/views/search.js');
+const {resultsHtml, viewSearch, selectSource, searchSource, onSearchInput, searchAction, renderSourcePill, sourcePillHtml, applySearchTopGlow, PLACEHOLDER} = await import('../../ui/js/views/search.js');
 const {sectionHtml, setSetting} = await import('../../ui/js/views/settings.js');
 const load = name => JSON.parse(readFileSync(new URL('./search-v2/' + name + '.json', import.meta.url)));
 const catalog = load('demo-catalog'), expected = load('expected-results');
@@ -209,4 +209,40 @@ test('live data: an Apple Music search result and the same local file show once,
  assert.match(html, /aria-label="Plays from this computer\. Also on Apple Music"/);
  setSetting('playFrom', 'apple');
  emit('appleStatus', {state: 'signedOut'});
+});
+
+test('sameSong refuses zero or missing lengths and mergeSongs prevents transitive length chaining', () => {
+ assert.ok(!sameSong({title: 'Track', artist: 'Artist', len: 0}, {title: 'Track', artist: 'Artist', len: 0}), 'zero length never merges');
+ assert.ok(!sameSong({title: 'Track', artist: 'Artist', len: 0}, {title: 'Track', artist: 'Artist', len: 1}), 'zero vs positive never merges');
+ assert.ok(!sameSong({title: 'Track', artist: 'Artist', len: null}, {title: 'Track', artist: 'Artist', len: 200}), 'null length never merges');
+ const chain = [
+  {id: 'a', src: 'apple', title: 'Chain', artist: 'Band', len: 200, score: 50, pop: 10},
+  {id: 'b', src: 'spotify', title: 'Chain', artist: 'Band', len: 202, score: 50, pop: 10},
+  {id: 'c', src: 'local', title: 'Chain', artist: 'Band', len: 204, score: 50, pop: 10},
+ ];
+ const merged = mergeSongs(chain, preferOrder('apple'));
+ assert.equal(merged.length, 2, '204s must not transitively merge with 200s via 202s');
+ assert.deepEqual(merged[0].versions.map(v => v.id), ['a', 'b']);
+ assert.deepEqual(merged[1].versions.map(v => v.id), ['c']);
+});
+
+test('applySearchTopGlow sets --glow for hex, rgb, and artist avatar arrays without inline style attributes', () => {
+ const makeRoot = accent => {
+  const vars = {};
+  const hero = {dataset: {accent}, style: {setProperty(k, v) { vars[k] = v; }}, querySelector: () => null};
+  return {vars, querySelector: sel => sel === '.findTop' ? hero : null};
+ };
+ const hex = makeRoot('#E0533D');
+ applySearchTopGlow(hex);
+ assert.equal(hex.vars['--glow'], '#E0533D57');
+
+ const rgb = makeRoot('rgb(224, 83, 61)');
+ applySearchTopGlow(rgb);
+ assert.equal(rgb.vars['--glow'], 'rgba(224, 83, 61, 0.34)');
+
+ // Lib.artists uses avatar: [bg, c1, c2]; resultsHtml puts c1 in data-accent without an inline style attribute.
+ const avatarCatalog = {songs: [], albums: [], playlists: [], artists: [{id: 'art1', name: 'Crush', srcs: ['local'], avatar: ['#223344', '#E0533D', '#F5F1E6'], pop: 20}]};
+ const html = resultsHtml('Crush', avatarCatalog, 6, 'all', 'all', '', 'apple');
+ assert.match(html, /class="findCard findTop artist" data-accent="#E0533D"/);
+ assert.doesNotMatch(html, /class="findCard findTop[^"]*"[^>]*style=/);
 });

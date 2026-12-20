@@ -22,6 +22,7 @@
 .findLogos svg{display:block;flex:none}
 .findLogos.lead svg:first-child{color:var(--text-soft)}
 #qClear{position:absolute;right:8px;width:28px;height:28px;border-radius:50%;background:var(--hover2);font-size:20px;text-align:center}
+.search .kbd[hidden],#qClear[hidden]{display:none}
 .find{container-type:inline-size;padding-top:2px}
 .find h1{font-size:40px;line-height:1.2;overflow-wrap:anywhere}
 .find h2{font-size:24px;line-height:30px}
@@ -117,6 +118,8 @@
 .findEmpty h2{font-size:26px;color:var(--text);margin-bottom:12px}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters button{padding:0 10px}.findTop strong{font-size:24px}}
+@container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
+@container main (max-width:560px){.srcpill .srcname{display:none}}
 @media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}}
 .findSuggestBar,.findActiveTags,.findFieldHelp{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .findSuggestBar{margin-top:14px}

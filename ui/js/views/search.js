@@ -5,7 +5,7 @@ import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, sug
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
 import {Lib, albumTitle, artistName, artistSongs, song, store} from '../state.js';
-import {artHtml, avatarSrc, songCover} from '../ui/art.js';
+import {artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
@@ -209,11 +209,52 @@ function action(x, play) {
  }
  return `${key} data-act="play${cap(x.kind)}" data-id="${id}"`;
 }
+/* Converts a #rrggbb or rgb(r, g, b) accent color into the 34% alpha glow used by .findTop. */
+function glowColor(accent) {
+ if (typeof accent !== 'string') return '';
+ const s = accent.trim();
+ if (/^#[0-9a-f]{6}$/i.test(s)) return s + '57';
+ const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i.exec(s);
+ if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, 0.34)`;
+ return '';
+}
+function topAccentSource(x) {
+ if (x.kind === 'playlist') {
+  const firstCover = Array.isArray(x.cover) ? x.cover[0] : x.cover;
+  if (firstCover) return {cover: firstCover};
+  const firstSong = x.songs?.[0];
+  return firstSong ? songCover(firstSong) : {art: x.art, cover: x.cover};
+ }
+ if (Array.isArray(x.art)) return {cover: x.art};
+ if (x.kind === 'artist') return Array.isArray(x.avatar) ? avatarSrc(x) : {art: x.art, cover: x.cover};
+ if (x.kind === 'song') return x.art ? {art: x.art, cover: x.cover || songCover(x.id).cover} : songCover(x.id);
+ return {art: x.art, cover: x.cover};
+}
+/* Applies the top result card's art-accent gradient via CSS custom property (CSP style-src 'self' safe). */
+export function applySearchTopGlow(root) {
+ const hero = root?.querySelector?.('.findTop');
+ if (!hero) return;
+ let accent = hero.dataset?.accent || '';
+ const img = hero.querySelector?.('img[data-tint-src]');
+ const imgSrc = img?.getAttribute?.('src');
+ if (imgSrc) {
+  const liveTint = coverTint({art: imgSrc});
+  if (liveTint) accent = liveTint;
+ }
+ const glow = glowColor(accent);
+ if (glow) hero.style.setProperty('--glow', glow);
+}
 function card(x, top = false) {
  const rawName = x.name || x.title || '';
  const name = esc(rawName), yours = x.src === 'library';
- const cover = x.kind === 'playlist' ? x.cover?.[0] : Array.isArray(x.art) ? x.art : x.cover || songCover(x.id).cover;
- const accent = cover?.[2] || '#766243';
+ const src = topAccentSource(x);
+ const cover = src?.cover;
+ const sampled = coverTint({art: src?.art});
+ const accent = (typeof sampled === 'string' && (/^#[0-9a-f]{6}$/i.test(sampled) || /^rgb\(/i.test(sampled)))
+  ? sampled
+  : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
+   ? cover[2]
+   : (coverTint(src) || '#766243');
  const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;

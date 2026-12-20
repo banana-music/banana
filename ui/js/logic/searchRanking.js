@@ -111,7 +111,7 @@ export function textScore(text, query) {
    within mergeSeconds. A version whose length is unknown never merges on title alone. */
 export function sameSong(a, b) {
  if (a.isrc && b.isrc) return a.isrc === b.isrc;
- if (!Number.isFinite(a.len) || !Number.isFinite(b.len)) return false;
+ if (!Number.isFinite(a.len) || a.len <= 0 || !Number.isFinite(b.len) || b.len <= 0) return false;
  return normalize(a.title) === normalize(b.title) && normalize(a.artist) === normalize(b.artist) && Math.abs(a.len - b.len) <= R.mergeSeconds;
 }
 
@@ -133,8 +133,12 @@ export function mergeSongs(songs, prefer) {
  for (const s of songs) {
   const name = normalize(s.title) + '\u0000' + normalize(s.artist);
   let gi = -1;
-  for (const [g, v] of [...(s.isrc ? byIsrc.get(s.isrc) || [] : []), ...(byName.get(name) || [])]) {
-   if ((gi < 0 || g < gi) && sameSong(v, s)) gi = g;
+  const candidates = new Set();
+  for (const [g] of [...(s.isrc ? byIsrc.get(s.isrc) || [] : []), ...(byName.get(name) || [])]) {
+   candidates.add(g);
+  }
+  for (const g of [...candidates].sort((a, b) => a - b)) {
+   if (groups[g].every(v => sameSong(v, s))) { gi = g; break; }
   }
   if (gi < 0) { gi = groups.length; groups.push([]); }
   groups[gi].push(s);
