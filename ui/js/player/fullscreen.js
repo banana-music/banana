@@ -201,6 +201,7 @@ function finishClose() {
 export function closeFullscreen(opts = {}) {
  const r = root();
  if (!r || !open) return false;
+ cancelWithin(r);
  open = false;
  if (r.classList) r.classList.remove('in');
  setInert(false);

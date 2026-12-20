@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { installEnv, localLibrary } from './env.mjs';
 
 const env = installEnv();
-const { onBridge } = await import('../../ui/js/host.js');
+const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
 const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/state.js');
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
@@ -260,7 +260,11 @@ test('the sign in button of the page passes the click\'s own trust flag', () => 
   assert.doesNotMatch(main.replace(/\/\/.*$/gm, ''), /appleSignIn\(true\)/);
 });
 
-test('Retry and Sign out go out once, only in the statuses that have them, and wait for the next status', () => {
+test('Retry and Sign out go out once, only in the statuses that have them, and wait for the next status', t => {
+  // This test starts after startup. Otherwise Apple status messages can also trigger time-based host pulls.
+  const pulled = [LIB.got, SET.got];
+  LIB.got = SET.got = true;
+  t.after(() => { [LIB.got, SET.got] = pulled; });
   setRoute({ name: 'home' });
   env.take();
   for (const state of ['notSetUp', 'notInstalled', 'starting', 'recovering', 'signedOut', 'connected']) {

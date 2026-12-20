@@ -21,7 +21,7 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml, SECTIONS, APP_VERSION, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
+const { sectionHtml, SECTIONS, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
 const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
@@ -257,7 +257,11 @@ test('settings that work stay adjustable', () => {
   }
   assert.equal(controls(html, 'theme').length, 3, 'Dark, Light and Match system');
   assert.match(controls(html, 'theme').find(c => c.includes('data-val="dark"')), /aria-checked="true"/);
-  assert.ok(html.includes('<span class="val">Banana ' + APP_VERSION + '</span>'), 'the version comes from APP_VERSION');
+  assert.match(html, /<span class="val">Browser preview<\/span>/);
+  const root = document.documentElement, previous = root.getAttribute;
+  root.getAttribute = key => key === 'data-app-version' ? '1.2.3' : null;
+  try { assert.match(sectionHtml('system'), /<span class="val">Banana 1\.2\.3<\/span>/); }
+  finally { root.getAttribute = previous; }
 });
 
 test('every settings section renders labelled, inline-style-free controls', () => {
