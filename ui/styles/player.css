@@ -36,6 +36,7 @@
 .upend{display:flex;align-items:center;gap:4px;flex:none}
 .upside{display:grid;align-items:center;justify-items:end;min-width:38px}
 .upside>.tm,.upside>.upact{grid-area:1/1}
+.upside>.tm{pointer-events:none}
 .upact{display:grid;place-items:center;width:22px;height:24px;border-radius:6px;color:var(--text2);opacity:0;pointer-events:none;transition:opacity 100ms}
 .upact:not(:disabled):hover,.upact:not(:disabled).hv{background:var(--hover2);color:var(--text)}
 .upact:disabled{cursor:default}

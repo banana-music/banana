@@ -289,6 +289,7 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.upend', 'flex'), 'none', 'the end of the row keeps its width');
   assert.equal(find('.upside', 'display'), 'grid', 'Remove and the duration share a grid cell');
   assert.equal(find('.upside>.tm', 'grid-area'), '1/1');
+  assert.equal(find('.upside>.tm', 'pointer-events'), 'none', 'duration text cannot intercept Remove');
   assert.equal(find('.upside>.upact', 'grid-area'), '1/1');
   assert.equal(find('.uprow .autotag', 'opacity'), '0', 'queue labels stay hidden at rest');
   assert.equal(find('.uprow .upside>.upact:not(:disabled)', 'pointer-events', '@media (hover:none)'), 'auto');
