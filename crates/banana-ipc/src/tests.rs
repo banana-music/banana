@@ -936,6 +936,80 @@ fn output_selection_is_a_bounded_ui_setting() {
 }
 
 #[test]
+fn output_quality_choices_decode_with_their_own_values_only() {
+    use banana_core::sound::{BitDepthChoice, ResamplerQuality, SampleRateChoice};
+    let frame = |key: &str, value: serde_json::Value| {
+        input(&envelope(
+            "ui",
+            "setSetting",
+            json!({"key": key, "value": value}),
+        ))
+    };
+    let decoded = |key, value| decode(&frame(key, value), Sender::Ui).map(|(_, inbound)| inbound);
+    assert!(matches!(
+        decoded("exclusive", json!(true)),
+        Ok(Inbound::SetOutputQuality(OutputQualityChange::Exclusive(
+            true
+        )))
+    ));
+    assert!(matches!(
+        decoded("sampleRate", json!("source")),
+        Ok(Inbound::SetOutputQuality(OutputQualityChange::SampleRate(
+            SampleRateChoice::Source
+        )))
+    ));
+    assert!(matches!(
+        decoded("sampleRate", json!("192000")),
+        Ok(Inbound::SetOutputQuality(OutputQualityChange::SampleRate(
+            SampleRateChoice::Hz192000
+        )))
+    ));
+    assert!(matches!(
+        decoded("bitDepth", json!("32f")),
+        Ok(Inbound::SetOutputQuality(OutputQualityChange::BitDepth(
+            BitDepthChoice::Float32
+        )))
+    ));
+    assert!(matches!(
+        decoded("resampler", json!("best")),
+        Ok(Inbound::SetOutputQuality(OutputQualityChange::Resampler(
+            ResamplerQuality::Best
+        )))
+    ));
+    assert_eq!(
+        decoded("exclusive", json!("yes")).err(),
+        Some(IpcError::Schema)
+    );
+    assert_eq!(
+        decoded("sampleRate", json!(44100)).err(),
+        Some(IpcError::Bounds)
+    );
+    assert_eq!(
+        decoded("sampleRate", json!("22050")).err(),
+        Some(IpcError::Bounds)
+    );
+    assert_eq!(
+        decoded("bitDepth", json!("8")).err(),
+        Some(IpcError::Bounds)
+    );
+    assert_eq!(
+        decoded("resampler", json!("max")).err(),
+        Some(IpcError::Bounds)
+    );
+    assert!(
+        decode(
+            &input(&envelope(
+                "ui",
+                "setSetting",
+                json!({"key": "exclusive", "value": true, "extra": 1})
+            )),
+            Sender::Ui
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [

@@ -16,6 +16,8 @@ mod credential;
 #[cfg(all(test, windows))]
 mod credential_tests;
 #[cfg(windows)]
+pub mod exclusive_audio;
+#[cfg(windows)]
 mod instance;
 #[cfg(not(windows))]
 #[path = "instance_stub.rs"]

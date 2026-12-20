@@ -1,6 +1,6 @@
 //! Device preferences: an allowlisted JSON document with clamping and reset-on-bad-input.
 
-use banana_core::sound::SoundSettings;
+use banana_core::sound::{OutputQuality, SoundSettings};
 use serde::{Deserialize, Serialize};
 
 /// Whether the listener wants their Apple library indexed into local search.
@@ -33,6 +33,9 @@ pub struct Preferences {
     pub sound: SoundSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_device: Option<String>,
+    /// Exclusive mode, rate, bit depth and resampler for local files. Files written before this field existed load
+    /// with shared mode, the file's own rate and depth, and the balanced resampler Banana always used.
+    pub output_quality: OutputQuality,
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
@@ -50,6 +53,7 @@ impl Default for Preferences {
             media_keys: true,
             sound: SoundSettings::default(),
             output_device: None,
+            output_quality: OutputQuality::default(),
             prefer_embedded_art: true,
         }
     }

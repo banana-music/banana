@@ -74,6 +74,12 @@ fn save_then_load_round_trips() {
         media_keys: false,
         sound: SoundSettings::default(),
         output_device: Some("wasapi:example".into()),
+        output_quality: banana_core::sound::OutputQuality {
+            exclusive: true,
+            sample_rate: banana_core::sound::SampleRateChoice::Hz192000,
+            bit_depth: banana_core::sound::BitDepthChoice::Float32,
+            resampler: banana_core::sound::ResamplerQuality::Fast,
+        },
         prefer_embedded_art: false,
     };
     save_prefs(&mut backend, &prefs).expect("save works");
@@ -97,6 +103,11 @@ fn sound_choices_default_to_off_and_flat_and_an_older_file_loads_with_them() {
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(warning, None);
     assert_eq!(loaded.sound, defaults);
+    // A file from before the output choices existed plays as before: shared mode, balanced resampler.
+    assert_eq!(
+        loaded.output_quality,
+        banana_core::sound::OutputQuality::default()
+    );
     assert_eq!(loaded.volume, 33);
 }
 

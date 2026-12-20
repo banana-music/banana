@@ -2156,3 +2156,90 @@ fn output_selection_is_validated_saved_and_restored_to_the_native_engine() {
     assert_eq!(*restored.lock().unwrap(), None);
     assert_eq!(restarted.take_prefs_to_save().unwrap().output_device, None);
 }
+
+#[test]
+fn output_quality_choices_are_saved_shown_and_handed_to_the_native_engine_only() {
+    use banana_core::sound::{BitDepthChoice, OutputQuality, ResamplerQuality, SampleRateChoice};
+    use banana_ipc::settings::OutputQualityChange;
+    use banana_playback::{EngineError, EngineKind, NativeOutput, PlaybackEngine};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct QualityEngine(Arc<Mutex<Vec<OutputQuality>>>);
+    impl PlaybackEngine for QualityEngine {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Native
+        }
+        fn apply(&mut self, _: &PlayerCommand) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn drain_reports(&mut self) -> Vec<banana_core::player::PlayerReport> {
+            Vec::new()
+        }
+        fn native_output(&self) -> Option<NativeOutput> {
+            Some(NativeOutput::default())
+        }
+        fn set_output_quality(&mut self, quality: OutputQuality) {
+            self.0.lock().unwrap().push(quality);
+        }
+    }
+
+    let engine = QualityEngine::default();
+    let seen = engine.0.clone();
+    let mut router = Router::with_engines(Box::new(engine));
+    let reply = router.relay(Inbound::SetOutputQuality(OutputQualityChange::Exclusive(
+        true,
+    )));
+    assert_eq!(
+        settings_of(&reply)["audioOutput"]["quality"],
+        serde_json::json!({"exclusive": true, "sampleRate": "source", "bitDepth": "source", "resampler": "balanced"})
+    );
+    router.relay(Inbound::SetOutputQuality(OutputQualityChange::SampleRate(
+        SampleRateChoice::Hz96000,
+    )));
+    router.relay(Inbound::SetOutputQuality(OutputQualityChange::BitDepth(
+        BitDepthChoice::Bits24,
+    )));
+    let reply = router.relay(Inbound::SetOutputQuality(OutputQualityChange::Resampler(
+        ResamplerQuality::Best,
+    )));
+    let expected = OutputQuality {
+        exclusive: true,
+        sample_rate: SampleRateChoice::Hz96000,
+        bit_depth: BitDepthChoice::Bits24,
+        resampler: ResamplerQuality::Best,
+    };
+    assert_eq!(
+        settings_of(&reply)["audioOutput"]["quality"],
+        serde_json::to_value(expected).unwrap()
+    );
+    assert_eq!(seen.lock().unwrap().last(), Some(&expected));
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "each change reaches the engine once"
+    );
+    let saved = router.take_prefs_to_save().unwrap();
+    assert_eq!(saved.output_quality, expected);
+    // The same choice again changes nothing and saves nothing.
+    router.relay(Inbound::SetOutputQuality(OutputQualityChange::Exclusive(
+        true,
+    )));
+    assert!(router.take_prefs_to_save().is_none());
+    assert_eq!(seen.lock().unwrap().len(), 4);
+
+    // A restart hands the saved choices to the new engine before anything plays.
+    let engine = QualityEngine::default();
+    let restored = engine.0.clone();
+    let mut restarted = Router::with_engines(Box::new(engine));
+    restarted.set_preferences(saved);
+    assert_eq!(restored.lock().unwrap().last(), Some(&expected));
+
+    // Without Banana's own output (the demo, or no engine) the choices cannot be made.
+    let mut plain = Router::new(HostMode::Demo);
+    let reply = plain.relay(Inbound::SetOutputQuality(OutputQualityChange::Exclusive(
+        true,
+    )));
+    assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
+    assert!(plain.take_prefs_to_save().is_none());
+}

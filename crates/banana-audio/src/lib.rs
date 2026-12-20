@@ -9,18 +9,22 @@ use std::time::Duration;
 
 use banana_core::ids::LocalId;
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::sound::{Loudness, SoundSettings};
+use banana_core::sound::{Loudness, OutputQuality, SoundSettings};
 use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 
 mod decode;
 mod dsp;
 mod loudness;
 mod output;
+mod pcm;
 mod worker;
 
 #[cfg(test)]
 type TestOutput = Arc<
-    dyn Fn(Option<&str>, u32, &Arc<output::Controls>) -> Option<(output::LiveStream, output::Pipe)>
+    dyn Fn(
+            &output::OutputRequest,
+            &Arc<output::Controls>,
+        ) -> Option<(output::LiveStream, output::Pipe)>
         + Send
         + Sync,
 >;
@@ -28,6 +32,8 @@ type TestOutput = Arc<
 #[derive(Default)]
 struct OutputSettings {
     preferred: Option<String>,
+    /// Exclusive mode, rate, bit depth and resampler for local files.
+    quality: OutputQuality,
     #[cfg(test)]
     test_output: Option<TestOutput>,
     info: banana_playback::NativeOutput,
@@ -166,6 +172,17 @@ impl PlaybackEngine for NativeEngine {
             let mut settings = settings.lock().unwrap();
             if settings.preferred != device {
                 settings.preferred = device;
+                settings.info.switch_failed = false;
+            }
+        }
+    }
+
+    fn set_output_quality(&mut self, quality: OutputQuality) {
+        if let Some(settings) = &self.output_settings {
+            let mut settings = settings.lock().unwrap();
+            if settings.quality != quality {
+                settings.quality = quality;
+                // A new choice deserves a new attempt, even after a device that could not be switched to.
                 settings.info.switch_failed = false;
             }
         }
