@@ -1091,13 +1091,14 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
         })
     });
 
+    let generation = engine.controls.generation.load(Ordering::Acquire);
     engine.select_output_device(Some("headphones".into()));
     let (device, mut new) = opened
         .recv_timeout(Duration::from_secs(1))
         .expect("live device switch");
     assert_eq!(device.as_deref(), Some("headphones"));
     wait(|| {
-        engine.native_output().unwrap().path.is_none()
+        engine.controls.generation.load(Ordering::Acquire) > generation
             && engine.controls.playing.load(Ordering::Acquire)
     });
     let mut sample = [0.0_f32];
@@ -1156,10 +1157,15 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
     last.write(&mut sample, Duration::ZERO);
     assert_eq!(sample, [2000.0 / 32768.0]);
 
+    let generation = engine.controls.generation.load(Ordering::Acquire);
     engine.select_output_device(None);
     let (device, mut system) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(device, None);
-    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    // Opening the fake stream can finish before the worker commits the switch.
+    wait(|| {
+        engine.controls.generation.load(Ordering::Acquire) > generation
+            && engine.controls.playing.load(Ordering::Acquire)
+    });
     system.write(&mut sample, Duration::ZERO);
     assert_eq!(sample, [2000.0 / 32768.0]);
     assert!(!engine.native_output().unwrap().switch_failed);
