@@ -19,6 +19,12 @@
 //!   result its artist, reported as `TrackArtists`.
 //! * W9: after `Recovering` or `Unavailable` the supervisor's new diagnostics lines go to the local log, never to an event.
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
+//!
+//! This file keeps the messages, the limits and policies, the [`Worker`] state and its request and poll loop. The rest
+//! of `Worker` is split by subject into the modules below, each a further `impl` block: covers (`art`, `hires`,
+//! `page_art`, `queue_art`), artists (`artist`, `artist_play`, `mix`), browse (`browse`, `browse_jobs`, `browse_pages`,
+//! `browse_state`, `playlist_counts`), the helper and the account (`helper`, `storefront`), and catalog answers
+//! (`settle`).
 
 use super::art_registry::{
     ART_COOLDOWN, ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace,

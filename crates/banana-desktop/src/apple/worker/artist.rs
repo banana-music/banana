@@ -20,6 +20,8 @@ pub(super) struct QueuedArtistExtras {
 /// a song asked about again only costs one more lookup.
 pub(super) const MAX_ARTIST_LINKS: usize = 4096;
 
+/// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
+/// answer carried one.
 pub(super) fn artist_pairs(songs: &[AppleSong]) -> Vec<(CatalogId, Vec<AppleArtistCredit>)> {
     songs
         .iter()

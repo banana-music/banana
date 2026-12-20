@@ -22,8 +22,6 @@ pub(super) enum MixPhase {
 /// How long one mix may take before it goes out with the bands already gathered.
 pub(super) const MIX_BUDGET: Duration = Duration::from_secs(12);
 
-/// The credited artists of each song that names any, as `(song, artists)` in Apple's order, each with its name when the
-/// answer carried one.
 /// Whether the active mix holds at least one track to send, including a seed band whose songs arrived.
 pub(super) fn job_has_tracks(job: &MixJob) -> bool {
     !job.seed_songs.is_empty() || job.bands.iter().any(|band| !band.is_empty())
