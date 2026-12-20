@@ -10,20 +10,21 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 
-use banana_core::sound::Normalization;
+use banana_core::sound::{Normalization, ResamplerQuality};
 
 use crate::decode::Decoder;
 use crate::loudness::{Analyzer, Key, Settling, Tags, key_of};
-use crate::output::{self, Controls, DeviceEvent, Frame, LiveStream, Pipe};
+use crate::output::{
+    self, Controls, DeviceEvent, Frame, LiveStream, OutputRequest, Pipe, StreamChoice,
+};
 use crate::{EngineCmd, OutputSettings, PathResolver};
-use banana_playback::OutputPath;
+use banana_playback::{OutputMode, OutputPath};
 
 const RESUME_SWITCH_WAIT: Duration = Duration::from_secs(1);
 const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 type Resolver = dyn PathResolver + Send + Sync;
-type OutputRequest = (Option<String>, u32);
 type OpenedOutput = (LiveStream, Pipe);
 
 struct DeviceSwitch {
@@ -43,12 +44,12 @@ fn open_output(
     {
         let open = settings.lock().unwrap().test_output.clone();
         if let Some(open) = open {
-            return open(request.0.as_deref(), request.1, controls);
+            return open(request, controls);
         }
     }
     #[cfg(not(test))]
     let _ = settings;
-    output::open_output(request.0.as_deref(), allow_fallback, request.1, controls)
+    output::open_output(request, allow_fallback, controls)
 }
 
 struct Slot {
@@ -104,6 +105,8 @@ struct Worker {
     continuing: Option<EntryId>,
     retry: Option<(Instant, usize)>,
     unavailable: bool,
+    /// The resampler quality new decoders get.
+    resampler: ResamplerQuality,
 }
 
 pub(crate) fn run(
@@ -149,6 +152,7 @@ pub(crate) fn run(
         continuing: None,
         retry: None,
         unavailable: false,
+        resampler: ResamplerQuality::default(),
     };
     worker.report(PlayerReport::Ready);
     let mut last_panic = None;
@@ -199,9 +203,66 @@ impl Worker {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
         }
+        self.update_resampler();
         self.update_device_switch();
         self.fill();
         true
+    }
+
+    /// Applies a new resampler quality. Songs not yet converting take it as they start. When the song playing is being
+    /// converted, it starts again at the same second with the new quality, the way a device switch does.
+    fn update_resampler(&mut self) {
+        let Some(settings) = &self.output_settings else {
+            return;
+        };
+        let wanted = settings.lock().unwrap().quality.resampler;
+        if wanted == self.resampler {
+            return;
+        }
+        self.resampler = wanted;
+        for slot in &mut self.pending {
+            slot.decoder.set_resampler(wanted);
+        }
+        let converting = self
+            .spans
+            .front()
+            .filter(|span| Some(span.entry) == self.current)
+            .and_then(|span| span.output)
+            .is_some_and(|path| path.source_rate != path.stream_rate);
+        if converting {
+            self.observe();
+            self.continue_from_here();
+        }
+    }
+
+    /// Starts the current song again at the second it has reached, as one continuous play: the song that already
+    /// started is not reported as starting again.
+    fn continue_from_here(&mut self) {
+        let started = self
+            .spans
+            .front()
+            .is_some_and(|span| Some(span.entry) == self.current && span.started);
+        let position = self.position_ms;
+        if self.reposition(position, None) && started {
+            self.continuing = self.current;
+        }
+    }
+
+    /// Closes the stream and starts the current song again at the same second on a new one. Exclusive mode needs this:
+    /// a device held in exclusive mode cannot open a second stream beside the first.
+    fn restart_output(&mut self) {
+        self.observe();
+        self.device_switch = None;
+        self.wait_to_resume = false;
+        let started = self
+            .spans
+            .front()
+            .is_some_and(|span| Some(span.entry) == self.current && span.started);
+        self.drop_stream();
+        let position = self.position_ms;
+        if self.reposition(position, None) && started {
+            self.continuing = self.current;
+        }
     }
 
     fn report(&self, report: PlayerReport) {
@@ -239,6 +300,11 @@ impl Worker {
                         entry,
                         position_ms: self.position_ms,
                     });
+                }
+                // A paused player gives an exclusive device back, so other apps can play through it. Play opens it
+                // again at the same second.
+                if self.stream.as_ref().is_some_and(LiveStream::is_exclusive) {
+                    self.restart_output();
                 }
             }
             PlayerCommand::Seek { position_ms } => self.seek(position_ms),
@@ -404,6 +470,7 @@ impl Worker {
             .resolve(id)
             .ok_or(UnavailableReason::FileMissing)?;
         let mut decoder = Decoder::open(&path)?;
+        decoder.set_resampler(self.resampler);
         if position_ms > 0 {
             decoder.seek(position_ms)?;
         }
@@ -506,19 +573,33 @@ impl Worker {
             self.wait_to_resume = false;
             return;
         };
-        let Some((active, rate)) = &self.stream_request else {
+        let Some(active) = self.stream_request.clone() else {
             self.wait_to_resume = false;
             return;
         };
-        let (selected, failed) = {
+        let (selected, choice, failed) = {
             let settings = settings.lock().unwrap();
-            (settings.preferred.clone(), settings.info.switch_failed)
+            (
+                settings.preferred.clone(),
+                StreamChoice::from(settings.quality),
+                settings.info.switch_failed,
+            )
         };
-        let needs_switch = self.has_current_span() && selected != *active && !failed;
+        let needs_switch = self.has_current_span()
+            && (selected != active.device || choice != active.choice)
+            && !failed;
         if !needs_switch {
             self.wait_to_resume = false;
         }
-        let request = (selected, *rate);
+        let request = OutputRequest::new(selected, active.source_rate, active.source_bits, choice);
+        // Exclusive mode cannot open the new stream while the old one still plays, so a change into or out of it closes
+        // the old stream first and starts again at the same second. Shared to shared keeps the seamless switch below.
+        if needs_switch
+            && (choice.exclusive || self.stream.as_ref().is_some_and(LiveStream::is_exclusive))
+        {
+            self.restart_output();
+            return;
+        }
         if let Some(switch) = &self.device_switch {
             let still_current =
                 needs_switch && self.generation == switch.generation && switch.request == request;
@@ -552,7 +633,7 @@ impl Worker {
                 });
                 if !switched {
                     let mut settings = settings.lock().unwrap();
-                    if settings.preferred == request.0 {
+                    if settings.preferred == request.device {
                         settings.info.switch_failed = true;
                     }
                 }
@@ -602,32 +683,52 @@ impl Worker {
                 return false;
             }
         };
+        let bits = slot.decoder.bits();
         let settings_info = settings.lock().unwrap();
-        let device = match &self.stream_request {
-            Some((active, active_rate))
+        let (device, choice) = match &self.stream_request {
+            Some(active)
                 if !self.spans.is_empty()
                     || !self.playing
                     || self.device_switch.is_some()
                     || settings_info.info.switch_failed =>
             {
-                if *active_rate == rate {
+                if self
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| stream.carries(active, rate, bits))
+                {
                     return true;
                 }
-                if self.stream.as_ref().is_some_and(|stream| stream.fallback) {
+                let device = if self.stream.as_ref().is_some_and(|stream| stream.fallback) {
                     None
                 } else {
-                    active.clone()
-                }
+                    active.device.clone()
+                };
+                (device, active.choice)
             }
-            _ => settings_info.preferred.clone(),
+            _ => (
+                settings_info.preferred.clone(),
+                StreamChoice::from(settings_info.quality),
+            ),
         };
         drop(settings_info);
-        let requested = (device, rate);
+        let requested = OutputRequest::new(device, rate, bits, choice);
         if self.stream_request.as_ref() == Some(&requested) {
+            return true;
+        }
+        if let (Some(active), Some(stream)) = (&self.stream_request, &self.stream)
+            && active.device == requested.device
+            && active.choice == requested.choice
+            && stream.carries(active, rate, bits)
+        {
             return true;
         }
         // Keep the old stream alive until its final samples have reached the device.
         if !self.spans.is_empty() {
+            return false;
+        }
+        // An exclusive stream is opened to play, not to wait: while paused the device stays free for other apps.
+        if self.stream.is_none() && !self.playing && choice.exclusive {
             return false;
         }
         if self.retry.is_some_and(|(at, _)| Instant::now() < at) {
@@ -723,16 +824,32 @@ impl Worker {
                     },
                     started: false,
                     output: self.stream.as_ref().and_then(|stream| {
-                        let source_rate = self.stream_request.as_ref()?.1;
-                        (source_rate != 0).then_some(OutputPath {
+                        let source_rate = slot.decoder.probe_rate().ok().flatten()?;
+                        Some(OutputPath {
                             entry: slot.entry,
                             source_rate,
                             stream_rate: pipe.format.rate,
                             used_system_fallback: stream.fallback,
+                            source_bits: slot.decoder.bits(),
+                            source_channels: slot
+                                .decoder
+                                .channels()
+                                .and_then(|count| u16::try_from(count).ok()),
+                            stream_channels: u16::try_from(channels).unwrap_or(u16::MAX),
+                            mode: if stream.is_exclusive() {
+                                OutputMode::Exclusive
+                            } else {
+                                OutputMode::Shared
+                            },
+                            stream_bits: stream.exclusive.map(|samples| samples.bits),
+                            stream_float: stream.exclusive.is_some_and(|samples| samples.float),
+                            exclusive_refused: stream.refused,
                         })
                     }),
                 });
             }
+            // Decided per file: a stream that outlives a song treats the next one by its own depth and rate.
+            let exact16 = slot.decoder.exact_16_bit(pipe.format);
             let available = (self.samples.len() - self.sample_cursor) / channels;
             for _ in 0..space.min(available) {
                 let end = self.sample_cursor + channels;
@@ -741,7 +858,8 @@ impl Worker {
                     self.written + 1,
                     &self.samples[self.sample_cursor..end],
                     norm,
-                );
+                )
+                .exact16(exact16);
                 if pipe.ring.push(frame).is_err() {
                     break;
                 }

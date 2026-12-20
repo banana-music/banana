@@ -394,6 +394,7 @@ impl Router {
         self.prefs_dirty = false;
         if let Some(engine) = &mut self.local_engine {
             engine.select_output_device(self.prefs.output_device.clone());
+            engine.set_output_quality(self.prefs.output_quality);
         }
         self.apply_saved_volume();
         self.apply_sound();
@@ -549,7 +550,32 @@ impl Router {
             devices: output.devices,
             switch_failed: path.is_some() && output.switch_failed,
             path,
+            quality: self.prefs.output_quality,
         })
+    }
+
+    /// Saves one output choice for local files and hands the new set to the engine, which applies it while it plays.
+    fn set_output_quality(
+        &mut self,
+        change: banana_ipc::settings::OutputQualityChange,
+    ) -> Vec<Outbound> {
+        let Some(engine) = &mut self.local_engine else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        if engine.native_output().is_none() {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        }
+        let quality = change.applied_to(self.prefs.output_quality);
+        if quality != self.prefs.output_quality {
+            engine.set_output_quality(quality);
+            self.prefs.output_quality = quality;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     fn select_output_device(&mut self, device: Option<String>) -> Vec<Outbound> {
@@ -711,6 +737,7 @@ impl Router {
                 return outbound;
             }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
+            Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps

@@ -2,7 +2,7 @@ import {AP, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.j
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, ENGINE_LOCKS, LATER_NOTE, scanLines} from '../logic/settingsModel.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
@@ -42,8 +42,23 @@ export function soundLockOf(k) {
  const note = lock.reason === 'older' ? LATER_NOTE : lock.note;
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
+/* Exclusive mode, rate, bit depth and resampler: the host's, for local files. They can be changed only when the host sends
+   them (an older host keeps them locked as "coming later"), not while an Apple Music or SoundCloud song is current (that audio
+   never passes through Banana), and bit depth only in exclusive mode, because in shared mode the Windows mixer decides it. */
+export const QUALITY_KEYS = ['exclusive', 'sampleRate', 'bitDepth', 'resampler'];
+export const SOUNDCLOUD_LOCK_NOTE = 'Not used for SoundCloud.';
+export const SHARED_DEPTH_NOTE = 'Used in exclusive mode. In shared mode the Windows mixer works in 32-bit float and does not say what it sends to the device.';
+const qualityOf = () => (H.settings?.audioOutput?.quality && hasOp('setSetting')) ? H.settings.audioOutput.quality : null;
+function qualityLock(k, q) {
+ const apple = appleLocks(k);
+ if (apple) return {value: q[k], note: apple};
+ if (streamingNow() === 'soundCloud') return {value: q[k], note: SOUNDCLOUD_LOCK_NOTE};
+ if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
+ return null;
+}
 export const lockOf = k => {
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
+ if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
  // While an Apple Music song is current, the local-only settings are locked for it and say why.
  if (k === 'outputDevice' && H.settings?.audioOutput && hasOp('setSetting')) return null;
  const apple = appleLocks(k);
@@ -70,7 +85,7 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : k === 'outputDevice' ? H.settings.audioOutput.selected : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
 const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
@@ -148,12 +163,12 @@ export function sectionHtml(id) {
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Switches devices while you listen. If paused, it switches when you resume.' : '', outputDevices()),
-   sw('exclusive', 'Exclusive mode', ''),
+   sw('exclusive', 'Exclusive mode', qualityOf() ? EXCLUSIVE_NOTE : ''),
    audioPathRow()
   ]) + group('Format', [
-   seg('sampleRate', 'Sample rate', 'Local playback matches the source rate when the device can open a stream at that rate.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
-   seg('bitDepth', 'Bit depth', '', [['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
-   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
+   seg('sampleRate', 'Sample rate', qualityOf() ? 'Match source opens the device at each file\'s own rate when the device takes it, and otherwise at the device\'s rate. A fixed rate makes Banana resample every file that differs.' : 'Local playback matches the source rate when the device can open a stream at that rate.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
+   seg('bitDepth', 'Bit depth', qualityOf() ? 'Match source uses the file\'s own depth, or a wider one, which loses nothing. If the device does not take a choice, Banana uses the closest one it does and says so above.' : '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
+   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.' + (qualityOf() ? ' Best uses more processor time. A change applies at once.' : ''), [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
    sw('eq', 'Equalizer', 'Ten bands from 31 Hz to 16 kHz, for the music in your library.'),
    pick('eqPreset', 'Preset', '', EQ_PRESETS),
@@ -216,18 +231,52 @@ export function outputDevices() {
  }
  return list;
 }
+export const EXCLUSIVE_NOTE = 'For local files. Banana takes the output device for itself while a song plays, so Windows neither mixes nor converts the sound. Other apps cannot play through that device until you pause, and the Windows volume does not apply, only Banana\'s. If Windows refuses, Banana plays in shared mode and says why below.';
+/* Why Windows did not give exclusive mode, as the path line says it. */
+export const REFUSAL_TEXT = {
+ notAllowed: 'Windows does not let apps take this device. Turn on "Allow applications to take exclusive control" in the device\'s Sound properties to use it',
+ inUse: 'another app is using the device in exclusive mode',
+ noFormat: 'the device took none of the formats Banana offered',
+ failed: 'the device did not open in exclusive mode',
+ unsupported: 'this system has no exclusive mode'
+};
+const kHz = r => r / 1000 + ' kHz';
+/* Why the samples the device receives are not the file's own, from what the host reports: the stream, the volume and the sound
+   choices. Empty when nothing changes them. Only asked about an exclusive stream: in shared mode the Windows mixer decides. */
+export function notBitPerfect(p, settings) {
+ const why = [];
+ if (p.sourceRate !== p.streamRate) why.push('the file is resampled');
+ // A mono file is copied to every channel; a wider file keeps only the first channels of the stream.
+ if (p.sourceChannels && p.streamChannels && p.sourceChannels !== p.streamChannels) why.push('the file has ' + p.sourceChannels + (p.sourceChannels === 1 ? ' channel' : ' channels') + ' and the stream ' + p.streamChannels);
+ if (!p.sourceBits) why.push('the file has no fixed bit depth');
+ else if (p.streamFloat ? p.sourceBits > 24 : !p.streamBits || p.streamBits < p.sourceBits) why.push('the stream has fewer bits than the file');
+ if (settings.muted || settings.volume < 100) why.push('the volume is below 100%');
+ const s = settings.sound;
+ if (s && s.eqOn && s.steps.some(x => x !== 0)) why.push('the equalizer is on');
+ if (s && s.normalization !== 'off') why.push('volume normalization is on');
+ return why;
+}
+const joinWords = list => list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
 function audioPathRow() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
  const p = audio.path;
- const detail = p
-  ? 'Source ' + p.sourceRate / 1000 + ' kHz, output stream ' + p.streamRate / 1000 + ' kHz. ' +
-    (p.sourceRate === p.streamRate ? 'No resampling by Banana.' : 'Resampled by Banana.') +
-    ' The system mixer may still convert the stream.' +
-    (audio.switchFailed ? ' Could not switch output. Playback is still on the previous device.' :
-     p.usedSystemFallback === true ? ' Using the system default because the selected device is unavailable.' : '')
-  : 'Play a local file to see its source and output rates.';
- return row('outputPath', 'Local playback format', detail, '');
+ if (!p) return row('outputPath', 'Local playback format', 'Play a local file to see its source and output formats.', '');
+ const exclusive = p.mode === 'exclusive';
+ const parts = ['Source ' + kHz(p.sourceRate) + (p.sourceBits ? ' ' + p.sourceBits + '-bit' : '') + ', output stream ' + kHz(p.streamRate) +
+  (exclusive ? (p.streamFloat ? ' 32-bit float' : p.streamBits ? ' ' + p.streamBits + '-bit' : '') : '') + '.'];
+ parts.push(p.sourceRate === p.streamRate ? 'No resampling by Banana.' : 'Resampled by Banana.');
+ if (exclusive) {
+  parts.push('Exclusive mode: the device receives this stream directly.');
+  const why = notBitPerfect(p, H.settings);
+  parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect: Banana sends the file\'s own samples to the device unchanged.');
+ } else {
+  parts.push('Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device. The system mixer may still convert the stream.');
+  if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
+ }
+ if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
+ else if (p.usedSystemFallback === true) parts.push('Using the system default because the selected device is unavailable.');
+ return row('outputPath', 'Local playback format', esc(parts.join(' ')), '');
 }
 export function renderSettings(focusTab) {
  const d = $('#settings');
@@ -256,6 +305,12 @@ export function refreshSettings() {
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
+ // The output choices go to the host, which answers with its settings; the page keeps no copy of them.
+ if (QUALITY_KEYS.includes(k) && qualityOf()) {
+  const ok = k === 'exclusive' ? typeof v === 'boolean' : (k === 'sampleRate' ? SAMPLE_RATES : k === 'bitDepth' ? BIT_DEPTHS : RESAMPLERS).includes(v);
+  if (ok && !isLocked(k)) send('setSetting', {key: k, value: v});
+  return store.settings;
+ }
  if (isLocked(k) || hostOwned(k)) return store.settings;
  if (k === 'outputDevice') {
   if (outputDevices().some(([id]) => id === v)) send('setSetting', {key: k, value: v});
@@ -346,6 +401,7 @@ export function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
  if (SOUND_KEYS.includes(k)) { soundControl(b); return; }
+ if (QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
  if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
