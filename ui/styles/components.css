@@ -527,7 +527,7 @@ button.byline:hover{background:var(--hover)}
 .plgroup-rows{display:flex;flex-direction:column;gap:0}
 /* The sidebar's sort and filter menu, as in reference 18: flush with the window's left edge (so no line there), 223px
    wide with its right line, items 36px apart */
-.menu[data-kind="side"]{width:223px;max-width:100vw;border-left:0}
+.menu[data-kind="side"]{width:223px;max-width:100vw;border-left:0;background:var(--s5)}
 .menu[data-kind="side"] .sep{margin:6px 2px}
 .menu[data-kind="side"] [role^="menuitem"]{height:36px}
 .menu .mh-sub{margin-top:4px;padding-top:8px}

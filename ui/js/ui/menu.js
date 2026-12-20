@@ -53,12 +53,28 @@ export function openMenu(btn, items, opts = {}) {
  // The sidebar's sort and filter menu sits under the Playlists header flush with the window's left edge; its width and item size
  // are in components.css (reference 18).
  if (opts.align === 'side') m.dataset.kind = 'side'; else delete m.dataset.kind;
+ m.style.maxHeight = '';
  const mw = m.offsetWidth, mh = m.offsetHeight;
- let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + 6);
- if (opts.align === 'side') { x = 0; y = r.bottom + 7; } else x = clamp(x, 8, vw - mw - 8);
- // The sidebar menu grows from its button: the transform origin sits under the button's centre.
- m.style.transformOrigin = opts.align === 'side' && btn ? ((r.left + r.right) / 2 - x) + 'px 0px' : '';
- if (y + mh > vh - 8) y = Math.max(8, (opts.at ? r.top : r.top - 6) - mh);
+ const gapBelow = opts.align === 'side' ? 7 : 6;
+ const gapAbove = 6;
+ let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + gapBelow);
+ if (opts.align === 'side') x = 0; else x = clamp(x, 8, vw - mw - 8);
+ if (opts.at) {
+  if (y + mh > vh - 8) y = Math.max(8, r.top - mh);
+ } else if (y + mh > vh - 8) {
+  // Keep a button-anchored menu clear of its opener: prefer the roomier side and cap height so it scrolls instead of covering the button.
+  const spaceBelow = Math.max(0, (vh - 8) - (r.bottom + gapBelow));
+  const spaceAbove = Math.max(0, (r.top - gapAbove) - 8);
+  if (spaceAbove > spaceBelow) {
+   if (mh > spaceAbove) m.style.maxHeight = spaceAbove + 'px';
+   y = Math.max(8, r.top - gapAbove - Math.min(mh, spaceAbove));
+  } else {
+   if (mh > spaceBelow) m.style.maxHeight = spaceBelow + 'px';
+   y = r.bottom + gapBelow;
+  }
+ }
+ // The sidebar menu grows from its button: the transform origin sits on the edge nearest the button's centre.
+ m.style.transformOrigin = opts.align === 'side' && btn ? ((r.left + r.right) / 2 - x) + 'px ' + (y < r.top ? '100%' : '0px') : '';
  m.style.left = x + 'px'; m.style.top = y + 'px';
  menuOpener = btn; if (btn) btn.setAttribute('aria-expanded', 'true');
  menuReturn = opts.returnTo || btn || null;

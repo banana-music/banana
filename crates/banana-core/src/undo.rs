@@ -234,13 +234,20 @@ impl UndoAction {
             Self::Reinsert {
                 entry,
                 group,
+                prev_neighbor,
                 next_neighbor,
                 was_last,
-                ..
             } => {
                 let entries = state.group_mut(group);
+                // The last song goes back right behind the one it followed, so songs added at the end since stay behind it.
                 let index = next_neighbor
                     .and_then(|id| entries.iter().position(|item| item.id == id))
+                    .or_else(|| {
+                        prev_neighbor
+                            .filter(|_| was_last)
+                            .and_then(|id| entries.iter().position(|item| item.id == id))
+                            .map(|at| at + 1)
+                    })
                     .unwrap_or(if was_last { entries.len() } else { 0 });
                 entries.insert(index, entry);
             }

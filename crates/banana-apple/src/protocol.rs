@@ -95,6 +95,11 @@ pub enum BrowseRequest {
         id: String,
         page: PageRequest,
     },
+    CatalogArtistAlbums {
+        storefront: String,
+        id: String,
+        page: PageRequest,
+    },
     CatalogAlbumTracks {
         storefront: String,
         id: String,
@@ -157,6 +162,17 @@ impl BrowseRequest {
             Self::LibraryArtistAlbums { id, page } => {
                 ("libraryArtistAlbums", Some(id), None, None, page)
             }
+            Self::CatalogArtistAlbums {
+                storefront,
+                id,
+                page,
+            } => (
+                "catalogArtistAlbums",
+                Some(id),
+                Some(storefront),
+                None,
+                page,
+            ),
             Self::CatalogAlbumTracks {
                 storefront,
                 id,
@@ -197,6 +213,7 @@ impl BrowseRequest {
             "libraryPlaylistTracks"
             | "libraryAlbumTracks"
             | "libraryArtistAlbums"
+            | "catalogArtistAlbums"
             | "catalogAlbumTracks"
             | "catalogPlaylistTracks" => TRACKS_MAX_LIMIT,
             "genres" => GENRES_LIMIT,
@@ -213,14 +230,17 @@ impl BrowseRequest {
             | "libraryPlaylistTracks"
             | "libraryAlbumTracks"
             | "libraryArtistAlbums"
+            | "catalogArtistAlbums"
             | "catalogAlbumTracks"
             | "catalogPlaylistTracks" => id.is_some_and(is_apple_resource_id),
             _ => id.is_none(),
         };
         let storefront_ok = match shape {
-            "catalogAlbumTracks" | "catalogPlaylistTracks" | "genres" | "charts" => {
-                storefront.is_some_and(is_storefront_code)
-            }
+            "catalogArtistAlbums"
+            | "catalogAlbumTracks"
+            | "catalogPlaylistTracks"
+            | "genres"
+            | "charts" => storefront.is_some_and(is_storefront_code),
             _ => storefront.is_none(),
         };
         let genre_ok = if shape == "charts" {

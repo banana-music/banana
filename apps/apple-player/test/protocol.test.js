@@ -112,6 +112,7 @@ test('browseRequest accepts exactly the closed Home and Library shapes with endp
     [{ shape: 'libraryAlbumTracks', id: 'l.abc' }, { shape: 'libraryAlbumTracks', id: 'l.abc', limit: 25, offset: 0 }],
     [{ shape: 'libraryArtistAlbums', id: 'r.xyz' }, { shape: 'libraryArtistAlbums', id: 'r.xyz', limit: 25, offset: 0 }],
     [{ shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781' }, { shape: 'catalogAlbumTracks', storefront: 'us', id: '1440857781', limit: 25, offset: 0 }],
+    [{ shape: 'catalogArtistAlbums', storefront: 'us', id: '1440857781' }, { shape: 'catalogArtistAlbums', storefront: 'us', id: '1440857781', limit: 25, offset: 0 }],
     [{ shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc' }, { shape: 'catalogPlaylistTracks', storefront: 'gb', id: 'pl.u-123.abc', limit: 25, offset: 0 }],
     [{ shape: 'genres', storefront: 'us' }, { shape: 'genres', storefront: 'us', limit: 20, offset: 0 }],
     [{ shape: 'charts', storefront: 'us' }, { shape: 'charts', storefront: 'us', limit: 10, offset: 0 }],
@@ -169,7 +170,7 @@ test('browseRequest refuses raw paths, URLs, arbitrary or extra fields and missi
 test('browseRequest validates ids, storefronts, language tags, limits and offsets per shape', () => {
   const ok = (payload) => P.parseCommand(cmd('browseRequest', payload)).ok;
   for (const id of ['', ' ', '.', '..', 'a..b', 'a/b', 'a?b', 'a b', 'a#b', 'a'.repeat(129), 'i.ok\n', 'é']) {
-    for (const shape of ['recommendationContents', 'libraryPlaylistTracks', 'libraryAlbumTracks', 'libraryArtistAlbums', 'catalogAlbumTracks', 'catalogPlaylistTracks']) {
+    for (const shape of ['recommendationContents', 'libraryPlaylistTracks', 'libraryAlbumTracks', 'libraryArtistAlbums', 'catalogArtistAlbums', 'catalogAlbumTracks', 'catalogPlaylistTracks']) {
       const p = { shape, id };
       if (shape.startsWith('catalog')) p.storefront = 'us';
       assert.equal(ok(p), false, `${shape} ${JSON.stringify(id)}`);
@@ -179,7 +180,7 @@ test('browseRequest validates ids, storefronts, language tags, limits and offset
     assert.equal(ok({ shape: 'charts', storefront: 'us', genre: id }), false, String(id));
   }
   for (const storefront of ['US', 'usa', 'u', 'u1', 'us/..', '', 7]) {
-    for (const shape of ['catalogAlbumTracks', 'catalogPlaylistTracks', 'genres', 'charts']) {
+    for (const shape of ['catalogArtistAlbums', 'catalogAlbumTracks', 'catalogPlaylistTracks', 'genres', 'charts']) {
       assert.equal(ok({ shape, storefront, id: 'x' }), false, `${shape} ${JSON.stringify(storefront)}`);
     }
   }
@@ -190,12 +191,13 @@ test('browseRequest validates ids, storefronts, language tags, limits and offset
   const limits = {
     recommendations: 2, recommendationContents: 10, recentPlayed: 10, recentTracks: 30, heavyRotation: 8, recentlyAdded: 25,
     librarySongs: 25, libraryAlbums: 25, libraryArtists: 25, libraryPlaylists: 25, libraryPlaylistTracks: 100,
-    libraryAlbumTracks: 100, libraryArtistAlbums: 100, catalogAlbumTracks: 100,
+    libraryAlbumTracks: 100, libraryArtistAlbums: 100, catalogArtistAlbums: 100, catalogAlbumTracks: 100,
     catalogPlaylistTracks: 100, genres: 20, charts: 200,
   };
   const required = {
     recommendationContents: { id: 'rec.1' }, libraryPlaylistTracks: { id: 'p.1' }, libraryAlbumTracks: { id: 'l.1' },
     libraryArtistAlbums: { id: 'r.1' },
+    catalogArtistAlbums: { storefront: 'us', id: 'a1' },
     catalogAlbumTracks: { storefront: 'us', id: 'a1' }, catalogPlaylistTracks: { storefront: 'us', id: 'pl.1' },
     genres: { storefront: 'us' }, charts: { storefront: 'us' },
   };

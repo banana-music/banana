@@ -108,7 +108,7 @@ document.addEventListener('click', e => {
   case 'playSong': A.playSong(id); break;
   case 'playRow': { const tr = b.closest('tr'); A.playSong(tr.dataset.song, ctxFromEl(b), +tr.dataset.i); break; }
   case 'playTop': A.playSong(id, ctxFromEl(b)); break;
-  case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(c.ids, 0, c.src, act === 'shuffleCtx'); break; }
+  case 'playCtx': case 'shuffleCtx': { const c = ctxFromEl(b); if (c) A.playList(act === 'playCtx' ? (c.playIds || c.ids) : c.ids, 0, c.src, act === 'shuffleCtx'); break; }
   case 'playAlbum': { const a = album(id); if (a) A.playList(a.songIds, 0, {kind: 'album', id, title: a.title}); break; }
   case 'playPlaylist': { const p = Lib.playlists.get(id); if (p) A.playList(p.songIds, 0, {kind: 'playlist', id, title: p.title}); break; }
   case 'follow': { if (store.follows.has(id)) store.follows.delete(id); else store.follows.add(id); save(); b.setAttribute('aria-pressed', store.follows.has(id)); b.textContent = store.follows.has(id) ? 'Following' : 'Follow'; break; }

@@ -82,7 +82,9 @@ pub fn roots_changed(router: &mut Router, roots: &[String]) -> Vec<Outbound> {
 pub fn scan_done(router: &mut Router, library: LocalLibrary, skipped: Skipped) -> Vec<Outbound> {
     let songs = u32::try_from(library.songs.len()).unwrap_or(u32::MAX);
     router.set_library(library);
-    router.set_scan_status(ScanStatus::Idle { songs, skipped })
+    let mut messages = router.set_scan_status(ScanStatus::Idle { songs, skipped });
+    messages.extend(router.restore_paused());
+    messages
 }
 
 /// A scan is running and has found this many playable files so far.

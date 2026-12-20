@@ -49,13 +49,16 @@ pub(crate) enum Failure {
     Unsupported,
     Unreadable,
     OverCap,
+    /// Another program holds the file open without sharing it, so it could not be read this time. Shown as unreadable,
+    /// but never kept in the cache: the file may be fine a moment later, and its size and time will not have changed.
+    Busy,
 }
 
 impl Failure {
     fn count(self, skipped: &mut Skipped) {
         match self {
             Self::Unsupported => skipped.unsupported += 1,
-            Self::Unreadable => skipped.unreadable += 1,
+            Self::Unreadable | Self::Busy => skipped.unreadable += 1,
             Self::OverCap => skipped.over_cap += 1,
         }
     }
@@ -85,6 +88,9 @@ pub struct ScanOutput {
     pub art: ArtIndex,
     pub skipped: Skipped,
     pub cache: ScanCache,
+    /// How many files could not be opened because another program held them locked. They are counted as unreadable but
+    /// not cached, so the next scan reads them again. A caller that watches folders can ask for that scan later.
+    pub busy: u32,
     /// A cancelled scan returns its partial result. Keep the previous snapshot
     /// and cache if the desktop needs to continue serving the old library.
     pub cancelled: bool,
@@ -132,6 +138,7 @@ pub fn scan_with(
     cache.folder_art_first = !options.prefer_embedded;
     let mut entries = 0;
     let mut tracks = 0;
+    let mut busy = 0;
     let mut folders = HashMap::new();
     let mut art_store = art::ArtStore::new(art_dir);
     if !cancel.load(Ordering::Relaxed) {
@@ -205,6 +212,11 @@ pub fn scan_with(
                             track
                         })
                 });
+            if matches!(track, Err(Failure::Busy)) {
+                Failure::Busy.count(&mut cache.skipped);
+                busy += 1;
+                continue;
+            }
             let mut folder_art = None;
             match &track {
                 Ok(track) => {
@@ -249,6 +261,7 @@ pub fn scan_with(
         art,
         skipped: cache.skipped,
         cache,
+        busy,
         cancelled,
     }
 }

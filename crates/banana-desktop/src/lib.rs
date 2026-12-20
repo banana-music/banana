@@ -12,6 +12,8 @@ pub mod art;
 pub mod bridge;
 pub mod config;
 pub mod core_thread;
+#[cfg(windows)]
+mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
 #[cfg(windows)]

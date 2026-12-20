@@ -277,7 +277,11 @@ fn the_table_equals_the_ui_folder_exactly() {
     assert!(table.contains("index.html"), "ui/index.html is the page");
     // The embedded bytes are the files on disk now (a stale build would differ).
     for (url, _, body) in UI_ASSETS {
-        let on_disk = fs::read(ui_dir().join(file_of(url))).expect("read the ui file");
+        let on_disk = if *url == INITIAL_URL {
+            stamped_index()
+        } else {
+            fs::read(ui_dir().join(file_of(url))).expect("read the ui file")
+        };
         assert!(
             on_disk == *body,
             "{url}: the embedded bytes differ from ui/"
@@ -326,12 +330,22 @@ fn each_extension_has_its_exact_type() {
     }
 }
 
+fn stamped_index() -> Vec<u8> {
+    fs::read_to_string(ui_dir().join("index.html"))
+        .expect("ui/index.html")
+        .replace(
+            "data-app-version=\"\"",
+            concat!("data-app-version=\"", env!("CARGO_PKG_VERSION"), "\""),
+        )
+        .into_bytes()
+}
+
 #[test]
 fn root_serves_index_html_and_index_html_is_not_served() {
     let (status, headers, body) = serve_ui_asset("GET", INITIAL_URL);
     assert_eq!(status, 200);
     assert_eq!(headers, expected_headers(Some("text/html; charset=utf-8")));
-    let index = fs::read(ui_dir().join("index.html")).expect("ui/index.html");
+    let index = stamped_index();
     assert!(body == index.as_slice());
     assert_404("GET", &format!("{ORIGIN}/index.html"));
     assert_404("GET", "banana://localhost/Index.html");
@@ -485,19 +499,15 @@ fn the_page_has_no_meta_csp() {
 
 #[test]
 fn the_version_in_the_page_matches_the_crate_version() {
-    let versions: Vec<String> = UI_ASSETS
-        .iter()
-        .filter(|(url, _, _)| url.ends_with(".js"))
-        .filter_map(|(_, _, body)| {
-            let text = std::str::from_utf8(body).ok()?;
-            let (_, rest) = text.split_once("APP_VERSION = '")?;
-            Some(rest.split_once('\'')?.0.to_owned())
-        })
-        .collect();
-    assert!(!versions.is_empty(), "no script defines APP_VERSION");
-    for version in versions {
-        assert_eq!(version, env!("CARGO_PKG_VERSION"));
-    }
+    let (_, _, body) = serve_ui_asset("GET", INITIAL_URL);
+    let text = std::str::from_utf8(body).expect("html is UTF-8");
+    let (_, version) = text
+        .split_once("data-app-version=\"")
+        .expect("version slot");
+    assert_eq!(
+        version.split_once('"').expect("end of slot").0,
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 // ---- CSP rules the page must follow ------------------------------------------------------------------

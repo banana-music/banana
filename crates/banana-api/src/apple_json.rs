@@ -182,6 +182,7 @@ impl ArtworkTemplate {
 /// One playable catalog song.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleSong {
+    pub isrc: Option<String>,
     /// Always `TrackIdentity::Catalog`, with the same id the helper accepts in `setQueue`.
     pub track: TrackMeta,
     pub artwork: Option<ArtworkTemplate>,
@@ -867,6 +868,11 @@ fn song(item: &Value) -> Item {
     let artists = song_artists(obj);
     let artist_id = artists.first().map(|a| a.id.clone());
     Item::Playable(AppleSong {
+        isrc: attrs
+            .get("isrc")
+            .and_then(Value::as_str)
+            .filter(|code| code.len() == 12 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(str::to_ascii_uppercase),
         track: TrackMeta {
             identity,
             library_id: None,
@@ -2326,6 +2332,73 @@ pub fn parse_catalog_playlist_tracks(
         ..NextFilters::default()
     };
     parse_track_page(value, &path, &["limit", "l"], offset, &filters)
+}
+
+/// One page of an artist's releases, excluding compilations.
+#[derive(Debug)]
+pub struct ArtistAlbumsPage {
+    pub albums: Vec<ArtistRelease>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Debug)]
+pub struct ArtistRelease {
+    pub id: SourceId,
+    pub released: Option<ReleaseDate>,
+    pub single: bool,
+}
+
+pub fn parse_artist_albums(
+    value: &Value,
+    storefront: &str,
+    artist: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<ArtistAlbumsPage, AppleJsonError> {
+    let path = format!("/v1/catalog/{storefront}/artists/{artist}/albums");
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let albums = data
+        .iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            if typed_other(item) != Some("albums") {
+                return None;
+            }
+            let attrs = obj.get("attributes")?.as_object()?;
+            match attrs.get("isCompilation") {
+                None | Some(Value::Null | Value::Bool(false)) => (),
+                _ => return None,
+            }
+            let single = attrs
+                .get("isSingle")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let album = album_from(obj)?;
+            Some(ArtistRelease {
+                id: album.id,
+                released: release_of(attrs).1,
+                single,
+            })
+        })
+        .collect();
+    let next_offset = page_next(root, &path, &["limit", "l"], offset, &filters);
+    Ok(ArtistAlbumsPage {
+        albums,
+        next_offset,
+    })
 }
 
 /// `GET /v1/catalog/{storefront}/albums/{id}/tracks`.
