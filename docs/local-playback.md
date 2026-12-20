@@ -26,7 +26,7 @@ A finished scan replaces the shared `Indexes` at once: the id-to-path table the 
 The router drives any `banana_playback::PlaybackEngine`. In Local mode it is `banana_audio::NativeEngine`, built by `native_engine` in `library_worker.rs`. The router sends `PlayerCommand`s and gets `PlayerReport`s back, so the engine never sees the queue, only the songs it is told to load.
 
 ```mermaid
-flowchart LR
+flowchart TD
     router[Router] -->|PlayerCommand| worker
     subgraph engine [banana-audio]
         decode[Decoder<br/>Symphonia] --> worker[Engine worker<br/>crossfade mix]

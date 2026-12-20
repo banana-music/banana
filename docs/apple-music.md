@@ -20,7 +20,7 @@ The pieces:
 Apple Music plays through MusicKit JS, which needs a browser engine with Widevine. The helper in `apps/apple-player/` is a hidden castLabs Electron (ECS) app pinned to `v45.5.0+wvcus`. It serves its own player page, loads MusicKit JS from Apple and takes commands as one JSON object per line on stdin, with events on stdout.
 
 ```mermaid
-flowchart LR
+flowchart TD
     router[Router<br/>banana-host] -->|AppleRequest| worker[Apple worker<br/>banana-desktop]
     worker -->|AppleEvent| router
     worker --> supervisor[Supervisor<br/>banana-apple]
