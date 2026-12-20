@@ -1982,7 +1982,7 @@ fn a_restored_session_is_paused_at_the_saved_second_with_the_saved_queue() {
     let mut s = session();
     let effects = restore(&mut s, Some(1), 4_000, &[2, 3]);
     assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "L1");
-    assert_eq!(titles(&s.queue.tail), ["L2", "L3"]);
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
     assert!(s.shuffle);
     assert_eq!(s.repeat, RepeatMode::All);
     assert!(!s.playing);
@@ -2018,7 +2018,7 @@ fn a_restore_keeps_the_position_inside_the_song_and_works_with_nothing_current()
     restore(&mut s, None, 5_000, &[2, 3]);
     assert!(s.queue.current.is_none());
     assert_eq!(s.position_ms, 0);
-    assert_eq!(titles(&s.queue.tail), ["L2", "L3"]);
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
     command(&mut s, Command::TogglePlay);
     assert_eq!(s.queue.current.as_ref().unwrap().track.title.as_str(), "L2");
 }
@@ -2033,6 +2033,62 @@ fn a_restore_only_fills_an_empty_session() {
     assert_eq!(titles(&s.queue.lane).len(), before);
     assert!(s.queue.tail.is_empty());
     assert!(!s.shuffle);
+}
+
+#[test]
+fn a_restored_queue_runs_on_repeat_all_and_keeps_its_place_in_the_lane() {
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 4_000,
+        up_next: vec![local_track(2), local_track(3)],
+        shuffle: false,
+        repeat: RepeatMode::All,
+    });
+    assert_eq!(
+        s.queue
+            .lane_source
+            .as_ref()
+            .map(|source| source.title.as_str()),
+        Some("Your last queue")
+    );
+    let now = |s: &Session| {
+        s.queue
+            .current
+            .as_ref()
+            .unwrap()
+            .track
+            .title
+            .as_str()
+            .to_owned()
+    };
+    command(&mut s, Command::TogglePlay);
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L2");
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L3");
+    // Past the last restored song the whole cycle starts again, from the song that was restored first.
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L1");
+    assert_eq!(titles(&s.queue.lane), ["L2", "L3"]);
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    assert_eq!(now(&s), "L1", "and again");
+
+    // With Repeat off the same queue ends after its last song.
+    let mut s = session();
+    s.handle(Input::RestorePaused {
+        current: Some(local_track(1)),
+        position_ms: 0,
+        up_next: vec![local_track(2)],
+        shuffle: false,
+        repeat: RepeatMode::Off,
+    });
+    command(&mut s, Command::Next);
+    command(&mut s, Command::Next);
+    assert!(s.queue.upcoming().next().is_none());
+    assert_eq!(now(&s), "L2", "nothing starts the first song again");
 }
 
 #[test]

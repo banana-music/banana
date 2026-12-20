@@ -1,6 +1,6 @@
 use crate::account::{AccountMatch, AccountScoped, WipeReason};
 use crate::history::{HISTORY_CAP, History};
-use crate::ids::{EntryId, EntryIdAllocator, LocalId, TrackIdentity};
+use crate::ids::{EntryId, EntryIdAllocator, LocalId, SourceId, TrackIdentity};
 use crate::notice::{Notice, NoticeKind};
 use crate::player::{
     Availability, PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
@@ -11,7 +11,7 @@ use crate::queue::{
     RepeatMode,
 };
 use crate::shuffle::shuffle;
-use crate::track::{SourceRef, TrackMeta};
+use crate::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use crate::undo::{UNDO_DEPTH, UndoAction, UndoLabel, UndoScope, UndoToken, UndoUnavailable};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -380,15 +380,39 @@ impl Session {
                 {
                     self.shuffle = shuffle;
                     self.repeat = repeat;
-                    self.queue.tail = up_next
-                        .into_iter()
-                        .map(|track| self.new_entry(track, Origin::Queued))
-                        .collect();
-                    self.queue.current = current.map(|track| {
-                        let entry = self.new_entry(track, Origin::Pick);
-                        self.queue.played.insert(entry.id);
+                    // The saved songs come back as one collection, so Shuffle and Repeat All treat them like any
+                    // album or playlist. The page names it "Your last queue", which is all it knows about it.
+                    let source = SourceRef {
+                        kind: SourceKind::Library,
+                        id: SourceId::new("library").expect("a fixed valid id"),
+                        title: PlainText::sanitize("Your last queue"),
+                    };
+                    let mut position = 0_u32;
+                    let mut entry_of = |session: &mut Self, track: TrackMeta| {
+                        let entry = session.new_entry(
+                            track,
+                            Origin::Source {
+                                source: source.clone(),
+                                position,
+                                lane_seq: 0,
+                            },
+                        );
+                        position += 1;
                         entry
-                    });
+                    };
+                    let current = current.map(|track| entry_of(self, track));
+                    let lane: Vec<_> = up_next
+                        .into_iter()
+                        .map(|track| entry_of(self, track))
+                        .collect();
+                    if let Some(entry) = &current {
+                        // The song that was playing is part of the cycle Repeat All starts again.
+                        self.log_for_repeat(entry);
+                        self.queue.played.insert(entry.id);
+                    }
+                    self.queue.current = current;
+                    self.queue.lane = lane;
+                    self.queue.lane_source = Some(source);
                     self.playing = false;
                     self.position_ms = if self.queue.current.is_some() {
                         self.clamp_position(position_ms)
