@@ -23,6 +23,7 @@
 use super::art_registry::{
     ART_COOLDOWN, ArtBinding, ArtDemand, ArtDemandReply, ArtFetched, ArtItem, ArtNamespace,
     ArtPriority, ArtRegistry, ArtResource, ArtRole, ArtState, ArtToken, MAX_QUEUE_LEASES,
+    PageArtReplay,
 };
 use super::catalog::{
     Catalog, CatalogError, MAX_IN_FLIGHT, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending,
@@ -1053,8 +1054,6 @@ pub(crate) struct Worker<P: HelperPort> {
     art_lookup_failed: HashMap<CatalogId, (u8, Duration)>,
     /// The pictures of the latest search answers and artist pages, oldest first. Browse pages keep their own.
     picture_pages: VecDeque<(ArtPage, Vec<PictureRef>)>,
-    /// Every page still held has to be told again: the host's account number is new, or a record was pushed out.
-    page_art_due: bool,
     /// Counts download starts, for [`ART_FAIR_TURN`].
     art_turn: u32,
     /// The background cover sources downloading now.
@@ -1343,7 +1342,6 @@ impl<P: HelperPort> Worker<P> {
             art_lookup: None,
             art_lookup_failed: HashMap::new(),
             picture_pages: VecDeque::new(),
-            page_art_due: false,
             art_turn: 0,
             art_in_flight: HashSet::new(),
             art_queue: VecDeque::new(),
@@ -1421,7 +1419,7 @@ impl<P: HelperPort> Worker<P> {
                     let fetched = path.clone().map_or(ArtFetched::Failed, ArtFetched::Stored);
                     let now = self.now();
                     self.art_registry.settle(&source, &fetched, now);
-                    self.drive_art_demand(out);
+                    self.drive_art_demand(None, out);
                     if let Some(path) = path.filter(|_| current == Some(entry)) {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
@@ -1430,7 +1428,7 @@ impl<P: HelperPort> Worker<P> {
                     // wanted again.
                     let now = self.now();
                     self.art_registry.settle(&source, &ArtFetched::Stale, now);
-                    self.drive_art_demand(out);
+                    self.drive_art_demand(None, out);
                 }
             }
             WorkerMsg::Thumb {
@@ -1448,7 +1446,7 @@ impl<P: HelperPort> Worker<P> {
                 if let Some((entry, retry_url)) = self.play_after_thumb.remove(&source) {
                     self.play_art_after_thumb(entry, &source, &retry_url, !stale && stored, out);
                 }
-                self.drive_art_demand(out);
+                self.drive_art_demand(None, out);
                 self.start_background_art(out);
             }
             WorkerMsg::HiRes(done) => self.hires_done(done, out),
@@ -1471,7 +1469,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_playlist_counts(out);
         self.drive_artist_play(out);
         self.drive_art_lookup(out);
-        self.drive_art_demand(out);
+        self.drive_art_demand(None, out);
         self.tell_art_states(out);
     }
 
@@ -1561,14 +1559,14 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();
-                self.page_art_due |= self.art_account != Some(account);
+                let replay = (self.art_account != Some(account)).then_some(PageArtReplay::All);
                 self.art_account = Some(account);
                 self.art_rows = rows.into_iter().map(|row| (row, None)).collect();
                 self.art_rows_due = true;
                 // A song that rested gets quick tries again with a queue change.
                 self.art_lookup_failed
                     .retain(|_, (tries, at)| *tries < ART_LOOKUP_TRIES || now < *at);
-                self.drive_art_demand(out);
+                self.drive_art_demand(replay, out);
             }
             AppleRequest::ArtDemand(demand) => self.art_demand(demand, out),
             AppleRequest::ArtMiss(miss) => self.art_miss(miss, out),
@@ -1979,7 +1977,6 @@ impl<P: HelperPort> Worker<P> {
         self.art_lookup = None;
         self.art_lookup_failed.clear();
         self.picture_pages.clear();
-        self.page_art_due = false;
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -2432,7 +2429,7 @@ impl<P: HelperPort> Worker<P> {
 
     /// Queues what the registry needs: new demand, retries whose wait is over, smaller sides, and the covers of queued songs
     /// that only now became known.
-    fn drive_art_demand(&mut self, out: &mut Vec<WorkerOut>) {
+    fn drive_art_demand(&mut self, replay: Option<PageArtReplay>, out: &mut Vec<WorkerOut>) {
         let now = self.now();
         if self.art_rows_due && self.storefront.is_some() {
             self.art_rows_due = false;
@@ -2445,8 +2442,8 @@ impl<P: HelperPort> Worker<P> {
             }
             self.tell_queue_art(false, out);
         }
-        if std::mem::take(&mut self.page_art_due) {
-            self.tell_all_page_art(out);
+        if let Some(replay) = replay {
+            self.replay_page_art(replay, out);
         }
         self.art_registry.rearm(now);
         let mut queued = false;
@@ -2660,7 +2657,7 @@ impl<P: HelperPort> Worker<P> {
             .collect();
         let now = self.now();
         self.pin_known_queue_tracks(now);
-        self.drive_art_demand(out);
+        self.drive_art_demand(None, out);
         let tracks: Vec<TrackMeta> = self
             .art_queue_tracks
             .iter()
@@ -2817,28 +2814,41 @@ impl<P: HelperPort> Worker<P> {
         self.tell_page_art(None, page, items, out);
     }
 
-    fn tell_all_page_art(&mut self, out: &mut Vec<WorkerOut>) {
-        let generation = self.browse.generation;
-        let pages: Vec<(CollectionScope, u64, Vec<BrowseArtRef>)> = self
-            .browse
-            .collections
-            .values()
-            .flat_map(|record| {
-                let collection = record.scope();
-                record
-                    .pages
+    fn replay_page_art(&mut self, replay: PageArtReplay, out: &mut Vec<WorkerOut>) {
+        // A cover may belong to several pages. Select every matching slot before registration can evict more records.
+        let mut pages = Vec::new();
+        for record in self.browse.collections.values() {
+            for page in &record.pages {
+                let refs: Vec<_> = page
+                    .art_refs
                     .iter()
-                    .map(move |page| (collection.clone(), page.scope, page.art_refs.clone()))
-            })
-            .collect();
-        for (collection, scope, refs) in pages {
-            self.tell_browse_art(generation, collection, scope, &refs, out);
+                    .filter(|art| self.art_registry.should_replay(&replay, &art.item))
+                    .cloned()
+                    .collect();
+                if !refs.is_empty() {
+                    pages.push((record.scope(), page.scope, refs));
+                }
+            }
         }
-        for (page, refs) in self.picture_pages.clone() {
-            let items = refs
-                .into_iter()
-                .map(|picture| (picture.slot, picture.item, picture.source));
-            self.tell_page_art(None, page, items, out);
+        for (collection, scope, refs) in pages {
+            self.tell_browse_art(self.browse.generation, collection, scope, &refs, out);
+        }
+        for index in 0..self.picture_pages.len() {
+            let (page, refs) = &self.picture_pages[index];
+            let items: Vec<_> = refs
+                .iter()
+                .filter(|picture| self.art_registry.should_replay(&replay, &picture.item))
+                .map(|picture| {
+                    (
+                        picture.slot.clone(),
+                        picture.item.clone(),
+                        picture.source.clone(),
+                    )
+                })
+                .collect();
+            if !items.is_empty() {
+                self.tell_page_art(None, page.clone(), items, out);
+            }
         }
     }
 
@@ -2988,25 +2998,32 @@ impl<P: HelperPort> Worker<P> {
             retry_ms,
         });
         let now = self.now();
-        let forgotten = reply
-            .stale
-            .iter()
-            .any(|token| self.art_registry.binding(*token, now).state == ArtState::Stale);
+        let mut forgotten = Vec::new();
         let records: Vec<ArtRecord> = reply
             .stale
             .into_iter()
-            .map(|token| art_record(self.art_registry.binding(token, now)))
+            .map(|token| {
+                let binding = self.art_registry.binding(token, now);
+                if binding.state == ArtState::Stale {
+                    forgotten.push(token);
+                }
+                art_record(binding)
+            })
             .chain(refused)
             .collect();
         if !records.is_empty() {
             out.push(WorkerOut::Event(AppleEvent::ArtState { account, records }));
         }
         // A row far down the queue whose record was pushed out gets a new token, and the page asks with that one.
-        if forgotten {
-            self.art_rows_due = true;
-            self.page_art_due = true;
-            self.drive_art_demand(out);
+        if !forgotten.is_empty() {
+            self.recover_art(&forgotten, out);
         }
+    }
+
+    fn recover_art(&mut self, forgotten: &[ArtToken], out: &mut Vec<WorkerOut>) {
+        self.art_rows_due = true;
+        let replay = self.art_registry.page_replay(forgotten);
+        self.drive_art_demand(Some(replay), out);
     }
 
     fn art_miss(&mut self, miss: banana_ipc::AppleArtMiss, out: &mut Vec<WorkerOut>) {
@@ -3025,9 +3042,7 @@ impl<P: HelperPort> Worker<P> {
             }));
             // The record was pushed out: whatever still shows the item gets a new token for it.
             if forgotten {
-                self.art_rows_due = true;
-                self.page_art_due = true;
-                self.drive_art_demand(out);
+                self.recover_art(&[token], out);
             }
         }
     }
@@ -3142,7 +3157,7 @@ impl<P: HelperPort> Worker<P> {
     ) -> ArtDemandReply {
         let now = self.now();
         let reply = self.art_registry.apply_demand(demand, now);
-        self.drive_art_demand(out);
+        self.drive_art_demand(None, out);
         reply
     }
 
@@ -3156,7 +3171,7 @@ impl<P: HelperPort> Worker<P> {
     ) -> bool {
         let now = self.now();
         let taken = self.art_registry.report_miss(token, revision, path, now);
-        self.drive_art_demand(out);
+        self.drive_art_demand(None, out);
         taken
     }
 
