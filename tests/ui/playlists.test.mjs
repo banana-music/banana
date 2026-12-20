@@ -373,7 +373,7 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(env.el('#menu').style.left, '0px');
  assert.equal(env.el('#menu').style.top, '7px');
  assert.equal(env.el('#menu').dataset.kind, 'side');
- assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0\}/);
+ assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0;background:var\(--s5\)\}/);
  const menu = env.el('#menu').innerHTML;
  assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
  assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:custom">/);
@@ -387,6 +387,25 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(env.el('#menu').style.left, '8px');
  assert.equal('kind' in env.el('#menu').dataset, false);
  closeMenu();
+ // In a 720x560 window, a tall side menu stays on the roomier side of its button and caps its height so it never covers the opener.
+ globalThis.innerWidth = 720; globalThis.innerHeight = 560;
+ env.el('#menu').offsetWidth = 223; env.el('#menu').offsetHeight = 380;
+ const midBtn = {getBoundingClientRect: () => ({left: 162, right: 188, top: 180, bottom: 208}), setAttribute() {}, focus() {}};
+ openMenu(midBtn, items, {align: 'side', onPick() {}});
+ assert.equal(env.el('#menu').style.top, '215px', 'opens below the button when below has more room');
+ assert.equal(env.el('#menu').style.maxHeight, '337px', 'caps height to the remaining viewport space');
+ assert.equal(env.el('#menu').style.transformOrigin, '175px 0px');
+ closeMenu();
+ const lowBtn = {getBoundingClientRect: () => ({left: 162, right: 188, top: 440, bottom: 468}), setAttribute() {}, focus() {}};
+ openMenu(lowBtn, items, {align: 'side', onPick() {}});
+ assert.equal(env.el('#menu').style.top, '54px', 'flips above the button when above has more room');
+ assert.equal(env.el('#menu').style.maxHeight, '', 'no height cap needed when it fits above');
+ assert.equal(env.el('#menu').style.transformOrigin, '175px 100%');
+ closeMenu();
+ // Clear the side menu's closing state so later keydown tests see a closed menu immediately.
+ env.el('#menu').hidden = true;
+ delete env.el('#menu').dataset.kind;
+ globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
  assert.equal(playlistSortIsActive(), false);
  // Choosing a sort marks the control active.
  assert.equal(applyPlaylistMenuChoice('sort:name'), true);
