@@ -1,0 +1,476 @@
+//! Library songs, albums, artists and playlists, and their tracks.
+
+use super::*;
+
+/// A song in the listener's library. A catalog-mapped row has a `Catalog` identity plus its library id; an upload-only row
+/// has a `LibraryUpload` identity and stays visible with [`LibrarySong::is_playable`] false. Only `playParams.catalogId`
+/// confirms a mapping; a title, artist or duration never does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibrarySong {
+    pub track: TrackMeta,
+    /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
+    pub in_favorites: Option<bool>,
+    pub artwork: Option<ArtworkTemplate>,
+}
+
+impl LibrarySong {
+    /// Only a row Apple mapped to a catalog song can be played through the catalog engine; uploads stay visible.
+    pub fn is_playable(&self) -> bool {
+        matches!(self.track.identity, TrackIdentity::Catalog(_))
+    }
+}
+
+/// One library album card. Its id is the library id, never mixed up with a catalog id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryAlbum {
+    pub library_id: LibraryId,
+    pub title: PlainText,
+    pub artist: Option<PlainText>,
+    pub artwork: Option<ArtworkTemplate>,
+    pub track_count: Option<u32>,
+}
+
+/// One library artist card. The documented library artist attributes name the artist and may flag a favorite; no
+/// artwork is promised by the API contract, so a missing image is normal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryArtist {
+    pub library_id: LibraryId,
+    pub name: PlainText,
+    /// Apple's `inFavorites` flag: `Some(true)` or `Some(false)` only when Apple sent a boolean; missing or null is `None`.
+    pub in_favorites: Option<bool>,
+    /// Artwork Apple supplied directly or on the included catalog artist, when present.
+    pub artwork: Option<ArtworkTemplate>,
+}
+
+/// One library playlist card. Optional flags stay `None` when Apple omits them; a missing `canEdit` is never treated as false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryPlaylist {
+    pub library_id: LibraryId,
+    pub title: PlainText,
+    pub curator: Option<PlainText>,
+    pub can_edit: Option<bool>,
+    pub has_catalog: Option<bool>,
+    pub is_public: Option<bool>,
+    pub date_added: Option<PlainText>,
+    pub artwork: Option<ArtworkTemplate>,
+    pub track_count: Option<u32>,
+}
+
+/// One page of the listener's library songs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibrarySongsPage {
+    pub songs: Vec<LibrarySong>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+    pub total: Option<u32>,
+}
+
+/// One page of the listener's library albums.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryAlbumsPage {
+    pub albums: Vec<LibraryAlbum>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+    pub total: Option<u32>,
+}
+
+/// One page of the listener's library artists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryArtistsPage {
+    pub artists: Vec<LibraryArtist>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+    pub total: Option<u32>,
+}
+
+/// One page of the listener's library playlists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryPlaylistsPage {
+    pub playlists: Vec<LibraryPlaylist>,
+    pub unsupported: usize,
+    pub malformed: usize,
+    pub next_offset: Option<u32>,
+    pub total: Option<u32>,
+}
+
+pub(super) fn library_song_from(obj: &Map<String, Value>) -> Option<LibrarySong> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_apple_resource_id(s))?;
+    let library_id = LibraryId::new(id).ok()?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let title = clean_required(attrs, "name")?;
+    let artist = clean_required(attrs, "artistName")?;
+    let album = clean_optional(attrs, "albumName").ok()?;
+    let duration_ms = optional_duration(attrs).ok()?;
+    let in_favorites = optional_bool_field(attrs, "inFavorites").ok()?;
+    let mut catalog_id: Option<CatalogId> = None;
+    match attrs.get("playParams") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(params)) => {
+            if let Some(kind) = params.get("kind") {
+                if kind.as_str() != Some("song") {
+                    return None;
+                }
+            }
+            if let Some(play_id) = params.get("id") {
+                if play_id.as_str() != Some(library_id.as_str()) {
+                    return None;
+                }
+            }
+            if let Some(is_library) = params.get("isLibrary") {
+                if is_library.as_bool() != Some(true) {
+                    return None;
+                }
+            }
+            match params.get("catalogId") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(mapped)) if is_catalog_song_id(mapped) => {
+                    catalog_id = Some(CatalogId::new(mapped).ok()?);
+                }
+                // A mapping Apple supplies that is not a usable catalog song id is broken, not guessed away.
+                Some(_) => return None,
+            }
+        }
+        Some(_) => return None,
+    }
+    let identity = TrackIdentity::from_apple(catalog_id, Some(library_id.clone()))?;
+    Some(LibrarySong {
+        track: TrackMeta {
+            identity,
+            library_id: Some(library_id),
+            title,
+            artist,
+            album,
+            duration_ms,
+        },
+        in_favorites,
+        artwork: artwork_of(attrs),
+    })
+}
+
+pub(super) fn library_album_from(obj: &Map<String, Value>) -> Option<LibraryAlbum> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_apple_resource_id(s))?;
+    let library_id = LibraryId::new(id).ok()?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let title = clean_required(attrs, "name")?;
+    // Optional fields Apple omits or varies between responses never discard a named album; only its id and name are
+    // required. `releaseDate`, `genreNames`, `playParams` and other present fields are not needed for its card.
+    let artist = clean_optional(attrs, "artistName").ok().flatten();
+    let track_count = optional_count_lenient(attrs, "trackCount");
+    Some(LibraryAlbum {
+        library_id,
+        title,
+        artist,
+        artwork: artwork_of(attrs),
+        track_count,
+    })
+}
+
+pub(super) fn library_artist_from(obj: &Map<String, Value>) -> Option<LibraryArtist> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_apple_resource_id(s))?;
+    let library_id = LibraryId::new(id).ok()?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let name = clean_required(attrs, "name")?;
+    let in_favorites = optional_bool_field(attrs, "inFavorites").ok().flatten();
+    // Library artists usually carry no artwork. Some responses include a catalog artist relationship; take its artwork
+    // when present, or an ordinary artwork field if Apple sends one.
+    let artwork = artwork_of(attrs).or_else(|| {
+        obj.get("relationships")
+            .and_then(Value::as_object)
+            .and_then(|r| r.get("catalog"))
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("data"))
+            .and_then(Value::as_array)
+            .and_then(|data| {
+                data.iter().find_map(|item| {
+                    item.get("attributes")
+                        .and_then(Value::as_object)
+                        .and_then(artwork_of)
+                })
+            })
+    });
+    Some(LibraryArtist {
+        library_id,
+        name,
+        in_favorites,
+        artwork,
+    })
+}
+
+pub(super) fn library_playlist_from(obj: &Map<String, Value>) -> Option<LibraryPlaylist> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_apple_resource_id(s))?;
+    let library_id = LibraryId::new(id).ok()?;
+    let attrs = obj.get("attributes").and_then(Value::as_object)?;
+    let title = clean_required(attrs, "name")?;
+    let curator = clean_optional(attrs, "curatorName").ok()?;
+    let can_edit = optional_bool_field(attrs, "canEdit").ok()?;
+    let has_catalog = optional_bool_field(attrs, "hasCatalog").ok()?;
+    let is_public = optional_bool_field(attrs, "isPublic").ok()?;
+    let date_added = clean_optional(attrs, "dateAdded").ok()?;
+    let track_count = optional_count(attrs, "trackCount").ok()?;
+    Some(LibraryPlaylist {
+        library_id,
+        title,
+        curator,
+        can_edit,
+        has_catalog,
+        is_public,
+        date_added,
+        artwork: artwork_of(attrs),
+        track_count,
+    })
+}
+
+/// `GET /v1/me/library/songs`: every row is a library song, including upload-only rows.
+pub fn parse_library_songs(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibrarySongsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibrarySongsPage {
+        songs: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+        total: meta_total(root),
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-songs") => match item.as_object().and_then(library_song_from) {
+                Some(song) => page.songs.push(song),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/songs",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
+    Ok(page)
+}
+
+/// `GET /v1/me/library/albums`.
+pub fn parse_library_albums(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    parse_library_albums_at(value, "/v1/me/library/albums", limit, offset, language)
+}
+
+pub(super) fn parse_library_albums_at(
+    value: &Value,
+    expected_path: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibraryAlbumsPage {
+        albums: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+        total: meta_total(root),
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-albums") => match item.as_object().and_then(library_album_from) {
+                Some(album) => page.albums.push(album),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(root, expected_path, &["limit", "l"], offset, &filters);
+    Ok(page)
+}
+
+/// `GET /v1/me/library/artists`.
+pub fn parse_library_artists(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryArtistsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        include_catalog: true,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibraryArtistsPage {
+        artists: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+        total: meta_total(root),
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-artists") => match item.as_object().and_then(library_artist_from) {
+                Some(artist) => page.artists.push(artist),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/artists",
+        &["limit", "l", "include"],
+        offset,
+        &filters,
+    );
+    Ok(page)
+}
+
+/// `GET /v1/me/library/artists/{id}/albums`: the documented library-artist `albums` relationship. Apple documents no
+/// songs relationship on a library artist, so this view returns album cards only.
+pub fn parse_library_artist_albums(
+    value: &Value,
+    artist_id: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryAlbumsPage, AppleJsonError> {
+    let path = format!("/v1/me/library/artists/{artist_id}/albums");
+    parse_library_albums_at(value, &path, limit, offset, language)
+}
+
+/// `GET /v1/me/library/playlists`.
+pub fn parse_library_playlists(
+    value: &Value,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<LibraryPlaylistsPage, AppleJsonError> {
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    let root = value.as_object().ok_or(AppleJsonError::NotAnObject)?;
+    let data = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(AppleJsonError::WrongShape)?;
+    if data.len() > MAX_ITEMS {
+        return Err(AppleJsonError::TooManyItems);
+    }
+    let mut page = LibraryPlaylistsPage {
+        playlists: Vec::new(),
+        unsupported: 0,
+        malformed: 0,
+        next_offset: None,
+        total: meta_total(root),
+    };
+    for item in data {
+        match typed_other(item) {
+            Some("library-playlists") => match item.as_object().and_then(library_playlist_from) {
+                Some(playlist) => page.playlists.push(playlist),
+                None => page.malformed += 1,
+            },
+            Some(_) => page.unsupported += 1,
+            None => page.malformed += 1,
+        }
+    }
+    page.next_offset = page_next(
+        root,
+        "/v1/me/library/playlists",
+        &["limit", "l"],
+        offset,
+        &filters,
+    );
+    Ok(page)
+}
+
+/// `GET /v1/me/library/playlists/{id}/tracks`.
+pub fn parse_library_playlist_tracks(
+    value: &Value,
+    playlist_id: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<TrackPage, AppleJsonError> {
+    let path = format!("/v1/me/library/playlists/{playlist_id}/tracks");
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
+}
+
+/// `GET /v1/me/library/albums/{id}/tracks`.
+pub fn parse_library_album_tracks(
+    value: &Value,
+    album_id: &str,
+    limit: u8,
+    offset: u32,
+    language: Option<&str>,
+) -> Result<TrackPage, AppleJsonError> {
+    let path = format!("/v1/me/library/albums/{album_id}/tracks");
+    let filters = NextFilters {
+        limit: Some(limit),
+        language,
+        ..NextFilters::default()
+    };
+    parse_track_page(value, &path, &["limit", "l"], offset, &filters)
+}

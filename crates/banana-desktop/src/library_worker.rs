@@ -377,10 +377,6 @@ impl LibraryWorker {
             .unwrap_or_else(|e| e.into_inner())
             .store(true, Ordering::Release);
     }
-
-    pub fn latest_generation(&self) -> u64 {
-        self.latest.load(Ordering::Acquire)
-    }
 }
 
 impl Drop for LibraryWorker {

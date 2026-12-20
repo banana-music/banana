@@ -1,4 +1,4 @@
-//! banana-api: Apple catalog and library client traits, MockAppleCatalog, library loader. Lane: Orca.
+//! banana-api: Apple catalog and library client traits, MockAppleCatalog, library loader.
 
 mod editorial;
 mod loader;

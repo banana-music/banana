@@ -1,0 +1,124 @@
+# Architecture
+
+## Overview
+
+Banana is one Windows process with a native window. The window shows a web page, the interface, served from memory. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+
+The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
+
+```mermaid
+flowchart LR
+    page["Interface<br/>ui/ (WebView2)"]
+    shell["Desktop shell<br/>banana-desktop"]
+    router["Router<br/>banana-host"]
+    core["Session and queue<br/>banana-core"]
+    audio["Audio engine<br/>banana-audio"]
+    library["Library scanner<br/>banana-library"]
+    sc["SoundCloud widget<br/>isolated window"]
+    apple["Apple Music helper<br/>apps/apple-player (off)"]
+
+    page <-->|JSON messages| shell
+    shell <--> router
+    router --> core
+    router --> audio
+    shell --> library
+    shell <--> sc
+    shell -.-> apple
+```
+
+Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. The Apple Music helper is a separate Electron process. Its code is complete and tested, but two switches keep it off in every build (see [apple-music.md](apple-music.md)).
+
+## Crates
+
+The workspace has 13 crates under `crates/`. Arrows point from a crate to the crates it uses.
+
+```mermaid
+flowchart TD
+    desktop[banana-desktop] --> host[banana-host]
+    desktop --> audio[banana-audio]
+    desktop --> library[banana-library]
+    desktop --> apple[banana-apple]
+    desktop --> win32[banana-win32]
+    desktop --> store[banana-store]
+    host --> ipc[banana-ipc]
+    host --> core[banana-core]
+    host --> playback[banana-playback]
+    audio --> playback
+    ipc --> core
+    playback --> core
+```
+
+The chart leaves out smaller edges, such as the crates that use `banana-core` directly, `banana-api`, `banana-auth` and `banana-os`.
+
+| Crate | Role |
+|---|---|
+| `banana-desktop` | The `banana` binary: window, event loop, the core thread, tray, taskbar, media controls, the local library runtime and the Apple side |
+| `banana-host` | The `Router`. It decodes page messages, owns the session and returns outbound messages. It does no I/O, so tests drive it directly |
+| `banana-ipc` | The message types shared by the page and the app, their size limits and the script injected into the page |
+| `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
+| `banana-playback` | The `PlaybackEngine` trait and a virtual-time fake engine |
+| `banana-audio` | The native engine: decoding, output, equalizer, loudness and crossfade |
+| `banana-library` | Folder scanning, tag and cover reading, the scan cache |
+| `banana-api` | Apple catalog JSON parsing and SoundCloud oEmbed |
+| `banana-apple` | Starts and supervises the Apple helper process and speaks its protocol |
+| `banana-auth` | Keeps developer and user tokens apart, credential storage |
+| `banana-store` | Preferences, resume state and the in-memory search index |
+| `banana-os` | Contracts for media controls, single instance and the tray, and redacted diagnostics |
+| `banana-win32` | Windows calls that need `unsafe`, each with a safety comment |
+
+`crates/banana-core/src/ids.rs`, `track.rs`, `account.rs` and `secret.rs` are marked `FROZEN SHARED CONTRACT`. Every crate builds on them, so they change only in a pull request of their own.
+
+## The web UI
+
+The interface is plain ES modules, CSS and two web fonts in `ui/`, with no framework and no bundler. `crates/banana-desktop/build.rs` embeds each file into the binary at build time, and the shell serves them under a strict Content Security Policy: scripts, styles, images and fonts from the app only, and no network access from the page. See [ui.md](ui.md).
+
+The page also runs without the app. When `window.banana` is missing, `ui/js/host/preview.js` plays the built-in demo songs silently, which is how the interface tests and browser previews work.
+
+## The host and IPC
+
+Three kinds of thread do the work:
+
+- **The window thread** runs the tao event loop and the web view. It passes page messages on and runs the scripts that deliver replies.
+- **The core thread** (`crates/banana-desktop/src/core_thread.rs`) owns the `Router`. Only this thread changes the queue, so the router needs no locks.
+- **Worker threads** do the slow parts: the library scanner, the folder watcher, the audio decoder and output, and the Apple worker. They report back to the core thread through channels.
+
+The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
+
+Messages between the page and the app are JSON envelopes with a version, an id, a sender and an operation name. Both directions are checked against fixed lists and size limits. See [ipc.md](ipc.md).
+
+## The Apple Music helper
+
+`apps/apple-player/` is a hidden castLabs Electron app that runs Apple's MusicKit JS, because Apple Music playback needs Widevine in a browser engine. Banana would start it as a child process and talk to it in newline-delimited JSON over stdin and stdout. `banana-apple` supervises the process, and `crates/banana-desktop/src/apple/` holds the worker that turns router requests into helper commands.
+
+None of this runs today: `APPLE_ROUTE_READY` and `APPLE_HOST_ENABLED` are both `false`. See [apple-music.md](apple-music.md).
+
+## How a command flows
+
+Pressing play on a local song:
+
+```mermaid
+sequenceDiagram
+    participant V as View (ui/js)
+    participant B as bridge.js
+    participant S as Shell (main.rs, bridge.rs)
+    participant C as Core thread
+    participant R as Router
+    participant E as Native engine
+    V->>B: window.banana.playNow(payload)
+    B->>S: window.ipc.postMessage(envelope)
+    S->>S: check origin, size and rate
+    S->>C: frame
+    C->>R: Router::handle
+    R->>E: PlayerCommand
+    E-->>R: PlayerReport
+    R-->>C: Outbound messages
+    C-->>S: reply script
+    S-->>V: window.__bananaReceive(message)
+```
+
+1. A view calls a function from `ui/js/host.js`, which calls the matching method on `window.banana`.
+2. `crates/banana-ipc/src/bridge.js`, injected before the page loads, wraps the payload in an envelope and posts it.
+3. `crates/banana-desktop/src/bridge.rs` checks that the message comes from the page's origin, fits the size limit and passes the rate limit, then queues it for the core thread.
+4. `Router::handle` in `crates/banana-host/src/lib.rs` decodes it, updates the session and sends player commands to the engine.
+5. The engine plays the file and reports progress. The router turns reports and session changes into outbound messages.
+6. The shell runs `window.__bananaReceive(...)` in the page, and `host.js` updates its state and redraws.
