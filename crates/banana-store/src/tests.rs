@@ -78,6 +78,7 @@ fn save_then_load_round_trips() {
         media_keys: false,
         resume: false,
         sound: SoundSettings::default(),
+        output_device: Some("wasapi:example".into()),
         prefer_embedded_art: false,
         watch_folders: true,
     };

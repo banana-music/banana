@@ -18,6 +18,21 @@ mod loudness;
 mod output;
 mod worker;
 
+#[cfg(test)]
+type TestOutput = Arc<
+    dyn Fn(Option<&str>, u32, &Arc<output::Controls>) -> Option<(output::LiveStream, output::Pipe)>
+        + Send
+        + Sync,
+>;
+
+#[derive(Default)]
+struct OutputSettings {
+    preferred: Option<String>,
+    #[cfg(test)]
+    test_output: Option<TestOutput>,
+    info: banana_playback::NativeOutput,
+}
+
 /// Resolves a local identifier against the current library index.
 pub trait PathResolver {
     fn resolve(&self, id: &LocalId) -> Option<PathBuf>;
@@ -62,6 +77,7 @@ pub enum SinkFactory {
 
 enum EngineCmd {
     Player(Box<PlayerCommand>),
+    RefreshOutputDevices,
     #[cfg(test)]
     Panic,
 }
@@ -70,6 +86,7 @@ pub struct NativeEngine {
     commands: Sender<EngineCmd>,
     reports: Receiver<PlayerReport>,
     controls: Arc<output::Controls>,
+    output_settings: Option<Arc<std::sync::Mutex<OutputSettings>>>,
 }
 
 impl std::fmt::Debug for NativeEngine {
@@ -86,28 +103,38 @@ impl NativeEngine {
         let (device_tx, device_rx) = channel();
         let controls = Arc::new(output::Controls::default());
 
-        let clock_start = match &sink {
-            SinkFactory::Null { clock, .. } => clock.nanos.load(Ordering::Acquire),
-            SinkFactory::Cpal => 0,
+        let output_settings = if matches!(&sink, SinkFactory::Cpal) {
+            Some(Arc::new(std::sync::Mutex::new(OutputSettings::default())))
+        } else {
+            let epoch = match &sink {
+                SinkFactory::Null { clock, .. } => clock.nanos.load(Ordering::Acquire),
+                SinkFactory::Cpal => unreachable!(),
+            };
+            let output_controls = controls.clone();
+            let failed_device = device_tx.clone();
+            if thread::Builder::new()
+                .name("banana-out".into())
+                .spawn(move || output::run_null(sink, epoch, output_controls, device_tx))
+                .is_err()
+            {
+                let _ = failed_device.send(output::DeviceEvent::Unavailable);
+            }
+            None
         };
-        let output_controls = controls.clone();
-        let failed_device = device_tx.clone();
-        if thread::Builder::new()
-            .name("banana-out".into())
-            .spawn(move || {
-                output::run(sink, clock_start, output_controls, device_tx);
-            })
-            .is_err()
-        {
-            let _ = failed_device.send(output::DeviceEvent::Unavailable);
-        }
-
+        let decoder_settings = output_settings.clone();
         let decoder_controls = controls.clone();
         let failure_controls = controls.clone();
         if thread::Builder::new()
             .name("banana-decode".into())
             .spawn(move || {
-                worker::run(resolver, decoder_controls, command_rx, report_tx, device_rx);
+                worker::run(
+                    resolver,
+                    decoder_controls,
+                    command_rx,
+                    report_tx,
+                    device_rx,
+                    decoder_settings,
+                );
             })
             .is_err()
         {
@@ -118,11 +145,32 @@ impl NativeEngine {
             commands,
             reports,
             controls,
+            output_settings,
         }
     }
 }
 
 impl PlaybackEngine for NativeEngine {
+    fn native_output(&self) -> Option<banana_playback::NativeOutput> {
+        Some(self.output_settings.as_ref()?.lock().unwrap().info.clone())
+    }
+
+    fn refresh_output_devices(&mut self) {
+        if self.output_settings.is_some() {
+            let _ = self.commands.send(EngineCmd::RefreshOutputDevices);
+        }
+    }
+
+    fn select_output_device(&mut self, device: Option<String>) {
+        if let Some(settings) = &self.output_settings {
+            let mut settings = settings.lock().unwrap();
+            if settings.preferred != device {
+                settings.preferred = device;
+                settings.info.switch_failed = false;
+            }
+        }
+    }
+
     fn kind(&self) -> EngineKind {
         EngineKind::Native
     }

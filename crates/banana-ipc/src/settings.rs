@@ -129,6 +129,17 @@ pub struct SettingsSnapshot {
     pub folders: Vec<PlainText>,
     pub scan: ScanStatus,
     pub sound: SoundSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<AudioOutputSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOutputSnapshot {
+    pub selected: Option<String>,
+    pub devices: Vec<banana_playback::OutputDevice>,
+    pub path: Option<banana_playback::OutputPath>,
+    pub switch_failed: bool,
 }
 
 /// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.

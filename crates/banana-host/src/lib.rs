@@ -84,6 +84,7 @@ pub struct Router {
     clear_resume: bool,
     /// The sound lock and loudness source the page was last told about.
     sound_seen: (Option<SoundLock>, Loudness),
+    last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
     /// The system's open-at-sign-in entry, when the shell supplies one.
@@ -186,6 +187,7 @@ impl Router {
             resume_baseline: None,
             clear_resume: false,
             sound_seen: (None, Loudness::default()),
+            last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
             startup: None,
@@ -382,6 +384,9 @@ impl Router {
         self.prefs.volume = self.prefs.volume.min(100);
         self.prefs.sound = self.prefs.sound.sanitized();
         self.prefs_dirty = false;
+        if let Some(engine) = &mut self.local_engine {
+            engine.select_output_device(self.prefs.output_device.clone());
+        }
         self.apply_saved_volume();
         self.apply_sound();
     }
@@ -435,6 +440,7 @@ impl Router {
             locked,
             folders: self.roots.clone(),
             scan: self.scan,
+            audio_output: self.audio_output(),
         }
     }
 
@@ -517,6 +523,44 @@ impl Router {
         if self.prefs.sound != before {
             self.prefs_dirty = true;
             self.apply_sound();
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
+    fn audio_output(&self) -> Option<banana_ipc::settings::AudioOutputSnapshot> {
+        let output = self.local_engine.as_ref()?.native_output()?;
+        let path = output.path.filter(|path| {
+            self.mode == HostMode::Local && self.session.is_visible_current(path.entry)
+        });
+        Some(banana_ipc::settings::AudioOutputSnapshot {
+            selected: self.prefs.output_device.clone(),
+            devices: output.devices,
+            switch_failed: path.is_some() && output.switch_failed,
+            path,
+        })
+    }
+
+    fn select_output_device(&mut self, device: Option<String>) -> Vec<Outbound> {
+        let Some(engine) = &mut self.local_engine else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        let Some(output) = engine.native_output() else {
+            return vec![Outbound::Error {
+                code: IpcError::NotAllowed,
+            }];
+        };
+        if device
+            .as_ref()
+            .is_some_and(|id| !output.devices.iter().any(|item| &item.id == id))
+        {
+            return vec![Outbound::Settings(self.settings_snapshot())];
+        }
+        if self.prefs.output_device != device {
+            engine.select_output_device(device.clone());
+            self.prefs.output_device = device;
+            self.prefs_dirty = true;
         }
         vec![Outbound::Settings(self.settings_snapshot())]
     }
@@ -641,10 +685,14 @@ impl Router {
                 }];
             }
             Inbound::RequestSettings => {
+                if let Some(engine) = &mut self.local_engine {
+                    engine.refresh_output_devices();
+                }
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 return outbound;
             }
+            Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
@@ -753,6 +801,11 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        let audio_output = self.audio_output();
+        if audio_output != self.last_audio_output {
+            self.last_audio_output = audio_output;
+            outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.

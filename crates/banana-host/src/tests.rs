@@ -2343,3 +2343,57 @@ fn loaded_preferences_show_in_the_snapshot_without_being_saved_back() {
         (false.into(), false.into())
     );
 }
+
+#[test]
+fn output_selection_is_validated_saved_and_restored_to_the_native_engine() {
+    use banana_playback::{EngineError, EngineKind, NativeOutput, OutputDevice, PlaybackEngine};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct OutputEngine(Arc<Mutex<Option<String>>>);
+    impl PlaybackEngine for OutputEngine {
+        fn kind(&self) -> EngineKind {
+            EngineKind::Native
+        }
+        fn apply(&mut self, _: &PlayerCommand) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn drain_reports(&mut self) -> Vec<banana_core::player::PlayerReport> {
+            Vec::new()
+        }
+        fn native_output(&self) -> Option<NativeOutput> {
+            Some(NativeOutput {
+                devices: vec![OutputDevice {
+                    id: "headphones".into(),
+                    name: "Headphones".into(),
+                    system_default: true,
+                }],
+                path: None,
+                switch_failed: false,
+            })
+        }
+        fn select_output_device(&mut self, device: Option<String>) {
+            *self.0.lock().unwrap() = device;
+        }
+    }
+
+    let engine = OutputEngine::default();
+    let selected = engine.0.clone();
+    let mut router = Router::with_engines(Box::new(engine));
+    let reply = router.relay(Inbound::SelectOutputDevice(Some("headphones".into())));
+    assert_eq!(settings_of(&reply)["audioOutput"]["selected"], "headphones");
+    let saved = router.take_prefs_to_save().unwrap();
+    assert_eq!(saved.output_device.as_deref(), Some("headphones"));
+    router.relay(Inbound::SelectOutputDevice(Some("missing".into())));
+    assert!(router.take_prefs_to_save().is_none());
+    assert_eq!(selected.lock().unwrap().as_deref(), Some("headphones"));
+
+    let engine = OutputEngine::default();
+    let restored = engine.0.clone();
+    let mut restarted = Router::with_engines(Box::new(engine));
+    restarted.set_preferences(saved);
+    assert_eq!(restored.lock().unwrap().as_deref(), Some("headphones"));
+    restarted.relay(Inbound::SelectOutputDevice(None));
+    assert_eq!(*restored.lock().unwrap(), None);
+    assert_eq!(restarted.take_prefs_to_save().unwrap().output_device, None);
+}

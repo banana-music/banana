@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -160,11 +161,13 @@ impl Tags {
 
     /// The gains the tags give. ReplayGain wins over Sound Check.
     pub(crate) fn norm(&self) -> Option<Norm> {
-        let (track_db, track_peak, source) = match (self.track_gain_db, self.sound_check_db) {
-            (Some(gain), _) => (gain, self.track_peak, LoudnessSource::Tags),
-            (None, Some(gain)) => (gain, None, LoudnessSource::SoundCheck),
-            (None, None) => return None,
-        };
+        let (track_db, track_peak, source) =
+            match (self.track_gain_db, self.album_gain_db, self.sound_check_db) {
+                (Some(gain), _, _) => (gain, self.track_peak, LoudnessSource::Tags),
+                (None, Some(gain), _) => (gain, self.album_peak, LoudnessSource::Tags),
+                (None, None, Some(gain)) => (gain, None, LoudnessSource::SoundCheck),
+                (None, None, None) => return None,
+            };
         let track = linear(track_db, track_peak);
         let (album, album_fallback) = match self.album_gain_db {
             Some(gain) => (linear(gain, self.album_peak), false),
@@ -454,17 +457,21 @@ impl Analyzer {
                             // The song may be wanted again by the time this ends, after a seek, so a
                             // measurement that was told to stop is forgotten whatever the list says now.
                             let told_to_stop = std::cell::Cell::new(false);
-                            let measured = measure(&key.0, &|| {
-                                let give_up = stop() || !still_wanted(&key);
-                                if give_up {
-                                    told_to_stop.set(true);
-                                }
-                                give_up
-                            });
-                            if measured.is_none() && (told_to_stop.get() || !still_wanted(&key)) {
+                            let measured = catch_unwind(AssertUnwindSafe(|| {
+                                measure(&key.0, &|| {
+                                    let give_up = stop() || !still_wanted(&key);
+                                    if give_up {
+                                        told_to_stop.set(true);
+                                    }
+                                    give_up
+                                })
+                            }));
+                            if matches!(measured, Ok(None))
+                                && (told_to_stop.get() || !still_wanted(&key))
+                            {
                                 forget(&key);
                             } else if let Ok(mut map) = results.lock() {
-                                map.insert(key, Entry::Done(measured));
+                                map.insert(key, Entry::Done(measured.unwrap_or(None)));
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {
@@ -632,9 +639,17 @@ mod tests {
         assert!(!norm.album_fallback);
         assert!((norm.album - 0.707_946).abs() < 1e-5);
         tags.track_gain_db = None;
+        assert_eq!(tags.norm().unwrap().source, LoudnessSource::Tags);
+        tags.album_gain_db = None;
         assert_eq!(tags.norm().unwrap().source, LoudnessSource::SoundCheck);
+        tags.album_gain_db = Some(6.0);
+        tags.album_peak = Some(0.75);
         tags.sound_check_db = None;
-        assert!(tags.norm().is_none());
+        let norm = tags.norm().unwrap();
+        assert_eq!(norm.source, LoudnessSource::Tags);
+        assert_eq!(norm.track, norm.album);
+        assert!((norm.track - 1.0 / 0.75).abs() < 1e-6);
+        assert!(!norm.album_fallback);
     }
 
     #[test]
@@ -790,6 +805,32 @@ mod tests {
         let norm = tagged.norm(&tags, Some(&song), &analyzer, Normalization::Track);
         assert_eq!(norm.source, LoudnessSource::Tags);
         assert_eq!(analyzer.lookup(&song), None);
+    }
+
+    #[test]
+    fn a_panicking_measurement_is_unavailable_and_the_next_song_is_measured() {
+        let analyzer = Analyzer::with_measure(
+            || false,
+            |path, _| {
+                assert_ne!(path, Path::new("broken.flac"), "decoder panic");
+                quiet_result()
+            },
+        );
+        let broken = key("broken.flac");
+        let next = key("next.flac");
+        let mut settling = Settling::default();
+        let tags = Tags::default();
+        settling.norm(&tags, Some(&broken), &analyzer, Normalization::Track);
+        analyzer.request(&next);
+        until("a result for the panicking file", || {
+            settling
+                .norm(&tags, Some(&broken), &analyzer, Normalization::Track)
+                .source
+                == LoudnessSource::Unavailable
+        });
+        until("the next file", || {
+            analyzer.lookup(&next) == Some(Entry::Done(quiet_result()))
+        });
     }
 
     #[test]

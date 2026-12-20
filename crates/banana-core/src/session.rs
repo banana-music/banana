@@ -547,6 +547,11 @@ impl Session {
         Ok(())
     }
 
+    /// Tests the visible current occurrence without constructing a queue snapshot.
+    pub fn is_visible_current(&self, entry: EntryId) -> bool {
+        self.account == AccountState::Active && self.current_is(entry)
+    }
+
     pub fn snapshot(&self) -> QueueSnapshot {
         if self.account != AccountState::Active {
             return QueueSnapshot::Locked { rev: self.rev };

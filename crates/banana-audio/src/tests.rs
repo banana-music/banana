@@ -981,6 +981,27 @@ fn the_engine_reports_that_it_shapes_sound() {
 }
 
 #[test]
+fn probing_source_rate_keeps_the_first_decoded_samples() {
+    let fixture = Fixtures::new();
+    let path = fixture.write("match.wav", &wav(44_100, 1024, |frame| frame as i16));
+    let format = output::Format {
+        rate: 44_100,
+        channels: 2,
+    };
+    let mut probed = decode::Decoder::open(&path).unwrap();
+    assert_eq!(probed.probe_rate().unwrap(), Some(44_100));
+    assert_eq!(probed.probe_rate().unwrap(), Some(44_100));
+    let mut plain = decode::Decoder::open(&path).unwrap();
+    let (mut actual, mut expected) = (Vec::new(), Vec::new());
+    assert_eq!(
+        probed.read(format, &mut actual),
+        plain.read(format, &mut expected)
+    );
+    assert!(!actual.is_empty());
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn untagged_songs_follow_each_other_without_a_gap_while_they_are_being_measured() {
     let files = Fixtures::new();
     let first = files.write("one.wav", &wav(RATE, RATE, tone(440.0, 0.3)));
@@ -1006,4 +1027,166 @@ fn untagged_songs_follow_each_other_without_a_gap_while_they_are_being_measured(
         peak(&out[out.len() - 2_000..]) > 0.1,
         "the second song plays on"
     );
+}
+
+#[test]
+fn selecting_an_output_while_playing_moves_the_current_song() {
+    let files = Fixtures::new();
+    let song = files.write(
+        "switch.wav",
+        &wav(
+            RATE,
+            RATE * 3,
+            |frame| {
+                if frame < RATE / 4 { 1000 } else { 2000 }
+            },
+        ),
+    );
+    let next = files.write("next.wav", &wav(RATE, RATE, |_| 3000));
+    let mut engine = NativeEngine::new(resolver([(1, song), (2, next)]), SinkFactory::Cpal);
+    let (send, opened) = channel();
+    let (opening, opening_rx) = channel();
+    let (release, released) = channel();
+    let released = std::sync::Mutex::new(released);
+    engine
+        .output_settings
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_output = Some(Arc::new(move |device, rate, controls| {
+        if device == Some("unavailable") {
+            return None;
+        }
+        if device == Some("slow") {
+            opening.send(()).unwrap();
+            released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+        }
+        let (stream, pipe, render) = output::LiveStream::fake(rate, controls);
+        send.send((device.map(str::to_owned), render)).unwrap();
+        Some((stream, pipe))
+    }));
+    engine
+        .apply(&PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(slot(1)),
+            next: [Some(slot(2)), None],
+            playing: true,
+            position_ms: 0,
+        }))
+        .unwrap();
+    let (device, mut old) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device, None);
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let mut block = vec![0.0_f32; RATE as usize / 4];
+    old.write(&mut block, Duration::ZERO);
+    wait(|| {
+        engine.drain_reports().contains(&PlayerReport::Position {
+            entry: slot(1).entry,
+            position_ms: 250,
+        })
+    });
+
+    let generation = engine.controls.generation.load(Ordering::Acquire);
+    engine.select_output_device(Some("headphones".into()));
+    let (device, mut new) = opened
+        .recv_timeout(Duration::from_secs(1))
+        .expect("live device switch");
+    assert_eq!(device.as_deref(), Some("headphones"));
+    wait(|| {
+        engine.controls.generation.load(Ordering::Acquire) > generation
+            && engine.controls.playing.load(Ordering::Acquire)
+    });
+    let mut sample = [0.0_f32];
+    new.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+    wait(|| engine.native_output().unwrap().path.is_some());
+    assert!(
+        !engine
+            .drain_reports()
+            .iter()
+            .any(|report| matches!(report, PlayerReport::Started { .. }))
+    );
+
+    let generation = engine.controls.generation.load(Ordering::Acquire);
+    engine.select_output_device(Some("unavailable".into()));
+    wait(|| engine.native_output().unwrap().switch_failed);
+    assert_eq!(
+        engine.controls.generation.load(Ordering::Acquire),
+        generation
+    );
+    new.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+
+    engine.select_output_device(Some("slow".into()));
+    opening_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    new.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+    engine.select_output_device(Some("last".into()));
+    release.send(()).unwrap();
+    let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device.as_deref(), Some("slow"));
+    let (device, mut last) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device.as_deref(), Some("last"));
+    wait(|| engine.controls.generation.load(Ordering::Acquire) > generation);
+    assert_eq!(
+        engine.controls.generation.load(Ordering::Acquire),
+        generation + 1
+    );
+
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    wait(|| {
+        engine
+            .drain_reports()
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Paused { .. }))
+    });
+    engine.select_output_device(Some("slow".into()));
+    assert!(matches!(
+        opening_rx.recv_timeout(Duration::from_millis(50)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(!engine.controls.playing.load(Ordering::Acquire));
+    engine.apply(&PlayerCommand::Play).unwrap();
+    opening_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    last.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+
+    let generation = engine.controls.generation.load(Ordering::Acquire);
+    engine.select_output_device(None);
+    let (device, mut system) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device, None);
+    // Opening the fake stream can finish before the worker commits the switch.
+    wait(|| {
+        engine.controls.generation.load(Ordering::Acquire) > generation
+            && engine.controls.playing.load(Ordering::Acquire)
+    });
+    system.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [2000.0 / 32768.0]);
+    assert!(!engine.native_output().unwrap().switch_failed);
+
+    // Feed the fake sink through the boundary. The next track still uses the same stream.
+    let mut reports = Vec::new();
+    wait(|| {
+        system.write(&mut block[..480], Duration::ZERO);
+        reports.extend(engine.drain_reports());
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
+    assert!(reports.contains(&PlayerReport::Ended {
+        entry: slot(1).entry
+    }));
+    assert!(!reports.contains(&PlayerReport::Started {
+        entry: slot(1).entry
+    }));
+    assert!(opened.try_recv().is_err());
+    release.send(()).unwrap();
+    let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(device.as_deref(), Some("slow"));
 }
