@@ -1,0 +1,58 @@
+/* Genre tiles on Home: Browse by genre and Genres on this PC. Numbers come from the genre handoff (tokens.json): 2:1 tiles, five
+   to a page with a 24px gap, three 64px covers fanned on the right. The colours are the shell's own tokens, which are the
+   handoff's #1A1814, #24211A, #1F1C16 and #3A352C in the dark theme and follow the light theme. */
+.gtrow,.gtgridpage{--gt-off:#4A453A;--gt-gap:24px;--gt-per:5}
+/* Five tiles to a page at the handoff's width. A narrower window shows fewer, so a tile keeps the size it was drawn for (about
+   230px and more) instead of shrinking until its name and covers collide; the page count follows (--gt-per is read by the page). */
+@container main (max-width:1339px){.gtrow,.gtgridpage{--gt-per:4}}
+@container main (max-width:1099px){.gtrow,.gtgridpage{--gt-per:3}}
+@container main (max-width:859px){.gtrow,.gtgridpage{--gt-per:2}}
+@container main (max-width:599px){.gtrow,.gtgridpage{--gt-per:1}}
+:root.light .gtrow{--gt-off:#A39C8A}
+.sec.gtrow{margin-top:40px}
+.sec.gtrow:first-child,.srchead+.sec.gtrow{margin-top:0}
+.gthead{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.gttitle{margin:0;font:700 22px/1.2 var(--display);letter-spacing:0;color:var(--text)}
+.gt-local .gttitle{font-size:26px}
+.gtctl{display:flex;align-items:center;gap:4px}
+.gtall{margin-right:10px;padding:0;border:0;background:none;font:600 14px/1 var(--ui);color:var(--text2);cursor:pointer}
+.gtall:hover{color:var(--text)}
+.gtarrow{display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text);cursor:pointer}
+.gtarrow svg{width:18px;height:18px}
+.gtarrow:not(:disabled):hover{background:rgba(255,255,255,.08)}
+:root.light .gtarrow:not(:disabled):hover{background:rgba(26,24,19,.08)}
+.gtarrow:disabled{color:var(--gt-off);cursor:default}
+
+/* The viewport clips the sliding track; its padding keeps a focus ring and a hover border from being cut off. */
+.gtview{overflow:hidden;padding:4px;margin:-4px}
+.gttrack{display:flex;gap:var(--gt-gap);transform:translateX(calc(-1 * var(--page, 0) * (100% + var(--gt-gap))));transition:transform 320ms cubic-bezier(.2,.8,.2,1)}
+
+.gtile{position:relative;flex:none;width:calc((100% - (var(--gt-per) - 1) * var(--gt-gap)) / var(--gt-per));aspect-ratio:2/1;box-sizing:border-box;padding:0;border:1px solid var(--b2);border-radius:14px;background:var(--s4);overflow:hidden;color:var(--text);text-align:left;cursor:pointer;transition:background 160ms ease-out,border-color 160ms ease-out}
+.gtile:hover{background:var(--s5);border-color:var(--q-div)}
+.gtile:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.gtile.skel{cursor:default;opacity:.55;pointer-events:none}
+
+.gname{position:absolute;left:18px;top:0;bottom:0;width:48%;display:flex;flex-direction:column;justify-content:center;gap:4px}
+.gn{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font:700 17px/1.2 var(--display);color:var(--text)}
+.gcount{font:600 13px/1.2 var(--ui);color:var(--text2)}
+
+/* Left, right, middle: the middle cover is drawn last, on top. */
+.gcovers{display:contents}
+.gc{position:absolute;top:36px;width:64px;height:64px;border-radius:8px;overflow:hidden;box-shadow:0 8px 20px rgba(0,0,0,.5);transition:transform 200ms cubic-bezier(.2,.8,.2,1)}
+.gc .art{position:absolute;inset:0;width:100%;height:100%;border-radius:0}
+.gc.f1{right:58px;transform:rotate(-10deg)}
+.gc.f3{right:14px;transform:rotate(10deg)}
+.gc.f2{right:36px;transform:translateY(-4px)}
+.gtile:hover .f1{transform:translateX(-14px) rotate(-16deg)}
+.gtile:hover .f3{transform:translateX(14px) rotate(16deg)}
+.gtile:hover .f2{transform:translateY(-10px) scale(1.06)}
+
+/* See all: every genre on a page of its own. */
+.gtgridpage .gthead{margin-bottom:24px}
+.gtgrid{display:grid;grid-template-columns:repeat(var(--gt-per),minmax(0,1fr));gap:var(--gt-gap)}
+.gtgrid .gtile{width:auto}
+
+/* Reduced motion (the in-app setting and the OS preference both put .reduce-motion on <html>, see motion.css): the page slide
+   and the hover transitions are instant, and the hover end states still apply. */
+.reduce-motion .gttrack,.reduce-motion .gtile,.reduce-motion .gc{transition:none}
+@media (prefers-reduced-motion:reduce){.gttrack,.gtile,.gc{transition:none}}

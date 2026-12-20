@@ -12,6 +12,7 @@ import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
 import {viewArtist} from './artist.js';
+import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
@@ -59,6 +60,7 @@ export function renderView(opts = {}) {
  let html;
  switch (route.name) {
   case 'appleList': html = viewAppleList(route); break;
+  case 'appleGenres': html = viewGenreGrid(); break;
   case 'library': html = viewLibrary(route); break;
   case 'liked': html = viewLiked(route); break;
   case 'album': html = viewAlbum(route.id); break;
@@ -81,6 +83,7 @@ export function renderView(opts = {}) {
  if (route.name === 'search') applySearchTopGlow(v);
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
+ afterGenreRender(v);
  restoreShelves(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  $$('img[data-tint-src]', v).forEach(watchCover);

@@ -1375,14 +1375,14 @@ function connectDiscovery() {
  return { rec: lastId('recommendations'), recent: lastId('recent'), charts: lastId('charts'), genres: lastId('genres') };
 }
 
-test('Home shows the most-played chart shelf with See all and real genre chips that open a genre chart', () => {
+test('Home shows the most-played chart shelf with See all and real genre tiles that open a genre chart', () => {
  const { rec, recent, charts, genres } = connectDiscovery();
  assert.ok(charts && genres, 'the chart and genre reads are asked once');
  assert.deepEqual(browses(), [{ view: 'recommendations', refresh: false }, { view: 'recent', refresh: false }, { view: 'charts', refresh: false }, { view: 'genres', refresh: false }]);
  let html = view();
  assert.match(html, /<h3 id="ashkcharts">Most played<\/h3>/, 'the chart shelf keeps its footprint while loading');
  assert.match(html, /aria-labelledby="appleGenreHeading" aria-busy="true"/);
- assert.equal((html.match(/class="genrechip skel"/g) || []).length, 6, 'genre chips have static loading placeholders');
+ assert.equal((html.match(/class="gtile skel"/g) || []).length, 5, 'genre tiles have static loading placeholders');
  page(rec, 'recommendations', []);
  page(recent, 'recent', []);
  page(charts, 'charts', [row(1), row(2)], { next_cursor: 'k9' });
@@ -1392,8 +1392,8 @@ test('Home shows the most-played chart shelf with See all and real genre chips t
  assert.match(html, /data-act="appleSeeAll"[^>]*data-fk="see:charts"[^>]*aria-label="See all most played"/);
  page(genres, 'genres', [genreCard('g1', 'Pop'), genreCard('g2', 'Rock')]);
  html = view();
- assert.match(html, /data-act="appleGenreOpen" data-ai="a\d+" data-fk="genre:g1" aria-label="Browse most played Pop songs"/);
- assert.match(html, /data-act="appleGenreOpen"[^>]*data-fk="genre:g2"[^>]*aria-label="Browse most played Rock songs"/);
+ assert.match(html, /data-act="appleGenreOpen" data-ai="a\d+" data-fk="genre:g1" aria-label="Pop"/);
+ assert.match(html, /data-act="appleGenreOpen"[^>]*data-fk="genre:g2"[^>]*aria-label="Rock"/);
  // Choosing Pop opens an Apple music chart page for that genre reference and reads the genre chart.
  const ai = /data-act="appleGenreOpen" data-ai="(a\d+)" data-fk="genre:g1"/.exec(html)[1];
  browseAct('appleGenreOpen', { dataset: { ai } });
@@ -1447,7 +1447,7 @@ test('an expired genre that the refreshed feed no longer lists ends on the hones
  const refresh = lastId('genres');
  env.take(); sentLog.length = 0;
  page(refresh, 'genres', [genreCard('n7', 'Rock')]);
- assert.deepEqual(browses(), [], 'no chart read is sent for a genre that is gone');
+ assert.deepEqual(browses().filter(b => b.detail && b.detail.id === 'g1'), [], 'no chart read is sent for a genre that is gone');
  assert.match(view(), /This Apple Music item is no longer available\./);
  assert.doesNotMatch(view(), /browseRetry/);
 });

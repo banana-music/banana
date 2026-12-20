@@ -13,6 +13,7 @@ import {esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
 import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
+import {appleGenreRowHtml, appleGenreSkeletonHtml} from './genreTiles.js';
 import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
@@ -225,12 +226,14 @@ export function appleGenreBrowseHtml(tag = 'h3', scope = 'home') {
  const label = scope === 'search' ? 'Apple Music genres' : W.genres;
  const head = '<div class="sechead"><' + tag + ' id="' + id + '">' + esc(label) + '</' + tag + '></div>';
  if (entry.state === 'loading' || entry.state === 'idle') {
+  if (scope !== 'search') return appleGenreSkeletonHtml({tag, headId: id, label});
   const skel = Array.from({length: 6}, () => '<span class="genrechip skel" aria-hidden="true"></span>').join('');
   return '<section class="sec genredisc" aria-labelledby="' + id + '" aria-busy="true">' + head + '<div class="genrechips" aria-hidden="true">' + skel + '</div></section>';
  }
  if (entry.state === 'failed') return '<section class="sec genredisc" aria-labelledby="' + id + '">' + head + failureHtml([entry], W.genresFailed) + '</section>';
  const cards = entry.items.filter(it => it.kind === 'card' && it.ref && it.ref.kind === 'genre');
  if (!cards.length) return '';
+ if (scope !== 'search') return appleGenreRowHtml({tag, headId: id, label, cards: cards.map(it => ({it, entry}))});
  const chips = cards.map(it => {
   const x = reg({item: it, entry});
   return '<button class="genrechip" data-act="appleGenreOpen" data-ai="' + x + '" data-fk="genre:' + esc(it.ref.id) + '" aria-label="Browse most played ' + esc(it.title) + ' songs">' + esc(it.title) + '</button>';
