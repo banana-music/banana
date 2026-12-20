@@ -547,6 +547,16 @@ impl Session {
         Ok(())
     }
 
+    /// The current entry and the ones after it, in order, without building a snapshot. Nothing while the account is not
+    /// active, like [`Session::snapshot`].
+    pub fn queue_entries(&self) -> (Option<&Entry>, impl Iterator<Item = &Entry>) {
+        let open = self.account == AccountState::Active;
+        (
+            self.queue.current.as_ref().filter(|_| open),
+            self.queue.upcoming().filter(move |_| open),
+        )
+    }
+
     /// Tests the visible current occurrence without constructing a queue snapshot.
     pub fn is_visible_current(&self, entry: EntryId) -> bool {
         self.account == AccountState::Active && self.current_is(entry)

@@ -17,8 +17,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -426,6 +426,32 @@ export function cleanHiResArt(p) {
 }
 
 /* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */
+/* Covers by token (ui/artRegistry.js):
+     appleArtBindings {generation, reset, items: [{entry, art}]}   host to page: the cover of queue entries, by entry id; art is
+                                               {token, revision, state, artUrl?, retryMs?}; at most 64 items
+     appleArtState {generation, items: [art]}  host to page: covers whose state changed
+     appleArtDemand {generation, subscription, sequence, add: [{token, revision, visibility}], remove: [token]}   page to host
+     appleArtMiss {generation, token, revision, art_url}   page to host: a local path that could not be shown
+   A token is 32 hex digits the host made up. Neither an address nor an Apple id is ever in these messages. */
+export const ART_STATES = ['registered', 'requested', 'deferred', 'ready', 'absent', 'rejected', 'stale', 'failed'];
+export const MAX_ART_ITEMS = 64;
+const ART_TOKEN = /^[0-9a-f]{32}$/;
+function cleanArtRecord(a) {
+ if (!record(a) || typeof a.token !== 'string' || !ART_TOKEN.test(a.token) || !u32(a.revision) || !ART_STATES.includes(a.state)) return null;
+ const path = artUrl(a.artUrl);
+ if (a.state === 'ready' && !path) return null;
+ return {token: a.token, revision: a.revision, state: a.state, path: a.state === 'ready' ? path : undefined, retryMs: u32(a.retryMs) ? a.retryMs : 0};
+}
+function cleanArtItems(p, one) {
+ if (!record(p) || !u32(p.generation) || !Array.isArray(p.items) || p.items.length > MAX_ART_ITEMS) return null;
+ return {generation: p.generation, reset: p.reset === true, items: p.items.map(one).filter(Boolean)};
+}
+export const cleanArtState = p => cleanArtItems(p, cleanArtRecord);
+export const cleanArtBindings = p => cleanArtItems(p, i => {
+ const art = record(i) && Number.isSafeInteger(i.entry) ? cleanArtRecord(i.art) : null;
+ return art ? {entry: i.entry, art} : null;
+});
+
 export function clipQuery(text) {
  const enc = new TextEncoder();
  let q = String(text ?? '').trim();

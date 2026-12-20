@@ -14,6 +14,7 @@ import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberC
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
+import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
@@ -74,8 +75,20 @@ export function unmountSonicBrand() {
 }
 
 /* ---------- Now playing panel and player bar ---------- */
-// Up next shows up to 25 songs whether the big cover sits beside it or lives in the sidebar; the list scrolls inside the rail.
+// Up next starts with 25 songs whether the big cover sits beside it or lives in the sidebar; the list scrolls inside the rail, and
+// near its end it draws 25 more (ui/artRegistry.js). upShown is how many each list draws; back at the top it starts over.
 export const UP_NEXT_CAP = 25;
+export const upShown = {np: UP_NEXT_CAP, fs: UP_NEXT_CAP};
+/* Where the list under `root` was scrolled to, so a redraw keeps its place. */
+export function upScroll(root, which) {
+ const list = root && typeof root.querySelector === 'function' ? root.querySelector('.uplist') : null, top = list && list.scrollTop > 0 ? list.scrollTop : 0;
+ if (!top) upShown[which] = UP_NEXT_CAP;
+ return top;
+}
+export function restoreUpScroll(root, top) {
+ const list = top && typeof root.querySelector === 'function' ? root.querySelector('.uplist') : null;
+ if (list) list.scrollTop = top;
+}
 export const UP_NEXT = UP_NEXT_CAP, UP_NEXT_EXPANDED = UP_NEXT_CAP;
 
 /* Whether the Now playing panel is on screen: the setting is on and the window is wide enough (responsive.css hides the panel
@@ -185,18 +198,26 @@ export function renderNP() {
   if (S.cur && S.cur.unavailable) body += '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>';
  }
 
- const up = S.up.slice(0, UP_NEXT_CAP);
+ const scrolled = upScroll(np, 'np');
+ const up = S.up.slice(0, upShown.np);
  const notice = autoplayNotice();
  const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued. Songs you play next show up here.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
+ restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
   const hide = typeof np.querySelector === 'function' ? np.querySelector('[data-act="hideNP"]') : null;
   if (hide && typeof hide.focus === 'function') hide.focus({preventScroll: true});
  } else if (focusSpec) restoreUpRowFocus(np, focusSpec);
  if (np.classList) np.classList.toggle('cover-side', side);
+}
+/* Lays the covers as they are now on the panel as it is drawn. False when there is nothing to lay them on. */
+function patchNP() {
+ const np = $('#np'), s = curSong();
+ if (s && !coverInSidebar() && !patchCover(np.querySelector('.bigart:not(.song-ghost):not(.coverfold)'), bigCoverArt(s, 'bigart', npShown()))) return false;
+ return patchRows(np);
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
@@ -209,7 +230,7 @@ export function markPlaying() {
   m.classList.toggle('is-playing', !!(S.playing && (!row || row.classList.contains('playing'))));
  });
 }
-export let lastNPKey = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
+export let lastNPKey = '', lastNPArt = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
 /* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds. The sound link is
    its identity whenever the queue supplies one, so a title or uploader refresh for the same sound is not a
    song change. A single track's own link identifies it; only a playlist sound with no usable link falls back
@@ -241,12 +262,16 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
- if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
+ // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
+ const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
+ if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }
+ lastNPArt = covers;
  // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
  const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
  renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
+ scheduleDemand();
  if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
  else if (!changed && songId) resumeSongTransitionPlaces(songId);
  lastShownSong = songId;

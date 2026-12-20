@@ -816,6 +816,7 @@ fn run(
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
             break;
         }
+        router.sync_queue_art();
         let requests = router.take_apple_requests();
         if let Some(side) = apple.as_mut()
             && !requests.is_empty()

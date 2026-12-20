@@ -85,12 +85,13 @@ test('nothing is asked while Apple Music is not connected; album or song cards, 
   assert.equal(coverArt(s), artHtml(songCover('hr1')));
   assert.equal(askedFor(A1).length, 0);
   // Only the three large surfaces use the immediate large path: the album or playlist header, Now playing and the sidebar cover.
+  // The last two name it twice: once to draw their part, once to lay a new cover on it in place.
   const uses = {};
   for (const f of ['ui/js/views/appleBrowse.js', 'ui/js/player/nowplaying.js', 'ui/js/player/cover.js', 'ui/js/views/shared.js', 'ui/js/views/home.js', 'ui/js/views/appleLibrary.js', 'ui/js/views/appleArtist.js', 'ui/js/views/sidebar.js', 'ui/js/player/bar.js', 'ui/js/views/search.js']) {
     uses[f] = (read(f).match(/\bbig(?:ArtHtml|CoverArt)\(|coverOpen\(s, true\)/g) || []).length;
   }
   assert.deepEqual(uses, {
-    'ui/js/views/appleBrowse.js': 1, 'ui/js/player/nowplaying.js': 1, 'ui/js/player/cover.js': 3, 'ui/js/views/shared.js': 0,
+    'ui/js/views/appleBrowse.js': 1, 'ui/js/player/nowplaying.js': 2, 'ui/js/player/cover.js': 4, 'ui/js/views/shared.js': 0,
     'ui/js/views/home.js': 0, 'ui/js/views/appleLibrary.js': 0, 'ui/js/views/appleArtist.js': 0, 'ui/js/views/sidebar.js': 0,
     'ui/js/player/bar.js': 0, 'ui/js/views/search.js': 0
   });

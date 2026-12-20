@@ -87,6 +87,8 @@ pub(super) fn write_message(
         | Outbound::AppleBrowseArt { .. }
         | Outbound::AppleBrowseMeta { .. }
         | Outbound::AppleHiResArt { .. }
+        | Outbound::AppleArtBindings { .. }
+        | Outbound::AppleArtState { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;
