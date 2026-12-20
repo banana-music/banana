@@ -1,0 +1,313 @@
+use super::*;
+
+/// Sol finding 2: a refused play shows the item paused and tells the page; an unknown id only logs.
+#[test]
+fn a_refused_play_is_a_calm_failure_and_shows_the_item_paused() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+    engine.player(ms(6_000), PlayerCommand::Play, &mut helper);
+    let play = helper.last_id;
+    helper.take();
+    let out = engine.notice(ms(6_100), dropped(play, DropReason::Busy), &mut helper);
+    assert_eq!(failed_commands(&out), [true]);
+    assert_eq!(
+        reports(&out),
+        [PlayerReport::Paused {
+            entry: entry(1),
+            position_ms: 0
+        }]
+    );
+    assert_eq!(helper.take(), ["target a1 0 stopped"]);
+    // A refusal nobody sent from here (a catalog read, say) is only logged.
+    let out = engine.notice(ms(6_200), dropped(999, DropReason::NotReady), &mut helper);
+    assert!(
+        failed_commands(&out).is_empty() && reports(&out).is_empty(),
+        "{out:?}"
+    );
+}
+
+/// Sol finding 2: a refused pause is sent again, a few times at most, so the music does stop.
+#[test]
+fn a_refused_pause_is_sent_again_until_it_goes_through() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+    helper.take();
+    let mut now = ms(5_000);
+    for _ in 0..PAUSE_RETRIES {
+        let out = engine.notice(now, dropped(helper.last_id, DropReason::Busy), &mut helper);
+        assert_eq!(failed_commands(&out), [true]);
+        assert!(engine.tick(now + PAUSE_RETRY / 2, &mut helper).is_empty());
+        assert!(helper.take().is_empty(), "not before the retry time");
+        now += PAUSE_RETRY;
+        engine.tick(now, &mut helper);
+        assert_eq!(helper.take(), ["pause"]);
+    }
+    // The limit is reached: the next refusal is reported, not retried.
+    engine.notice(
+        now,
+        dropped(helper.last_id, DropReason::Unwritable),
+        &mut helper,
+    );
+    engine.tick(now + PAUSE_RETRY * 4, &mut helper);
+    assert!(helper.take().is_empty());
+    // While the helper is not ready the restore keeps the pause: no retry. A play in between cancels a retry.
+    let (mut engine, mut helper) = playing(0);
+    engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+    engine.notice(
+        ms(5_000),
+        dropped(helper.last_id, DropReason::NotReady),
+        &mut helper,
+    );
+    engine.tick(ms(9_000), &mut helper);
+    assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+    engine.player(ms(10_000), PlayerCommand::Pause, &mut helper);
+    engine.notice(
+        ms(10_000),
+        dropped(helper.last_id, DropReason::Busy),
+        &mut helper,
+    );
+    engine.player(ms(10_100), PlayerCommand::Play, &mut helper);
+    helper.take();
+    engine.tick(ms(12_000), &mut helper);
+    assert!(helper.take().is_empty(), "the user wants music again");
+}
+
+/// Sol finding 1: a time report from before a seek must not move the core or the restore target back.
+#[test]
+fn a_report_from_before_the_newest_seek_does_not_undo_it() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(5_000),
+        PlayerCommand::Seek {
+            position_ms: 42_000,
+        },
+        &mut helper,
+    );
+    let out = engine.notice(ms(5_100), time(2.0), &mut helper);
+    assert!(
+        reports(&out).is_empty(),
+        "the old position is not reported: {out:?}"
+    );
+    engine.player(ms(5_200), PlayerCommand::Pause, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["seek 42", "pause", "target a1 42 stopped"],
+        "the target keeps the seek position"
+    );
+    // A report near the seek shows it landed; reports are followed again from then on.
+    let out = engine.notice(ms(5_300), time(42.5), &mut helper);
+    assert_eq!(
+        reports(&out),
+        [PlayerReport::Position {
+            entry: entry(1),
+            position_ms: 42_500
+        }]
+    );
+    let out = engine.notice(ms(5_400), time(3.0), &mut helper);
+    assert_eq!(reports(&out).len(), 1);
+    // A seek that never shows up stops holding reports back after the settle window.
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(5_000),
+        PlayerCommand::Seek {
+            position_ms: 42_000,
+        },
+        &mut helper,
+    );
+    let late = ms(5_000) + SEEK_SETTLE;
+    assert_eq!(
+        reports(&engine.notice(late, time(2.0), &mut helper)).len(),
+        1
+    );
+}
+
+#[test]
+fn scrub_seeks_are_coalesced_to_four_a_second_and_the_last_one_is_sent() {
+    // A one second drag ending on a position that has to wait, and one ending right on a send.
+    for last_step in [39u64, 40] {
+        let (mut engine, mut helper) = playing(0);
+        let mut seeks = Vec::new();
+        let mut collect = |helper: &mut FakeHelper| {
+            seeks.extend(helper.take().into_iter().filter(|l| l.starts_with("seek")));
+        };
+        for step in 0..=last_step {
+            let t = 10_000 + step * 25;
+            engine.player(
+                ms(t),
+                PlayerCommand::Seek {
+                    position_ms: 1_000 * step as u32,
+                },
+                &mut helper,
+            );
+            engine.tick(ms(t), &mut helper);
+            collect(&mut helper);
+        }
+        for t in [11_300, 12_000, 13_000] {
+            engine.tick(ms(t), &mut helper);
+            collect(&mut helper);
+        }
+        let last = format!("seek {last_step}");
+        // At most five (the first at once, then one per 250 ms); the final position always goes out, last and once.
+        assert!(seeks.len() <= 5, "{seeks:?}");
+        assert_eq!(seeks.last(), Some(&last), "{seeks:?}");
+        assert_eq!(seeks.iter().filter(|s| **s == last).count(), 1, "{seeks:?}");
+    }
+}
+
+#[test]
+fn commands_matching_the_settled_state_are_not_sent() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(ms(5_000), PlayerCommand::Play, &mut helper);
+    assert!(helper.take().is_empty(), "already playing");
+    engine.player(
+        ms(5_000),
+        PlayerCommand::SetVolume {
+            percent: 100,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert!(helper.take().is_empty(), "already at full volume");
+    engine.player(
+        ms(5_000),
+        PlayerCommand::SetVolume {
+            percent: 100,
+            muted: true,
+        },
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["volume 0"]);
+    engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+    assert_eq!(helper.take(), ["pause", "target a1 0 stopped"]);
+    // The helper still says playing, but a pause was just sent: a play is not dropped.
+    engine.player(ms(5_100), PlayerCommand::Play, &mut helper);
+    assert_eq!(helper.take(), ["play"]);
+    engine.notice(ms(5_200), state(Playback::Paused), &mut helper);
+    // A pause is never dropped while a play may still be landing.
+    engine.player(ms(5_300), PlayerCommand::Pause, &mut helper);
+    assert!(helper.take().contains(&"pause".to_owned()));
+    engine.player(ms(9_000), PlayerCommand::Pause, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a1 0 stopped"],
+        "settled paused: only the target"
+    );
+}
+
+#[test]
+fn volume_syncs_mute_unmute_and_page_scoped_dedupe() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    // The saved level can arrive before any item is loaded.
+    engine.player(
+        ms(0),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["volume 0.25"]);
+    engine.player(
+        ms(10),
+        window(1, Some(slot(1, "a1")), [None, None], false, 0),
+        &mut helper,
+    );
+    helper.take();
+    engine.player(
+        ms(20),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: true,
+        },
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["volume 0"]);
+    engine.player(
+        ms(30),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert_eq!(
+        helper.take(),
+        ["volume 0.25"],
+        "unmute restores the saved percentage"
+    );
+    // The current page reports the settled level: a repeated 25% edit is not sent again on this page.
+    engine.notice(ms(40), state_volume(Playback::Idle, 0.25), &mut helper);
+    engine.player(
+        ms(50),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert!(helper.take().is_empty());
+    // A new page clears the previous page's report, so the same level is written again.
+    engine.notice(ms(60), Notice::Status(Status::Recovering), &mut helper);
+    engine.notice(ms(70), Notice::Status(Status::Ready), &mut helper);
+    helper.take();
+    engine.player(
+        ms(80),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert_eq!(
+        helper.take(),
+        ["volume 0.25"],
+        "a report from the previous page does not suppress the new page's write"
+    );
+}
+
+#[test]
+fn a_quick_volume_reversal_to_the_reported_level_is_still_sent() {
+    let (mut engine, mut helper) = playing(0);
+    helper.take();
+    engine.notice(ms(10), state_volume(Playback::Playing, 0.25), &mut helper);
+    helper.take();
+    // 25% is reported, then 80% is requested, then 25% again before either write reported back.
+    engine.player(
+        ms(20),
+        PlayerCommand::SetVolume {
+            percent: 80,
+            muted: false,
+        },
+        &mut helper,
+    );
+    engine.player(
+        ms(30),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert_eq!(
+        helper.take(),
+        ["volume 0.8", "volume 0.25"],
+        "the reversal is sent against the newest request, not dropped against the old report"
+    );
+    // The 80% report landing late changes neither the newest request nor a repeated 25% edit.
+    engine.notice(ms(40), state_volume(Playback::Playing, 0.8), &mut helper);
+    assert!(helper.take().is_empty());
+    engine.notice(ms(50), state_volume(Playback::Playing, 0.25), &mut helper);
+    engine.player(
+        ms(60),
+        PlayerCommand::SetVolume {
+            percent: 25,
+            muted: false,
+        },
+        &mut helper,
+    );
+    assert!(
+        helper.take().is_empty(),
+        "25% is the newest request and the page reports it"
+    );
+}
