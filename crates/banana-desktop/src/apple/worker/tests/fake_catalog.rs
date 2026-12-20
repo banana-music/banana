@@ -382,6 +382,7 @@ impl HelperLink for Link {
                         }
                         answer(id, None, data)
                     }
+                    BrowseReply::EmptySearch => unreachable!("only catalog search uses this reply"),
                     BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
                     BrowseReply::Malformed => answer(id, None, json!({"data": "not a page"})),
                     BrowseReply::TooLarge => Notice::Event(Received {
@@ -439,6 +440,7 @@ impl HelperLink for Link {
             };
             a.search_all_sent.push((term, limit));
             match a.search_all_replies.pop_front().unwrap_or(BrowseReply::Ok) {
+                BrowseReply::EmptySearch => answer(id, None, json!({"results": {}})),
                 BrowseReply::Ok if a.search_all_empty => answer(id, None, json!({"results": {}})),
                 BrowseReply::Ok => answer(id, None, search_all_data(limit)),
                 BrowseReply::Status(status) => answer(id, Some(status), Value::Null),
