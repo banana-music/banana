@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -663,6 +663,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::PlayNext,
         OpName::PlayNextRun,
         OpName::AddToEnd,
+        OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
         OpName::ResolveKeepQueue,
@@ -753,6 +754,21 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         IpcError::Schema
     );
     assert_eq!(run("addToEnd", json!({})).unwrap_err(), IpcError::Schema);
+    let apple_track =
+        json!({"identity": {"catalog": "123"}, "title": "Artist song", "artist": "Artist"});
+    let (_, message) = run("appendArtistTrack", json!({"track": apple_track})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::AppendArtistTrack { .. })
+    ));
+    assert_eq!(
+        run(
+            "appendArtistTrack",
+            json!({"track": apple_track, "extra": true})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
     // A page cannot choose the core origin: AddToEnd carries only a track.
     let mut with_origin = json!({"track": track, "origin": "queued"});
     assert_eq!(
@@ -827,6 +843,7 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
     for (sender, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
         for (op, payload) in [
             ("addToEnd", json!({"track": track})),
+            ("appendArtistTrack", json!({"track": apple_track})),
             ("move", json!({"entry": 7, "direction": "up"})),
             ("remove", json!({"entry": 7})),
             ("clearQueue", json!({})),

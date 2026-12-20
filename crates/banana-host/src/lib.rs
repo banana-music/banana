@@ -694,6 +694,14 @@ impl Router {
                 track: self.prepare_track(track)?,
                 join,
             },
+            Command::AppendArtistTrack { track } => {
+                if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {
+                    return Err(IpcError::NotAllowed);
+                }
+                Command::AppendArtistTrack {
+                    track: self.prepare_track(track)?,
+                }
+            }
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },

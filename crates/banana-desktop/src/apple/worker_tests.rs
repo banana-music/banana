@@ -9369,3 +9369,78 @@ fn artist_play_backs_off_for_429_and_never_follows_a_cancelled_read() {
     );
     assert_eq!(rig.browse_sent().len(), 2);
 }
+
+#[test]
+fn artist_play_checks_missing_album_credits_and_keeps_confirmed_tracks_on_lookup_failure() {
+    for status in [None, Some(403), Some(429)] {
+        let mut rig = new_rig(&[]);
+        start_artist_play_for_test(&mut rig);
+        let mut job = rig.worker.artist_play.take().unwrap();
+        job.artist = CatalogId::new("a71").unwrap();
+        job.album_offset = None;
+        let mut matching = artist_play_test_song("71", "Matching", "USABC2500071", "a71");
+        matching.artists.clear();
+        matching.artist = None;
+        let mut foreign = artist_play_test_song("72", "Foreign", "USABC2500072", "a72");
+        foreign.artists.clear();
+        foreign.artist = None;
+        let credited = artist_play_test_song("73", "Credited", "USABC2500073", "a71");
+        let page = TrackPage {
+            tracks: [matching, credited, foreign]
+                .into_iter()
+                .map(BrowseTrack::Catalog)
+                .collect(),
+            next_offset: None,
+            unplayable: 0,
+            unsupported: 0,
+            malformed: 0,
+        };
+        let mut out = Vec::new();
+        rig.worker
+            .settle_artist_play(&mut job, Ok(ArtistPlayPage::Tracks(page)), &mut out);
+        assert!(
+            out.is_empty(),
+            "wait for the credit lookup before appending"
+        );
+        rig.worker.artist_play = Some(job);
+        rig.link.0.lock().unwrap().refs_status = status;
+        if status == Some(429) {
+            let until = Instant::now() + Duration::from_secs(3);
+            while rig.worker.artist_play.as_ref().unwrap().retries == 0 {
+                assert!(Instant::now() < until);
+                rig.worker.poll(&mut out);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(out.is_empty());
+            assert!(rig.worker.artist_play_ready > rig.worker.now());
+            rig.link.0.lock().unwrap().refs_status = None;
+            rig.worker.artist_play_ready = Duration::ZERO;
+        }
+        let out = rig.until(|events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    WorkerOut::Event(AppleEvent::ArtistPlay {
+                        request: 77,
+                        done: true,
+                        ..
+                    })
+                )
+            })
+        });
+        let appended: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                WorkerOut::Event(AppleEvent::ArtistPlay { tracks, .. }) => Some(tracks),
+                _ => None,
+            })
+            .flatten()
+            .map(|track| track.title.as_str())
+            .collect();
+        if status == Some(403) {
+            assert_eq!(appended, ["Credited"]);
+        } else {
+            assert_eq!(appended, ["Matching", "Credited"]);
+        }
+    }
+}

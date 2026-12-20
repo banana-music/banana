@@ -65,7 +65,7 @@ function onArtistPlay(payload) {
   artistPlay.ids.add(id);
   return true;
  });
- if (tracks.length) queueTracks('addToEnd', tracks, quiet(tracks.length, 'addedAtEnd', ''));
+ if (tracks.length) queueTracks('appendArtistTrack', tracks);
  if (payload.done === true) {
   const {artist} = artistPlay;
   artistPlay = null;

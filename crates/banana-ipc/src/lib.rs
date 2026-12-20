@@ -36,6 +36,7 @@ pub enum OpName {
     PlayNext,
     PlayNextRun,
     AddToEnd,
+    AppendArtistTrack,
     AddSoundCloudLink,
     PlayNow,
     StartCollection,
@@ -1147,6 +1148,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
+                | AppendArtistTrack
                 | AddSoundCloudLink
                 | PlayNow
                 | StartCollection

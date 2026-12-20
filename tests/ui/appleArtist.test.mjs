@@ -1059,23 +1059,29 @@ test('artist Play starts before catalog reads and only the current request appen
     assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext', 'appleArtistPlay']);
     assert.match(view(), /Adding more songs/);
     reply(play, [track('a1'), track('x1'), track('x2')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['x1', 'x2']);
+    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x1', 'x2']);
     reply(play, [track('x2'), track('x3')]);
-    assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['x3']);
+    assert.deepEqual(env.take().filter(c => c[0] === 'appendArtistTrack').map(c => c[1].track.identity.catalog), ['x3']);
+    A.addToQueue([ctx.ids[2]]);
+    assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['a3']);
+    withTimers(() => onBridge({op: 'notice', payload: {kind: {kind: 'addedAtEnd', title: 'Top three'}, undo: 42}}));
+    assert.match(env.el('#toast').innerHTML, /Added Top three.*Undo/);
+    env.el('#toast')._undo();
+    assert.deepEqual(env.take(), [['undo', {scope: {kind: 'notice', token: 42}}]]);
     A.clear();
     assert.ok(env.take().some(c => c[0] === 'clearQueue'));
     reply(play, [track('x4')]);
-    assert.ok(!env.take().some(c => c[0] === 'addToEnd'));
+    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
     A.playList(ctx.playIds, 0, ctx.src);
     A.playSong(ctx.ids[1], ctx);
     env.take();
     reply(play, [track('x5')]);
-    assert.ok(!env.take().some(c => c[0] === 'addToEnd'));
+    assert.ok(!env.take().some(c => c[0] === 'appendArtistTrack'));
     A.playList(ctx.playIds, 0, ctx.src);
     env.take();
     reply(play, [], true);
     assert.doesNotMatch(view(), /Adding more songs/);
-    assert.ok(!env.take().some(c => ['clearQueue', 'addToEnd'].includes(c[0])));
+    assert.ok(!env.take().some(c => ['clearQueue', 'appendArtistTrack'].includes(c[0])));
   } finally {
     delete window.banana.appleArtistPlay;
   }
