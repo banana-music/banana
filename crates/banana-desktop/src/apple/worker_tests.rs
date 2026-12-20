@@ -116,6 +116,8 @@ struct Answers {
     lookup_artists: bool,
     /// What artwork the songs of a playback lookup carry.
     lookup_art: Art,
+    /// The status a plain `songs` read (a playback or cover lookup) answers with, when it is not a success.
+    lookup_status: Option<u16>,
     /// The storefront read and the library read of a sign-in wait.
     hold_storefront: bool,
     hold_library: bool,
@@ -825,7 +827,7 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
-            answer(id, None, json!({"data": found}))
+            answer(id, a.lookup_status, json!({"data": found}))
         };
         let held = (a.hold_artist && path.contains("/artists/"))
             || (a.hold_extras
@@ -10428,7 +10430,7 @@ fn a_new_page_releases_what_the_old_one_asked_for_and_starts_its_own_count() {
 }
 
 #[test]
-fn a_failed_cover_lookup_is_tried_again_and_a_song_apple_does_not_have_is_absent() {
+fn a_cover_lookup_is_asked_once_and_a_song_apple_does_not_have_is_absent() {
     let mut rig = art_rig(&["known"]);
     rig.link.0.lock().unwrap().lookup_art = Art::Own;
     let ids = ["known", "gone"].map(str::to_owned);
@@ -10444,6 +10446,106 @@ fn a_failed_cover_lookup_is_tried_again_and_a_song_apple_does_not_have_is_absent
         before,
         "an answer is not asked for twice"
     );
+}
+
+/// Lets the worker's clock run ahead, so a test does not wait for its rests.
+fn skip(rig: &mut Rig, seconds: u64) {
+    rig.worker.clock -= Duration::from_secs(seconds);
+}
+
+/// Polls until cover lookups were sent `count` times and the last one was answered. Fails after 5 s.
+fn cover_lookups_answered(rig: &mut Rig, count: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while song_lookups(rig) < count || rig.worker.art_lookup.is_some() {
+        assert!(
+            Instant::now() < end,
+            "{} of {count} cover lookups",
+            song_lookups(rig)
+        );
+        rig.drain(Duration::from_millis(5));
+    }
+    assert_eq!(song_lookups(rig), count);
+}
+
+/// A queued song whose cover lookups fail, after the first one did.
+fn failing_cover_lookup(known: &mut HashMap<u64, ArtRecord>) -> Rig {
+    let mut rig = art_rig(&["song"]);
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        answers.lookup_art = Art::Own;
+        answers.lookup_status = Some(500);
+    }
+    told(&rig.send(queue_art(1, &["song".to_owned()])), known);
+    cover_lookups_answered(&mut rig, 1);
+    rig
+}
+
+#[test]
+fn a_failed_cover_lookup_is_tried_after_2_and_4_seconds_and_then_rests_for_30() {
+    let mut rig = failing_cover_lookup(&mut HashMap::new());
+    for (early, rest, count) in [(1, 1, 2), (3, 1, 3)] {
+        skip(&mut rig, early);
+        rig.drain(Duration::from_millis(30));
+        assert_eq!(song_lookups(&rig), count - 1, "asked before its wait ended");
+        skip(&mut rig, rest);
+        cover_lookups_answered(&mut rig, count);
+    }
+    skip(&mut rig, 25);
+    rig.drain(Duration::from_millis(30));
+    assert_eq!(song_lookups(&rig), 3, "asked during its rest");
+}
+
+#[test]
+fn a_failed_cover_lookup_is_tried_every_30_seconds_until_it_answers_without_a_queue_change() {
+    let mut known = HashMap::new();
+    let mut rig = failing_cover_lookup(&mut known);
+    for (wait, count) in [(2, 2), (4, 3), (30, 4)] {
+        skip(&mut rig, wait);
+        cover_lookups_answered(&mut rig, count);
+    }
+    // Still failing after the first rest: one lookup for each rest, not a new quick round.
+    skip(&mut rig, 25);
+    rig.drain(Duration::from_millis(30));
+    assert_eq!(song_lookups(&rig), 4, "asked during its second rest");
+    rig.link.0.lock().unwrap().lookup_status = None;
+    skip(&mut rig, 5);
+    told_until(&mut rig, &mut known, |known| ready(&known[&1]));
+    assert_eq!(song_lookups(&rig), 5);
+    skip(&mut rig, 60);
+    rig.drain(Duration::from_millis(30));
+    assert_eq!(song_lookups(&rig), 5, "an answer ends the retries");
+}
+
+#[test]
+fn a_cover_lookup_waits_while_only_two_catalog_slots_are_free() {
+    let mut rig = art_rig(&["song"]);
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        answers.search_artists = true;
+        answers.hold_search = true;
+        answers.hold_lookup = true;
+    }
+    rig.send(search(7));
+    rig.send(search(8));
+    assert_eq!(rig.worker.catalog.in_flight(), MAX_IN_FLIGHT - 2);
+    rig.send(queue_art(1, &["song".to_owned()]));
+    rig.drain(Duration::from_millis(60));
+    assert!(
+        rig.worker.art_lookup.is_none(),
+        "it took a slot kept free for what the user waits for"
+    );
+    // One search is answered: a third slot is free, and the lookup starts.
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        let first = answers.held.remove(0);
+        answers.inbox.push_back(first);
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    while rig.worker.art_lookup.is_none() {
+        assert!(Instant::now() < end, "never looked up");
+        rig.drain(Duration::from_millis(5));
+    }
+    assert_eq!(rig.worker.catalog.in_flight(), 2);
 }
 
 #[test]

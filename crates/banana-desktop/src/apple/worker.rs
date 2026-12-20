@@ -1208,7 +1208,7 @@ fn is_busy(error: &CatalogError) -> bool {
     )
 }
 
-/// How often the picture of a queued song is looked up before it rests.
+/// How often the picture of a queued song is looked up before it rests for [`ART_COOLDOWN`] after every try.
 const ART_LOOKUP_TRIES: u8 = 3;
 /// The wait after a failed lookup, twice as long after the second.
 const ART_LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
@@ -1662,7 +1662,7 @@ impl<P: HelperPort> Worker<P> {
                 self.art_account = Some(account);
                 self.art_rows = rows.into_iter().map(|row| (row, None)).collect();
                 self.art_rows_due = true;
-                // A song given up on gets new tries with a queue change, after a rest.
+                // A song that rested gets quick tries again with a queue change.
                 self.art_lookup_failed
                     .retain(|_, (tries, at)| *tries < ART_LOOKUP_TRIES || now < *at);
                 self.drive_art_demand(out);
@@ -3322,7 +3322,7 @@ impl<P: HelperPort> Worker<P> {
                     )));
                     for id in asked {
                         let (tries, at) = self.art_lookup_failed.entry(id).or_default();
-                        *tries += 1;
+                        *tries = tries.saturating_add(1);
                         *at = now
                             + if *tries < ART_LOOKUP_TRIES {
                                 ART_LOOKUP_BACKOFF * u32::from(*tries)
@@ -3368,7 +3368,7 @@ impl<P: HelperPort> Worker<P> {
             .filter(|id| {
                 self.art_lookup_failed
                     .get(id)
-                    .is_none_or(|(tries, at)| *tries < ART_LOOKUP_TRIES && *at <= now)
+                    .is_none_or(|(_, at)| *at <= now)
             })
             .take(MAX_LOOKUP_IDS)
             .collect();
