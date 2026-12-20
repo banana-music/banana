@@ -1783,6 +1783,63 @@ fn exclusive_mode_switches_live_at_the_same_second_and_never_beside_another_stre
     );
 }
 
+fn paused_window(rev: u64, entry: u64, position_ms: u32) -> PlayerCommand {
+    PlayerCommand::LoadWindow(PlayerWindow {
+        rev: WindowRev(rev),
+        current: Some(slot(entry)),
+        next: [None, None],
+        playing: false,
+        position_ms,
+    })
+}
+
+/// Exclusive mode holds the device only while a song plays. A queue that comes back paused at start-up opens nothing,
+/// and when the host stops playback without a Pause (the end of the queue loads the last song again, paused) the
+/// device goes back too, so other apps are not left silent.
+#[test]
+fn an_exclusive_device_is_held_only_while_a_song_plays() {
+    let files = Fixtures::new();
+    let song = files.write("song.wav", &wav(RATE, RATE * 2, |_| 1500));
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    engine.set_output_quality(exclusive_quality());
+
+    // A restored queue, paused half a second in: nothing is opened.
+    engine.apply(&paused_window(1, 1, 500)).unwrap();
+    assert!(
+        fake.opened
+            .recv_timeout(Duration::from_millis(200))
+            .is_err(),
+        "a paused queue takes no device"
+    );
+    assert_eq!(fake.alive.load(Ordering::Acquire), 0);
+
+    // Play takes the device for itself and goes on from that second.
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let (request, mut exclusive) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(request.choice.exclusive);
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let mut sample = [0.0_f32];
+    exclusive.write(&mut sample, Duration::ZERO);
+    assert_eq!(sample, [1500.0 / 32768.0]);
+
+    // Playback stops with the same song loaded again, paused, and no Pause: the device goes back.
+    engine.apply(&paused_window(2, 1, 1_000)).unwrap();
+    wait(|| fake.alive.load(Ordering::Acquire) == 0);
+    assert!(
+        fake.opened
+            .recv_timeout(Duration::from_millis(100))
+            .is_err(),
+        "nothing is opened while it waits"
+    );
+
+    // Play takes it again.
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let (request, _) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(request.choice.exclusive);
+    assert!(!fake.overlap.load(Ordering::Acquire));
+}
+
 #[test]
 fn a_refused_exclusive_request_plays_shared_and_says_why() {
     let files = Fixtures::new();

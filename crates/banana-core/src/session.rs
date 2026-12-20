@@ -449,8 +449,10 @@ impl Session {
     }
 
     /// What is worth keeping across a restart, and what the host needs to decide when to keep it: the current entry, whether
-    /// it plays, and the local part of the queue. Apple Music and SoundCloud entries are left out, and with one of them
-    /// current there is no current song and no position. At most `limit` songs of Up next are kept.
+    /// it plays, and the local part of the queue. Apple Music and SoundCloud entries are left out. Songs are kept only while
+    /// the current song is a local one: with an Apple Music or SoundCloud song current, or none, only Shuffle and Repeat
+    /// are kept, so local songs left waiting behind it never come back as the queue. At most `limit` songs of Up next are
+    /// kept.
     pub fn resume_state(&self, limit: usize) -> Option<(Option<EntryId>, bool, ResumeState)> {
         if self.account != AccountState::Active {
             return None;
@@ -472,13 +474,16 @@ impl Session {
                 } else {
                     0
                 },
+                up_next: if current.is_some() {
+                    self.queue
+                        .upcoming()
+                        .filter_map(local)
+                        .take(limit)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 current,
-                up_next: self
-                    .queue
-                    .upcoming()
-                    .filter_map(local)
-                    .take(limit)
-                    .collect(),
                 shuffle: self.shuffle,
                 repeat: self.repeat,
             },
