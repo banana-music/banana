@@ -140,7 +140,7 @@ export function sectionHtml(id) {
    sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
   ]);
   case 'audio': return group('Output', [
-   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Changes apply on the next local track load, seek or resume.' : '', outputDevices()),
+   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Switches devices while you listen. If paused, it switches when you resume.' : '', outputDevices()),
    sw('exclusive', 'Exclusive mode', ''),
    audioPathRow()
   ]) + group('Format', [
@@ -217,7 +217,8 @@ function audioPathRow() {
   ? 'Source ' + p.sourceRate / 1000 + ' kHz, output stream ' + p.streamRate / 1000 + ' kHz. ' +
     (p.sourceRate === p.streamRate ? 'No resampling by Banana.' : 'Resampled by Banana.') +
     ' The system mixer may still convert the stream.' +
-    (p.usedSystemFallback === true ? ' Using the system default because the selected device is unavailable.' : '')
+    (audio.switchFailed ? ' Could not switch output. Playback is still on the previous device.' :
+     p.usedSystemFallback === true ? ' Using the system default because the selected device is unavailable.' : '')
   : 'Play a local file to see its source and output rates.';
  return row('outputPath', 'Local playback format', detail, '');
 }

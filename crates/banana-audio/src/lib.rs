@@ -18,9 +18,18 @@ mod loudness;
 mod output;
 mod worker;
 
+#[cfg(test)]
+type TestOutput = Arc<
+    dyn Fn(Option<&str>, u32, &Arc<output::Controls>) -> Option<(output::LiveStream, output::Pipe)>
+        + Send
+        + Sync,
+>;
+
 #[derive(Default)]
 struct OutputSettings {
     preferred: Option<String>,
+    #[cfg(test)]
+    test_output: Option<TestOutput>,
     info: banana_playback::NativeOutput,
 }
 
@@ -154,7 +163,11 @@ impl PlaybackEngine for NativeEngine {
 
     fn select_output_device(&mut self, device: Option<String>) {
         if let Some(settings) = &self.output_settings {
-            settings.lock().unwrap().preferred = device;
+            let mut settings = settings.lock().unwrap();
+            if settings.preferred != device {
+                settings.preferred = device;
+                settings.info.switch_failed = false;
+            }
         }
     }
 

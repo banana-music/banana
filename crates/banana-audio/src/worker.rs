@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,32 @@ use banana_playback::OutputPath;
 const POLL: Duration = Duration::from_millis(2);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 type Resolver = dyn PathResolver + Send + Sync;
+type OutputRequest = (Option<String>, u32);
+type OpenedOutput = (LiveStream, Pipe);
+
+struct DeviceSwitch {
+    request: OutputRequest,
+    generation: u64,
+    result: Receiver<Option<OpenedOutput>>,
+}
+
+fn open_output(
+    settings: &Mutex<OutputSettings>,
+    controls: &Arc<Controls>,
+    request: &OutputRequest,
+    allow_fallback: bool,
+) -> Option<OpenedOutput> {
+    #[cfg(test)]
+    {
+        let open = settings.lock().unwrap().test_output.clone();
+        if let Some(open) = open {
+            return open(request.0.as_deref(), request.1, controls);
+        }
+    }
+    #[cfg(not(test))]
+    let _ = settings;
+    output::open_output(request.0.as_deref(), allow_fallback, request.1, controls)
+}
 
 struct Slot {
     entry: EntryId,
@@ -69,7 +95,10 @@ struct Worker {
     playing: bool,
     output_settings: Option<Arc<Mutex<OutputSettings>>>,
     stream: Option<LiveStream>,
-    stream_request: Option<(Option<String>, u32)>,
+    stream_request: Option<OutputRequest>,
+    device_switch: Option<DeviceSwitch>,
+    wait_to_resume: bool,
+    continuing: Option<EntryId>,
     retry: Option<(Instant, usize)>,
     unavailable: bool,
 }
@@ -112,6 +141,9 @@ pub(crate) fn run(
         output_settings,
         stream: None,
         stream_request: None,
+        device_switch: None,
+        wait_to_resume: false,
+        continuing: None,
         retry: None,
         unavailable: false,
     };
@@ -144,6 +176,7 @@ impl Worker {
             self.observe();
             let position = self.position_ms;
             self.drop_stream();
+            self.clear_switch_failure();
             self.seek(position);
         }
         self.observe();
@@ -163,6 +196,7 @@ impl Worker {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
         }
+        self.update_device_switch();
         self.fill();
         true
     }
@@ -185,18 +219,8 @@ impl Worker {
         match cmd {
             PlayerCommand::LoadWindow(window) => self.load(window),
             PlayerCommand::Play => {
-                let device_changed = !self.playing
-                    && self
-                        .stream_request
-                        .as_ref()
-                        .zip(self.output_settings.as_ref())
-                        .is_some_and(|(request, settings)| {
-                            request.0 != settings.lock().unwrap().preferred
-                        });
-                if device_changed {
-                    self.drop_stream();
-                    self.seek(self.position_ms);
-                }
+                // Resume waits for a pending device change before sending audio.
+                self.wait_to_resume |= !self.playing;
                 if self.unavailable {
                     self.fail(UnavailableReason::OutputUnavailable);
                 } else {
@@ -227,6 +251,7 @@ impl Worker {
                 self.current = None;
                 if self.output_settings.is_some() {
                     self.drop_stream();
+                    self.clear_switch_failure();
                 }
                 self.position_ms = 0;
                 self.report(PlayerReport::Ready);
@@ -243,6 +268,7 @@ impl Worker {
 
     fn flush(&mut self) {
         self.retry = None;
+        self.continuing = None;
         if let Some(settings) = &self.output_settings {
             settings.lock().unwrap().info.path = None;
         }
@@ -287,10 +313,14 @@ impl Worker {
             self.flush();
             if self.output_settings.is_some() && self.current != current {
                 self.drop_stream();
+                self.clear_switch_failure();
             }
             self.position_ms = window.position_ms;
         }
         self.current = current;
+        if !promoted {
+            self.wait_to_resume = false;
+        }
         self.playing = window.playing && current.is_some();
 
         for slot in window.current.iter().chain(window.next.iter().flatten()) {
@@ -384,30 +414,59 @@ impl Worker {
     }
 
     fn seek(&mut self, position_ms: u32) {
+        self.reposition(position_ms, None);
+    }
+
+    fn reposition(
+        &mut self,
+        position_ms: u32,
+        replacement: Option<(OutputRequest, OpenedOutput)>,
+    ) -> bool {
         let Some(window) = self.window.clone() else {
-            return;
+            return false;
         };
-        let Some(entry) = self.current else { return };
+        let Some(entry) = self.current else {
+            return false;
+        };
         let mut slots = window
             .current
             .iter()
             .chain(window.next.iter().flatten())
             .skip_while(|slot| slot.entry != entry);
-        let Some(current) = slots.next() else { return };
-        self.flush();
-
-        match self.open(current, position_ms) {
-            Ok(opened) => {
-                self.current_ready = true;
-                self.position_ms = position_ms;
-                self.pending.push_back(opened);
-                self.report(PlayerReport::Position { entry, position_ms });
-            }
-            Err(reason) => {
-                self.fail(reason);
-                return;
-            }
+        let Some(current) = slots.next() else {
+            return false;
+        };
+        if replacement.is_none() {
+            self.flush();
         }
+        let opened = match self.open(current, position_ms) {
+            Ok(opened) => opened,
+            Err(reason) => {
+                if replacement.is_none() {
+                    self.fail(reason);
+                }
+                return false;
+            }
+        };
+        let continuing = self.continuing == Some(entry)
+            || self
+                .spans
+                .front()
+                .is_some_and(|span| span.entry == entry && span.started);
+        if let Some((request, (stream, pipe))) = replacement {
+            self.flush();
+            if let Some(previous) = &self.pipe {
+                pipe.carry_loudness_gain(previous);
+            }
+            self.stream = Some(stream);
+            self.pipe = Some(pipe);
+            self.stream_request = Some(request);
+            self.continuing = continuing.then_some(entry);
+        }
+        self.current_ready = true;
+        self.position_ms = position_ms;
+        self.pending.push_back(opened);
+        self.report(PlayerReport::Position { entry, position_ms });
         for slot in slots {
             match self.open(slot, 0) {
                 Ok(opened) => self.pending.push_back(opened),
@@ -419,6 +478,7 @@ impl Worker {
             }
         }
         self.plan_loudness();
+        true
     }
 
     fn fail(&mut self, reason: UnavailableReason) {
@@ -429,12 +489,91 @@ impl Worker {
         }
     }
 
+    fn clear_switch_failure(&self) {
+        if let Some(settings) = &self.output_settings {
+            settings.lock().unwrap().info.switch_failed = false;
+        }
+    }
+
+    fn update_device_switch(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let Some(settings) = self.output_settings.clone() else {
+            self.wait_to_resume = false;
+            return;
+        };
+        let Some((active, rate)) = &self.stream_request else {
+            self.wait_to_resume = false;
+            return;
+        };
+        let (selected, failed) = {
+            let settings = settings.lock().unwrap();
+            (settings.preferred.clone(), settings.info.switch_failed)
+        };
+        let needs_switch = self.has_current_span() && selected != *active && !failed;
+        if !needs_switch {
+            self.wait_to_resume = false;
+        }
+        let request = (selected, *rate);
+        if let Some(switch) = &self.device_switch {
+            let result = match switch.result.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => return,
+            };
+            let still_current =
+                needs_switch && self.generation == switch.generation && switch.request == request;
+            self.device_switch = None;
+            if still_current {
+                self.wait_to_resume = false;
+                self.observe();
+                if !self.has_current_span() {
+                    return;
+                }
+                let switched = result.is_some_and(|output| {
+                    !output.0.failed()
+                        && self.reposition(self.position_ms, Some((request.clone(), output)))
+                });
+                if !switched {
+                    let mut settings = settings.lock().unwrap();
+                    if settings.preferred == request.0 {
+                        settings.info.switch_failed = true;
+                    }
+                }
+                return;
+            }
+        }
+        if needs_switch {
+            // Opening a driver can block. Keep decoding and feeding the old stream meanwhile.
+            let (send, result) = mpsc::channel();
+            let controls = self.controls.clone();
+            let opening = request.clone();
+            let _ = std::thread::Builder::new()
+                .name("banana-device".into())
+                .spawn(move || {
+                    let _ = send.send(open_output(&settings, &controls, &opening, false));
+                });
+            self.device_switch = Some(DeviceSwitch {
+                request,
+                generation: self.generation,
+                result,
+            });
+        }
+    }
+
+    fn has_current_span(&self) -> bool {
+        self.spans
+            .front()
+            .is_some_and(|span| Some(span.entry) == self.current)
+    }
+
     fn prepare_output(&mut self) -> bool {
-        let (Some(settings), Some(slot)) = (&self.output_settings, self.pending.front_mut()) else {
+        let (Some(settings), Some(slot)) = (self.output_settings.clone(), self.pending.front_mut())
+        else {
             return true;
         };
         let entry = slot.entry;
-        // Keep a live track on its existing stream until a later load or resume.
         if self.spans.back().is_some_and(|span| span.entry == entry) {
             return true;
         }
@@ -447,7 +586,27 @@ impl Worker {
                 return false;
             }
         };
-        let requested = (settings.lock().unwrap().preferred.clone(), rate);
+        let settings_info = settings.lock().unwrap();
+        let device = match &self.stream_request {
+            Some((active, active_rate))
+                if !self.spans.is_empty()
+                    || !self.playing
+                    || self.device_switch.is_some()
+                    || settings_info.info.switch_failed =>
+            {
+                if *active_rate == rate {
+                    return true;
+                }
+                if self.stream.as_ref().is_some_and(|stream| stream.fallback) {
+                    None
+                } else {
+                    active.clone()
+                }
+            }
+            _ => settings_info.preferred.clone(),
+        };
+        drop(settings_info);
+        let requested = (device, rate);
         if self.stream_request.as_ref() == Some(&requested) {
             return true;
         }
@@ -459,9 +618,7 @@ impl Worker {
             return false;
         }
         self.drop_stream();
-        if let Some((stream, pipe)) =
-            output::open_output(requested.0.as_deref(), rate, &self.controls)
-        {
+        if let Some((stream, pipe)) = open_output(&settings, &self.controls, &requested, true) {
             self.stream = Some(stream);
             self.pipe = Some(pipe);
             self.stream_request = Some(requested);
@@ -588,7 +745,7 @@ impl Worker {
             let primed = queued >= u64::from(pipe.format.rate / 40)
                 || self.pending.is_empty()
                 || self.spans.back().is_some_and(|span| span.end.is_some());
-            if self.playing && primed {
+            if self.playing && !self.wait_to_resume && primed {
                 self.controls.playing.store(true, Ordering::Release);
             }
         }
@@ -656,7 +813,9 @@ impl Worker {
                         settings.lock().unwrap().info.path = span.output;
                     }
                     self.last_position = span.start;
-                    let _ = self.reports.send(PlayerReport::Started { entry });
+                    if self.continuing.take() != Some(entry) {
+                        let _ = self.reports.send(PlayerReport::Started { entry });
+                    }
                 }
             }
             if span.end.is_some_and(|end| self.played >= end) && (frames > 0 || self.playing) {

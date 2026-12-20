@@ -45,6 +45,7 @@ pub struct OutputPath {
 pub struct NativeOutput {
     pub devices: Vec<OutputDevice>,
     pub path: Option<OutputPath>,
+    pub switch_failed: bool,
 }
 
 pub trait PlaybackEngine {

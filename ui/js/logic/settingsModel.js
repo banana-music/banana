@@ -26,7 +26,7 @@ function cleanAudioOutput(raw) {
  const devices = raw.devices.filter(d => d && typeof d.id === 'string' && d.id.length && d.id.length <= 512 && typeof d.name === 'string').slice(0, 32);
  const p = raw.path;
  const path = p && [p.sourceRate, p.streamRate].every(r => Number.isInteger(r) && r >= 8000 && r <= 384000) ? p : null;
- return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path};
+ return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path, switchFailed: raw.switchFailed === true};
 }
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;

@@ -2128,6 +2128,7 @@ fn output_selection_is_validated_saved_and_restored_to_the_native_engine() {
                     system_default: true,
                 }],
                 path: None,
+                switch_failed: false,
             })
         }
         fn select_output_device(&mut self, device: Option<String>) {

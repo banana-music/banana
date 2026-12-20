@@ -451,6 +451,7 @@ impl Router {
         Some(banana_ipc::settings::AudioOutputSnapshot {
             selected: self.prefs.output_device.clone(),
             devices: output.devices,
+            switch_failed: path.is_some() && output.switch_failed,
             path,
         })
     }

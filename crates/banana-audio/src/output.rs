@@ -280,6 +280,8 @@ impl Shaper {
 pub(crate) struct Progress {
     pub(crate) submitted: AtomicU64,
     pub(crate) latency_ns: AtomicU64,
+    // Zero means the stream has no gain to carry forward yet.
+    loudness_gain: AtomicU32,
 }
 
 pub(crate) struct Pipe {
@@ -288,12 +290,21 @@ pub(crate) struct Pipe {
     pub(crate) progress: Arc<Progress>,
 }
 
+impl Pipe {
+    pub(crate) fn carry_loudness_gain(&self, previous: &Self) {
+        self.progress.loudness_gain.store(
+            previous.progress.loudness_gain.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+    }
+}
+
 pub(crate) enum DeviceEvent {
     Open(Pipe),
     Unavailable,
 }
 
-struct Render {
+pub(crate) struct Render {
     consumer: Consumer<Frame>,
     controls: Arc<Controls>,
     progress: Arc<Progress>,
@@ -331,7 +342,11 @@ impl Render {
         )
     }
 
-    fn write<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], latency: Duration) {
+    pub(crate) fn write<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        data: &mut [T],
+        latency: Duration,
+    ) {
         let generation = self.controls.generation.load(Ordering::Acquire);
         let playing = self.controls.playing.load(Ordering::Acquire);
         self.update_gain_target();
@@ -361,6 +376,12 @@ impl Render {
                 None
             };
             if let Some(frame) = &frame {
+                if last.is_none() && self.progress.submitted.load(Ordering::Relaxed) == 0 {
+                    let seed = self.progress.loudness_gain.load(Ordering::Relaxed);
+                    if seed != 0 {
+                        self.shaper.gain = f32::from_bits(seed);
+                    }
+                }
                 last = Some((frame.index, offset + 1));
             }
             let gain = self.next_gain();
@@ -385,6 +406,9 @@ impl Render {
         }
 
         if let Some((index, frames)) = last {
+            self.progress
+                .loudness_gain
+                .store(self.shaper.gain.to_bits(), Ordering::Relaxed);
             let latency = if latency.is_zero() {
                 // The manual clock presents its block immediately.
                 0
@@ -494,12 +518,23 @@ pub(crate) fn devices() -> Vec<banana_playback::OutputDevice> {
 }
 
 pub(crate) struct LiveStream {
-    _stream: Stream,
+    _stream: Option<Stream>,
     failed: Arc<AtomicBool>,
     pub(crate) fallback: bool,
 }
 
 impl LiveStream {
+    #[cfg(test)]
+    pub(crate) fn fake(rate: u32, controls: &Arc<Controls>) -> (Self, Pipe, Render) {
+        let (render, pipe) = Render::new(Format::new(rate, 1).unwrap(), controls.clone());
+        let stream = Self {
+            _stream: None,
+            failed: Arc::new(AtomicBool::new(false)),
+            fallback: false,
+        };
+        (stream, pipe, render)
+    }
+
     pub(crate) fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
@@ -519,11 +554,12 @@ fn prefer<T>(
 
 pub(crate) fn open_output(
     selected: Option<&str>,
+    allow_fallback: bool,
     rate: u32,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
     let host = cpal::default_host();
-    let ((stream, pipe, failed), fallback) = prefer(selected, |id| {
+    let open = |id: Option<&str>| {
         let device = match id {
             Some(id) => host.device_by_id(&id.parse().ok()?)?,
             None => host.default_output_device()?,
@@ -541,10 +577,15 @@ pub(crate) fn open_output(
             }
         }
         open_stream(&device, default, controls).ok()
-    })?;
+    };
+    let ((stream, pipe, failed), fallback) = if allow_fallback {
+        prefer(selected, open)
+    } else {
+        open(selected).map(|output| (output, false))
+    }?;
     Some((
         LiveStream {
-            _stream: stream,
+            _stream: Some(stream),
             failed,
             fallback,
         },
@@ -785,6 +826,40 @@ mod tests {
         assert!(gains[480] < 1.1, "a tenth of a second in: {}", gains[480]);
         assert!(gains.windows(2).all(|pair| pair[1] >= pair[0]));
         assert!((gains.last().unwrap() - 2.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_replacement_stream_continues_the_previous_loudness_gain() {
+        let controls = Arc::new(Controls::default());
+        controls.sound.set(&SoundSettings {
+            normalization: Normalization::Track,
+            ..SoundSettings::default()
+        });
+        controls.playing.store(true, Ordering::Release);
+        let (mut old, mut old_pipe) =
+            Render::new(Format::new(48_000, 1).unwrap(), controls.clone());
+        let (mut new, mut new_pipe) = Render::new(Format::new(44_100, 1).unwrap(), controls);
+        let norm = measured(true);
+        for index in 1..=4_800 {
+            assert!(
+                old_pipe
+                    .ring
+                    .push(Frame::new(0, index, &[0.05], norm))
+                    .is_ok()
+            );
+        }
+        let mut before = [0.0_f32; 4_800];
+        old.write(&mut before, Duration::ZERO);
+        new_pipe.carry_loudness_gain(&old_pipe);
+        assert!(
+            new_pipe
+                .ring
+                .push(Frame::new(0, 4_801, &[0.05], norm))
+                .is_ok()
+        );
+        let mut after = [0.0_f32];
+        new.write(&mut after, Duration::ZERO);
+        assert!((after[0] - before[4_799]).abs() < 0.0001);
     }
 
     #[test]

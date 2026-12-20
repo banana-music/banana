@@ -727,6 +727,11 @@ test('local output picker uses host devices and reports the actual stream format
   assert.deepEqual(sent, [{key: 'outputDevice', value: 'speakers'}, {key: 'outputDevice', value: ''}]);
   H.settings.audioOutput.path.streamRate = 44100;
   assert.match(sectionHtml('audio'), /No resampling by Banana/);
+  assert.match(html, /Switches devices while you listen/);
+  assert.match(html, /If paused, it switches when you resume/);
+  H.settings = cleanSettings({...H.settings, audioOutput: {...H.settings.audioOutput, switchFailed: true}});
+  assert.match(sectionHtml('audio'), /Could not switch output\. Playback is still on the previous device/);
+  assert.doesNotMatch(sectionHtml('audio'), /Using the system default because/);
   H.settings.audioOutput.devices.pop();
   assert.match(sectionHtml('audio'), /value="headphones" selected>Saved device unavailable/);
  } finally {
