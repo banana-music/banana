@@ -1,0 +1,375 @@
+use super::*;
+
+#[test]
+fn a_search_in_flight_at_sign_out_cannot_name_songs_or_artists_to_the_next_account() {
+    let (mut router, _) = router();
+    ask_search(&mut router, 5);
+    ask_search(&mut router, 6);
+    // The page signs out: each waiting search ends with a calm failure that names it.
+    let out = router.relay(Inbound::AppleSignOut);
+    let failed: Vec<u32> = out
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::AppleSearchFailed {
+                query_id,
+                code: AppleSearchFailure::AppleUnavailable,
+            } => Some(*query_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [5, 6]);
+    // The delayed results, their covers and their artist links arrive after the reconnect: nothing is accepted.
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Connected,
+        reason: None,
+    });
+    let out = router.apple_event(AppleEvent::SearchResults {
+        query_id: 5,
+        tracks: vec![apple("100", "Old song")],
+    });
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        router
+            .allowed_apple_track(&apple("100", "Old song").identity)
+            .is_none()
+    );
+    assert!(
+        cover(&mut router, 5, "100", COVER).is_empty(),
+        "no cover for a dropped search"
+    );
+    let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
+    assert!(out.is_empty(), "{out:?}");
+    assert!(not_listed(&open_artist(&mut router, 7, "5765"), 7));
+    assert!(
+        router
+            .apple_event(AppleEvent::SearchFailed {
+                query_id: 6,
+                busy: false
+            })
+            .is_empty()
+    );
+    // A search made after the reconnect works as usual, and only then is its artist openable.
+    let out = search_results(&mut router, 8, vec![apple("100", "Song")]);
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::AppleSearchResults { query_id: 8, .. }]
+    ));
+    let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::AppleTrackArtists { .. }]
+    ));
+    assert!(open_artist(&mut router, 9, "5765").is_empty());
+}
+
+#[test]
+fn songs_and_artists_from_a_playback_lookup_go_with_the_account_and_a_fresh_lookup_works() {
+    let (mut router, _) = router();
+    // A lookup on the live account: its tracks may be queued from the page, and their artists may be opened.
+    router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
+    let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::AppleTrackArtists { .. }]
+    ));
+    assert!(open_artist(&mut router, 3, "5765").is_empty());
+    router.take_apple_requests();
+    // Signed out: the songs and the artist are forgotten, and the worker sends nothing more for the old account. A link
+    // event for a song the router no longer knows is dropped, so the old artist stays closed after the reconnect.
+    router.relay(Inbound::AppleSignOut);
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Connected,
+        reason: None,
+    });
+    assert!(
+        router
+            .allowed_apple_track(&apple("100", "Song").identity)
+            .is_none()
+    );
+    let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
+    assert!(out.is_empty(), "{out:?}");
+    assert!(not_listed(&open_artist(&mut router, 4, "5765"), 4));
+    // A fresh lookup of the same account works as usual.
+    router.apple_event(AppleEvent::Tracks(vec![apple("100", "Song")]));
+    let out = router.apple_event(AppleEvent::TrackArtists(vec![(cid("100"), credit("5765"))]));
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::AppleTrackArtists { .. }]
+    ));
+    assert!(open_artist(&mut router, 5, "5765").is_empty());
+}
+
+#[test]
+fn a_search_nobody_asked_for_or_answered_before_changes_nothing() {
+    let (mut router, _) = router();
+    let out = router.apple_event(AppleEvent::SearchResults {
+        query_id: 5,
+        tracks: vec![apple("100", "t")],
+    });
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        router
+            .allowed_apple_track(&apple("100", "t").identity)
+            .is_none()
+    );
+    assert!(
+        router
+            .apple_event(AppleEvent::SearchFailed {
+                query_id: 5,
+                busy: true
+            })
+            .is_empty()
+    );
+    // A search settles once: its answer is taken, and a second one for it is dropped.
+    assert_eq!(
+        search_results(&mut router, 6, vec![apple("100", "t")]).len(),
+        1
+    );
+    let out = router.apple_event(AppleEvent::SearchResults {
+        query_id: 6,
+        tracks: vec![apple("101", "u")],
+    });
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        router
+            .allowed_apple_track(&apple("101", "u").identity)
+            .is_none()
+    );
+}
+
+#[test]
+fn another_account_ends_the_waiting_searches_too_and_their_number_is_capped() {
+    let (mut router, _) = router();
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    ask_search(&mut router, 5);
+    let same = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    assert!(
+        !same
+            .iter()
+            .any(|m| matches!(m, Outbound::AppleSearchFailed { .. })),
+        "the same account keeps its search"
+    );
+    let other = router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "bb",
+    ))));
+    assert!(
+        other.iter().any(|m| matches!(
+            m,
+            Outbound::AppleSearchFailed {
+                query_id: 5,
+                code: AppleSearchFailure::AppleUnavailable
+            }
+        )),
+        "{other:?}"
+    );
+    let out = router.apple_event(AppleEvent::SearchResults {
+        query_id: 5,
+        tracks: vec![apple("100", "t")],
+    });
+    assert!(out.is_empty(), "{out:?}");
+    // The oldest of too many waiting searches is forgotten, and its answer is dropped.
+    for n in 0..=APPLE_SEARCH_REQUESTS as u32 {
+        ask_search(&mut router, 100 + n);
+    }
+    assert_eq!(router.apple.search_requests.len(), APPLE_SEARCH_REQUESTS);
+    let results = |router: &mut Router, query_id: u32| {
+        router.apple_event(AppleEvent::SearchResults {
+            query_id,
+            tracks: Vec::new(),
+        })
+    };
+    assert!(results(&mut router, 100).is_empty());
+    assert_eq!(results(&mut router, 101).len(), 1);
+}
+
+#[test]
+fn waiting_artist_requests_are_capped_and_the_oldest_answer_is_dropped() {
+    let (mut router, _) = router();
+    for n in 0..=APPLE_ARTIST_REQUESTS as u32 {
+        ask_artist(&mut router, 100 + n, "5765");
+    }
+    assert_eq!(router.apple.artist_requests.len(), APPLE_ARTIST_REQUESTS);
+    let page = |router: &mut Router, request: u32| {
+        router.apple_event(AppleEvent::ArtistPage {
+            play_excluded: Vec::new(),
+            latest: None,
+            similar: Vec::new(),
+            years: Vec::new(),
+            request,
+            artist: cid("5765"),
+            name: PlainText::sanitize("Band"),
+            songs: Vec::new(),
+            albums: Vec::new(),
+        })
+    };
+    assert!(
+        page(&mut router, 100).is_empty(),
+        "the oldest was forgotten"
+    );
+    assert_eq!(page(&mut router, 101).len(), 1);
+    assert_eq!(
+        router.apple.artist_requests.len(),
+        APPLE_ARTIST_REQUESTS - 1
+    );
+}
+
+/// The status in a reply, when there is exactly one.
+fn status_in(out: &[Outbound]) -> Option<(AppleState, Option<AppleReason>, Option<u32>)> {
+    let mut statuses = out.iter().filter_map(|message| match message {
+        Outbound::AppleStatus {
+            state,
+            reason,
+            click,
+        } => Some((*state, *reason, *click)),
+        _ => None,
+    });
+    let status = statuses.next();
+    assert!(statuses.next().is_none(), "one status: {out:?}");
+    status
+}
+
+/// The page waits for a status after Retry and Sign out before it turns those buttons on again, so each gets the
+/// card's status at once, also when nothing changed. The worker's status that follows replaces it.
+#[test]
+fn retry_and_sign_out_always_get_a_fresh_apple_status() {
+    for (state, reason) in [
+        (AppleState::Connected, None),
+        (AppleState::Connected, Some(AppleReason::TokenExpiring)),
+        (AppleState::SignedOut, None),
+        (AppleState::Unavailable, Some(AppleReason::HelperFailing)),
+    ] {
+        for sign_out in [false, true] {
+            let message = if sign_out {
+                Inbound::AppleSignOut
+            } else {
+                Inbound::AppleRetry
+            };
+            let (mut router, _) = router();
+            let status = router.apple_event(AppleEvent::Status { state, reason });
+            let (_, _, click) = status_in(&status).expect("a status");
+            router.take_apple_requests();
+            let out = router.relay(message);
+            assert_eq!(
+                status_in(&out),
+                Some((state, reason, click)),
+                "sign out {sign_out} in {state:?}"
+            );
+            let expected = if sign_out {
+                AppleRequest::SignOut
+            } else {
+                AppleRequest::Retry
+            };
+            assert_eq!(router.take_apple_requests().first(), Some(&expected));
+            // The Sign in value it carries still works.
+            if let Some(click) = click {
+                assert!(router.relay(Inbound::AppleSignIn { click }).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_requests_also_get_the_apple_status() {
+    let (mut router, _) = router();
+    let reply = router.relay(Inbound::RequestSettings);
+    assert!(matches!(
+        reply.as_slice(),
+        [
+            Outbound::Settings(_),
+            Outbound::AppleStatus {
+                state: AppleState::Connected,
+                ..
+            }
+        ]
+    ));
+    let mut plain = Router::with_local(Box::new(Recorder::default()), library());
+    assert!(matches!(
+        plain.relay(Inbound::RequestSettings).as_slice(),
+        [Outbound::Settings(_)]
+    ));
+}
+
+#[test]
+fn the_first_sign_in_keeps_the_queue_and_a_different_account_wipes_it() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    assert!(router.take_wiped().is_empty());
+    assert!(open(&router).0.is_some());
+    // The same account again: nothing changes.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    assert!(router.take_wiped().is_empty());
+    assert!(open(&router).0.is_some());
+    // Another account: wiped, and the remembered Apple tracks are gone.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "bb",
+    ))));
+    assert_eq!(router.take_wiped(), [WipeReason::AccountChanged]);
+    assert!(open(&router).0.is_none());
+    assert!(refused(
+        &play_now(&mut router, apple("1", "One")),
+        IpcError::NotAllowed
+    ));
+    // Evidence that cannot be read fails closed.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(None)));
+    assert_eq!(router.take_wiped(), [WipeReason::AccountUnmatched]);
+    // Local music keeps working after a wipe.
+    command(
+        &mut router,
+        Command::PlayNow {
+            track: local(2),
+            origin: Origin::Pick,
+        },
+    );
+    assert_eq!(title(&open(&router).0.unwrap()), "Local 2");
+}
+
+#[test]
+fn signing_out_wipes_and_reopens_and_an_expiry_suspends() {
+    let (mut router, _) = router();
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    // Signed out before any sign-in is the helper's starting state: nothing to wipe.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+    assert!(router.take_wiped().is_empty());
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    router.apple_event(AppleEvent::Account(AppleAccount::Expired));
+    assert!(matches!(router.snapshot(), QueueSnapshot::Locked { .. }));
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    assert!(
+        open(&router).0.is_some(),
+        "the same account resumes the queue"
+    );
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+    assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
+    assert!(open(&router).0.is_none());
+    // From Banana: the helper is told, then the same wipe.
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(evidence(
+        "us", "aa",
+    ))));
+    found(&mut router, &[apple("1", "One")]);
+    play_now(&mut router, apple("1", "One"));
+    router.take_apple_requests();
+    router.relay(Inbound::AppleSignOut);
+    let requests = router.take_apple_requests();
+    assert_eq!(requests.first(), Some(&AppleRequest::SignOut));
+    assert_eq!(router.take_wiped(), [WipeReason::SignOut]);
+    assert!(open(&router).0.is_none());
+    assert!(refused(
+        &play_now(&mut router, apple("1", "One")),
+        IpcError::NotAllowed
+    ));
+}
