@@ -6183,5 +6183,4 @@ fn outcome_total(outcome: &BrowseOutcome) -> Option<u32> {
 }
 
 #[cfg(test)]
-#[path = "worker_tests.rs"]
 mod tests;
