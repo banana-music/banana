@@ -18,7 +18,7 @@
 use crate::framing::{Frame, LineReader, RateLimiter};
 use crate::protocol::{EncodedCommand, Received, parse_event};
 use banana_win32::{ChildProcess, KillOnCloseJob, SpawnRequest, SpawnedProcess, spawn_in_job};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -574,11 +574,6 @@ fn write_stdin(mut stdin: impl Write, rx: &mpsc::Receiver<EncodedCommand>) {
         }
     }
     // The queue was closed: dropping `stdin` signals the helper to shut down.
-}
-
-/// `OsStr` helper for tests and callers that compare variable names.
-pub fn env_name_is_allowed(name: &OsStr) -> bool {
-    ENV_ALLOWLIST.iter().any(|a| name.eq_ignore_ascii_case(a))
 }
 
 #[cfg(test)]

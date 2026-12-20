@@ -1,4 +1,4 @@
-//! banana-store: preferences and bounded in-memory search index. Lane: Orca.
+//! banana-store: preferences and bounded in-memory search index.
 
 mod files;
 mod likes;

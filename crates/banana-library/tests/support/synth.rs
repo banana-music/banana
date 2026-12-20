@@ -29,15 +29,6 @@ pub fn frame_count(sample_rate: u32, secs: f32) -> u64 {
     (sample_rate as f64 * secs as f64).round() as u64
 }
 
-/// Writes a mono 16-bit PCM WAV of a sine tone to `path`.
-///
-/// `sample_rate` is in Hz, `secs` is the duration in seconds, and `hz` is the
-/// tone frequency. Uses channel count 1, no tags, and a standard 44-byte
-/// header. Returns an I/O error if the file cannot be created or written.
-pub fn write_tone_wav(path: &Path, sample_rate: u32, secs: f32, hz: f32) -> io::Result<()> {
-    write_pcm_wav(path, sample_rate, secs, hz, 1, None)
-}
-
 /// Writes a stereo 16-bit PCM WAV with the same sine in both channels.
 pub fn write_stereo_tone_wav(
     path: &Path,

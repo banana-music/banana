@@ -734,10 +734,6 @@ impl ArtRegistry {
             .min()
     }
 
-    pub(crate) fn has_demand(&self) -> bool {
-        !self.demanded.is_empty() || !self.queued.is_empty()
-    }
-
     /// The next source that needs a download, with its address.
     pub(crate) fn next_wanted(&mut self) -> Option<(String, ArtworkUrl)> {
         while let Some(source) = self.wanted.pop_front() {
