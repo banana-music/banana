@@ -153,6 +153,19 @@ fn smoothing(seconds: f64, rate: u32) -> f32 {
     (1.0 - (-1.0 / (seconds * f64::from(rate))).exp()) as f32
 }
 
+/// How far the output's loudness gain moves toward a new value in one frame, for a gain that arrived late or not. A mix of
+/// two songs eases each song's gain the same way, so the sound of each changes at the speed the output would.
+pub(crate) fn loudness_ease(late: bool, rate: u32) -> f32 {
+    smoothing(
+        if late {
+            LATE_LOUDNESS_RAMP_SECONDS
+        } else {
+            LOUDNESS_RAMP_SECONDS
+        },
+        rate,
+    )
+}
+
 #[derive(Clone)]
 struct EqStage {
     eq: Equalizer,

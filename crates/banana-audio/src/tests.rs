@@ -1904,3 +1904,134 @@ fn a_crossfade_between_16_bit_files_is_dithered_and_the_rest_stays_exact() {
         "a 16-bit file's own samples stay exact before and after the fade"
     );
 }
+
+/// The output eases its loudness gain toward the one it is told, so a fade between two songs of different gains must tell it
+/// one gain that moves with the fade. Both songs are the same tone level; their tagged gains are 0 dB and -9 dB.
+#[test]
+fn a_crossfade_between_songs_of_different_loudness_gains_has_no_step_in_level() {
+    let files = Fixtures::new();
+    let audio = wav(RATE, RATE * 2, |_| 16_384);
+    let tag = |gain: &str| {
+        tagged(
+            &[
+                ("REPLAYGAIN_TRACK_GAIN", gain),
+                ("REPLAYGAIN_TRACK_PEAK", "0.500000"),
+            ],
+            &audio,
+        )
+    };
+    let first = files.write("zero.wav", &tag("0.00 dB"));
+    let second = files.write("quiet.wav", &tag("-9.00 dB"));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&SoundSettings {
+        normalization: Normalization::Track,
+        ..crossfade(1)
+    });
+    harness.load(1, timed(1, 2_000), [Some(timed(2, 2_000)), None], true);
+    harness.primed();
+    harness.advance(3_100);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let quiet = 0.5 * 10_f32.powf(-9.0 / 20.0);
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-3).unwrap();
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    assert!(
+        (out[begins - 100] - 0.5).abs() < 1e-3,
+        "the first song plays at its own gain"
+    );
+    assert!(
+        (out[last - 600] - quiet).abs() < 0.005,
+        "the next song ends at its own gain: {}",
+        out[last - 600]
+    );
+    let step = out[begins - 1..last]
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.002, "the largest step between samples is {step}");
+    // Nothing in the middle is louder than the louder song.
+    assert!(out[begins..last].iter().all(|s| *s <= 0.55));
+}
+
+/// A next song shorter than the fade: the fade is cut to half of it, so the first song fades out whole and the next one
+/// plays on to its end.
+#[test]
+fn a_short_next_song_is_not_faded_over_its_whole_length_and_does_not_cut_the_first_one() {
+    let files = Fixtures::new();
+    let first = files.write("long.wav", &wav(RATE, RATE * 3, |_| 16_384));
+    let second = files.write("short.wav", &wav(RATE, RATE, |_| 8_192));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(2));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 1_000)), None], true);
+    harness.primed();
+    harness.advance(4_100);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    // Half of the one second song is half a second: the fade starts at 2.5 s, and the short song then plays to its end.
+    assert!((119_000..=121_000).contains(&begins), "begins at {begins}");
+    assert!(
+        (47_800..=48_100).contains(&(last + 1 - begins)),
+        "the short song plays whole, from the start of the fade: {}",
+        last + 1 - begins
+    );
+    assert!(
+        out[begins + 25_000..last - 600]
+            .iter()
+            .all(|s| (s - 0.25).abs() <= 1e-3),
+        "the short song plays alone after the fade"
+    );
+    let step = out[begins - 1..=last]
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.001, "no click: {step}");
+}
+
+/// When the next song really runs out inside the fade (the length the library stored was wrong), the first song is not cut
+/// dead: it fades out over a few milliseconds.
+#[test]
+fn a_next_song_that_ends_early_lets_the_first_one_fade_out_instead_of_stopping() {
+    let files = Fixtures::new();
+    let first = files.write("long.wav", &wav(RATE, RATE * 3, |_| 16_384));
+    let second = files.write("short.wav", &wav(RATE, RATE, |_| 8_192));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(2));
+    // The stored length of the next song says ten seconds; the file has one.
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 10_000)), None], true);
+    harness.primed();
+    harness.advance(4_100);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
+    // Until the short song ends the mix is smooth; at its end its own part drops out (the one big step down), and what is
+    // left of the first song goes to nothing over the next few milliseconds rather than at once.
+    let window = begins + 40_000..begins + 56_000;
+    let ends = window
+        .clone()
+        .min_by(|a, b| {
+            (out[a + 1] - out[*a])
+                .partial_cmp(&(out[b + 1] - out[*b]))
+                .unwrap()
+        })
+        .unwrap();
+    let before = out[ends - 2];
+    let after: Vec<f32> = out[ends + 2..ends + 400].to_vec();
+    assert!(
+        after[0] > 0.1,
+        "the first song is still playing at {}",
+        after[0]
+    );
+    assert!(
+        after.windows(2).all(|pair| pair[1] <= pair[0] + 1e-6),
+        "and it only goes down"
+    );
+    assert!(
+        after.iter().rev().take(50).all(|s| s.abs() < 1e-4),
+        "to silence"
+    );
+    let step = after
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.002, "no click in the fade-out: {step}");
+    assert!(before > 0.2);
+}

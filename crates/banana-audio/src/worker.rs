@@ -13,10 +13,11 @@ use banana_core::player::{
 use banana_core::sound::{Normalization, ResamplerQuality};
 
 use crate::decode::Decoder;
-use crate::fade::{Fade, mix_with};
+use crate::fade::{Fade, Levels, mix_with};
 use crate::loudness::{Analyzer, Key, Norm, Settling, Tags, key_of};
 use crate::output::{
-    self, Controls, DeviceEvent, Frame, LiveStream, MAX_CHANNELS, OutputRequest, Pipe, StreamChoice,
+    self, Controls, DeviceEvent, Frame, LiveStream, MAX_CHANNELS, OutputRequest, Pipe,
+    StreamChoice, loudness_ease,
 };
 use crate::{EngineCmd, OutputSettings, PathResolver};
 use banana_playback::{OutputMode, OutputPath};
@@ -81,6 +82,10 @@ struct Overlap {
     next_finished: bool,
     /// Set when the first song ran out before the fade did: the frame it ended at and the next song's level then.
     first_ended: Option<(u64, f32)>,
+    /// Set when the next song ran out before the fade did: the frame it ended at and the first song's level then.
+    next_ended: Option<(u64, f32)>,
+    /// The loudness gains of both songs as they move through the fade; set at the first mixed frame.
+    levels: Option<Levels>,
 }
 
 struct Span {
@@ -939,7 +944,11 @@ impl Worker {
         }
         let rate = u64::from(stream_rate);
         let total = u64::from(duration_ms) * rate / 1000;
-        let wanted = (u64::from(fade_ms) * rate / 1000).min(total / 2);
+        let mut wanted = (u64::from(fade_ms) * rate / 1000).min(total / 2);
+        // A short next song is not faded over its whole length either: it would run out inside the fade.
+        if let Some(next_ms) = self.pending[1].duration_ms {
+            wanted = wanted.min(u64::from(next_ms) * rate / 1000 / 2);
+        }
         let remaining = total.saturating_sub(self.fed);
         if remaining > wanted {
             return;
@@ -986,6 +995,8 @@ impl Worker {
             cursor: 0,
             next_finished: false,
             first_ended: None,
+            next_ended: None,
+            levels: None,
         });
     }
 
@@ -1010,8 +1021,17 @@ impl Worker {
         let norm_next = next
             .settling
             .norm(&next.tags, next.key.as_ref(), &self.analyzer, mode);
-        // The output scales everything by the next song's gain, so the first song is scaled to keep its own.
-        let ratio = level_ratio(norm_first, norm_next, mode);
+        // The output eases its own gain toward the one it is told, so it is told one that moves from the first song's to the
+        // next one's with the fade, and each song is scaled to keep its own gain over that (see `Levels`).
+        let targets = (gain_of(norm_first, mode), gain_of(norm_next, mode));
+        let eases = (
+            loudness_ease(norm_first.late, format.rate),
+            loudness_ease(norm_next.late, format.rate),
+        );
+        let mut levels = overlap
+            .levels
+            .take()
+            .unwrap_or_else(|| Levels::new(targets.0, targets.1));
         let release = (u64::from(format.rate) * FADE_RELEASE.as_millis() as u64 / 1000).max(1);
         let space = pipe.ring.slots();
         let mut pushed = 0;
@@ -1049,49 +1069,73 @@ impl Worker {
             }
             let first_has = self.sample_cursor < self.samples.len();
             let next_has = overlap.cursor < overlap.next.len();
-            if !next_has {
-                // The next song ended inside the fade: nothing is left to mix.
-                overlap.end = overlap.done;
-                break;
-            }
             let (mut first_gain, mut next_gain) = overlap.fade.gains(overlap.done);
-            if !first_has {
-                let (at, level) = *overlap.first_ended.get_or_insert((overlap.done, next_gain));
+            let scaled;
+            if !next_has {
+                // The next song ended inside the fade. What is left of the first one is not cut dead: it fades out over a
+                // few milliseconds, at the output gain the last mixed frame had.
+                if !first_has {
+                    overlap.end = overlap.done;
+                    break;
+                }
+                let (at, level) = *overlap.next_ended.get_or_insert((overlap.done, first_gain));
                 let into = overlap.done - at;
                 if into >= release {
                     overlap.end = overlap.done;
                     break;
                 }
-                first_gain = 0.0;
-                next_gain = level + (1.0 - level) * (into as f32 / release as f32);
+                first_gain = level * (1.0 - into as f32 / release as f32);
+                next_gain = 0.0;
+                scaled = levels.hold();
+            } else {
+                if !first_has {
+                    let (at, level) = *overlap.first_ended.get_or_insert((overlap.done, next_gain));
+                    let into = overlap.done - at;
+                    if into >= release {
+                        overlap.end = overlap.done;
+                        break;
+                    }
+                    first_gain = 0.0;
+                    next_gain = level + (1.0 - level) * (into as f32 / release as f32);
+                }
+                scaled = levels.step(targets, eases, next_gain);
             }
+            let incoming = if next_has {
+                &overlap.next[overlap.cursor..overlap.cursor + channels]
+            } else {
+                &[]
+            };
             mix_with(
                 first_gain,
-                next_gain,
+                next_gain * scaled.next,
                 first_has.then(|| &self.samples[self.sample_cursor..self.sample_cursor + channels]),
-                ratio,
-                &overlap.next[overlap.cursor..overlap.cursor + channels],
+                scaled.first,
+                incoming,
                 &mut mixed[..channels],
             );
             // A mixed frame is not either file's own samples, so it is never exact: the 16-bit exclusive output dithers it.
-            let frame = Frame::new(
-                self.generation,
-                self.written + 1,
-                &mixed[..channels],
-                norm_next,
-            )
-            .exact16(false);
+            let gains = Norm {
+                track: scaled.output,
+                album: scaled.output,
+                late: false,
+                ..norm_next
+            };
+            let frame = Frame::new(self.generation, self.written + 1, &mixed[..channels], gains)
+                .exact16(false);
             if pipe.ring.push(frame).is_err() {
                 break;
             }
             if first_has {
                 self.sample_cursor += channels;
             }
-            overlap.cursor += channels;
+            if next_has {
+                overlap.cursor += channels;
+            }
             overlap.done += 1;
             self.written += 1;
             pushed += 1;
         }
+        overlap.levels = Some(levels);
         if overlap.done < overlap.end {
             self.overlap = Some(overlap);
             return false;
@@ -1230,18 +1274,12 @@ fn span_output(
     })
 }
 
-/// How much louder or quieter the output makes the next song than the first one, for the mode in use.
-fn level_ratio(first: Norm, next: Norm, mode: Normalization) -> f32 {
-    let gain = |norm: Norm| match mode {
+/// The gain the output applies to a song with these loudness gains, for the mode in use.
+fn gain_of(norm: Norm, mode: Normalization) -> f32 {
+    match mode {
         Normalization::Off => 1.0,
         Normalization::Track => norm.track,
         Normalization::Album => norm.album,
-    };
-    let (first, next) = (gain(first), gain(next));
-    if first.is_finite() && next.is_finite() && first > 0.0 && next > 0.0 {
-        (first / next).clamp(0.05, 20.0)
-    } else {
-        1.0
     }
 }
 
