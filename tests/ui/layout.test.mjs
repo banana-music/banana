@@ -2,6 +2,7 @@
 // that keep long titles from sizing the song table and keep the player bar inside small windows.
 // The pixel proof lives in the PR (headless screenshots at several widths); these stop the rules
 // from being dropped quietly.
+import { componentSheets } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -34,6 +35,15 @@ function rules(src) {
   return out;
 }
 const all = Object.values(css).flatMap(rules);
+
+test('component styles load once in cascade order between layout and genre tiles', () => {
+  const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
+  const links = [...html.matchAll(/<link rel="stylesheet" href="\/styles\/([^"]+)">/g)].map(m => m[1]);
+  const first = links.indexOf('layout.css');
+  assert.deepEqual(links.slice(first, first + componentSheets.length + 2),
+    ['layout.css', ...componentSheets, 'genretiles.css']);
+  assert.deepEqual(links.filter(name => componentSheets.includes(name)), componentSheets);
+});
 const decl = (body, prop) => { const m = new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*([^;]+)').exec(body); return m ? m[1].trim() : null; };
 const find = (selector, prop, media = null) => all.filter(([m, sels, body]) => m === media && sels.includes(selector) && decl(body, prop) !== null).map(([, , body]) => decl(body, prop)).pop() ?? null;
 
@@ -49,7 +59,7 @@ test('long titles and album names do not size the song table', () => {
   assert.equal(find('.tt td.al>.ellipsis', 'contain'), 'inline-size');
   // With covers the title cell still reserves the cover and its gap (44px + 14px).
   assert.equal(find('.tt.covers .ti', 'contain-intrinsic-inline-size'), '58px');
-  assert.match(css['components.css'], /\.tt \.ti\{[^}]*padding-right:16px/);
+  assert.match(css['tracks.css'], /\.tt \.ti\{[^}]*padding-right:16px/);
 });
 
 test('the number column keeps a gap before the cover when it is squeezed', () => {
@@ -263,13 +273,13 @@ test('the playing indicator is the supplied now-playing mark, bounces only while
   assert.match(mark, /\.bn-np\.is-playing\.bn-np--s \.b0 \{ animation: bn-eq-s0 1\.6s linear infinite; \}/);
   assert.match(mark, /\.bn-np\.is-playing\.bn-np--m \.b6 \{ animation: bn-eq-m6 1\.6s linear infinite; \}/);
   assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing rect \{ animation: none !important; \}\n\}/);
-  assert.match(css['components.css'], /\.bn-np\{overflow:visible\}/);
-  assert.match(css['components.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
-  assert.match(css['components.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
+  assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
+  assert.match(css['tracks.css'], /\.tt tr\.playing \.n \.bn-np\{display:block\}/);
+  assert.match(css['tracks.css'], /\.tt \.n \.bn-np\{display:none;position:absolute;left:16px;top:50%;margin-top:-8\.75px;overflow:visible\}/);
   assert.match(css['sonic-mode.css'], /\.bn-brand__mark \{ overflow: visible; \}/);
-  assert.match(css['components.css'], /:root\.light \.brand \.bn-np g\{fill:var\(--text\)\}/);
+  assert.match(css['sidebar.css'], /:root\.light \.brand \.bn-np g\{fill:var\(--text\)\}/);
   assert.doesNotMatch(css['motion.css'], /\.bars|@keyframes wave/);
-  assert.doesNotMatch(css['components.css'], /\.bars/);
+  assert.doesNotMatch(Object.values(css).join('\n'), /\.bars/);
   const html = readFileSync(join(ROOT, 'ui/index.html'), 'utf8');
   assert.match(html, /<link rel="stylesheet" href="\/styles\/now-playing-mark\.css">/);
   assert.match(html, /class="bn-brand__mark bn-np bn-np--m brand-mark" width="34" height="22" viewBox="13 24 98 66"/);
@@ -399,7 +409,7 @@ test('a big row shows its play mark on hover and on keyboard focus, and the mark
   assert.ok(all.some(([m, sels]) => m === null && sels.includes('.bigrow:hover .bplay') && sels.includes('.bigrow:focus-visible .bplay')));
   assert.equal(find('.bigrow:hover .bplay', 'opacity'), '1');
   // The mark is the one yellow part of a row: the accent is for play buttons.
-  assert.match(css['components.css'], /\.bplay svg\{[^}]*background:var\(--accent\)/);
+  assert.match(css['artist.css'], /\.bplay svg\{[^}]*background:var\(--accent\)/);
   assert.equal(find('.bplay', 'transition'), 'opacity var(--t-fast)', 'a fade that Reduce animations and the OS setting turn off');
   assert.match(css['motion.css'], /\.reduce-motion \*,[^{]*\{animation:none!important;transition:none!important\}/);
 });
@@ -438,7 +448,7 @@ test('the top bar has the same thin neutral divider as the side frames and no du
   assert.equal(find('.topbar', 'border-bottom'), '1px solid var(--b1)');
   assert.equal(find('.tint.active + .topbar', 'border-bottom-color'), 'transparent');
   assert.equal(find('.topbar.stuck', 'box-shadow'), null, 'the divider replaces the stuck shadow');
-  assert.match(css['components.css'], /\.topbar\.stuck\{background:var\(--scrim\);backdrop-filter:blur\(14px\)\}/);
+  assert.match(css['controls.css'], /\.topbar\.stuck\{background:var\(--scrim\);backdrop-filter:blur\(14px\)\}/);
 });
 
 test('resize handles are narrow centered hit areas with the spring pill, hidden with the right panel', () => {
@@ -506,12 +516,12 @@ test('Settings is darker neutral near-black with yellow kept for switches and fo
 });
 
 test('selected nav icons are filled and the Library bookshelf animates only when leaving', () => {
-  assert.match(css['components.css'], /\.ic-lib \.bk\{transform-box:fill-box;transform-origin:50% 100%\}/);
+  assert.match(css['sidebar.css'], /\.ic-lib \.bk\{transform-box:fill-box;transform-origin:50% 100%\}/);
   assert.equal(find('.ic-lib .bk', 'animation'), null);
   assert.match(find('.ic-lib.is-falling .bk', 'animation'), /^lib-drop 540ms cubic-bezier\(\.22,\.8,\.3,1\) both$/);
   assert.equal(find('.ic-lib.is-falling .bk1', 'animation-delay'), '45ms');
   assert.equal(find('.ic-lib.is-falling .bk2', 'animation-delay'), '90ms');
-  assert.match(css['components.css'], /@keyframes lib-drop\{/);
+  assert.match(css['sidebar.css'], /@keyframes lib-drop\{/);
   assert.match(css['motion.css'], /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
   assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^@]*\*,\*::before,\*::after\{animation:none!important;transition:none!important\}/);
   // The brand SVG is the supplied medium 7-bar cut, replacing the old two static marks.

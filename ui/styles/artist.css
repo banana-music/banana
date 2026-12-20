@@ -1,0 +1,64 @@
+/* Artist page */
+.banner{position:relative;height:360px;border-radius:16px;overflow:hidden;background:var(--s4);margin-top:4px}
+.banner .art{position:absolute;inset:0;width:100%;height:100%}
+.banner .scrim{position:absolute;inset:0;background:linear-gradient(to top,rgba(10,9,8,.72),rgba(10,9,8,0) 62%)}
+.banner .over{position:absolute;left:40px;bottom:32px;right:40px}
+.banner h1{font-size:72px;line-height:1;color:#F5F1E6;margin-bottom:17px;text-shadow:0 2px 24px rgba(0,0,0,.25)}
+.banner .roundbtn:not(.play),.banner .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.25)}
+.arthead{position:relative;display:flex;flex-direction:column;align-items:center;padding-top:16px}
+.arthead>*:not(.artistbanner){position:relative;z-index:1}
+.arthead .artistbanner{position:absolute;inset:-16px 0 auto;height:280px;z-index:0;overflow:hidden;border-radius:16px;opacity:.58;pointer-events:none}
+.arthead .artistbanner img{width:100%;height:100%;object-fit:cover}
+.arthead .wordmark{display:inline-flex;align-items:center;justify-content:center;max-width:min(520px,80vw)}
+.arthead .wordmark img{display:block;max-width:100%;max-height:110px;object-fit:contain}
+.arthead .wordmark .art{background:none}
+.arthead .wordmark .art img{background:none}
+.arthead .avatar{width:232px;height:232px;border-radius:50%;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.arthead h1{font-size:72px;line-height:1;margin:22px 0 22px;text-align:center;max-width:100%;overflow-wrap:anywhere}
+.artacts{display:flex;align-items:center;gap:12px}
+.arthead .roundbtn.play{width:64px;height:64px}
+.arthead .roundbtn.play svg{width:24px;height:24px}
+.banner .roundbtn.play{width:56px;height:56px}
+.artgrid{display:grid;grid-template-columns:240px minmax(0,1fr);gap:48px;margin-top:39px}
+.latest .art{width:240px;height:240px;border-radius:10px}
+.latest .open,.latest .cv{display:block;border-radius:10px}
+.latest button.open{transition:transform var(--t-fast)}
+.latest button.open:hover,.latest button.open.hv{transform:translateY(-2px)}
+.latest button.t{width:100%;text-align:left}
+.latest button.t:focus-visible{text-decoration:underline}
+.latest .d{margin-top:12px;font-size:13px;color:var(--text2)}
+.latest .t{display:block;font-size:17px;font-weight:500;line-height:22px;margin-top:1px}
+.latest button.t:hover{text-decoration:underline}
+.latest .s{font-size:14px;color:var(--text2)}
+.artgrid.solo{grid-template-columns:minmax(0,1fr)}
+.artgrid+.sec{margin-top:39px}
+.card .cv{display:block}
+/* A long album title may take two lines before it is cut; the full name is also its title and the card's label */
+.card .t.two{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere}
+.latest .t{overflow-wrap:anywhere}
+.arthead+.artgrid{margin-top:47px}
+.topsongs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 24px}
+.bigrow{display:flex;align-items:center;gap:16px;height:80px;padding:0 16px 0 10px;border-radius:10px;background:var(--s4);text-align:left;transition:background var(--t-fast),transform var(--t-fast);width:100%}
+.bigrow:hover,.bigrow.hv{background:var(--s5)}
+.bigrow .art{width:60px;height:60px;border-radius:6px}
+.topsongs>[role=listitem]{min-width:0}
+.bcov{position:relative;display:block;flex:none;width:60px;height:60px}
+.bplay{position:absolute;inset:0;display:grid;place-items:center;border-radius:6px;background:rgba(14,13,11,.55);opacity:0;transition:opacity var(--t-fast)}
+.bplay svg{box-sizing:content-box;width:16px;height:16px;padding:9px 9px 9px 11px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
+.bigrow:hover .bplay,.bigrow:focus-visible .bplay,.bigrow.hv .bplay{opacity:1}
+.bigrow:focus-visible{outline-offset:-2px}
+.bigrow .tx{flex:1;min-width:0}
+.bigrow .tl{font-size:16px;font-weight:500}
+.bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}
+.bigrow .tm{font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
+.bigrow.playing .tl{color:var(--accent-text)}
+/* Apple artist top songs: the row stays the play button and the shared heart sits at its right edge. */
+.toprow{position:relative;min-width:0}
+.toprow .bigrow{padding-right:54px}
+.toprow .heart{position:absolute;right:10px;top:50%;margin-top:-16px;width:32px;height:32px;flex:none}
+
+/* Toast */
+.toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
+.toast[hidden]{display:none}
+.toast button{font-weight:600;padding:6px 12px;border-radius:8px;border:1px solid var(--b2)}
+.toast button:hover{background:var(--hover2)}

@@ -101,7 +101,7 @@
 .now .starting{color:var(--accent-text);font-weight:600}
 .now .open{border-radius:6px}
 /* The play bar heart: the one like button for the current song. It sits right after the title and artist, never moves and
-   never shrinks; the shared heart (components.css) supplies the pop and burst. */
+   never shrinks; the shared heart (tracks.css) supplies the pop and burst. */
 .now>.heart,.nowin+.heart{flex:none;width:40px;height:40px;margin-left:4px}
 .now>.heart svg,.nowin+.heart svg{width:19px;height:19px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow

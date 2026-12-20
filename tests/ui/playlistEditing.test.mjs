@@ -440,7 +440,7 @@ test('Escape cancels inline playlist rename and restores the old title without s
 });
 
 test('playlist editing styles and dialog markup keep the existing UI system', () => {
- const css = readFileSync(new URL('../../ui/styles/components.css', import.meta.url), 'utf8');
+ const css = readFileSync(new URL('../../ui/styles/tracks.css', import.meta.url), 'utf8');
  const settings = readFileSync(new URL('../../ui/styles/settings.css', import.meta.url), 'utf8');
  const index = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
  assert.match(css, /\.pldesc\{[^}]*white-space:pre-line/);

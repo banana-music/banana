@@ -1,5 +1,5 @@
 /* Player bar motion: the play bar handoff (handoffs-2026-12-18/playbar) ported onto Banana's real bar. Picked ideas:
-   play button morph, sliders that wake up, skip nudge, heart pop (components.css, shared by every heart) and buttons that
+   play button morph, sliders that wake up, skip nudge, heart pop (tracks.css, shared by every heart) and buttons that
    react. Not picked, so not here: equalizer by the title, rolling time, cover colour glow, shine on the seek bar.
    Timings, easings and shapes are the handoff's. Colours come from Banana's tokens; in the dark theme they resolve to the
    handoff's values (accent #FFD23F, track #3A352C, knob and volume fill #F5F1E6). Reduced motion (the setting or the OS,

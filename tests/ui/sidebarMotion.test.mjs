@@ -1,5 +1,6 @@
 // The sidebar motion handoff on the real playlist sidebar: the search field, rows that fold while you type, the sort menu,
 // the glide to a new order, drag and Alt+Arrow reordering, the persisted Custom order and reduced motion. All data is synthetic.
+import { componentStyles } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -523,7 +524,7 @@ test('the sidebar motion is wired into the page: stylesheet, module preload, ico
  const main = read('ui/js/main.js');
  assert.match(main, /initPlaylistMotion\(\(\) => \{ if \(route\.name === 'home'\) renderView\(\{keepFocus: true\}\); \}\);/);
  assert.match(main, /'<span class="sorticon">' \+ icon\('sort'\) \+ '<\/span>'/);
- assert.doesNotMatch(read('ui/styles/components.css'), /\.plsearch/, 'the old search box styles are gone');
+ assert.doesNotMatch(componentStyles, /\.plsearch/, 'the old search box styles are gone');
 });
 
 test('a playlist row takes the full width of its wrapper, so the slingshot highlight is the same width on every row', () => {
@@ -538,9 +539,9 @@ test('a playlist row takes the full width of its wrapper, so the slingshot highl
     assert.doesNotMatch(html, /<div class="plr-in" data-mk="i"><div/, 'no extra wrapper between the cell and the row: ' + html);
   }
   // The highlight spans the row and nothing else: its width comes from the row's box and never from a fixed or text size.
-  const sling = rule(read('ui/styles/components.css'), '.sling');
+  const sling = rule(read('ui/styles/sidebar.css'), '.sling');
   assert.match(sling, /left:var\(--sl,0\);right:var\(--sr,0\)/);
   assert.doesNotMatch(sling, /(^|;)width:/);
   // The long title is cut with an ellipsis inside the row instead of widening it.
-  assert.match(rule(read('ui/styles/components.css'), '.plrow .t') || '', /font-weight:500/);
+  assert.match(rule(read('ui/styles/sidebar.css'), '.plrow .t') || '', /font-weight:500/);
 });

@@ -1,5 +1,6 @@
 // Multi-service playlists: the provider-aware model, merged and grouped sidebar, menu, filter pill,
 // search, sync failure and empty states, playlist pages, and Settings Accounts.
+import { componentStyles } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -275,7 +276,7 @@ test('logo stacks use official monochrome marks, row-sized circles and Banana\'s
  assert.equal((stack.match(/class="svc-dot"/g) || []).length, 3);
  assert.ok(stack.indexOf('M23.994 6.124') < stack.indexOf('M12 0C5.4'));
  assert.ok(stack.indexOf('M12 0C5.4') < stack.indexOf('M23.999 14.165'));
- const css = read('ui/styles/components.css');
+ const css = componentStyles;
  assert.match(css, /\.svc-logo\{[^}]*width:12px;height:12px;color:#8E8778/);
  assert.match(css, /\.svc-logo\.lg\{[^}]*width:14px;height:14px;color:#A39C8A/);
  assert.match(css, /\.svc-stack \.svc-dot\{[^}]*width:16px;height:16px;border-radius:50%;background:var\(--side-bg\)/);
@@ -373,7 +374,7 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(env.el('#menu').style.left, '0px');
  assert.equal(env.el('#menu').style.top, '7px');
  assert.equal(env.el('#menu').dataset.kind, 'side');
- assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0;background:var\(--s5\)\}/);
+ assert.match(read('ui/styles/playlists.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0;background:var\(--s5\)\}/);
  const menu = env.el('#menu').innerHTML;
  assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
  assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:custom">/);

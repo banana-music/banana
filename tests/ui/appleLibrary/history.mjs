@@ -1,3 +1,4 @@
+import { componentStyles } from '../componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -53,7 +54,7 @@ test('Library source and section and Liked filters live in history; Back and For
 });
 
 test('styles and semantics: source/filter controls, Apple cards, upload rows and detail headers hold at every width', () => {
- const css = read('ui/styles/components.css'), resp = read('ui/styles/responsive.css');
+ const css = componentStyles, resp = read('ui/styles/responsive.css');
  assert.match(css, /\.srctab\{[^}]*color:var\(--text2\)/);
  assert.match(css, /\.srctab\[aria-pressed="true"\]\{background:var\(--accent-soft\);color:var\(--accent-text\);font-weight:600\}/);
  assert.match(css, /\.pilltab\[aria-pressed="true"\]\{background:var\(--s5\);color:var\(--accent-text\);font-weight:600\}/);

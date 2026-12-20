@@ -1,0 +1,60 @@
+/* Sidebar */
+.side{grid-area:side;position:relative;display:flex;flex-direction:column;padding:18px 16px 18px;min-height:0;overflow:hidden}
+.brand{display:flex;align-items:center;height:38px;padding:0 7px;margin-bottom:20px;font:700 22px/1 var(--display);letter-spacing:-.02em}
+:root.light .brand .bn-np g{fill:var(--text)}
+:root.light .brand .bn-brand__layer:not(.bn-brand__layer--blue) .bn-brand__word{color:var(--text)}
+.nav{display:flex;flex-direction:column;gap:4px}
+.navitem{display:flex;align-items:center;gap:12px;height:44px;padding:0 12px;border-radius:10px;font-weight:500;font-size:15px;color:var(--nav-text);transition:background var(--t-fast)}
+.navitem svg{width:20px;height:20px}
+.navitem .ic-sm{width:16px;height:16px;margin:0 2px}
+.navitem:hover{background:var(--hover);color:var(--text)}
+.navitem[aria-current="page"]{background:var(--nav-on);color:var(--accent-text)}
+/* Library bookshelf: leaving the page tips each book off the shelf and brings it back once. Resting icons
+   never animate, and reduced motion turns the transition off through motion.css (setting or OS). */
+.ic-lib .bk{transform-box:fill-box;transform-origin:50% 100%}
+.ic-lib .bk0{--tilt:-10deg}.ic-lib .bk1{--tilt:2deg}.ic-lib .bk2{--tilt:12deg}
+.ic-lib.is-falling .bk{animation:lib-drop 540ms cubic-bezier(.22,.8,.3,1) both}
+.ic-lib.is-falling .bk1{animation-delay:45ms}.ic-lib.is-falling .bk2{animation-delay:90ms}
+@keyframes lib-drop{0%{transform:translateY(0) rotate(0);opacity:1}26%{transform:translateY(2px) rotate(var(--tilt));opacity:1}42%{transform:translateY(6px) rotate(calc(var(--tilt) * 1.5));opacity:0}62%{transform:translateY(3px) rotate(calc(var(--tilt) * .5));opacity:0}80%{transform:translateY(0) rotate(0);opacity:1}100%{transform:none;opacity:1}}
+.rule{height:1px;background:var(--b2);margin:24px 0 21px}
+.plhead{display:flex;align-items:center;height:28px;padding:0 2px 0 12px;gap:6px}
+.plhead h2{flex:1;font:500 14px/1 var(--ui);color:var(--text2);letter-spacing:0}
+.iconbtn{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--text2);transition:background var(--t-fast),color var(--t-fast)}
+.iconbtn:hover,.iconbtn.hv{background:var(--hover2);color:var(--text)}
+.iconbtn svg{width:16px;height:16px}
+.plhead .iconbtn svg{width:18px;height:18px}
+.iconbtn[aria-pressed="true"],.iconbtn[aria-expanded="true"]{background:var(--s5)}
+.iconbtn.on,.iconbtn[aria-pressed="true"]{color:var(--accent-text)}
+/* The playlist search field and the row folds live in sidebar-motion.css. */
+.pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:0;margin-top:7px;margin-right:-4px;padding-bottom:6px;scroll-padding-block:32px}
+.pllist::-webkit-scrollbar{width:4px}
+.pllist::-webkit-scrollbar-track{background:transparent}
+.pllist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.pllist::-webkit-scrollbar-thumb:hover{background:var(--text2)}
+@supports not selector(::-webkit-scrollbar){.pllist{scrollbar-width:thin;scrollbar-color:var(--b3) transparent}}
+/* More rows above or below (sidebar.js): the list fades out at that edge, so a cut row reads as "scroll", not as the end.
+   The scrollbar's own column never fades. Rows reached by keyboard stop clear of the fade. */
+.pllist.more-up,.pllist.more-dn{--fu:0px;--fd:0px;mask-image:linear-gradient(transparent,#000 var(--fu),#000 calc(100% - var(--fd)),transparent),linear-gradient(#000,#000);mask-size:calc(100% - 4px) 100%,4px 100%;mask-position:0 0,100% 0;mask-repeat:no-repeat}
+.pllist.more-up{--fu:32px}
+.pllist.more-dn{--fd:32px}
+.plrow{flex:none;display:flex;align-items:center;gap:12px;height:52px;padding:0 8px;border-radius:10px;transition:background var(--t-fast)}
+/* Rows sit 54px apart (52px rows, 2px gaps) with the reference's own hover and open fills (21, 16-19). */
+.plrow:hover{background:var(--row-hover)}
+.plrow[aria-current="page"]{background:var(--nav-on)}
+.plrow[aria-current="page"] .t{color:var(--accent-text)}
+.plrow .art{width:36px;height:36px;border-radius:6px}
+.plrow .t{font-weight:500;font-size:14px;line-height:18px}
+.plrow .s{font-size:12px;color:var(--text2);line-height:16px}
+.plempty{padding:8px 12px;color:var(--faint);font-size:13px}
+.side .grow{flex:1}
+/* Slingshot highlight (slingshot.js): one overlay follows the pointer between the rows, under their text. Once it
+   runs, the rows stop painting their own hover; the current page keeps its own fill and hides the overlay. Without the script the plain row hover stays. */
+.sling{position:absolute;z-index:0;left:var(--sl,0);right:var(--sr,0);top:var(--st,0);bottom:var(--sb,0);border-radius:10px;background:var(--row-hover);pointer-events:none;opacity:0}
+.sling.on{opacity:1}
+/* The overlay sits under the rows: the opaque current-page fill hides it and labels stay clean over it. */
+/* The scroll fade mask creates its own stacking context. Keep the entire list above the highlight. */
+.sling-on .pllist,.sling-on .navitem,.sling-on .plrow{position:relative;z-index:1}
+.sling-on .navitem:hover:not([aria-current]),.sling-on .plrow:hover:not([aria-current]){background:transparent}
+.demo{display:flex;align-items:center;gap:8px;padding:24px 12px 0;font-size:12px;color:var(--faint)}
+.demo[hidden]{display:none}
+.demo svg{width:14px;height:14px}

@@ -23,7 +23,7 @@ const { toggleLike } = await import('../../ui/js/actions.js');
 
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 const css = read('ui/styles/playbar.css');
-const components = read('ui/styles/components.css');
+const tracks = read('ui/styles/tracks.css');
 const motionCss = read('ui/styles/motion.css');
 const rules = text => [...text.replace(/\/\*[^]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => [m[1].trim(), m[2].trim()]);
 // Every rule that lists the selector, joined, so a later rule's declaration is found too.
@@ -387,12 +387,12 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
  const offsets = heart.burstOffsets();
  assert.deepEqual(offsets, [{ dx: 0, dy: -16 }, { dx: 14, dy: -8 }, { dx: 14, dy: 8 }, { dx: 0, dy: 16 }, { dx: -14, dy: 8 }, { dx: -14, dy: -8 }]);
  offsets.forEach(({ dx, dy }, k) => {
-  const body = rule(components, '.hburst i:nth-child(' + (k + 1) + ')');
+  const body = rule(tracks, '.hburst i:nth-child(' + (k + 1) + ')');
   assert.equal(decl(body, '--dx'), dx + 'px'); assert.equal(decl(body, '--dy'), dy + 'px');
  });
- assert.equal(decl(rule(components, '.hburst i'), 'width'), '5px');
- assert.equal(decl(rule(components, '.heart.pop svg'), 'animation'), 'pbPop .42s cubic-bezier(.3,.7,.2,1)');
- assert.equal(decl(rule(components, '.heart.burst .hburst i'), 'animation'), 'pbBurst .5s .08s ease-out both');
+ assert.equal(decl(rule(tracks, '.hburst i'), 'width'), '5px');
+ assert.equal(decl(rule(tracks, '.heart.pop svg'), 'animation'), 'pbPop .42s cubic-bezier(.3,.7,.2,1)');
+ assert.equal(decl(rule(tracks, '.heart.burst .hburst i'), 'animation'), 'pbBurst .5s .08s ease-out both');
  // Every place that draws a heart goes through heartBtn: no other file writes a heart button.
  const files = [];
  const walk = dir => { for (const f of readdirSync(new URL('../../' + dir, import.meta.url), { withFileTypes: true })) { if (f.isDirectory()) walk(dir + '/' + f.name); else if (f.name.endsWith('.js')) files.push(dir + '/' + f.name); } };

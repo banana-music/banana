@@ -1,0 +1,71 @@
+/* Apple Music on Home: one source heading per section (Apple Music, then On this PC), shelves under it at the usual
+   shelf size, the card More button, static loading placeholders and the calm failure lines. Yellow stays the action colour. */
+.src{margin-top:56px}
+.src:first-of-type{margin-top:0}
+.srchead{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+.srchead h2{font-size:30px;line-height:1.15}
+.srchead+.sec{margin-top:0}
+.sechead h3{font-size:24px;font-weight:700}
+/* Apple Music Home: one monochrome inline lockup as the section heading, then subordinate shelf headings. */
+.applesrc .srchead{padding-top:20px;margin-bottom:24px}
+.applesrc .srchead+.amsg{margin-top:0}
+.srchead h2.applelock{display:flex;align-items:center;gap:6px;font-size:26px;line-height:1;font-weight:600;color:var(--apple-ink);letter-spacing:-.01em}
+.applelock .applemark{display:block;flex:none;width:24px;height:24px}
+.applelock .amword{font-family:var(--ui);font-size:26px;line-height:1;font-weight:600}
+.applesrc .sechead h3{font-size:18px;font-weight:600;color:var(--text2)}
+.hero h3{font-size:48px;line-height:1.1;margin:7px 0 8px}
+.cardmore{position:absolute;top:8px;right:8px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast)}
+.cardmore svg{width:18px;height:18px}
+.cardmore:hover{background:var(--s5)}
+.card:hover .cardmore,.card:focus-within .cardmore,.cardmore[aria-expanded="true"],.card.hv .cardmore{opacity:1}
+/* Apple song cards: the shared like heart sits left of More; a liked heart stays visible at rest. */
+.card .cardheart{position:absolute;top:8px;right:48px;width:32px;height:32px;background:var(--scrim);color:var(--text);opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast),transform var(--t-fast) var(--ease)}
+.card:hover .cardheart,.card:focus-within .cardheart,.card.hv .cardheart,.card .cardheart[aria-pressed="true"]{opacity:1}
+.card .cardheart[aria-pressed="true"]{color:var(--accent)}
+:root.light .card .cardheart[aria-pressed="true"]{color:#C99A00}
+.card .open .hoverplay{pointer-events:none}
+.card:hover .open .hoverplay,.card .open:focus-visible .hoverplay,.card.hv .open .hoverplay{opacity:1;transform:none}
+.acard.off .open{cursor:default}
+.acard.off .hoverplay{opacity:1;transform:none;background:var(--s5);color:var(--text2);box-shadow:none}
+.card .s.note{color:var(--text-soft)}
+.skel .art{aspect-ratio:1;border-radius:10px;width:100%;background:var(--s4)}
+.skel .t,.skel .s{height:12px;border-radius:6px;background:var(--s4);margin-top:13px;width:72%}
+.skel .s{margin-top:8px;width:46%;height:10px}
+.agrid{row-gap:28px}
+/* Home shelves scroll sideways past the first row: the same column width as the grid, snapping to a card, no visible bar.
+   A scrolling row clips on every side, so it is padded for the focus ring, the hover lift and the card shadow and the
+   padding is cancelled with the same negative margin: the cards stay where the grid had them.
+   The arrows sit with See all at the end of the heading and dim at either end. */
+.shelf.hs{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:calc((100% - (var(--cols,6) - 1) * 20px) / var(--cols,6));overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none;padding:8px 8px 20px;margin:-8px -8px -20px;scroll-padding-inline:8px}
+.shelf.hs::-webkit-scrollbar{display:none}
+.shelf.hs>*{scroll-snap-align:start;min-width:0}
+.shelfend{display:flex;align-items:center;gap:8px;flex:none}
+.shelfnav{display:inline-flex;align-items:center;gap:2px}
+.shelfnav .iconbtn[aria-disabled="true"]{opacity:.35;cursor:default}
+.shelfnav .iconbtn[aria-disabled="true"]:hover,.shelfnav .iconbtn[aria-disabled="true"].hv{background:none;color:var(--text2)}
+@media (prefers-reduced-motion:reduce){.shelf.hs{scroll-behavior:auto}}
+.amsg,.amore{display:flex;align-items:center;flex-wrap:wrap;gap:12px 16px;margin-top:20px;font-size:14px;color:var(--text2)}
+.amsg p,.amore p{margin:0}
+.amore{justify-content:center;margin-top:28px}
+.sechead+.amsg{margin-top:0}
+.pagehead .eyebrow{font-size:14px;font-weight:500;color:var(--text2);margin-bottom:6px}
+.tt tr.off .tl{color:var(--text2)}
+.tt .ar.note{color:var(--text-soft)}
+.tt .appleacts{display:inline-flex;align-items:center;gap:2px}
+.tt .lk .iconbtn{opacity:0}
+.tt tr:hover .lk .iconbtn,.tt tr:focus-within .lk .iconbtn,.tt .lk .iconbtn[aria-expanded="true"]{opacity:1}
+.askrows{display:flex;flex-direction:column;gap:0}
+.askrow{display:flex;align-items:center;gap:14px;height:64px;padding-left:80px;border-radius:8px}
+.askrow:nth-child(odd){background:var(--s2)}
+.askrow .art{width:44px;height:44px;border-radius:6px;background:var(--s4)}
+.askrow .t{height:12px;width:36%;border-radius:6px;background:var(--s4)}
+/* No hover on touch screens: the card controls stay in view, so they work without it. */
+@media (hover:none){.card .hoverplay,.cardmore,.tt .lk .iconbtn{opacity:1;transform:none}}
+@media (hover:none){.card .cardheart{opacity:1}}
+
+/* Former inline style attributes. The page sets no style attributes (CSP style-src 'self'), so these
+   carry the same declarations; !important keeps the precedence an inline style had. */
+.db{display:block!important}
+.npblank{color:var(--faint)!important}
+.nowblank{width:56px!important;height:56px!important;border-radius:6px!important;display:grid!important;place-items:center!important;color:var(--faint)!important}
+.nowmark{width:28px!important;height:16px!important}

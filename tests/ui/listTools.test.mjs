@@ -419,7 +419,7 @@ test('IME composition does not redraw the filter and compositionend applies the 
 });
 
 test('list tool styles define the filter field, sortable header buttons and empty state', () => {
- const css = readFileSync(new URL('../../ui/styles/components.css', import.meta.url), 'utf8');
+ const css = readFileSync(new URL('../../ui/styles/tracks.css', import.meta.url), 'utf8');
  assert.match(css, /\.listtools\{[^}]*display:flex/);
  assert.match(css, /\.listfield\{[^}]*border:1px solid var\(--field-line\)/);
  assert.match(css, /\.listclear:hover,\.listclear\.hv\{/);

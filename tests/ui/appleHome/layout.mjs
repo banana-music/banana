@@ -1,3 +1,4 @@
+import { componentStyles } from '../componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -19,7 +20,7 @@ test('hostile text is escaped everywhere and Apple artwork is always Banana\'s o
 });
 
 test('controls work without hover and motion follows the reduce setting', () => {
-  const css = read('ui/styles/components.css'), motion = read('ui/styles/motion.css');
+  const css = componentStyles, motion = read('ui/styles/motion.css');
   assert.match(css, /@media \(hover:none\)\{\.card \.hoverplay,\.cardmore,\.tt \.lk \.iconbtn\{opacity:1;transform:none\}\}/);
   assert.match(css, /\.card:hover \.cardmore,\.card:focus-within \.cardmore/);
   assert.match(motion, /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
@@ -56,7 +57,7 @@ test('shelves keep the 176px card rule at every window: 6, 3 and 2 columns, neve
     assert.match(html, /aria-label="See all Top picks for you"/, 'more items than fit gives See all at ' + width);
   }
   v.clientWidth = 1340;
-  const css = read('ui/styles/components.css');
+  const css = componentStyles;
   assert.match(css, /\.shelf\{display:grid;grid-template-columns:repeat\(var\(--cols,6\),minmax\(0,1fr\)\);gap:20px\}/);
   assert.equal(shared.SHELF_MAX, 6);
   // A Home shelf keeps the grid's column width and scrolls sideways past it, with no visible bar.
@@ -226,7 +227,7 @@ test('at 760px and below a list page header stacks and its actions wrap, so Shuf
   assert.match(block, /\n \.pagehead\{flex-direction:column;align-items:flex-start;gap:16px\}/);
   assert.match(block, /\n \.pagehead \.acts\{flex-wrap:wrap\}/);
   // Wider panes keep the side by side header.
-  assert.match(read('ui/styles/components.css'), /\.pagehead\{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;/);
+  assert.match(read('ui/styles/collections.css'), /\.pagehead\{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;/);
   // The album page puts both actions in that header, where the rule applies.
   const { rec } = connect();
   page(rec, 'recommendations', [shelf('g1', 'Mix', [card('w1', 'Wide album')])]);

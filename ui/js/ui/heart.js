@@ -5,7 +5,7 @@ import {icon} from './icons.js';
    views/shared.js from heartInner() below and animated by popHeart() on a click, so the pop and the burst have a single
    source. The motion is the play bar handoff's: the heart plays pbPop (scale 1 > .7 > 1.25 > 1 over .42s) and, when the
    click liked the song, six 5px dots burst 16px from the heart's centre, evenly around the circle from the top
-   (pbBurst .5s after .08s). Unliking only pops. The CSS lives in components.css; reduced motion (the setting or the
+   (pbBurst .5s after .08s). Unliking only pops. The CSS lives in tracks.css; reduced motion (the setting or the
    OS) removes it there while the fill still changes. */
 export const BURST_DOTS = 6;
 const BURST = '<span class="hburst" aria-hidden="true">' + '<i></i>'.repeat(BURST_DOTS) + '</span>';

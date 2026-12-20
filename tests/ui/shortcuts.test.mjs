@@ -181,7 +181,7 @@ test('shortcutContext recognizes typing fields, controls, menu/tab targets and q
  assert.match(MAIN, /case 'closeShortcuts': closeShortcutSheet\(\); break;/);
  assert.match(read('ui/js/player/nowplaying.js'), /<div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">/);
  assert.match(read('ui/index.html'), /<dialog id=shortcuts aria-labelledby=shortcutTitle><\/dialog>/);
- assert.match(read('ui/styles/components.css'), /\.topbar \.help\+\.gear\{margin-left:0\}/);
+ assert.match(read('ui/styles/controls.css'), /\.topbar \.help\+\.gear\{margin-left:0\}/);
  assert.match(read('ui/styles/settings.css'), /\.sheetwin\{display:flex;flex-direction:column;width:min\(700px,calc\(var\(--ui-view-w,100vw\) - 48px\)\)/);
 });
 
