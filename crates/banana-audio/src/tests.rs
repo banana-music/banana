@@ -1055,7 +1055,8 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
         .unwrap()
         .lock()
         .unwrap()
-        .test_output = Some(Arc::new(move |device, rate, controls| {
+        .test_output = Some(Arc::new(move |request, controls| {
+        let (device, rate) = (request.device.as_deref(), request.source_rate);
         if device == Some("unavailable") {
             return None;
         }
@@ -1480,4 +1481,426 @@ fn crossfade_and_loudness_normalization_work_together_without_a_gap() {
     }
     assert!(longest < 20, "{longest} quiet samples in a row");
     assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+/// A mono PCM WAV of `bits` (16 or 24) per sample.
+fn pcm_wav(rate: u32, bits: u16, samples: &[i32]) -> Vec<u8> {
+    let width = u32::from(bits / 8);
+    let size = samples.len() as u32 * width;
+    let mut bytes = Vec::with_capacity((44 + size) as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + size).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * width).to_le_bytes());
+    bytes.extend_from_slice(&(width as u16).to_le_bytes());
+    bytes.extend_from_slice(&bits.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&size.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes()[..width as usize]);
+    }
+    bytes
+}
+
+/// The whole local path at the file's own rate, from the file on disk to the bytes an exclusive-mode device receives:
+/// every sample of a 16-bit and of a 24-bit file arrives unchanged.
+#[test]
+fn a_16_and_a_24_bit_file_reach_an_exclusive_stream_bit_for_bit() {
+    use crate::output::{ExclusiveRender, Format, Frame};
+    use crate::pcm::PcmKind;
+
+    let files = Fixtures::new();
+    for (bits, kind, scale) in [
+        (16_u16, PcmKind::I16, 32_768_i32),
+        (24, PcmKind::I24In32, 8_388_608),
+    ] {
+        let samples: Vec<i32> = (0..3_000_i64)
+            .map(|n| ((n * 104_729) % (2 * i64::from(scale)) - i64::from(scale)) as i32)
+            .chain([-scale, scale - 1, 0, 1, -1])
+            .collect();
+        let path = files.write(&format!("{bits}.wav"), &pcm_wav(44_100, bits, &samples));
+        let mut decoder = crate::decode::Decoder::open(&path).unwrap();
+        assert_eq!(decoder.bits(), Some(bits));
+        let format = Format {
+            rate: 44_100,
+            channels: 1,
+        };
+        let mut decoded = Vec::new();
+        let mut block = Vec::new();
+        loop {
+            let done = decoder.read(format, &mut block).unwrap();
+            decoded.extend_from_slice(&block);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(decoded.len(), samples.len());
+
+        let controls = Arc::new(output::Controls::default());
+        controls.playing.store(true, Ordering::Release);
+        let (_stream, mut pipe, render) = output::LiveStream::fake(44_100, &controls);
+        // The worker's own per-file decision.
+        let exact16 = decoder.exact_16_bit(format);
+        assert_eq!(exact16, bits == 16);
+        for (index, sample) in decoded.iter().enumerate() {
+            assert!(
+                pipe.ring
+                    .push(
+                        Frame::new(0, index as u64 + 1, &[*sample], loudness::Norm::UNITY)
+                            .exact16(exact16)
+                    )
+                    .is_ok()
+            );
+        }
+        let mut fill = ExclusiveRender::new(render, kind);
+        let mut bytes = vec![0_u8; samples.len() * kind.bytes()];
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        let received: Vec<i32> = bytes
+            .chunks_exact(kind.bytes())
+            .map(|b| match kind {
+                PcmKind::I16 => i32::from(i16::from_le_bytes([b[0], b[1]])),
+                _ => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 8,
+            })
+            .collect();
+        assert_eq!(received, samples, "{bits}-bit file");
+    }
+}
+
+struct FakeOutputs {
+    opened: std::sync::mpsc::Receiver<(output::OutputRequest, output::Render)>,
+    alive: Arc<AtomicUsize>,
+    overlap: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Fake devices: each stream runs at `stream_rate` (the file's own when None) and is counted while it lives. An
+/// exclusive request opens an exclusive stream, or a shared one refused for `refuse`. Opening an exclusive stream while
+/// another one still lives is recorded as an overlap: a real device would refuse it.
+fn fake_outputs(
+    engine: &NativeEngine,
+    stream_rate: Option<u32>,
+    refuse: Option<banana_playback::ExclusiveRefusal>,
+) -> FakeOutputs {
+    let (send, opened) = channel();
+    let alive = Arc::new(AtomicUsize::new(0));
+    let overlap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (counter, overlaps) = (alive.clone(), overlap.clone());
+    engine
+        .output_settings
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_output = Some(Arc::new(move |request, controls| {
+        if request.choice.exclusive && counter.load(Ordering::Acquire) > 0 {
+            overlaps.store(true, Ordering::Release);
+        }
+        let rate = stream_rate.unwrap_or(request.source_rate);
+        let (stream, pipe, render) = output::LiveStream::fake(rate, controls);
+        let mut stream = stream.tracked(&counter);
+        if request.choice.exclusive {
+            match refuse {
+                Some(refusal) => stream.refused = Some(refusal),
+                None => {
+                    stream.exclusive = Some(output::ExclusiveSamples {
+                        bits: 24,
+                        float: false,
+                    })
+                }
+            }
+        }
+        send.send((request.clone(), render)).unwrap();
+        Some((stream, pipe))
+    }));
+    FakeOutputs {
+        opened,
+        alive,
+        overlap,
+    }
+}
+
+fn exclusive_quality() -> OutputQuality {
+    OutputQuality {
+        exclusive: true,
+        ..OutputQuality::default()
+    }
+}
+
+fn play_window(engine: &mut NativeEngine, entries: &[u64]) {
+    engine
+        .apply(&PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(slot(entries[0])),
+            next: [entries.get(1).map(|&e| slot(e)), None],
+            playing: true,
+            position_ms: 0,
+        }))
+        .unwrap();
+}
+
+#[test]
+fn exclusive_mode_switches_live_at_the_same_second_and_never_beside_another_stream() {
+    let files = Fixtures::new();
+    let song = files.write(
+        "song.wav",
+        &wav(
+            RATE,
+            RATE * 3,
+            |frame| if frame < RATE / 4 { 1000 } else { 2000 },
+        ),
+    );
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    play_window(&mut engine, &[1]);
+    let (request, mut shared) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!request.choice.exclusive);
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let mut block = vec![0.0_f32; RATE as usize / 4];
+    shared.write(&mut block, Duration::ZERO);
+    wait(|| {
+        engine.drain_reports().contains(&PlayerReport::Position {
+            entry: slot(1).entry,
+            position_ms: 250,
+        })
+    });
+
+    // Turning exclusive mode on closes the shared stream first, then opens the device for itself at the same second.
+    let generation = engine.controls.generation.load(Ordering::Acquire);
+    engine.set_output_quality(exclusive_quality());
+    let (request, mut exclusive) = fake
+        .opened
+        .recv_timeout(Duration::from_secs(1))
+        .expect("exclusive stream");
+    assert!(request.choice.exclusive);
+    assert_eq!(
+        request.source_bits,
+        Some(16),
+        "the file's own depth is asked for"
+    );
+    assert!(
+        !fake.overlap.load(Ordering::Acquire),
+        "the shared stream was still open"
+    );
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+    wait(|| {
+        engine.controls.generation.load(Ordering::Acquire) > generation
+            && engine.controls.playing.load(Ordering::Acquire)
+    });
+    let mut sample = [0.0_f32];
+    exclusive.write(&mut sample, Duration::ZERO);
+    assert_eq!(
+        sample,
+        [2000.0 / 32768.0],
+        "playback goes on from the same second"
+    );
+    wait(|| engine.native_output().unwrap().path.is_some());
+    let path = engine.native_output().unwrap().path.unwrap();
+    assert_eq!(path.mode, banana_playback::OutputMode::Exclusive);
+    assert_eq!((path.source_bits, path.stream_bits), (Some(16), Some(24)));
+    assert_eq!((path.source_channels, path.stream_channels), (Some(1), 1));
+    assert_eq!(path.exclusive_refused, None);
+
+    // Pausing gives the device back; nothing is opened while paused; Play takes it again.
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    wait(|| fake.alive.load(Ordering::Acquire) == 0);
+    assert!(fake.opened.recv_timeout(Duration::from_millis(50)).is_err());
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let (request, mut resumed) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(request.choice.exclusive);
+    assert!(!fake.overlap.load(Ordering::Acquire));
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    resumed.write(&mut sample, Duration::ZERO);
+    assert_eq!(
+        sample,
+        [2000.0 / 32768.0],
+        "resume continues where it paused"
+    );
+
+    // Back to shared mode, again by closing the exclusive stream first.
+    engine.set_output_quality(OutputQuality::default());
+    let (request, _) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!request.choice.exclusive);
+    wait(|| fake.alive.load(Ordering::Acquire) == 1);
+    let reports = engine.drain_reports();
+    assert!(
+        !reports.iter().any(|r| matches!(
+            r,
+            PlayerReport::Started { .. } | PlayerReport::Failed { .. }
+        )),
+        "{reports:?}"
+    );
+}
+
+#[test]
+fn a_refused_exclusive_request_plays_shared_and_says_why() {
+    let files = Fixtures::new();
+    let song = files.write("song.wav", &wav(RATE, RATE, |_| 1500));
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(
+        &engine,
+        None,
+        Some(banana_playback::ExclusiveRefusal::InUse),
+    );
+    engine.set_output_quality(exclusive_quality());
+    play_window(&mut engine, &[1]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let mut sample = [0.0_f32];
+    render.write(&mut sample, Duration::ZERO);
+    assert_eq!(
+        sample,
+        [1500.0 / 32768.0],
+        "playback goes on in shared mode"
+    );
+    wait(|| engine.native_output().unwrap().path.is_some());
+    let path = engine.native_output().unwrap().path.unwrap();
+    assert_eq!(path.mode, banana_playback::OutputMode::Shared);
+    assert_eq!(
+        path.stream_bits, None,
+        "Windows does not report what a shared stream sends"
+    );
+    assert_eq!(
+        path.exclusive_refused,
+        Some(banana_playback::ExclusiveRefusal::InUse)
+    );
+    // The refusal is not retried in a loop: the request stands as made.
+    assert!(
+        fake.opened
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_new_resampler_quality_restarts_only_a_song_that_is_being_converted() {
+    let files = Fixtures::new();
+    let song = files.write(
+        "song.wav",
+        &wav(44_100, 44_100 * 3, |frame| {
+            if frame < 44_100 / 4 { 1000 } else { 2000 }
+        }),
+    );
+    // The device runs at 48 kHz, so the 44.1 kHz file is converted.
+    let mut engine = NativeEngine::new(resolver([(1, song.clone())]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, Some(RATE), None);
+    play_window(&mut engine, &[1]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let mut block = vec![0.0_f32; RATE as usize / 2];
+    render.write(&mut block, Duration::ZERO);
+    wait(|| engine.native_output().unwrap().path.is_some());
+    let generation = engine.controls.generation.load(Ordering::Acquire);
+    engine.set_output_quality(OutputQuality {
+        resampler: banana_core::sound::ResamplerQuality::Best,
+        ..OutputQuality::default()
+    });
+    wait(|| engine.controls.generation.load(Ordering::Acquire) > generation);
+    assert!(
+        fake.opened.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the same stream is kept"
+    );
+    // A device asks for audio all the time; an empty request is enough to clear the old song's queued frames.
+    wait(|| {
+        render.write::<f32>(&mut [], Duration::ZERO);
+        engine.controls.playing.load(Ordering::Acquire)
+    });
+    let mut after = vec![0.0_f32; 2_000];
+    render.write(&mut after, Duration::ZERO);
+    assert!(
+        after[1_000..]
+            .iter()
+            .all(|s| (s - 2000.0 / 32768.0).abs() < 0.002),
+        "it goes on from the same second, past the 1000 to 2000 step at 250 ms"
+    );
+    let reports = engine.drain_reports();
+    let starts = reports
+        .iter()
+        .filter(|report| matches!(report, PlayerReport::Started { .. }))
+        .count();
+    assert!(starts <= 1, "the song started once: {reports:?}");
+
+    // At the file's own rate nothing is converted, so the change waits for the next conversion.
+    let mut same = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&same, Some(44_100), None);
+    play_window(&mut same, &[1]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| same.controls.playing.load(Ordering::Acquire));
+    let mut block = vec![0.0_f32; 4_410];
+    render.write(&mut block, Duration::ZERO);
+    wait(|| same.native_output().unwrap().path.is_some());
+    let generation = same.controls.generation.load(Ordering::Acquire);
+    same.set_output_quality(OutputQuality {
+        resampler: banana_core::sound::ResamplerQuality::Fast,
+        ..OutputQuality::default()
+    });
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(same.controls.generation.load(Ordering::Acquire), generation);
+}
+
+/// The 16-bit exclusive output skips dither only for a file's own samples. A crossfade changes them while the two songs
+/// overlap, so exactly those blocks are dithered and the rest of both 16-bit files still pass exactly.
+#[test]
+fn a_crossfade_between_16_bit_files_is_dithered_and_the_rest_stays_exact() {
+    let files = Fixtures::new();
+    let (first, second) = two_levels(&files);
+    let mut engine = NativeEngine::new(resolver([(1, first), (2, second)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    engine.set_sound(&crossfade(1));
+    engine
+        .apply(&PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(timed(1, 3_000)),
+            next: [Some(timed(2, 3_000)), None],
+            playing: true,
+            position_ms: 0,
+        }))
+        .unwrap();
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+
+    // Each block says whether it holds mixed samples, and whether the output reported it as exact.
+    let mut blocks: Vec<(bool, bool)> = Vec::new();
+    let mut block = vec![0.0_f32; RATE as usize / 20];
+    for _ in 0..600 {
+        thread::sleep(Duration::from_millis(5));
+        render.write(&mut block, Duration::ZERO);
+        let heard: Vec<f32> = block.iter().copied().filter(|s| s.abs() > 1e-6).collect();
+        if heard.is_empty() {
+            if blocks.iter().any(|(mixed, _)| *mixed) {
+                break;
+            }
+            continue;
+        }
+        let mixed = heard
+            .iter()
+            .any(|s| (s - 0.5).abs() > 1e-4 && (s - 0.25).abs() > 1e-4);
+        blocks.push((mixed, render.exact_16_bit()));
+    }
+    let first_mixed = blocks.iter().position(|(mixed, _)| *mixed).expect("a fade");
+    let last_mixed = blocks.iter().rposition(|(mixed, _)| *mixed).unwrap();
+    assert!(
+        blocks[first_mixed..=last_mixed]
+            .iter()
+            .all(|(mixed, _)| *mixed),
+        "the fade runs in one stretch"
+    );
+    assert!(
+        blocks
+            .iter()
+            .filter(|(mixed, _)| *mixed)
+            .all(|(_, exact)| !exact),
+        "a block with mixed samples is dithered"
+    );
+    // The blocks next to the fade may hold its first or last frame, so they are left out of the exact check.
+    let before = &blocks[..first_mixed.saturating_sub(1)];
+    let after = &blocks[(last_mixed + 2).min(blocks.len())..];
+    assert!(before.len() >= 10, "the first song plays alone first");
+    assert!(after.len() >= 10, "the next song plays alone after it");
+    assert!(
+        before.iter().chain(after).all(|(_, exact)| *exact),
+        "a 16-bit file's own samples stay exact before and after the fade"
+    );
 }

@@ -76,7 +76,10 @@ mod tests {
         );
         let (out, incoming) = fade.gains(499);
         assert!((out - incoming).abs() < 0.01, "level in the middle");
-        assert!((out - 0.7071).abs() < 0.01, "about 3 dB down each: {out}");
+        assert!(
+            (out - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01,
+            "about 3 dB down each: {out}"
+        );
     }
 
     #[test]

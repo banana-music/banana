@@ -3,7 +3,10 @@
 //! The host is the only source of truth. The page sends `setSetting` or
 //! `setVolume` or `requestSettings` and renders the `settings` reply.
 
-use banana_core::sound::{BANDS, EqPreset, Loudness, Normalization, Steps};
+use banana_core::sound::{
+    BANDS, BitDepthChoice, EqPreset, Loudness, Normalization, OutputQuality, ResamplerQuality,
+    SampleRateChoice, Steps,
+};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +154,33 @@ pub struct AudioOutputSnapshot {
     pub devices: Vec<banana_playback::OutputDevice>,
     pub path: Option<banana_playback::OutputPath>,
     pub switch_failed: bool,
+    /// The saved output choices for local files. A page that gets this may offer them; an older host leaves it out.
+    pub quality: OutputQuality,
+}
+
+/// The `setSetting` keys that change the output choices for local files.
+pub const OUTPUT_QUALITY_KEYS: [&str; 4] = ["exclusive", "sampleRate", "bitDepth", "resampler"];
+
+/// A change to one output choice for local files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputQualityChange {
+    Exclusive(bool),
+    SampleRate(SampleRateChoice),
+    BitDepth(BitDepthChoice),
+    Resampler(ResamplerQuality),
+}
+
+impl OutputQualityChange {
+    /// `quality` with this one change made.
+    pub fn applied_to(self, mut quality: OutputQuality) -> OutputQuality {
+        match self {
+            Self::Exclusive(on) => quality.exclusive = on,
+            Self::SampleRate(rate) => quality.sample_rate = rate,
+            Self::BitDepth(depth) => quality.bit_depth = depth,
+            Self::Resampler(resampler) => quality.resampler = resampler,
+        }
+        quality
+    }
 }
 
 /// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.

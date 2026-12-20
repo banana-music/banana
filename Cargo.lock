@@ -169,6 +169,7 @@ version = "0.0.0"
 dependencies = [
  "banana-core",
  "banana-playback",
+ "banana-win32",
  "cpal",
  "rtrb",
  "rubato",

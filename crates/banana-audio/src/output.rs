@@ -8,10 +8,15 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use banana_core::sound::{BANDS, Loudness, Normalization, SoundSettings, Steps};
+use banana_core::sound::{
+    BANDS, BitDepthChoice, Loudness, Normalization, OutputQuality, SampleRateChoice, SoundSettings,
+    Steps,
+};
+use banana_playback::ExclusiveRefusal;
 
 use crate::dsp::{Equalizer, Limiter};
 use crate::loudness::{Norm, loudness_from_status};
+use crate::pcm::{PcmKind, Tpdf, encode};
 use crate::{ManualClock, SinkFactory};
 
 /// Time the loudness gain takes to settle on a new value, in seconds.
@@ -40,6 +45,9 @@ pub(crate) struct Frame {
     pub(crate) index: u64,
     /// The loudness gains of the song this frame belongs to.
     norm: Norm,
+    /// The samples are a file's own 16-bit (or narrower) values at its own rate, so a 16-bit stream can carry them
+    /// exactly. Decided per file by the worker; anything else is dithered when it is rounded to 16 bits.
+    exact16: bool,
     samples: [f32; MAX_CHANNELS],
 }
 
@@ -49,10 +57,17 @@ impl Frame {
             generation,
             index,
             norm,
+            exact16: false,
             samples: [0.0; MAX_CHANNELS],
         };
         frame.samples[..samples.len()].copy_from_slice(samples);
         frame
+    }
+
+    /// Marks the frame as a file's own 16-bit samples.
+    pub(crate) fn exact16(mut self, exact: bool) -> Self {
+        self.exact16 = exact;
+        self
     }
 }
 
@@ -323,6 +338,8 @@ pub(crate) struct Render {
     gain_step: f32,
     ramp_left: u32,
     shaper: Shaper,
+    /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
+    exact16: bool,
 }
 
 impl Render {
@@ -340,6 +357,7 @@ impl Render {
             gain_step: 0.0,
             ramp_left: 0,
             shaper: Shaper::new(format),
+            exact16: true,
         };
         (
             render,
@@ -371,6 +389,7 @@ impl Render {
         }
 
         let mut last = None;
+        let mut exact16 = true;
         for (offset, output) in data.chunks_mut(self.format.channels).enumerate() {
             let frame = if playing
                 && self.controls.playing.load(Ordering::Acquire)
@@ -392,6 +411,7 @@ impl Render {
                     }
                 }
                 last = Some((frame.index, offset + 1));
+                exact16 &= frame.exact16;
             }
             let gain = self.next_gain();
             let mut shaped = frame.as_ref().map(|frame| frame.samples);
@@ -413,6 +433,7 @@ impl Render {
                 });
             }
         }
+        self.exact16 = exact16;
 
         if let Some((index, frames)) = last {
             self.progress
@@ -428,6 +449,18 @@ impl Render {
             self.progress.latency_ns.store(latency, Ordering::Relaxed);
             self.progress.submitted.store(index, Ordering::Release);
         }
+    }
+
+    /// True when the last block left the samples exactly as decoded: full volume with no ramp under way, and the
+    /// equalizer and normalization out of the path.
+    pub(crate) fn untouched(&self) -> bool {
+        self.gain == 1.0 && self.ramp_left == 0 && !self.shaper.active()
+    }
+
+    /// True when the last block was untouched and every frame in it was a file's own 16-bit samples: a 16-bit stream
+    /// then carries it exactly, and needs no dither.
+    pub(crate) fn exact_16_bit(&self) -> bool {
+        self.exact16 && self.untouched()
     }
 
     fn update_gain_target(&mut self) {
@@ -526,10 +559,151 @@ pub(crate) fn devices() -> Vec<banana_playback::OutputDevice> {
         .collect()
 }
 
+/// The parts of the listener's output choices that decide which stream is opened. The resampler is not one of them: it
+/// works on the decoded samples, before the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamChoice {
+    pub(crate) exclusive: bool,
+    pub(crate) rate: SampleRateChoice,
+    pub(crate) depth: BitDepthChoice,
+}
+
+impl From<OutputQuality> for StreamChoice {
+    fn from(quality: OutputQuality) -> Self {
+        Self {
+            exclusive: quality.exclusive,
+            rate: quality.sample_rate,
+            depth: quality.bit_depth,
+        }
+    }
+}
+
+/// What a stream is opened for: the device, the file it starts with, and the listener's choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutputRequest {
+    pub(crate) device: Option<String>,
+    /// The first file's rate; 0 when it was not known.
+    pub(crate) source_rate: u32,
+    /// The first file's bit depth. Kept only when it decides the stream (exclusive mode matching the source), so a
+    /// shared stream is never reopened for a file that differs only in depth.
+    pub(crate) source_bits: Option<u16>,
+    pub(crate) choice: StreamChoice,
+}
+
+impl OutputRequest {
+    pub(crate) fn new(
+        device: Option<String>,
+        source_rate: u32,
+        source_bits: Option<u16>,
+        choice: StreamChoice,
+    ) -> Self {
+        let depth_matters = choice.exclusive && choice.depth == BitDepthChoice::Source;
+        Self {
+            device,
+            source_rate,
+            source_bits: source_bits.filter(|_| depth_matters),
+            choice,
+        }
+    }
+
+    /// The rate the stream should run at: the fixed choice, or the file's own.
+    pub(crate) fn stream_rate(&self) -> u32 {
+        self.choice.rate.fixed().unwrap_or(self.source_rate)
+    }
+}
+
+/// The sample format of an exclusive-mode stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExclusiveSamples {
+    pub(crate) bits: u16,
+    pub(crate) float: bool,
+}
+
+/// A layout to offer an exclusive-mode device, before the channels are known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub(crate) rate: u32,
+    pub(crate) container_bits: u16,
+    pub(crate) valid_bits: u16,
+    pub(crate) float: bool,
+}
+
+const I16: (u16, u16, bool) = (16, 16, false);
+const I24: (u16, u16, bool) = (24, 24, false);
+const I24_IN_32: (u16, u16, bool) = (32, 24, false);
+const I32: (u16, u16, bool) = (32, 32, false);
+const F32: (u16, u16, bool) = (32, 32, true);
+
+/// The formats to offer an exclusive-mode device, best first. The rate comes first: the wanted rate in every depth, and
+/// only then the device's own rate, which means Banana resamples. For the file's own depth the smallest integer format
+/// that holds every bit of it leads, then wider ones (still exact), and a narrower one last. A fixed depth leads with
+/// itself and falls back the same way, and the path shown to the listener says what was really opened.
+pub(crate) fn exclusive_candidates(
+    wanted_rate: u32,
+    device_rate: u32,
+    source_bits: Option<u16>,
+    depth: BitDepthChoice,
+) -> Vec<Candidate> {
+    let exact = match source_bits.unwrap_or(24) {
+        0..=16 => [I16, I24_IN_32, I24, I32, F32],
+        17..=24 => [I24_IN_32, I24, I32, F32, I16],
+        _ => [I32, F32, I24_IN_32, I24, I16],
+    };
+    let lead: &[(u16, u16, bool)] = match depth {
+        BitDepthChoice::Source => &[],
+        BitDepthChoice::Bits16 => &[I16],
+        BitDepthChoice::Bits24 => &[I24_IN_32, I24],
+        BitDepthChoice::Float32 => &[F32],
+    };
+    let mut depths: Vec<(u16, u16, bool)> = Vec::new();
+    for layout in lead.iter().chain(exact.iter()) {
+        if !depths.contains(layout) {
+            depths.push(*layout);
+        }
+    }
+    let mut rates = Vec::new();
+    for rate in [wanted_rate, device_rate] {
+        if (8_000..=384_000).contains(&rate) && !rates.contains(&rate) {
+            rates.push(rate);
+        }
+    }
+    rates
+        .into_iter()
+        .flat_map(|rate| {
+            depths
+                .iter()
+                .map(move |&(container_bits, valid_bits, float)| Candidate {
+                    rate,
+                    container_bits,
+                    valid_bits,
+                    float,
+                })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+struct Alive(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(test)]
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub(crate) struct LiveStream {
     _stream: Option<Stream>,
+    #[cfg(windows)]
+    _exclusive: Option<banana_win32::exclusive_audio::ExclusiveOutput>,
+    #[cfg(test)]
+    _alive: Option<Alive>,
     failed: Arc<AtomicBool>,
     pub(crate) fallback: bool,
+    /// Set when the device was opened in exclusive mode, with what it took.
+    pub(crate) exclusive: Option<ExclusiveSamples>,
+    /// Exclusive mode was asked for and refused, so this stream is shared.
+    pub(crate) refused: Option<ExclusiveRefusal>,
 }
 
 impl LiveStream {
@@ -538,14 +712,51 @@ impl LiveStream {
         let (render, pipe) = Render::new(Format::new(rate, 1).unwrap(), controls.clone());
         let stream = Self {
             _stream: None,
+            #[cfg(windows)]
+            _exclusive: None,
+            _alive: None,
             failed: Arc::new(AtomicBool::new(false)),
             fallback: false,
+            exclusive: None,
+            refused: None,
         };
         (stream, pipe, render)
     }
 
+    /// Counts this stream in `alive` until it is dropped.
+    #[cfg(test)]
+    pub(crate) fn tracked(mut self, alive: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        alive.fetch_add(1, Ordering::AcqRel);
+        self._alive = Some(Alive(alive.clone()));
+        self
+    }
+
     pub(crate) fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_exclusive(&self) -> bool {
+        self.exclusive.is_some()
+    }
+
+    /// Whether this stream, opened for `active`, can also play a file of `rate` and `bits` without a new stream. In
+    /// exclusive mode at the file's own depth a deeper file needs a deeper stream, unless this one was already opened
+    /// for a file at least as deep (the device gave what it could).
+    pub(crate) fn carries(&self, active: &OutputRequest, rate: u32, bits: Option<u16>) -> bool {
+        // A fixed stream rate takes every file; otherwise the stream follows the file's rate.
+        if active.choice.rate.fixed().is_none() && active.source_rate != rate {
+            return false;
+        }
+        let Some(samples) = self.exclusive else {
+            return true;
+        };
+        if active.choice.depth != BitDepthChoice::Source {
+            return true;
+        }
+        let exact = if samples.float { 24 } else { samples.bits };
+        bits.is_none_or(|bits| {
+            bits <= exact || active.source_bits.is_some_and(|opened| opened >= bits)
+        })
     }
 }
 
@@ -561,45 +772,231 @@ fn prefer<T>(
     open(None).map(|output| (output, preferred.is_some()))
 }
 
+/// Opens the stream `request` asks for, on the selected device or, when `allow_fallback`, on the system default if the
+/// selected one cannot be opened. Exclusive mode is tried first when chosen; a refusal falls back to shared mode on the
+/// same device and is recorded on the stream.
 pub(crate) fn open_output(
-    selected: Option<&str>,
+    request: &OutputRequest,
     allow_fallback: bool,
-    rate: u32,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
-    let host = cpal::default_host();
-    let open = |id: Option<&str>| {
-        let device = match id {
-            Some(id) => host.device_by_id(&id.parse().ok()?)?,
-            None => host.default_output_device()?,
-        };
-        let default = device.default_output_config().ok()?;
-        if default.sample_rate() == rate
-            && let Ok(opened) = open_stream(&device, default, controls)
-        {
-            return Some(opened);
-        }
-        let supported = device.supported_output_configs().into_iter().flatten();
-        for config in matching_configs(&default, supported, rate) {
-            if let Ok(opened) = open_stream(&device, config, controls) {
-                return Some(opened);
-            }
-        }
-        open_stream(&device, default, controls).ok()
-    };
-    let ((stream, pipe, failed), fallback) = if allow_fallback {
-        prefer(selected, open)
+    let open = |id: Option<&str>| open_on(id, request, controls);
+    let ((mut stream, pipe), fallback) = if allow_fallback {
+        prefer(request.device.as_deref(), open)
     } else {
-        open(selected).map(|output| (output, false))
+        open(request.device.as_deref()).map(|output| (output, false))
     }?;
+    stream.fallback = fallback;
+    Some((stream, pipe))
+}
+
+fn open_on(
+    id: Option<&str>,
+    request: &OutputRequest,
+    controls: &Arc<Controls>,
+) -> Option<(LiveStream, Pipe)> {
+    let rate = request.stream_rate();
+    let mut refused = None;
+    if request.choice.exclusive {
+        match exclusive::open(
+            id,
+            rate,
+            request.source_bits,
+            request.choice.depth,
+            controls,
+        ) {
+            Ok(opened) => return Some(opened),
+            Err(refusal) => refused = Some(refusal),
+        }
+    }
+    let (stream, pipe, failed) = open_shared(id, rate, controls)?;
     Some((
         LiveStream {
             _stream: Some(stream),
+            #[cfg(windows)]
+            _exclusive: None,
+            #[cfg(test)]
+            _alive: None,
             failed,
-            fallback,
+            fallback: false,
+            exclusive: None,
+            refused,
         },
         pipe,
     ))
+}
+
+fn open_shared(
+    id: Option<&str>,
+    rate: u32,
+    controls: &Arc<Controls>,
+) -> Option<(Stream, Pipe, Arc<AtomicBool>)> {
+    let host = cpal::default_host();
+    let device = match id {
+        Some(id) => host.device_by_id(&id.parse().ok()?)?,
+        None => host.default_output_device()?,
+    };
+    let default = device.default_output_config().ok()?;
+    if default.sample_rate() == rate
+        && let Ok(opened) = open_stream(&device, default, controls)
+    {
+        return Some(opened);
+    }
+    let supported = device.supported_output_configs().into_iter().flatten();
+    for config in matching_configs(&default, supported, rate) {
+        if let Ok(opened) = open_stream(&device, config, controls) {
+            return Some(opened);
+        }
+    }
+    open_stream(&device, default, controls).ok()
+}
+
+/// Fills an exclusive-mode buffer from `render`, in the device's sample format.
+pub(crate) struct ExclusiveRender {
+    render: Render,
+    kind: PcmKind,
+    scratch: Vec<f32>,
+    dither: Tpdf,
+}
+
+impl ExclusiveRender {
+    /// Whether a block is dithered is decided from the frames in it, each marked by the file it came from, so a stream
+    /// that outlives one song treats the next one by its own depth.
+    pub(crate) fn new(render: Render, kind: PcmKind) -> Self {
+        Self {
+            render,
+            kind,
+            scratch: Vec::new(),
+            dither: Tpdf::default(),
+        }
+    }
+
+    pub(crate) fn fill(&mut self, bytes: &mut [u8], latency: Duration) {
+        let samples = bytes.len() / self.kind.bytes();
+        self.scratch.clear();
+        self.scratch.resize(samples, 0.0);
+        self.render
+            .write(&mut self.scratch, latency.max(Duration::from_millis(1)));
+        // A 16-bit stream carries the file's own 16-bit samples untouched; anything else is rounded, so it is dithered.
+        let dither = self.kind == PcmKind::I16 && !self.render.exact_16_bit();
+        encode(
+            self.kind,
+            &self.scratch,
+            bytes,
+            dither.then_some(&mut self.dither),
+        );
+    }
+}
+
+#[cfg(windows)]
+mod exclusive {
+    use super::*;
+    use banana_win32::exclusive_audio::{ExclusiveError, ExclusiveFormat, open_exclusive};
+    use std::sync::Mutex;
+
+    /// How long a driver may take to open in exclusive mode before shared mode is used instead.
+    const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn refusal(error: ExclusiveError) -> ExclusiveRefusal {
+        match error {
+            ExclusiveError::NotAllowed => ExclusiveRefusal::NotAllowed,
+            ExclusiveError::InUse => ExclusiveRefusal::InUse,
+            ExclusiveError::NoFormat => ExclusiveRefusal::NoFormat,
+            ExclusiveError::DeviceMissing | ExclusiveError::Failed => ExclusiveRefusal::Failed,
+        }
+    }
+
+    pub(super) fn open(
+        id: Option<&str>,
+        rate: u32,
+        source_bits: Option<u16>,
+        depth: BitDepthChoice,
+        controls: &Arc<Controls>,
+    ) -> Result<(LiveStream, Pipe), ExclusiveRefusal> {
+        // cpal names a WASAPI device "wasapi:<endpoint id>".
+        let endpoint = match id {
+            Some(id) => Some(
+                id.strip_prefix("wasapi:")
+                    .ok_or(ExclusiveRefusal::Failed)?
+                    .to_owned(),
+            ),
+            None => None,
+        };
+        let failed = Arc::new(AtomicBool::new(false));
+        let pipe = Arc::new(Mutex::new(None));
+        let slot = pipe.clone();
+        let controls = controls.clone();
+        let output = open_exclusive(
+            endpoint,
+            move |mix| {
+                if usize::from(mix.channels) > MAX_CHANNELS || mix.channels == 0 {
+                    return Vec::new();
+                }
+                exclusive_candidates(rate, mix.rate, source_bits, depth)
+                    .into_iter()
+                    .map(|candidate| ExclusiveFormat {
+                        rate: candidate.rate,
+                        channels: mix.channels,
+                        channel_mask: mix.channel_mask,
+                        container_bits: candidate.container_bits,
+                        valid_bits: candidate.valid_bits,
+                        float: candidate.float,
+                    })
+                    .collect()
+            },
+            move |format| {
+                let layout = Format::new(format.rate, usize::from(format.channels));
+                let kind = PcmKind::of(format.container_bits, format.valid_bits, format.float);
+                let (Some(layout), Some(kind)) = (layout, kind) else {
+                    return Box::new(|bytes: &mut [u8], _| bytes.fill(0));
+                };
+                let (render, opened) = Render::new(layout, controls);
+                *slot.lock().unwrap() = Some(opened);
+                let mut fill = ExclusiveRender::new(render, kind);
+                Box::new(move |bytes: &mut [u8], latency| fill.fill(bytes, latency))
+            },
+            failed.clone(),
+            OPEN_TIMEOUT,
+        )
+        .map_err(refusal)?;
+        let pipe = pipe
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or(ExclusiveRefusal::NoFormat)?;
+        let format = output.format();
+        Ok((
+            LiveStream {
+                _stream: None,
+                _exclusive: Some(output),
+                #[cfg(test)]
+                _alive: None,
+                failed,
+                fallback: false,
+                exclusive: Some(ExclusiveSamples {
+                    bits: format.valid_bits,
+                    float: format.float,
+                }),
+                refused: None,
+            },
+            pipe,
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+mod exclusive {
+    use super::*;
+
+    pub(super) fn open(
+        _id: Option<&str>,
+        _rate: u32,
+        _source_bits: Option<u16>,
+        _depth: BitDepthChoice,
+        _controls: &Arc<Controls>,
+    ) -> Result<(LiveStream, Pipe), ExclusiveRefusal> {
+        Err(ExclusiveRefusal::Unsupported)
+    }
 }
 
 fn matching_configs(
@@ -685,6 +1082,219 @@ fn build<T: SizedSample + FromSample<f32>>(
 mod tests {
     use super::*;
     use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
+
+    fn layouts(candidates: &[Candidate]) -> Vec<(u32, u16, u16, bool)> {
+        candidates
+            .iter()
+            .map(|c| (c.rate, c.container_bits, c.valid_bits, c.float))
+            .collect()
+    }
+
+    #[test]
+    fn exclusive_formats_put_the_source_rate_first_and_the_smallest_exact_depth_before_wider_ones()
+    {
+        // A 16-bit 44.1 kHz file on a 48 kHz device: 44.1 kHz in every depth first, 16-bit leading; then 48 kHz.
+        let offered = exclusive_candidates(44_100, 48_000, Some(16), BitDepthChoice::Source);
+        assert_eq!(
+            layouts(&offered[..5]),
+            [
+                (44_100, 16, 16, false),
+                (44_100, 32, 24, false),
+                (44_100, 24, 24, false),
+                (44_100, 32, 32, false),
+                (44_100, 32, 32, true),
+            ]
+        );
+        assert!(offered[5..].iter().all(|c| c.rate == 48_000));
+        assert_eq!(offered.len(), 10);
+        // A 24-bit file leads with 24 bits; 16 bits, which would lose bits, comes last.
+        let deep = exclusive_candidates(96_000, 96_000, Some(24), BitDepthChoice::Source);
+        assert_eq!(deep.len(), 5, "the same rate is not offered twice");
+        assert_eq!(layouts(&deep[..1]), [(96_000, 32, 24, false)]);
+        assert_eq!(layouts(&deep[4..]), [(96_000, 16, 16, false)]);
+        // A compressed file has no depth: 24 bits holds its decoded samples.
+        let lossy = exclusive_candidates(44_100, 48_000, None, BitDepthChoice::Source);
+        assert_eq!(layouts(&lossy[..1]), [(44_100, 32, 24, false)]);
+        // A chosen depth leads, and the rest follow without repeats.
+        let fixed = exclusive_candidates(48_000, 48_000, Some(24), BitDepthChoice::Bits16);
+        assert_eq!(
+            layouts(&fixed[..2]),
+            [(48_000, 16, 16, false), (48_000, 32, 24, false)]
+        );
+        assert_eq!(fixed.len(), 5);
+        let float = exclusive_candidates(48_000, 48_000, Some(16), BitDepthChoice::Float32);
+        assert_eq!(
+            layouts(&float[..2]),
+            [(48_000, 32, 32, true), (48_000, 16, 16, false)]
+        );
+        // An unknown source rate (0) offers only the device's rate.
+        assert!(
+            exclusive_candidates(0, 48_000, Some(16), BitDepthChoice::Source)
+                .iter()
+                .all(|c| c.rate == 48_000)
+        );
+    }
+
+    #[test]
+    fn a_stream_carries_the_next_file_only_when_nothing_is_lost() {
+        let controls = Arc::new(Controls::default());
+        let exclusive_source = StreamChoice {
+            exclusive: true,
+            ..StreamChoice::default()
+        };
+        let (mut stream, _pipe, _render) = LiveStream::fake(44_100, &controls);
+        stream.exclusive = Some(ExclusiveSamples {
+            bits: 16,
+            float: false,
+        });
+        let opened_for_16 = OutputRequest::new(None, 44_100, Some(16), exclusive_source);
+        assert!(stream.carries(&opened_for_16, 44_100, Some(16)));
+        assert!(
+            stream.carries(&opened_for_16, 44_100, None),
+            "a compressed file fits any stream"
+        );
+        assert!(
+            !stream.carries(&opened_for_16, 44_100, Some(24)),
+            "a 24-bit file needs a deeper stream"
+        );
+        assert!(
+            !stream.carries(&opened_for_16, 48_000, Some(16)),
+            "another rate needs a new stream"
+        );
+        // The device only took 16 bits for a 24-bit file: opening again would give the same, so it is kept.
+        let opened_for_24 = OutputRequest::new(None, 44_100, Some(24), exclusive_source);
+        assert!(stream.carries(&opened_for_24, 44_100, Some(24)));
+        // A fixed depth or a fixed rate takes every file.
+        let fixed = StreamChoice {
+            exclusive: true,
+            rate: SampleRateChoice::Hz48000,
+            depth: BitDepthChoice::Bits16,
+        };
+        let opened_fixed = OutputRequest::new(None, 44_100, Some(16), fixed);
+        assert_eq!(
+            opened_fixed.source_bits, None,
+            "a fixed depth does not depend on the file"
+        );
+        assert_eq!(opened_fixed.stream_rate(), 48_000);
+        assert!(stream.carries(&opened_fixed, 96_000, Some(24)));
+        // A shared stream never cares about depth, and its request does not keep it.
+        let (shared, _pipe, _render) = LiveStream::fake(44_100, &controls);
+        let opened_shared = OutputRequest::new(None, 44_100, Some(16), StreamChoice::default());
+        assert_eq!(opened_shared.source_bits, None);
+        assert!(shared.carries(&opened_shared, 44_100, Some(24)));
+        assert!(!shared.carries(&opened_shared, 48_000, Some(24)));
+    }
+
+    /// Frames in, device bytes out: the file's 16-bit samples arrive unchanged at full volume with nothing in the path,
+    /// and are dithered once the volume changes them.
+    #[test]
+    fn an_exclusive_16_bit_stream_receives_the_files_own_samples_until_something_changes_them() {
+        let controls = Arc::new(Controls::default());
+        controls.playing.store(true, Ordering::Release);
+        let (_stream, mut pipe, render) = LiveStream::fake(44_100, &controls);
+        let values: Vec<i16> = (0..6_000)
+            .map(|n| ((n * 7919) % 65_536 - 32_768) as i16)
+            .collect();
+        for (index, value) in values.iter().enumerate() {
+            let frame = Frame::new(
+                0,
+                index as u64 + 1,
+                &[f32::from(*value) / 32_768.0],
+                Norm::UNITY,
+            )
+            .exact16(true);
+            assert!(pipe.ring.push(frame).is_ok());
+        }
+        let mut fill = ExclusiveRender::new(render, PcmKind::I16);
+        let mut bytes = vec![0_u8; 2_000 * 2];
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        let out: Vec<i16> = bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(out, values[..2_000], "bit-perfect at full volume");
+        // Half volume: the samples change, so they are scaled and dithered, never truncated to the same values.
+        controls.gain.store(
+            crate::worker::volume(50, false).to_bits(),
+            Ordering::Relaxed,
+        );
+        // The first block holds the 10 ms ramp down; the second is at the new level throughout.
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        assert!(!fill.render.untouched());
+        let quiet: Vec<i16> = bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let mut moved = 0;
+        for (out, value) in quiet.iter().zip(&values[4_000..]) {
+            let ideal = f64::from(*value) * 0.125;
+            assert!((f64::from(*out) - ideal).abs() <= 1.5, "{out} vs {ideal}");
+            moved += usize::from(f64::from(*out) != ideal.round());
+        }
+        assert!(
+            moved > 0,
+            "dither is applied once the samples are no longer the file's"
+        );
+    }
+
+    fn i16s(bytes: &[u8]) -> Vec<i16> {
+        bytes
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    /// One 16-bit stream outliving a song: a 16-bit file passes exactly, and the next file, deeper or compressed, is
+    /// dithered by its own marking, whatever the stream was opened for.
+    #[test]
+    fn dither_follows_each_files_own_depth_on_a_shared_16_bit_stream() {
+        let controls = Arc::new(Controls::default());
+        controls.playing.store(true, Ordering::Release);
+        let (_stream, mut pipe, render) = LiveStream::fake(44_100, &controls);
+        // 2,000 frames of a 16-bit file, then 2,000 of a file whose samples fall between 16-bit steps (24-bit or lossy).
+        let first: Vec<i16> = (0..2_000).map(|n| (n * 13 - 13_000) as i16).collect();
+        for (index, value) in first.iter().enumerate() {
+            let frame = Frame::new(
+                0,
+                index as u64 + 1,
+                &[f32::from(*value) / 32_768.0],
+                Norm::UNITY,
+            )
+            .exact16(true);
+            assert!(pipe.ring.push(frame).is_ok());
+        }
+        let deeper: Vec<f32> = (0..2_000)
+            .map(|n| (n as f32 * 13.0 + 0.5 - 13_000.0) / 32_768.0)
+            .collect();
+        for (index, value) in deeper.iter().enumerate() {
+            let frame = Frame::new(0, 2_001 + index as u64, &[*value], Norm::UNITY);
+            assert!(pipe.ring.push(frame).is_ok());
+        }
+        let mut fill = ExclusiveRender::new(render, PcmKind::I16);
+        let mut bytes = vec![0_u8; 2_000 * 2];
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        assert_eq!(i16s(&bytes), first, "the 16-bit file arrives unchanged");
+        assert!(fill.render.exact_16_bit());
+        fill.fill(&mut bytes, Duration::from_millis(5));
+        assert!(!fill.render.exact_16_bit());
+        let out = i16s(&bytes);
+        // Undithered rounding of x.5 would land every sample on the same side; dither spreads them across both.
+        let up = out
+            .iter()
+            .zip(&deeper)
+            .filter(|(o, d)| f32::from(**o) > **d * 32_768.0)
+            .count();
+        assert!(
+            up > 400 && up < 1_600,
+            "dithered, not truncated: {up} of 2000 rounded up"
+        );
+        assert!(
+            out.iter()
+                .zip(&deeper)
+                .all(|(o, d)| (f32::from(*o) - d * 32_768.0).abs() <= 1.5)
+        );
+    }
 
     #[test]
     fn preferred_device_is_used_and_default_is_only_a_fallback() {

@@ -19,12 +19,28 @@ export const ENGINE_LOCKS = {
  resampler: {value: null, note: LATER_NOTE}
 };
 export const nat = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
+/* The output choices for local files, as the host names them. A host that does not send them (an older one) leaves the
+   controls locked, so the page never offers what the engine cannot do. */
+export const SAMPLE_RATES = ['source', '44100', '48000', '96000', '192000'];
+export const BIT_DEPTHS = ['source', '16', '24', '32f'];
+export const RESAMPLERS = ['fast', 'balanced', 'best'];
+export const REFUSALS = ['notAllowed', 'inUse', 'noFormat', 'failed', 'unsupported'];
+export function cleanQuality(q) {
+ if (!q || typeof q !== 'object' || typeof q.exclusive !== 'boolean' || !SAMPLE_RATES.includes(q.sampleRate) || !BIT_DEPTHS.includes(q.bitDepth) || !RESAMPLERS.includes(q.resampler)) return null;
+ return {exclusive: q.exclusive, sampleRate: q.sampleRate, bitDepth: q.bitDepth, resampler: q.resampler};
+}
+const bitsOf = b => Number.isInteger(b) && b >= 8 && b <= 32 ? b : null;
+const channelsOf = c => Number.isInteger(c) && c >= 1 && c <= 32 ? c : null;
+function cleanPath(p) {
+ if (!p || ![p.sourceRate, p.streamRate].every(r => Number.isInteger(r) && r >= 8000 && r <= 384000)) return null;
+ return {sourceRate: p.sourceRate, streamRate: p.streamRate, usedSystemFallback: p.usedSystemFallback === true,
+  sourceBits: bitsOf(p.sourceBits), sourceChannels: channelsOf(p.sourceChannels), streamChannels: channelsOf(p.streamChannels), mode: p.mode === 'exclusive' ? 'exclusive' : 'shared', streamBits: p.mode === 'exclusive' ? bitsOf(p.streamBits) : null,
+  streamFloat: p.mode === 'exclusive' && p.streamFloat === true, exclusiveRefused: REFUSALS.includes(p.exclusiveRefused) ? p.exclusiveRefused : null};
+}
 function cleanAudioOutput(raw) {
  if (!raw || !Array.isArray(raw.devices)) return null;
  const devices = raw.devices.filter(d => d && typeof d.id === 'string' && d.id.length && d.id.length <= 512 && typeof d.name === 'string').slice(0, 32);
- const p = raw.path;
- const path = p && [p.sourceRate, p.streamRate].every(r => Number.isInteger(r) && r >= 8000 && r <= 384000) ? p : null;
- return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path, switchFailed: raw.switchFailed === true};
+ return {devices, selected: typeof raw.selected === 'string' ? raw.selected : '', path: cleanPath(raw.path), switchFailed: raw.switchFailed === true, quality: cleanQuality(raw.quality)};
 }
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;

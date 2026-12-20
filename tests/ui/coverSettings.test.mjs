@@ -740,3 +740,115 @@ test('local output picker uses host devices and reports the actual stream format
   else delete window.banana.setSetting;
  }
 });
+
+test('exclusive mode, rate, depth and resampler are the host\'s, honest about the stream, and locked where they cannot apply', async () => {
+ const {H} = await import('../../ui/js/state.js');
+ const {cleanSettings} = await import('../../ui/js/logic/settingsModel.js');
+ const {sectionHtml, setSetting, settingControl, lockOf, notBitPerfect, SHARED_DEPTH_NOTE, REFUSAL_TEXT} = await import('../../ui/js/views/settings.js');
+ const {LOCAL_ONLY_KEYS} = await import('../../ui/js/logic/appleText.js');
+ const old = H.settings;
+ const previous = window.banana.setSetting;
+ const sent = [];
+ window.banana.setSetting = p => sent.push(p);
+ const flat = {available: true, lock: null, eqOn: false, preset: 'flat', steps: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'off', bands: [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], loudness: {source: 'idle'}};
+ const host = (quality, path, extra = {}) => cleanSettings({mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false, sound: flat, ...extra,
+  audioOutput: {selected: '', devices: [{id: 'speakers', name: 'Speakers', systemDefault: true}], path, switchFailed: false, quality}});
+ const control = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+ const checked = (html, key) => control(html, key).filter(c => c.includes('aria-checked="true"')).map(c => /data-val="([^"]+)"/.exec(c)?.[1] ?? c);
+ const shared = {exclusive: false, sampleRate: 'source', bitDepth: 'source', resampler: 'balanced'};
+ try {
+  // An older host sends no choices: the controls stay locked as before.
+  H.settings = host(undefined, null);
+  assert.equal(H.settings.audioOutput.quality, null);
+  assert.match(control(sectionHtml('audio'), 'exclusive')[0], /disabled/);
+
+  // A host that sends them makes exclusive mode, rate and resampler live; bit depth waits for exclusive mode and says why.
+  H.settings = host(shared, {sourceRate: 44100, streamRate: 48000, usedSystemFallback: false, sourceBits: 16, mode: 'shared', streamBits: 24, streamFloat: true});
+  let html = sectionHtml('audio');
+  assert.doesNotMatch(control(html, 'exclusive')[0], /disabled/);
+  assert.match(control(html, 'exclusive')[0], /aria-checked="false"/);
+  assert.ok(control(html, 'sampleRate').every(c => !c.includes('disabled')));
+  assert.ok(control(html, 'resampler').every(c => !c.includes('disabled')));
+  assert.deepEqual(checked(html, 'sampleRate'), ['source']);
+  assert.deepEqual(checked(html, 'bitDepth'), ['source']);
+  assert.deepEqual(checked(html, 'resampler'), ['balanced']);
+  assert.ok(control(html, 'bitDepth').every(c => c.includes('disabled')));
+  assert.equal(lockOf('bitDepth').note, SHARED_DEPTH_NOTE);
+  assert.match(html, /Banana takes the output device for itself while a song plays/);
+  assert.match(html, /Other apps cannot play through that device until you pause/);
+  // In shared mode nothing claims a bit depth Windows does not report, even if a host sent one.
+  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and does not report the bit depth it sends to the device/);
+  const pathLine = /id="dsc-outputPath">([^<]*)</.exec(html)[1];
+  assert.doesNotMatch(pathLine, /24-bit|float|Bit-perfect/);
+
+  // Choices are sent to the host as the wire names them; the page changes nothing itself.
+  settingControl({dataset: {set: 'exclusive'}, disabled: false, getAttribute: k => k === 'role' ? 'switch' : null});
+  setSetting('sampleRate', '96000');
+  setSetting('resampler', 'best');
+  setSetting('sampleRate', '22050');
+  setSetting('bitDepth', '24');
+  assert.deepEqual(sent, [{key: 'exclusive', value: true}, {key: 'sampleRate', value: '96000'}, {key: 'resampler', value: 'best'}], 'a bad rate and a locked depth are not sent');
+  assert.equal(H.settings.audioOutput.quality.exclusive, false);
+
+  // Exclusive and bit-perfect: a 16-bit file in a 24-bit stream at its own rate, full volume, nothing in the path.
+  const exclusivePath = {sourceRate: 44100, streamRate: 44100, usedSystemFallback: false, sourceBits: 16, sourceChannels: 2, streamChannels: 2, mode: 'exclusive', streamBits: 24, streamFloat: false, exclusiveRefused: null};
+  H.settings = host({...shared, exclusive: true}, exclusivePath);
+  html = sectionHtml('audio');
+  assert.match(control(html, 'exclusive')[0], /aria-checked="true"/);
+  assert.ok(control(html, 'bitDepth').every(c => !c.includes('disabled')), 'bit depth is live in exclusive mode');
+  assert.match(html, /Source 44\.1 kHz 16-bit, output stream 44\.1 kHz 24-bit\. No resampling by Banana\. Exclusive mode: the device receives this stream directly\. Bit-perfect: Banana sends the file&#39;s own samples to the device unchanged\./);
+  // Each thing that changes the samples is named.
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 80, muted: false, sound: {...flat, eqOn: true, steps: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'track'}}),
+   ['the volume is below 100%', 'the equalizer is on', 'volume normalization is on']);
+  assert.deepEqual(notBitPerfect({...exclusivePath, streamRate: 48000, streamBits: 16, sourceBits: 24}, {volume: 100, muted: false, sound: flat}),
+   ['the file is resampled', 'the stream has fewer bits than the file']);
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceBits: null}, {volume: 100, muted: false, sound: flat}), ['the file has no fixed bit depth']);
+  // Changed channels are named too: a mono file copied to two, or a surround file cut to two.
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceChannels: 1}, {volume: 100, muted: false, sound: flat}), ['the file has 1 channel and the stream 2']);
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceChannels: 6}, {volume: 100, muted: false, sound: flat}), ['the file has 6 channels and the stream 2']);
+  assert.equal(cleanSettings({mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false, audioOutput: {devices: [], path: {...exclusivePath, sourceChannels: 99}}}).audioOutput.path.sourceChannels, null);
+  assert.deepEqual(notBitPerfect({...exclusivePath, sourceBits: 24, streamBits: 32, streamFloat: true}, {volume: 100, muted: true, sound: {...flat, eqOn: true}}),
+   ['the volume is below 100%'], 'a flat equalizer that is on changes nothing; 32-bit float carries 24 bits');
+  // A crossfade mixes the end of one song into the next, so the line cannot claim unchanged samples while it is on.
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: true}}), ['crossfade is on']);
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: false}}), []);
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 100, muted: false, sound: {...flat, crossfade: null}}), [], 'a host that does not send it fades nothing');
+  assert.deepEqual(notBitPerfect(exclusivePath, {volume: 70, muted: false, sound: {...flat, crossfade: true}}), ['the volume is below 100%', 'crossfade is on']);
+  H.settings = host({...shared, exclusive: true}, exclusivePath, {volume: 60});
+  assert.match(sectionHtml('audio'), /Not bit-perfect because the volume is below 100%\./);
+
+  // Refused: shared mode, and the reason in plain words.
+  for (const [reason, text] of Object.entries(REFUSAL_TEXT)) {
+   H.settings = host({...shared, exclusive: true}, {sourceRate: 44100, streamRate: 44100, usedSystemFallback: false, sourceBits: 16, mode: 'shared', exclusiveRefused: reason});
+   html = sectionHtml('audio');
+   assert.ok(html.includes('Exclusive mode is on, but ' + text.replace(/"/g, '&quot;').replace(/'/g, '&#39;') + ', so Banana is playing in shared mode.'), reason);
+   assert.doesNotMatch(html, /Bit-perfect/);
+  }
+
+  // A SoundCloud or Apple Music song locks the choices and says why; the saved values still show.
+  H.settings = host({...shared, exclusive: true, sampleRate: '96000'}, null);
+  for (const key of ['exclusive', 'sampleRate', 'bitDepth', 'resampler']) assert.ok(LOCAL_ONLY_KEYS.includes(key), key + ' is local only for Apple Music');
+  const {S, Lib} = await import('../../ui/js/state.js');
+  const before = S.cur;
+  Lib.songs.set('sc-song', {id: 'sc-song', title: 'Set', artistName: 'x', albumName: 'y', durationMs: 1000, sc: true});
+  S.cur = {song: 'sc-song', key: 'ksc'};
+  try {
+   html = sectionHtml('audio');
+   for (const key of ['exclusive', 'sampleRate', 'bitDepth', 'resampler']) {
+    assert.ok(control(html, key).every(c => c.includes('disabled') && c.includes('data-locked="true"')), key + ' is locked for SoundCloud');
+    assert.equal(lockOf(key).note, 'Not used for SoundCloud.');
+   }
+   assert.match(control(html, 'exclusive')[0], /aria-checked="true"/, 'the saved choice still shows');
+   assert.deepEqual(checked(html, 'sampleRate'), ['96000']);
+   setSetting('sampleRate', '48000');
+   assert.equal(sent.length, 3, 'nothing is sent while locked');
+  } finally {
+   S.cur = before;
+   Lib.songs.delete('sc-song');
+  }
+ } finally {
+  H.settings = old;
+  if (previous) window.banana.setSetting = previous;
+  else delete window.banana.setSetting;
+ }
+});

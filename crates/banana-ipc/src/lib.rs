@@ -122,6 +122,8 @@ pub enum Inbound {
     RequestLibrary,
     RequestSettings,
     SelectOutputDevice(Option<String>),
+    /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
+    SetOutputQuality(OutputQualityChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -206,6 +208,9 @@ impl fmt::Debug for Inbound {
             Self::SignOut => f.write_str("SignOut"),
             Self::RequestLibrary => f.write_str("RequestLibrary"),
             Self::SelectOutputDevice(_) => f.write_str("SelectOutputDevice"),
+            Self::SetOutputQuality(change) => {
+                f.debug_tuple("SetOutputQuality").field(change).finish()
+            }
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -1458,6 +1463,35 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 _ => return Err(IpcError::Schema),
             }
             Inbound::RequestSettings
+        }
+        SetSetting
+            if payload
+                .get("key")
+                .and_then(Value::as_str)
+                .is_some_and(|key| settings::OUTPUT_QUALITY_KEYS.contains(&key)) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct QualityPayload {
+                key: String,
+                value: Value,
+            }
+            let QualityPayload { key, value } = parse(payload)?;
+            let change = match key.as_str() {
+                "exclusive" => {
+                    OutputQualityChange::Exclusive(value.as_bool().ok_or(IpcError::Schema)?)
+                }
+                "sampleRate" => OutputQualityChange::SampleRate(
+                    serde_json::from_value(value).map_err(|_| IpcError::Bounds)?,
+                ),
+                "bitDepth" => OutputQualityChange::BitDepth(
+                    serde_json::from_value(value).map_err(|_| IpcError::Bounds)?,
+                ),
+                _ => OutputQualityChange::Resampler(
+                    serde_json::from_value(value).map_err(|_| IpcError::Bounds)?,
+                ),
+            };
+            Inbound::SetOutputQuality(change)
         }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]

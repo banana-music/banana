@@ -155,6 +155,74 @@ impl SoundSettings {
     }
 }
 
+/// The rate the output stream is opened at for local files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SampleRateChoice {
+    /// Each file's own rate, when the device takes it. Otherwise the device's own rate, and Banana resamples.
+    #[default]
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "44100")]
+    Hz44100,
+    #[serde(rename = "48000")]
+    Hz48000,
+    #[serde(rename = "96000")]
+    Hz96000,
+    #[serde(rename = "192000")]
+    Hz192000,
+}
+
+impl SampleRateChoice {
+    /// The fixed rate, or None for the file's own rate.
+    pub fn fixed(self) -> Option<u32> {
+        match self {
+            Self::Source => None,
+            Self::Hz44100 => Some(44_100),
+            Self::Hz48000 => Some(48_000),
+            Self::Hz96000 => Some(96_000),
+            Self::Hz192000 => Some(192_000),
+        }
+    }
+}
+
+/// The sample format of an exclusive-mode stream. Shared mode always goes through the Windows mixer, which works in
+/// floating point, so there this choice does nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BitDepthChoice {
+    /// The smallest integer format that carries every bit of the file, or a wider one when the device takes no other.
+    #[default]
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "16")]
+    Bits16,
+    #[serde(rename = "24")]
+    Bits24,
+    #[serde(rename = "32f")]
+    Float32,
+}
+
+/// How carefully Banana converts a file to another sample rate. Better costs more processor time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResamplerQuality {
+    Fast,
+    /// What Banana used before the choice existed.
+    #[default]
+    Balanced,
+    Best,
+}
+
+/// How local files reach the output device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OutputQuality {
+    /// Open the device in WASAPI exclusive mode, so the Windows mixer neither mixes nor converts the sound.
+    pub exclusive: bool,
+    pub sample_rate: SampleRateChoice,
+    pub bit_depth: BitDepthChoice,
+    pub resampler: ResamplerQuality,
+}
+
 /// Where the loudness of the song playing now comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,5 +363,31 @@ mod tests {
         assert!(!sound.eq_on);
         assert_eq!(sound.applied(), [0; BANDS]);
         assert_eq!(sound.normalization, Normalization::Off);
+    }
+
+    #[test]
+    fn output_quality_defaults_to_shared_mode_at_the_source_rate_and_is_named_on_the_wire() {
+        let quality = OutputQuality::default();
+        assert!(!quality.exclusive);
+        assert_eq!(quality.sample_rate, SampleRateChoice::Source);
+        assert_eq!(quality.bit_depth, BitDepthChoice::Source);
+        // The resampler the engine used before the choice existed.
+        assert_eq!(quality.resampler, ResamplerQuality::Balanced);
+        assert_eq!(
+            serde_json::to_value(quality).unwrap(),
+            serde_json::json!({"exclusive": false, "sampleRate": "source", "bitDepth": "source", "resampler": "balanced"})
+        );
+        let parsed: OutputQuality = serde_json::from_value(
+            serde_json::json!({"exclusive": true, "sampleRate": "96000", "bitDepth": "32f"}),
+        )
+        .unwrap();
+        assert_eq!(parsed.sample_rate.fixed(), Some(96_000));
+        assert_eq!(parsed.bit_depth, BitDepthChoice::Float32);
+        assert_eq!(parsed.resampler, ResamplerQuality::Balanced);
+        assert!(
+            serde_json::from_value::<OutputQuality>(serde_json::json!({"sampleRate": "22050"}))
+                .is_err()
+        );
+        assert_eq!(SampleRateChoice::Source.fixed(), None);
     }
 }
