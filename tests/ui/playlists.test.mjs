@@ -672,7 +672,7 @@ test('service liked songs feed Banana\'s Liked songs page and are not playlists'
  assert.ok(![...Lib.playlists.values()].some(p => /liked/i.test(p.title)));
 });
 
-test('Settings Accounts shows each service state and saves playlist controls as you go', () => {
+test('Settings Accounts shows service states and keeps playlist sync unavailable', () => {
  assert.ok(SECTIONS.some(([id, label]) => id === 'accounts' && label === 'Accounts'));
  assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'showService'), false, 'provider rows always show their mark, so there is no toggle');
  assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
@@ -691,9 +691,9 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.ok(html.includes('<div class="lt">SoundCloud</div><div class="ld">Connected as sam ' + DOT + ' 3 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect</button>'));
  assert.equal((html.match(/data-act="accountDisconnect"/g) || []).length, 3);
  assert.match(html, /<section class="sgroup" aria-label="Playlists"><h3>Playlists<\/h3>/);
- assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana will go back to the service they came from\. Syncing arrives in a later update\.<\/div>/);
+ assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Coming in a later update\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
- assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="true"/);
+ assert.equal((html.match(/data-set="syncPlaylists"[^>]+aria-checked="false"[^>]+disabled data-locked="true"/g) || []).length, 3);
  assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
  // Failed sync and disconnected rows use the other two states.
  fixture('spotify-failed');
@@ -706,14 +706,10 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.equal((html.match(/Not connected/g) || []).length, 3);
  assert.equal((html.match(/data-act="accountConnect"/g) || []).length, 3);
  for (const id of ['apple', 'spotify', 'soundcloud']) assert.match(html, new RegExp('data-act="accountConnect" data-service="' + id + '">Connect'));
- // Changes save at once and the controls reflect them.
+ // An unavailable choice cannot change the saved value.
  fixture('all');
  setSetting('syncPlaylists', 'hourly');
- const stored = JSON.parse(localStorage.getItem(KEY));
- assert.equal(stored.settings.syncPlaylists, 'hourly');
- html = section('accounts');
- assert.match(html, /data-set="syncPlaylists" data-val="hourly" aria-checked="true"/);
- assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="false"/);
+ assert.equal(store.settings.syncPlaylists, 'launch');
  // Provider rows always keep their logo mark and accessible service name, whatever was saved earlier.
  const current = listHtml();
  assert.ok(rowIds(current).length === 15);
