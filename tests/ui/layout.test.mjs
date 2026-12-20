@@ -290,6 +290,8 @@ test('the Now playing panel keeps the HANDOFF inner edges and queue rhythm', () 
   assert.equal(find('.upside', 'display'), 'grid', 'Remove and the duration share a grid cell');
   assert.equal(find('.upside>.tm', 'grid-area'), '1/1');
   assert.equal(find('.upside>.upact', 'grid-area'), '1/1');
+  assert.equal(find('.uprow .autotag', 'opacity'), '0', 'queue labels stay hidden at rest');
+  assert.equal(find('.uprow .upside>.upact:not(:disabled)', 'pointer-events', '@media (hover:none)'), 'auto');
   assert.equal(find('.upacts', 'flex'), null, 'the old own-line arrow strip is gone');
   assert.equal(find('.uplist', 'gap'), '8px');
   assert.equal(find('.uprow .art', 'width'), '40px');

@@ -75,7 +75,12 @@
 .uprow .iconbtn{flex:none;width:24px;height:24px;opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
 .uprow .iconbtn svg{width:15px;height:15px}
 .uprow:hover .iconbtn,.uprow:focus-within .iconbtn,.uprow .iconbtn[aria-expanded="true"],.uprow.hv .iconbtn{opacity:1}
-@media (hover:none){.uprow .iconbtn{opacity:1}}
+@media (hover:none){
+ .uprow .iconbtn{opacity:1}
+ .uprow .upside{display:flex;gap:4px}
+ .uprow .upside>.tm{opacity:1!important}
+ .uprow .upside>.upact:not(:disabled){opacity:1;pointer-events:auto}
+}
 /* Bar: the logo sits under the uploader inside the text column, so the title and uploader keep the
    column's width at every bar tier. The column clips, so the focus ring is drawn inside the link. */
 .now .sctext{flex:1 1 auto}
