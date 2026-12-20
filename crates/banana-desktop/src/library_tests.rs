@@ -1,5 +1,5 @@
 use crate::{
-    art::{ArtKey, ArtKind, ArtSource, serve_art},
+    art::{ArtKey, ArtKind, ArtSource, MemoryArt, serve_art},
     config::test_pick_folder,
     core_thread::{CoreEvent, CoreHandle, CoreMsg, RequestGate, SCAN_REQUEST_DEBOUNCE},
     library_host::{self, LibraryRequest},
@@ -753,8 +753,25 @@ fn page_requests_reach_the_shell_and_repeats_are_dropped() {
     let scratch = Scratch::new("pagerequests");
     let root = fixtures_good().to_str().unwrap().to_owned();
     let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
-    let (core, worker, events, _indexes) =
-        start_core(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    let art = Arc::new(MemoryArt::with_hires_directory(&scratch.0));
+    let source = "https://is1-ssl.mzstatic.com/image/thumb/cover/10000x10000-999.jpg";
+    let image = vec![0xff, 0xd8, 0xff, 0xda, 0xff, 0xd9];
+    let epoch = art.hires_epoch();
+    art.insert_hires(epoch, source, ArtKind::Jpeg, image.clone())
+        .unwrap();
+    assert_eq!(art.read_hires_disk(epoch, source), Some(image));
+    let (library, _) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    let (events_tx, events) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn_desktop(
+        HostMode::Demo,
+        Preferences::default(),
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library),
+        Some(Arc::clone(&art)),
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
     started.recv_timeout(WAIT).unwrap(); // the start-up rescan
 
     // Saved folders start the host in Local mode with a scan showing.
@@ -786,6 +803,8 @@ fn page_requests_reach_the_shell_and_repeats_are_dropped() {
     started.recv_timeout(WAIT).unwrap();
     assert!(started.recv_timeout(Duration::from_millis(300)).is_err());
     assert_eq!(scanner.calls().len(), 3);
+    assert_eq!(art.read_hires_disk(art.hires_epoch(), source), None);
+    assert_eq!(art.find_hires(source), None);
 
     // An index that is not in the list is refused by the host and changes nothing.
     core.send(ui_frame("removeFolder", json!({"index": 5})))

@@ -179,8 +179,11 @@ impl ArtPipe {
 
     /// A high-resolution cover: its type and bytes, or `None` when it could not be fetched or is not a JPEG or PNG within
     /// [`MAX_HIRES_ART_BYTES`]. The worker stores it only while the account that asked is still the current one.
-    fn fetch_hires(&self, url: &ArtworkUrl) -> Option<(ArtKind, Vec<u8>)> {
-        let bytes = self.fetcher.fetch_hires(url).ok()?;
+    fn fetch_hires(&self, url: &ArtworkUrl, epoch: u64) -> Option<(ArtKind, Vec<u8>)> {
+        let bytes = match self.store.read_hires_disk(epoch, url.as_str()) {
+            Some(bytes) => bytes,
+            None => self.fetcher.fetch_hires(url).ok()?,
+        };
         if bytes.len() as u64 > MAX_HIRES_ART_BYTES {
             return None;
         }
@@ -1509,12 +1512,12 @@ impl<P: HelperPort> Worker<P> {
     fn start_hires(&mut self, hi: ArtworkUrl, out: &mut Vec<WorkerOut>) {
         let key = hi.as_str().to_owned();
         let generation = self.account_gen;
-        let epoch = self.art.store.epoch();
+        let epoch = self.art.store.hires_epoch();
         let art = Arc::clone(&self.art);
         let tx = self.tx.clone();
         let source = key.clone();
         let started = self.spawn("apple-hires", move || {
-            let image = art.fetch_hires(&hi);
+            let image = art.fetch_hires(&hi, epoch);
             let _ = tx.send(WorkerMsg::HiRes(HiResDone {
                 generation,
                 epoch,
@@ -1567,6 +1570,11 @@ impl<P: HelperPort> Worker<P> {
                             path,
                             hires_path: hires_path.clone(),
                         }));
+                    }
+                }
+                None if epoch != self.art.store.hires_epoch() => {
+                    for (request, _) in waiters {
+                        out.push(WorkerOut::Event(AppleEvent::HiResArtFailed { request }));
                     }
                 }
                 None => {

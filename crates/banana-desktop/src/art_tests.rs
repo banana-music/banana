@@ -775,7 +775,7 @@ fn high_resolution_covers_are_bounded_apart_and_go_with_the_account() {
     let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
     let playing = memory.insert("playing", ArtKind::Jpeg, b"playing".to_vec());
     let thumb = memory.insert_thumb("thumb", ArtKind::Jpeg, b"thumb".to_vec());
-    let epoch = memory.epoch();
+    let epoch = memory.hires_epoch();
     let first = memory
         .insert_hires(epoch, "hi-0", ArtKind::Jpeg, b"large".to_vec())
         .expect("stored");
@@ -829,8 +829,88 @@ fn high_resolution_covers_are_bounded_apart_and_go_with_the_account() {
     assert_eq!(memory.find_hires("late"), None);
     assert!(
         memory
-            .insert_hires(memory.epoch(), "fresh", ArtKind::Jpeg, b"f".to_vec())
+            .insert_hires(memory.hires_epoch(), "fresh", ArtKind::Jpeg, b"f".to_vec())
             .is_some()
     );
     assert!(serve_art(&sources, "GET", &url(hex_of(&playing), "jpg")).is_some());
+}
+
+#[test]
+fn hires_disk_survives_restart_rejects_damage_and_respects_cache_clear() {
+    let scratch = Scratch::new("hires-disk");
+    let source = "https://is1-ssl.mzstatic.com/image/thumb/cover/10000x10000-999.jpg";
+    let bytes = vec![0xff, 0xd8, 0xff, 0xda, 0xff, 0xd9];
+    {
+        let first = MemoryArt::with_hires_directory(&scratch.0);
+        first.insert_hires(first.hires_epoch(), source, ArtKind::Jpeg, bytes.clone());
+    }
+    let restarted = MemoryArt::with_hires_directory(&scratch.0);
+    let epoch = restarted.hires_epoch();
+    assert_eq!(restarted.find_hires(source), None);
+    assert_eq!(
+        restarted.read_hires_disk(epoch, source),
+        Some(bytes.clone())
+    );
+    let dir = scratch.0.join("hires-art-v1");
+    let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.len(), 64);
+    assert!(name.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(&fs::read(&path).unwrap()[32..], bytes);
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[35] ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert_eq!(restarted.read_hires_disk(epoch, source), None);
+    assert!(!path.exists());
+    fs::write(&path, b"partial write").unwrap();
+    assert_eq!(restarted.read_hires_disk(epoch, source), None);
+    fs::write(dir.join("pending"), b"interrupted staging write").unwrap();
+    restarted.insert_hires(epoch, source, ArtKind::Jpeg, bytes.clone());
+    assert!(!dir.join("pending").exists());
+    assert_eq!(
+        restarted.read_hires_disk(epoch, source),
+        Some(bytes.clone())
+    );
+    let unrelated = scratch.file("prefs.json", b"settings");
+    let thumb = restarted.insert_thumb("thumb", ArtKind::Jpeg, bytes.clone());
+    restarted.clear_hires_cache().unwrap();
+    assert!(unrelated.exists());
+    assert_eq!(restarted.find_source("thumb"), Some(thumb));
+    assert_eq!(restarted.find_hires(source), None);
+    assert_eq!(
+        restarted.insert_hires(epoch, source, ArtKind::Jpeg, bytes),
+        None
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn hires_disk_evicts_old_files_to_stay_within_its_byte_cap() {
+    let scratch = Scratch::new("hires-disk-eviction");
+    let dir = scratch.0.join("hires-art-v1");
+    fs::create_dir(&dir).unwrap();
+    let older = dir.join("0".repeat(64));
+    let newer = dir.join("1".repeat(64));
+    let first = fs::File::create(&older).unwrap();
+    first.set_len(256 * 1024 * 1024 - 1).unwrap();
+    first
+        .set_times(
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86_400)),
+        )
+        .unwrap();
+    drop(first);
+    fs::write(&newer, b"x").unwrap();
+    let memory = MemoryArt::with_hires_directory(&scratch.0);
+    let bytes = vec![0xff, 0xd8, 0xff, 0xda, 0xff, 0xd9];
+    assert!(
+        memory
+            .insert_hires(memory.hires_epoch(), "new", ArtKind::Jpeg, bytes.clone())
+            .is_some()
+    );
+    assert!(!older.exists());
+    assert!(newer.exists());
+    assert_eq!(
+        memory.read_hires_disk(memory.hires_epoch(), "new"),
+        Some(bytes)
+    );
 }

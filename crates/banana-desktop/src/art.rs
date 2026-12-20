@@ -12,13 +12,14 @@
 //!   that owns the window, and a read is capped at [`MAX_ART_BYTES`].
 
 use crate::config::{UiHeaders, serve_ui_asset};
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::HashMap,
     fmt,
-    fs::File,
-    io::{self, Read},
-    path::PathBuf,
+    fs::{self, File, FileTimes},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     sync::{Arc, RwLock, mpsc},
     thread,
 };
@@ -153,13 +154,105 @@ pub const HIRES_ART_CAP: usize = 4;
 /// Total bytes the high-resolution list may hold. A 3000 px cover at Apple's highest JPEG quality is about 9.5 MB.
 pub const HIRES_ART_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Artwork the host downloaded for a SoundCloud link or an Apple item, kept in memory only:
-/// never written to disk, bounded by [`MEMORY_ART_CAP`] images and [`MEMORY_ART_MAX_BYTES`] bytes in the main list,
+const HIRES_DISK_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const HIRES_DISK_CAP: usize = 128;
+const HIRES_STAGE: &str = "pending";
+
+fn hires_disk_name(source: &str) -> String {
+    Sha256::digest(source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hires_checksum(source: &str, bytes: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(Sha256::digest(source.as_bytes()));
+    digest.update(bytes);
+    digest.finalize().into()
+}
+
+fn hires_directory_entries(dir: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid artwork cache directory",
+        ));
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == HIRES_STAGE
+            || (name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_file() {
+                files.push((entry.path(), metadata));
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn write_hires_disk(
+    dir: &Path,
+    source: &str,
+    bytes: &[u8],
+    byte_cap: u64,
+    entry_cap: usize,
+) -> io::Result<()> {
+    let size = bytes.len() as u64 + 32;
+    if size > byte_cap || bytes.len() > HIRES_ART_MAX_BYTES || entry_cap == 0 {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let mut files = hires_directory_entries(dir)?;
+    let target = dir.join(hires_disk_name(source));
+    let stage = dir.join(HIRES_STAGE);
+    if let Some(index) = files.iter().position(|(path, _)| *path == stage) {
+        fs::remove_file(&stage)?;
+        files.swap_remove(index);
+    }
+    if files.iter().any(|(path, _)| *path == target) {
+        return Ok(());
+    }
+    files.sort_by_key(|(_, metadata)| metadata.modified().ok());
+    let mut total = files
+        .iter()
+        .fold(0u64, |sum, (_, meta)| sum.saturating_add(meta.len()));
+    let mut count = files.len();
+    for (path, metadata) in files {
+        if count < entry_cap && total.saturating_add(size) <= byte_cap {
+            break;
+        }
+        fs::remove_file(path)?;
+        count -= 1;
+        total -= metadata.len();
+    }
+    let mut file = File::create_new(&stage)?;
+    let result = (|| {
+        file.write_all(&hires_checksum(source, bytes))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&stage, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(stage);
+    }
+    result
+}
+
+/// Artwork the host downloaded for a SoundCloud link or an Apple item,
+/// bounded by [`MEMORY_ART_CAP`] images and [`MEMORY_ART_MAX_BYTES`] bytes in the main list,
 /// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes, plus
 /// [`HIRES_ART_CAP`] high-resolution covers and [`HIRES_ART_MAX_BYTES`] bytes. Each list evicts only its own entries.
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
+    hires_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -173,6 +266,7 @@ struct MemoryArtState {
     epoch: u64,
     /// High-resolution covers for the large surfaces, oldest first.
     hires: std::collections::VecDeque<MemoryArtEntry>,
+    hires_epoch: u64,
 }
 
 fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
@@ -195,6 +289,7 @@ impl Default for MemoryArt {
         Self {
             seed: std::collections::hash_map::RandomState::new(),
             state: RwLock::default(),
+            hires_dir: None,
         }
     }
 }
@@ -208,6 +303,71 @@ impl fmt::Debug for MemoryArt {
 }
 
 impl MemoryArt {
+    pub fn with_hires_directory(data_dir: &Path) -> Self {
+        Self {
+            hires_dir: Some(data_dir.join("hires-art-v1")),
+            ..Self::default()
+        }
+    }
+
+    pub fn hires_epoch(&self) -> u64 {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .hires_epoch
+    }
+
+    /// Reads a cached image after the worker has resolved a checked Apple URL.
+    pub fn read_hires_disk(&self, epoch: u64, source: &str) -> Option<Vec<u8>> {
+        let dir = self.hires_dir.as_ref()?;
+        // Keep disk access ordered with writes and clears.
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if state.hires_epoch != epoch || !fs::symlink_metadata(dir).ok()?.is_dir() {
+            return None;
+        }
+        let path = dir.join(hires_disk_name(source));
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let mut file = File::options().read(true).write(true).open(&path).ok()?;
+        let mut checksum = [0; 32];
+        let mut bytes = Vec::new();
+        let valid = file.read_exact(&mut checksum).is_ok()
+            && (&mut file)
+                .take(HIRES_ART_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .is_ok()
+            && bytes.len() <= HIRES_ART_MAX_BYTES
+            && checksum == hires_checksum(source, &bytes);
+        if !valid {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return None;
+        }
+        let _ = file.set_times(FileTimes::new().set_modified(std::time::SystemTime::now()));
+        Some(bytes)
+    }
+
+    pub fn clear_hires_cache(&self) -> io::Result<()> {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.hires.clear();
+        state.hires_epoch = state.hires_epoch.wrapping_add(1);
+        let Some(dir) = &self.hires_dir else {
+            return Ok(());
+        };
+        let entries = match hires_directory_entries(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        let mut result = Ok(());
+        for (path, _) in entries {
+            if let Err(error) = fs::remove_file(path) {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
     /// Stores an image and returns the art route path it is served under
     /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
     pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
@@ -324,7 +484,7 @@ impl MemoryArt {
         bytes: Vec<u8>,
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if state.epoch != epoch {
+        if state.hires_epoch != epoch {
             return None;
         }
         if let Some(found) = state
@@ -333,6 +493,10 @@ impl MemoryArt {
             .find(|e| e.source == source && e.kind == kind)
         {
             return Some(route_path(&found.key, kind));
+        }
+        if let Some(dir) = &self.hires_dir {
+            // A disk failure leaves the cover available through the existing memory route.
+            let _ = write_hires_disk(dir, source, &bytes, HIRES_DISK_MAX_BYTES, HIRES_DISK_CAP);
         }
         let key = self.fresh_key(&mut state);
         let mut total = list_bytes(&state.hires);
@@ -378,6 +542,7 @@ impl MemoryArt {
         state.thumbs.clear();
         state.hires.clear();
         state.epoch = state.epoch.wrapping_add(1);
+        state.hires_epoch = state.hires_epoch.wrapping_add(1);
     }
 
     /// What is held under `source`, judged for a search thumbnail: `Held::Path` only when the image is within `max_bytes`.

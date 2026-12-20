@@ -558,9 +558,8 @@ mod desktop {
             }
         };
 
-        // SoundCloud artwork lives in memory only and shares the one art route
-        // with the library's cached files.
-        let soundcloud_art = Arc::new(MemoryArt::default());
+        // Remote artwork shares the art route with the library's cached files.
+        let soundcloud_art = Arc::new(MemoryArt::with_hires_directory(&app_dir));
         let core_proxy = proxy.clone();
         let (core, worker) = CoreHandle::spawn_desktop(
             MODE,

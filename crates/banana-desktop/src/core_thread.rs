@@ -203,6 +203,7 @@ impl CoreHandle {
         let apple = apple.map(|start| (start, tx.clone()));
         let scan_tx = library.is_some().then(|| tx.clone());
         let soundcloud = soundcloud_art
+            .clone()
             .filter(|_| soundcloud_route(library.is_some(), true))
             .zip(scan_tx.clone());
         let worker = thread::Builder::new()
@@ -215,6 +216,7 @@ impl CoreHandle {
                     library,
                     scan_tx,
                     soundcloud,
+                    remote_art: soundcloud_art,
                     apple,
                 };
                 run(start, rx, sink, on_tick);
@@ -363,6 +365,7 @@ struct Startup {
     /// Present only when [`soundcloud_route`] allows links: the art store and
     /// the way back into this thread's queue.
     soundcloud: Option<(Arc<MemoryArt>, mpsc::Sender<CoreMsg>)>,
+    remote_art: Option<Arc<MemoryArt>>,
     /// The Apple side's builder and the way back into this thread's queue.
     apple: Option<(AppleStart, mpsc::Sender<CoreMsg>)>,
 }
@@ -410,6 +413,7 @@ fn apply_request(
     router: &mut Router,
     library: &mut LibraryRuntime,
     gate: &mut RequestGate,
+    art: Option<&MemoryArt>,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
     if !gate.admit(request, Instant::now()) {
@@ -432,6 +436,12 @@ fn apply_request(
             deliver(sink, library_host::scan_progress(router, 0))
         }
         LibraryRequest::ClearArtCache => {
+            if art.is_some_and(|store| store.clear_hires_cache().is_err()) {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "core high-resolution art cache clear failed"
+                );
+            }
             if library.clear_art().is_err() {
                 let _ = writeln!(io::stderr().lock(), "core art cache clear failed");
             }
@@ -469,6 +479,7 @@ fn apply_queued_requests(
     router: &mut Router,
     library: &mut Option<LibraryRuntime>,
     gate: &mut RequestGate,
+    art: Option<&MemoryArt>,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
     let requests = library_host::take_requests(router);
@@ -477,7 +488,7 @@ fn apply_queued_requests(
     };
     requests
         .into_iter()
-        .all(|request| apply_request(request, router, library, gate, sink))
+        .all(|request| apply_request(request, router, library, gate, art, sink))
 }
 
 fn run(
@@ -493,6 +504,7 @@ fn run(
         library,
         scan_tx,
         soundcloud,
+        remote_art,
         apple,
     } = start;
     // live slice: take_wiped
@@ -563,7 +575,13 @@ fn run(
                 if !flush_prefs(&mut router, &mut *store, &mut sink) {
                     break;
                 }
-                if !apply_queued_requests(&mut router, &mut library, &mut gate, &mut sink) {
+                if !apply_queued_requests(
+                    &mut router,
+                    &mut library,
+                    &mut gate,
+                    remote_art.as_deref(),
+                    &mut sink,
+                ) {
                     break;
                 }
                 if router.quit_requested() {
@@ -596,7 +614,14 @@ fn run(
             }
             Ok(CoreMsg::Library(request)) => {
                 if let Some(runtime) = library.as_mut()
-                    && !apply_request(request, &mut router, runtime, &mut gate, &mut sink)
+                    && !apply_request(
+                        request,
+                        &mut router,
+                        runtime,
+                        &mut gate,
+                        remote_art.as_deref(),
+                        &mut sink,
+                    )
                 {
                     break;
                 }

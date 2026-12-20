@@ -31,6 +31,7 @@ banana-audio.workspace = true
 banana-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "=0.11.3"
 banana-library.workspace = true
 banana-playback.workspace = true
 banana-os.workspace = true
