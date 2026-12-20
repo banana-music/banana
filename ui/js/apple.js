@@ -64,7 +64,7 @@ export function onAppleStatus(p) {
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
  repaintCard();
  // Home changes with the connection: its Apple section appears or goes, and a signed out Home offers the way to connect.
- if (route.name === 'home' && was !== st.state) renderView({keepFocus: true});
+ if ((route.name === 'home' || route.name === 'appleGenres') && was !== st.state) renderView({keepFocus: true});
  // Library and Liked songs keep the local view and show the Apple source's connect or unavailable state instead.
  if ((route.name === 'library' || route.name === 'liked') && was !== st.state) renderView({keepFocus: true});
  // A search page or an artist page already open asks for its content when the account connects (renderView does it), so it

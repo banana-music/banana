@@ -101,6 +101,7 @@ const router = await import('../../ui/js/router.js');
 const { renderView } = await import('../../ui/js/views/index.js');
 const browse = await import('../../ui/js/appleBrowse.js');
 const tiles = await import('../../ui/js/views/genreTiles.js');
+const registry = await import('../../ui/js/ui/artRegistry.js');
 loadLibrary(DEMO);
 const view = () => env.el('#view').innerHTML;
 
@@ -185,7 +186,9 @@ function fakeRow(id, count, { page = 0 } = {}) {
   return t;
  };
  row.tiles = Array.from({ length: count }, (_, i) => makeTile(i));
- row.track = { style: { setProperty: (k, v) => { vars[k] = v; } } };
+ // `ops` is the order the track was touched in: a page set, and the transition turned off and back on around it.
+ const ops = [];
+ row.track = { ops, style: { setProperty: (k, v) => { vars[k] = v; ops.push('page ' + v); }, set transition(v) { ops.push('transition ' + v); }, get transition() { return ''; } }, get offsetWidth() { ops.push('layout'); return 1000; } };
  row.view = { scrollLeft: 99 };
  const button = name => ({ name, disabled: false, closest: sel => sel === '[data-grow]' ? row : null, focus() { document.activeElement = this; log.push('focus ' + name); } });
  row.prev = button('prev'); row.next = button('next');
@@ -266,6 +269,17 @@ test('a redraw puts every row on its page without waiting for the slide', () => 
  tiles.afterGenreRender({});
 });
 
+test('a redraw puts the track on its page with no transition, so it does not slide in again; a click slides', () => {
+ drawLocal(12);
+ const row = fakeRow('local', 12, { page: 2 });
+ const v = { querySelectorAll: sel => sel === '[data-grow]' ? [row] : [], querySelector: () => null };
+ tiles.afterGenreRender(v);
+ assert.deepEqual(row.track.ops, ['transition none', 'page 2', 'layout', 'transition '], 'the move is applied, then laid out, then the transition is back');
+ row.track.ops.length = 0;
+ tiles.genreAction('genrePrev', row.prev);
+ assert.deepEqual(row.track.ops, ['page 1'], 'a click on an arrow keeps the slide');
+});
+
 test('a narrower window shows fewer tiles to a page, and the row keeps the page that holds its first tile', () => {
  drawLocal(12);
  const row = fakeRow('local', 12, { page: 1 });
@@ -326,7 +340,9 @@ const idOf = (viewName, detailId) => { for (let i = sentLog.length - 1; i >= 0; 
 const ENABLED = { recommendations: true, recent: true, charts: true, genres: true, librarySongs: false, libraryAlbums: false, libraryArtists: false, favorites: false, libraryPlaylists: false, playlistTracks: false, albumTracks: false, artistAlbums: false, search: false };
 const ref = (kind, id) => ({ provider: 'appleMusic', namespace: 'catalog', kind, id });
 const genreCard = (id, title) => ({ kind: 'card', reference: ref('genre', id), title, subtitle: null, trackCount: null });
-const songRow = (n, album, artist) => ({ kind: 'song', occurrenceKey: 'w-' + n, position: n, track: { identity: { catalog: 'c' + n }, libraryId: null, title: 'Song ' + n, artist, album, durationMs: 200000 }, availability: 'playable' });
+const songRow = (n, album, artist, extra = {}) => ({ kind: 'song', occurrenceKey: 'w-' + n, position: n, track: { identity: { catalog: 'c' + n }, libraryId: null, title: 'Song ' + n, artist, album, durationMs: 200000 }, availability: 'playable', ...extra });
+/* The host names the cover of a song of a chart it just sent. */
+const artFor = (chartId, n, token, path) => onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'browse', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + chartId, revision: 0 } }, items: [{ slot: { kind: 'item', key: 'ak' + n, id: 'w-' + n }, art: { token, revision: 1, state: 'ready', artUrl: path } }] } });
 const page = (id, viewName, items, extra = {}) => onBridge({ op: 'appleBrowsePage', payload: { id, provider: 'appleMusic', generation: GEN, view: viewName, collection: { provider: 'appleMusic', key: 'k' + id, revision: 0 }, items, ...extra } });
 const failedRead = (id, viewName, code, extra = {}) => onBridge({ op: 'appleBrowseFailed', payload: { id, provider: 'appleMusic', generation: GEN, view: viewName, code, ...extra } });
 const NAMES = ['Pop', 'Rock', 'Hip-Hop/Rap', 'Jazz', 'Metal', 'Forró', 'Reggae'];
@@ -428,6 +444,63 @@ test('a new account generation drops what was learned about covers', () => {
  assert.equal([...tiles.GENRE.covers.values()].filter(r => r.state === 'done').length, 0);
 });
 
+test('five genres with songs of their own keep their covers when the later charts push the first lists out', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ const songs = i => [0, 1, 2].map(j => 100 + i * 10 + j);
+ for (let i = 0; i < 5; i++) {
+  const id = idOf('charts', 'g' + i);
+  page(id, 'charts', songs(i).map(n => songRow(n, 'Album ' + n, 'Artist ' + n, { artKey: 'ak' + n })), { detail: ref('genre', 'g' + i) });
+  for (const n of songs(i)) artFor(id, n, hex(7000 + n), artOf(n));
+ }
+ assert.ok(!browse.colOf('charts', ref('genre', 'g0')), 'the first chart list was pushed out by the later ones: its songs are gone from the page');
+ renderView({ keepFocus: true });
+ const all = appleTiles();
+ for (let i = 0; i < 5; i++) {
+  assert.equal((all[i].match(/data-art="/g) || []).length, 3, 'genre ' + i + ' names its three covers');
+  assert.deepEqual([...all[i].matchAll(/src="(\/art\/[^"]+)"/g)].map(m => m[1]).sort(), songs(i).map(artOf).sort(), 'genre ' + i + ' draws its own pictures');
+ }
+});
+
+test('a page change and a chart that comes in late ask for the covers they put on the page', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ const id = idOf('charts', 'g0');
+ page(id, 'charts', [songRow(900, 'Album N', 'Artist N', { artKey: 'ak900' })], { detail: ref('genre', 'g0') });
+ artFor(id, 900, hex(7900), artOf(900));
+ const row = fakeRow('apple', 7);
+ row.tiles.slice(0, 5).forEach(t => t.insertAdjacentHTML('afterbegin', 'x'));
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+ tiles.genreAction('genreNext', row.next);
+ assert.notEqual(registry.ART.timer, 0, 'the covers of the new page are asked for, not left until something scrolls');
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+ // A chart that comes in later draws its tiles in place and asks for those covers too.
+ page(idOf('charts', 'g1'), 'charts', [songRow(901, 'Album M', 'Artist M', { artKey: 'ak901' })], { detail: ref('genre', 'g1') });
+ assert.notEqual(registry.ART.timer, 0);
+ clearTimeout(registry.ART.timer); registry.ART.timer = 0;
+});
+
+test('a genre read that failed is tried once more, a while later and on a later draw, never in a loop', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ const count = () => reads().filter(x => x === 'g0').length;
+ failedRead(idOf('charts', 'g0'), 'charts', 'busy', { detail: ref('genre', 'g0') });
+ for (let i = 1; i < 5; i++) page(idOf('charts', 'g' + i), 'charts', [], { detail: ref('genre', 'g' + i) });
+ assert.equal(count(), 1);
+ renderView({ keepFocus: true });
+ assert.equal(count(), 1, 'a redraw right after the failure does not ask again');
+ tiles.GENRE.covers.get('g0').at = 0;
+ renderView({ keepFocus: true });
+ assert.equal(count(), 2, 'some time later, the next draw asks once more');
+ failedRead(idOf('charts', 'g0'), 'charts', 'busy', { detail: ref('genre', 'g0') });
+ tiles.GENRE.covers.get('g0').at = 0;
+ renderView({ keepFocus: true }); renderView({ keepFocus: true });
+ assert.equal(count(), 2, 'one more try, no more');
+});
+
 test('a chart that never answers does not hold the other genres back', async t => {
  t.mock.timers.enable({ apis: ['setTimeout'] });
  const { feeds, genres } = connect();
@@ -454,6 +527,43 @@ test('See all opens a page with every Apple genre as a tile, covers read as the 
  assert.doesNotMatch(html, /gcovers/, 'covers come with the tiles that are seen');
  assert.doesNotMatch(html, /\sstyle\s*=/);
  assert.equal(tiles.genreAction('nothingToDoWithGenres', {}), false);
+});
+
+test('See all draws again the covers of the tiles it has shown, so a redraw never shows a frame without them', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ page(idOf('charts', 'g0'), 'charts', [songRow(950, 'Album S', 'Artist S')], { detail: ref('genre', 'g0') });
+ router.setRoute({ name: 'appleGenres' });
+ assert.doesNotMatch(tiles.viewGenreGrid(), /gcovers/, 'nothing was seen yet');
+ // The grid as the page has it: every tile is in view.
+ const cells = Array.from({ length: 7 }, (_, i) => {
+  const t = { dataset: { gi: String(i), gid: 'g' + i }, covers: null };
+  t.querySelector = sel => sel === '.gcovers' ? t.covers : null;
+  t.insertAdjacentHTML = () => { t.covers = {}; };
+  return t;
+ });
+ const grid = { querySelectorAll: sel => sel === '.gtile[data-gid]' ? cells : [] };
+ tiles.afterGenreRender({ querySelectorAll: () => [], querySelector: sel => sel === '[data-ggrid]' ? grid : null });
+ const html = tilesIn(tiles.viewGenreGrid());
+ assert.match(html[0], /<span class="gc f2">/, 'the tile whose chart is in has its cover in the markup of the redraw');
+ assert.doesNotMatch(html[1], /gcovers/);
+ router.setRoute({ name: 'home' });
+});
+
+test('See all is drawn again when Apple Music disconnects or the account changes', () => {
+ const { feeds, genres } = connect();
+ page(genres, 'genres', NAMES.map((n, i) => genreCard('g' + i, n)));
+ settleFeeds(feeds);
+ router.setRoute({ name: 'appleGenres' });
+ renderView({ keepFocus: true });
+ assert.match(view(), /data-ggrid/);
+ onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: GEN + 1, enabled: ENABLED } });
+ GEN++;
+ assert.match(view(), /aria-busy="true"/, 'another account: the old tiles are gone and the page waits for its own');
+ onBridge({ op: 'appleStatus', payload: { state: 'unavailable' } });
+ assert.match(view(), /Apple Music isn&#39;t connected\./, 'disconnected: the tiles do not stay');
+ router.setRoute({ name: 'home' });
 });
 
 test('See all says so when Apple Music is off, while it loads and when the genres failed', () => {

@@ -967,7 +967,7 @@ export function onAppleBrowseState(p) {
  if (!viewOn(SIDEBAR_VIEW)) dropSidebar();
  leaveDeadRoutes();
  syncAppleSidebar();
- if (route.name === 'home' || route.name === 'appleList' || route.name === 'appleArtist' || route.name === 'library' || route.name === 'liked' || route.name === 'search') renderView({keepFocus: true});
+ if (route.name === 'home' || route.name === 'appleGenres' || route.name === 'appleList' || route.name === 'appleArtist' || route.name === 'library' || route.name === 'liked' || route.name === 'search') renderView({keepFocus: true});
 }
 
 /* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */

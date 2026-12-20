@@ -1,10 +1,11 @@
-import {AB, HOME_FEEDS, colOf, ensureCol, reg, viewOn} from '../appleBrowse.js';
+import {AB, HOME_FEEDS, colOf, ensureCol, reg, retryCol, viewOn} from '../appleBrowse.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L} from '../logic/appleText.js';
 import {PER_PAGE, chartAlbums, clampPage, fanSlots, localGenreTiles, mergeCovers, pageCount, pageOf, pageRange, rankAlbums, songsText, zwsp} from '../logic/genreTiles.js';
 import {fold} from '../logic/searchDiscovery.js';
 import {go, route} from '../router.js';
-import {Lib, store} from '../state.js';
+import {Lib, song, store} from '../state.js';
 import {artHtml} from '../ui/art.js';
+import {scheduleDemand} from '../ui/artRegistry.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {coverOf, failureHtml} from './appleBrowse.js';
@@ -21,10 +22,14 @@ export const GENRE = {
  page: new Map(),      // row id -> shown page, kept across redraws
  models: new Map(),    // genre id -> the Apple tile as last drawn
  per: PER_PAGE,       // tiles to a page as last measured: five, fewer in a narrow window
- gen: null, covers: new Map(), want: [], busy: null, busyTimer: 0, watch: 0, observer: null
+ gen: null, covers: new Map(), want: [], busy: null, busyTimer: 0, watch: 0, observer: null,
+ seen: new Set()       // genre ids of the See all tiles that came into view: a redraw draws their covers at once
 };
-/* How long a genre read may take before the next genre is tried, and how often a late cover is looked for. */
+/* How long a genre read may take before the next genre is tried, how often a late cover is looked for, and how a read that
+   failed is tried once more: not before this long, and no more than this many times. */
 export const READ_TIMEOUT_MS = 20000;
+export const RETRY_MS = 30000;
+export const RETRIES = 1;
 export const ART_POLL_MS = 500;
 export const ART_POLLS = 24;
 
@@ -41,13 +46,18 @@ export function coversHtml(list) {
 }
 const localCover = album => ({key: 'l:' + album.id, src: {cover: album.cover, art: album.art}});
 
-/* The albums of one Apple genre's chart, each with the song they came from. `snap` keeps the first cover that had a picture,
-   so a list that left the page does not take the cover with it. */
+/* The albums of one Apple genre's chart, each with the song they came from. A pick keeps that page song and its placeholder
+   cover: the lists are few, so a chart list may leave the page (and take its songs with it) before the host names the covers.
+   The registry holds the same song object for its spots, so a token or picture that arrives later still reaches the pick. */
 function coverNow(pick) {
- const c = coverOf(pick.item);
- if (c && c.art) pick.snap = c;
- return pick.snap || c;
+ const live = song(pick.item.sid);
+ if (live) { pick.song = live; return coverOf(pick.item); }
+ if (!pick.song) return coverOf(pick.item);
+ const c = {cover: pick.cover, art: pick.song.art};
+ if (pick.song.artToken) c.token = pick.song.artToken;
+ return c;
 }
+const artSig = pick => (pick.song ? (pick.song.art || '') + '\u0000' + (pick.song.artToken || '') : '');
 function appleCovers(model) {
  const key = fold(model.name);
  const played = rankAlbums([...Lib.albums.values()].filter(a => fold(a.genre) === key), store.songPlays, undefined, {playedOnly: true}).map(localCover);
@@ -60,15 +70,21 @@ function appleCovers(model) {
 function sync() {
  if (GENRE.gen === AB.gen) return;
  GENRE.gen = AB.gen;
- GENRE.covers.clear(); GENRE.want.length = 0; GENRE.busy = null;
+ GENRE.covers.clear(); GENRE.want.length = 0; GENRE.busy = null; GENRE.seen.clear();
  clearTimeout(GENRE.busyTimer); clearTimeout(GENRE.watch); GENRE.watch = 0;
 }
 export function dropGenreCovers() { GENRE.gen = undefined; sync(); GENRE.models.clear(); }
 const feedsSettled = () => HOME_FEEDS.every(v => { const e = colOf(v); return !e || (e.state !== 'loading' && e.state !== 'idle'); });
 
+/* A read that failed may be tried once more, a while later: on a later draw of the page, never in a loop. */
+const retryable = rec => rec.state === 'failed' && rec.tries < RETRIES && Date.now() - rec.at >= RETRY_MS;
+const failRec = rec => { rec.state = 'failed'; rec.at = Date.now(); };
 function wantCovers(models) {
  sync();
- for (const m of models) if (m.ref && !GENRE.covers.has(m.gid) && !GENRE.want.some(w => w.gid === m.gid)) GENRE.want.push(m);
+ for (const m of models) {
+  const rec = GENRE.covers.get(m.gid);
+  if (m.ref && (!rec || retryable(rec)) && !GENRE.want.some(w => w.gid === m.gid)) GENRE.want.push(m);
+ }
  pump();
 }
 /* Eight lists are kept, least recently used first. Touching the lists Home needs before a chart list is made keeps them from being
@@ -79,12 +95,15 @@ function pump() {
  if (GENRE.busy !== null || !viewOn('charts') || !feedsSettled()) return;
  while (GENRE.want.length) {
   const m = GENRE.want.shift();
-  if (GENRE.covers.has(m.gid)) continue;
-  const rec = {state: 'loading', picks: [], polls: 0};
+  const old = GENRE.covers.get(m.gid);
+  if (old && !retryable(old)) continue;
+  const rec = {state: 'loading', picks: [], polls: 0, tries: old ? old.tries + 1 : 0, at: 0};
   GENRE.covers.set(m.gid, rec);
   keepHome();
   const entry = ensureCol('charts', m.ref);
-  if (!entry || entry.state === 'failed') { rec.state = 'failed'; continue; }
+  // The list that failed before is asked again, quietly: a redraw never does that by itself.
+  if (entry && entry.state === 'failed' && old) retryCol(entry, {quiet: true});
+  if (!entry || entry.state === 'failed') { failRec(rec); continue; }
   GENRE.busy = m.gid;
   const done = e => { if (GENRE.covers.get(m.gid) === rec && rec.state === 'loading') settle(m, rec, e); };
   if (entry.state === 'done') { done(entry); return; }
@@ -103,10 +122,10 @@ function settle(m, rec, entry) {
  if (entry) {
   rec.picks = chartAlbums(entry.items);
   rec.state = 'done';
-  for (const p of rec.picks) coverNow(p);
+  for (const p of rec.picks) { p.song = song(p.item.sid); p.cover = coverOf(p.item).cover; p.sig = artSig(p); }
   paintGenre(m.gid);
   watchArt();
- } else rec.state = 'failed';
+ } else failRec(rec);
  pump();
 }
 /* A cover arrives after the list: the tiles that show the genre are drawn again with it, a bounded number of times. */
@@ -120,11 +139,10 @@ function watchArt() {
    rec.polls++;
    let changed = false, missing = false;
    for (const p of rec.picks) {
-    const had = !!(p.snap && p.snap.art);
     coverNow(p);
-    const has = !!(p.snap && p.snap.art);
-    if (has && !had) changed = true;
-    if (!has) missing = true;
+    const sig = artSig(p);
+    if (sig !== p.sig) { p.sig = sig; changed = true; }
+    if (!(p.song && p.song.art)) missing = true;
    }
    if (changed) paintGenre(gid);
    if (missing) more = true;
@@ -145,6 +163,7 @@ function paintGenre(gid) {
  const model = GENRE.models.get(gid);
  if (!model) return;
  for (const tile of document.querySelectorAll('.gtile[data-gid]')) if (tile.dataset.gid === gid) fillTile(tile, model);
+ scheduleDemand();
 }
 /* Gives the tiles of a page their covers and takes them from the tiles of every other page but the one just left. */
 function syncCovers(row, page, from) {
@@ -159,6 +178,8 @@ function syncCovers(row, page, from) {
   if (i >= a && i < b) { if (!tile.querySelector('.gcovers')) fillTile(tile, model); need.push(model); }
   else if (!(i >= c && i < d)) { const cur = tile.querySelector('.gcovers'); if (cur && typeof cur.remove === 'function') cur.remove(); }
  }
+ // Covers put on a page that the host was asked for before, and let go of since, are asked for again.
+ scheduleDemand();
  wantCovers(need.filter(m => m.ref));
 }
 
@@ -170,12 +191,18 @@ function perOf(el) {
  const per = css && typeof css.getPropertyValue === 'function' ? parseInt(css.getPropertyValue('--gt-per'), 10) : NaN;
  return per >= 1 && per <= PER_PAGE ? per : PER_PAGE;
 }
-/* Puts a row on a page: the slide, the arrows, and the covers of the page (and of the one it comes from, until the slide ends). */
-function place(row, page, from) {
+/* Puts a row on a page: the slide, the arrows, and the covers of the page (and of the one it comes from, which keeps its covers
+   until the next page change). `instant`: the track goes there without sliding, for a row that was just drawn or resized. */
+function place(row, page, from, instant) {
  const r = GENRE.rows.get(row.dataset.grow);
  const track = row.querySelector('[data-gtrack]');
  syncCovers(row, page, from);
- if (track) track.style.setProperty('--page', String(page));
+ if (track) {
+  if (instant) track.style.transition = 'none';
+  track.style.setProperty('--page', String(page));
+  // The new position is applied under no transition before the transition comes back.
+  if (instant) { void track.offsetWidth; track.style.transition = ''; }
+ }
  const {prev, next} = arrowsOf(row), last = pageCount(r.tiles.length, r.per) - 1, now = page;
  const focused = typeof document !== 'undefined' ? document.activeElement : null;
  if (prev) prev.disabled = now <= 0;
@@ -205,7 +232,7 @@ function reconcile(row) {
   r.per = per; GENRE.per = per;
   GENRE.page.set(id, clampPage(Math.floor(first / per), r.tiles.length, per));
  }
- place(row, GENRE.page.get(id) ?? 0, undefined);
+ place(row, GENRE.page.get(id) ?? 0, undefined, true);
 }
 export function genreAction(act, el) {
  if (act === 'genreAll') { go({name: 'appleGenres'}); return true; }
@@ -253,15 +280,23 @@ function observeGrid(v) {
  const tiles = [...grid.querySelectorAll('.gtile[data-gid]')];
  const r = GENRE.rows.get('grid');
  if (!r) return;
- const show = tile => { const m = r.tiles[Number(tile.dataset.gi)]; if (m && !tile.querySelector('.gcovers')) fillTile(tile, m); return m; };
- if (typeof IntersectionObserver !== 'function') { wantCovers(tiles.slice(0, 10).map(show).filter(Boolean)); return; }
+ const show = tile => {
+  const m = r.tiles[Number(tile.dataset.gi)];
+  if (!m) return m;
+  if (m.gid) GENRE.seen.add(m.gid);
+  if (!tile.querySelector('.gcovers')) fillTile(tile, m);
+  return m;
+ };
+ if (typeof IntersectionObserver !== 'function') { wantCovers(tiles.slice(0, 10).map(show).filter(Boolean)); scheduleDemand(); return; }
  if (GENRE.observer) GENRE.observer.disconnect();
  GENRE.observer = new IntersectionObserver(items => {
   const seen = [];
   for (const it of items) if (it.isIntersecting) { const m = show(it.target); if (m) seen.push(m); GENRE.observer.unobserve(it.target); }
-  if (seen.length) wantCovers(seen);
+  if (seen.length) { scheduleDemand(); wantCovers(seen); }
  }, {rootMargin: '200px'});
- for (const tile of tiles) GENRE.observer.observe(tile);
+ // The tiles seen before this draw already carry their covers: only the others are watched.
+ for (const tile of tiles) if (!GENRE.seen.has(tile.dataset.gid) || !tile.querySelector('.gcovers')) GENRE.observer.observe(tile);
+ scheduleDemand();
 }
 
 /* ---------- Markup ---------- */
@@ -320,6 +355,7 @@ export function localGenreRowHtml(tag = 'h3') {
 
 /* See all: every Apple genre as a tile, on a page of its own. */
 export function viewGenreGrid() {
+ sync();
  const head = '<div class="gthead"><h1 class="gttitle">' + esc(W.genres) + '</h1></div>';
  const entry = viewOn('genres') ? colOf('genres') || ensureCol('genres') : null;
  if (!entry) return '<section class="gtgridpage">' + head + '<div class="amsg"><p role="status">' + esc(L.notConnected) + '</p></div></section>';
@@ -343,5 +379,5 @@ export function viewGenreGrid() {
   return model;
  });
  GENRE.rows.set('grid', {tiles, kind: 'grid'});
- return '<section class="gtgridpage">' + head + '<div class="gtgrid" data-ggrid role="group" aria-label="' + esc(W.genres) + '">' + tiles.map((m, i) => tileHtml(m, i, false)).join('') + '</div></section>';
+ return '<section class="gtgridpage">' + head + '<div class="gtgrid" data-ggrid role="group" aria-label="' + esc(W.genres) + '">' + tiles.map((m, i) => tileHtml(m, i, GENRE.seen.has(m.gid))).join('') + '</div></section>';
 }
