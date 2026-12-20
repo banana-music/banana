@@ -16,10 +16,14 @@ use serde::{Deserialize, Serialize};
 pub enum SettingKey {
     KeepInTray,
     MediaKeys,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again.
+    Resume,
     /// Whether Windows opens Banana when the user signs in. The host reads and writes the system's own setting.
     OpenAtStartup,
     /// Use the cover inside a music file before the picture in its folder.
     PreferEmbedded,
+    /// Scan the library again when files change in a saved music folder.
+    WatchFolders,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -112,11 +116,15 @@ pub struct SettingsSnapshot {
     pub mode: LibMode,
     pub keep_in_tray: bool,
     pub media_keys: bool,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again.
+    pub resume: bool,
     /// Whether Windows will open Banana at sign in, read from the system when the snapshot was made. False, and listed in
     /// `locked`, where this PC cannot say.
     pub open_at_startup: bool,
     /// Local artwork: the cover inside a file before the picture in its folder (true), or the other way round.
     pub prefer_embedded: bool,
+    /// Scan the library again when files change in a saved music folder.
+    pub watch_folders: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

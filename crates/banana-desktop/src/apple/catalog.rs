@@ -814,7 +814,30 @@ impl Catalog {
         })
     }
 
-    /// One page of a catalog album's tracks (`GET /v1/catalog/<storefront>/albums/<id>/tracks`).
+    /// One page of albums credited to the catalog artist.
+    pub fn catalog_artist_albums(
+        &self,
+        storefront: &StorefrontId,
+        artist: &CatalogId,
+        limit: u8,
+        offset: u32,
+    ) -> Result<Pending<apple_json::ArtistAlbumsPage>, CatalogError> {
+        let page = page_request(limit, apple_json::TRACKS_MAX_LIMIT, offset, None)?;
+        storefront_code(storefront)?;
+        resource_id(artist.as_str())?;
+        let storefront = storefront.as_str().to_owned();
+        let id = artist.as_str().to_owned();
+        let request = BrowseRequest::CatalogArtistAlbums {
+            storefront: storefront.clone(),
+            id: id.clone(),
+            page,
+        };
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_artist_albums(value, &storefront, &id, limit, offset, None)
+        })
+    }
+
+    /// One page of a catalog album's tracks.
     pub fn catalog_album_tracks(
         &self,
         storefront: &StorefrontId,

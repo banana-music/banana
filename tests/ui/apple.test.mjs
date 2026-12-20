@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { installEnv, localLibrary } from './env.mjs';
 
 const env = installEnv();
-const { onBridge } = await import('../../ui/js/host.js');
+const { LIB, SET, onBridge } = await import('../../ui/js/host.js');
 const { S, H, Lib, song, metaOf, position, store } = await import('../../ui/js/state.js');
 const apple = await import('../../ui/js/apple.js');
 const wire = await import('../../ui/js/logic/appleWire.js');
@@ -261,7 +261,11 @@ test('the sign in button of the page passes the click\'s own trust flag', () => 
   assert.doesNotMatch(main.replace(/\/\/.*$/gm, ''), /appleSignIn\(true\)/);
 });
 
-test('Retry and Sign out go out once, only in the statuses that have them, and wait for the next status', () => {
+test('Retry and Sign out go out once, only in the statuses that have them, and wait for the next status', t => {
+  // This test starts after startup. Otherwise Apple status messages can also trigger time-based host pulls.
+  const pulled = [LIB.got, SET.got];
+  LIB.got = SET.got = true;
+  t.after(() => { [LIB.got, SET.got] = pulled; });
   setRoute({ name: 'home' });
   env.take();
   for (const state of ['notSetUp', 'notInstalled', 'starting', 'recovering', 'signedOut', 'connected']) {
@@ -1229,8 +1233,8 @@ test('Apple song rows use shared context menus and the Banana local like path in
 // ---------- the contract module and the strings ----------
 
 test('the contract module holds the message names, fields and enum values the host agreed', () => {
-  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt' });
-  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt' });
+  assert.deepEqual(wire.WIRE.in, { signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt' });
+  assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt' });
   assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
   assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed']);

@@ -1,4 +1,5 @@
 import {appleConnected, appleOn} from '../apple.js';
+import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
 import {reg} from '../appleBrowse.js';
 import {ARTIST_LINES} from '../logic/appleText.js';
@@ -98,8 +99,10 @@ export function viewAppleArtist(id) {
  setTint(coverTint(src), 'glow');
  const ids = e.songs;
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
+ ctx.playIds = e.playSongs || ids;
  ctxs.set(ctx.key, ctx);
- const play = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button><button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
+ const shuffle = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button>' : '';
+ const play = ctx.playIds.length ? '<button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
  // Apple's editorial banner replaces the glow behind the header when supplied; the wordmark replaces the typed name
  // only inside a heading that still carries the name for assistive technology. A picture whose local path failed to
  // load falls back to the plain avatar and the visible artist name, never a placeholder in place of the name.
@@ -109,7 +112,7 @@ export function viewAppleArtist(id) {
  const title = logoOk
   ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo}) + '</span>'
   : esc(e.name);
- let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + play + followButton(id) + '</div></div>';
+ let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>' + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
  if (!ids.length && !e.albums.length && !e.latest && !e.similar.length) return html + note(ARTIST_LINES.empty);
  const latest = e.latest ? latestHtml(e.latest, e.name, 'appleArtist:' + id + ':latest') : '';

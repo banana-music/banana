@@ -1,7 +1,8 @@
 //! banana-win32: the native Windows message box, the single-instance guard,
 //! the activation message helpers used by the Banana desktop shell, and the
 //! kill-on-close job object that keeps a helper process from outliving Banana, the spawn that puts the helper in that job
-//! from its first instruction, and one generic Credential Manager entry per name for local secrets.
+//! from its first instruction, one generic Credential Manager entry per name for local secrets, and a recursive folder-change watch
+//! that is polled, never waited on.
 //!
 //! This crate is the only workspace member allowed to call Win32 functions
 //! directly. Every `unsafe` block sits behind a function-level
@@ -15,6 +16,8 @@ mod credential;
 mod credential;
 #[cfg(all(test, windows))]
 mod credential_tests;
+#[cfg(windows)]
+pub mod directory_changes;
 #[cfg(windows)]
 pub mod exclusive_audio;
 #[cfg(windows)]
