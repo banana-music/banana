@@ -55,7 +55,8 @@ export const HOME_FOLLOW_MAX_PAGES = 5;
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, artRec: new Map()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, artRec: new Map(), cardArt: new Map()};
+const CARD_ART_LIMIT = 256;
 /* Covers that arrive close together are drawn in one redraw. */
 export const BROWSE_ART_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
@@ -426,8 +427,20 @@ export function announceLoading(region) {
 }
 
 /* ---------- Action registry: drawn controls name a short token; a click looks the item up at that moment ---------- */
+function rememberCardArt(ref, art) {
+ if (!ref || typeof art !== 'string' || !art) return;
+ const k = refKey(ref);
+ if (AB.cardArt.has(k)) AB.cardArt.delete(k);
+ else if (AB.cardArt.size >= CARD_ART_LIMIT) AB.cardArt.delete(AB.cardArt.keys().next().value);
+ AB.cardArt.set(k, art);
+}
 export function clearReg() { AB.reg.clear(); AB.regN = 0; }
-export function reg(x) { const t = 'a' + (++AB.regN); AB.reg.set(t, x); return t; }
+export function reg(x) {
+ if (x && x.item && x.item.kind === 'card' && x.item.ref && typeof x.item.art === 'string' && x.item.art) {
+  rememberCardArt(x.item.ref, x.item.art);
+ }
+ const t = 'a' + (++AB.regN); AB.reg.set(t, x); return t;
+}
 const regOf = el => { const t = el && el.dataset ? el.dataset.ai : undefined; return t ? AB.reg.get(t) || null : null; };
 
 /* ---------- Requests ---------- */
@@ -1013,7 +1026,7 @@ export function cardArt(ref) {
    for (const x of it.kind === 'shelf' ? it.items : [it]) if (x.kind === 'card' && x.art && refKey(x.ref) === k) return x.art;
   }
  }
- return undefined;
+ return AB.cardArt.get(k);
 }
 
 /* A new generation voids every page, cursor, handle and pending request of the old one. It also voids the artist links of
@@ -1048,7 +1061,7 @@ export function dropBrowse(accountEnded = true) {
  // Large covers go with the account generation too: the host forgot them and their requests.
  if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
- AB.origins.clear(); AB.artRec.clear();
+ AB.origins.clear(); AB.artRec.clear(); AB.cardArt.clear();
  clearReg();
  purgeSongs();
 }
