@@ -108,7 +108,7 @@ function catalog(q) {
    if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop});
    return;
   }
-  const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,src:'apple',pop,catalogId};
+  const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,artToken:it.artToken,src:'apple',pop,catalogId};
   if (kind === 'artist') {
    const key = normalize(it.title), local = key && localArtists.get(key);
    const artist = {name:it.title,...base,catalogId,srcs:['apple']};
@@ -183,7 +183,7 @@ function catalogStatus(q) {
 function picture(x) {
  if (Array.isArray(x.art)) return artHtml({cover:[({bust:'avatar',diag:'slope',sun:'sunset'})[x.art[0]] || x.art[0], ...x.art.slice(1)]});
  if (x.kind === 'song') return artHtml(songCover(x.id));
- if (x.ref) return artHtml({art:x.art,cover:x.kind==='artist'?['avatar','#332B29','#AB7852','#63463C']:null});
+ if (x.ref) return artHtml({art:x.art,token:x.artToken,cover:x.kind==='artist'?['avatar','#332B29','#AB7852','#63463C']:null});
  if (x.kind === 'artist') return artHtml(avatarSrc(x));
  if (x.kind !== 'playlist') return artHtml(x);
  const tiles = Array.isArray(x.cover?.[0]) ? x.cover.map(art => picture({art})) : x.songs.slice(0,4).map(id => artHtml(songCover(id)));

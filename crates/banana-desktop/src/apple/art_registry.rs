@@ -790,36 +790,37 @@ impl ArtRegistry {
         (url, false)
     }
 
-    /// Takes the end of a download of `source`. `true` when a smaller side of it is wanted next, so whoever waits for this
-    /// source should keep waiting.
-    pub(crate) fn settle(&mut self, source: &str, fetched: &ArtFetched, now: Duration) -> bool {
+    /// Takes the end of a download of `source`. An image too big for a cover is wanted at a smaller side next.
+    pub(crate) fn settle(&mut self, source: &str, fetched: &ArtFetched, now: Duration) {
         if !self.assets.contains_key(source) {
-            return false;
+            return;
         }
         if let Held::Path(path) = self.held(source) {
-            self.ready(source, path);
-            return false;
+            return self.ready(source, path);
         }
         let demanded = self.priority(source).is_some();
         let jitter = (self.seeds.0.hash_one((source, now)) % 512) as u32;
         let Some(asset) = self.assets.get_mut(source) else {
-            return false;
+            return;
         };
-        let mut smaller = false;
         match fetched {
             // It says nothing about the image, so it only frees a source that was waiting for it.
-            ArtFetched::Stale if asset.state != ArtState::Requested => return false,
+            ArtFetched::Stale if asset.state != ArtState::Requested => return,
             ArtFetched::Rejected => {
                 asset.state = ArtState::Rejected;
                 self.counters.rejected += 1;
             }
             _ if !demanded => asset.state = ArtState::Registered,
             ArtFetched::Stored(_) | ArtFetched::TooBig => {
-                let next = asset.edge + 1;
-                smaller = COVER_EDGES
+                // The playing song's own picture is the usual side: a smaller one that waits was not tried by it.
+                let next = match fetched {
+                    ArtFetched::Stored(_) => asset.edge.max(1),
+                    _ => asset.edge + 1,
+                };
+                if COVER_EDGES
                     .get(next)
-                    .is_some_and(|edge| at_edge(&asset.url, *edge).is_some());
-                if smaller {
+                    .is_some_and(|edge| at_edge(&asset.url, *edge).is_some())
+                {
                     asset.edge = next;
                     asset.state = ArtState::Requested;
                     self.wanted.push_front(source.to_owned());
@@ -849,7 +850,6 @@ impl ArtRegistry {
             }
         }
         self.note_source_changed(source);
-        smaller
     }
 
     /// Asks again for failed images whose wait is over and that somebody still needs.

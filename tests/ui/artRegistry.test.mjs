@@ -164,7 +164,7 @@ test('a dead path of the playing entry gives way to the cover the host holds for
   } finally { page.close(); artArrived(P(31)); }
 });
 
-test('clones, large layers and pictures that are not covers are left alone, and a list keeps its own handling', async () => {
+test('clones, large layers and pictures that are not covers are left alone, and a cover that fails in a list goes everywhere', () => {
   start(view(1, 401), []);
   const page = screen();
   try {
@@ -178,13 +178,14 @@ test('clones, large layers and pictures that are not covers are left alone, and 
     onArtError(null);
     assert.deepEqual(takeSent('appleArtMiss'), []);
     assert.equal(artBroken(P(40)), false);
-    // The page's own list failed to show it: the host hears it, and the mark is left to the list's own listener.
+    // The page's own list failed to show it: the host hears it once, and no other place keeps the picture that is gone.
     onArtError({ target: img('#view') });
     assert.equal(takeSent('appleArtMiss').length, 1);
-    assert.equal(artBroken(P(40)), false);
-    await Promise.resolve();
-    assert.equal(page.big.src, P(40), 'the panel keeps a picture that did not fail');
-  } finally { page.close(); }
+    assert.equal(artBroken(P(40)), true);
+    assert.equal(page.big.src, null);
+    states(1, art(40, 'ready', P(41)));
+    assert.equal(page.big.src, P(41));
+  } finally { page.close(); artArrived(P(40)); }
 });
 
 test('an account change or a sign-out takes every cover away and an old answer brings none back', () => {

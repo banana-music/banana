@@ -1708,17 +1708,7 @@ fn apple_outbound_messages_have_exact_json() {
             json!({"op": "appleMixFailed", "payload": {"request": 4, "code": wire}})
         );
     }
-    // The cover of one result: the search, the track and a local art path, in the same snake case as the results.
-    let art = Outbound::AppleSearchArt {
-        query_id: 3,
-        id: "697195462".to_owned(),
-        art_url: "/art/0123456789abcdef0123456789abcdef.jpg".to_owned(),
-    };
-    assert_eq!(
-        serde_json::to_value(&art).unwrap(),
-        json!({"op": "appleSearchArt", "payload": {"query_id": 3, "id": "697195462", "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
-    );
-    // The artist page, its pictures, its failure and the artist references.
+    // The artist page, its failure and the artist references.
     let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
@@ -1797,17 +1787,7 @@ fn apple_outbound_messages_have_exact_json() {
         (ArtistArtKind::Song, "song"),
         (ArtistArtKind::Similar, "similar"),
     ] {
-        let art = Outbound::AppleArtistArt {
-            request: 5,
-            kind,
-            id: banana_core::ids::CatalogId::new("2001").unwrap(),
-            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".to_owned(),
-        };
-        assert_eq!(
-            serde_json::to_value(&art).unwrap(),
-            json!({"op": "appleArtistArt", "payload": {"request": 5, "kind": wire, "id": "2001",
-                "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}})
-        );
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(wire));
     }
     for (code, wire) in [
         (AppleArtistFailure::AppleUnavailable, "appleUnavailable"),
@@ -2160,13 +2140,25 @@ fn search_contract_fixture_matches_the_wire_types() {
         detail: None,
         code,
     };
-    let art = |art_key: &str, resource_id: &str, hash: &str| Outbound::AppleBrowseArt {
-        provider: ResourceProvider::AppleMusic,
-        generation: 2,
-        collection: collection.clone(),
-        art_key: AppleBrowseArtKey::new(art_key).unwrap(),
-        resource_id: resource_id.into(),
-        art_url: format!("/art/{hash}.jpg"),
+    let art = |key: &str, id: &str, hash: &str| Outbound::AppleArtPage {
+        generation: 1,
+        page: ArtPage::Browse {
+            generation: 2,
+            collection: collection.clone(),
+        },
+        items: vec![PageArtBinding {
+            slot: ArtSlot::Item {
+                key: AppleBrowseArtKey::new(key).unwrap(),
+                id: id.into(),
+            },
+            art: ArtRecord {
+                token: ArtTokenText::from_bytes([9; 16]),
+                revision: 1,
+                state: ArtStatus::Ready,
+                art_url: Some(format!("/art/{hash}.jpg")),
+                retry_ms: None,
+            },
+        }],
     };
     let found = page(
         41,
@@ -2693,33 +2685,6 @@ fn apple_browse_outbound_messages_have_exact_json() {
             "payload": {"id": 5, "provider": "appleMusic", "generation": 0, "view": "favorites", "code": "favoritesUnavailable"}
         })
     );
-    // The browse art event: exact snake_case payload fields, typed key, collection scope and local route path.
-    let art = Outbound::AppleBrowseArt {
-        provider: ResourceProvider::AppleMusic,
-        generation: 3,
-        collection: CollectionScope {
-            provider: ResourceProvider::AppleMusic,
-            key: "c7".into(),
-            revision: 2,
-        },
-        art_key: AppleBrowseArtKey::new("b1e-4").unwrap(),
-        resource_id: "w3-1e-4".into(),
-        art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
-    };
-    assert_eq!(
-        serde_json::to_value(&art).unwrap(),
-        json!({
-            "op": "appleBrowseArt",
-            "payload": {
-                "provider": "appleMusic",
-                "generation": 3,
-                "collection": {"provider": "appleMusic", "key": "c7", "revision": 2},
-                "art_key": "b1e-4",
-                "resource_id": "w3-1e-4",
-                "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"
-            }
-        })
-    );
     // The high-resolution answer: the request it answers, the path the page showed and the local path of the large one.
     let hires = Outbound::AppleHiResArt {
         request: 5,
@@ -2997,6 +2962,76 @@ fn cover_demand_and_misses_decode_from_the_page_only_and_within_their_bounds() {
             );
         }
     }
+}
+
+#[test]
+fn a_page_cover_message_names_its_page_and_items_and_fits_one_frame() {
+    let record = |n: u8| ArtRecord {
+        token: ArtTokenText::from_bytes([n; 16]),
+        revision: u32::MAX,
+        state: ArtStatus::Ready,
+        art_url: Some(format!("/art/{}.jpg", "f".repeat(32))),
+        retry_ms: Some(u32::MAX),
+    };
+    let page = ArtPage::Browse {
+        generation: 3,
+        collection: CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c7".into(),
+            revision: 2,
+        },
+    };
+    let one = Outbound::AppleArtPage {
+        generation: 4,
+        page: page.clone(),
+        items: vec![PageArtBinding {
+            slot: ArtSlot::Item {
+                key: AppleBrowseArtKey::new("b1-0").unwrap(),
+                id: "w3-1-0".into(),
+            },
+            art: ArtRecord {
+                state: ArtStatus::Registered,
+                art_url: None,
+                retry_ms: None,
+                ..record(1)
+            },
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&one).unwrap(),
+        json!({"op": "appleArtPage", "payload": {
+            "generation": 4,
+            "page": {"kind": "browse", "generation": 3,
+                "collection": {"provider": "appleMusic", "key": "c7", "revision": 2}},
+            "items": [{
+                "slot": {"kind": "item", "key": "b1-0", "id": "w3-1-0"},
+                "art": {"token": "01".repeat(16), "revision": u32::MAX, "state": "registered"}
+            }]
+        }})
+    );
+    let id = banana_core::ids::CatalogId::new("10").unwrap();
+    let picture = ArtSlot::Picture {
+        role: ArtistArtKind::Song,
+        id,
+    };
+    assert_eq!(
+        serde_json::to_value((ArtPage::Search { query: 9 }, picture)).unwrap(),
+        json!([{"kind": "search", "query": 9}, {"kind": "picture", "role": "song", "id": "10"}])
+    );
+    let full = Outbound::AppleArtPage {
+        generation: u32::MAX,
+        page,
+        items: (0..MAX_ART_RECORDS as u8)
+            .map(|n| PageArtBinding {
+                slot: ArtSlot::Item {
+                    key: AppleBrowseArtKey::new("k".repeat(64)).unwrap(),
+                    id: "r".repeat(64),
+                },
+                art: record(n),
+            })
+            .collect(),
+    };
+    assert!(encode(&full).unwrap().len() < MAX_FRAME_BYTES);
 }
 
 #[test]

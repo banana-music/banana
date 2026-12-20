@@ -151,13 +151,6 @@ pub enum AppleEvent {
         query_id: u32,
         busy: bool,
     },
-    /// The cover of one result of an earlier `SearchResults`, as an `/art/` route path. The router sends it on only for a
-    /// track of that search, once, and while that search is among the latest [`SEARCH_ART_QUERIES`].
-    SearchArt {
-        query_id: u32,
-        id: CatalogId,
-        path: String,
-    },
     /// The page of one artist, the answer to an `Artist` request. Its songs also fill the allowlist, and the artist and the
     /// similar artists it names join the artists the page may open.
     ArtistPage {
@@ -190,14 +183,6 @@ pub enum AppleEvent {
         request: u32,
         failure: AppleMixFailure,
     },
-    /// A picture on an artist page, as an `/art/` route path. The router sends it on only for the artist, an album or a song
-    /// that page named, once, and while that page is among the latest [`ARTIST_ART_PAGES`].
-    ArtistArt {
-        request: u32,
-        kind: ArtistArtKind,
-        id: CatalogId,
-        path: String,
-    },
     /// The high-resolution cover for a page request: the path the page showed and the large image's path.
     HiResArt {
         request: u32,
@@ -213,6 +198,14 @@ pub enum AppleEvent {
     QueueArt {
         account: u32,
         items: Vec<banana_ipc::QueueArtBinding>,
+    },
+    /// The covers of the items of one page, sent after it. The router passes on only those of a page it still holds and of
+    /// items that page named. `scope` is the worker's page record of a browse page.
+    PageArt {
+        account: u32,
+        scope: Option<u64>,
+        page: banana_ipc::ArtPage,
+        items: Vec<banana_ipc::PageArtBinding>,
     },
     /// Covers somebody needs whose state changed.
     ArtState {
@@ -257,16 +250,6 @@ pub enum AppleEvent {
         generation: u64,
         scope: u64,
     },
-    /// The cover of one browse row or card as an `/art/` route path. The router sends it on only while the page scope
-    /// that issued `art_key` is live and the key still names `resource_id` in `collection`.
-    BrowseArt {
-        generation: u64,
-        collection: CollectionScope,
-        scope: u64,
-        art_key: AppleBrowseArtKey,
-        resource_id: String,
-        path: String,
-    },
     /// A real song count for one playlist card of a live browse page scope.
     BrowseMeta {
         generation: u64,
@@ -309,9 +292,9 @@ pub(super) struct Apple {
     /// through a browse page and names that worker page record.
     allowed: HashMap<TrackIdentity, AllowedTrack>,
     allowed_order: VecDeque<TrackIdentity>,
-    /// The latest searches and the catalog ids of their results that have no cover sent yet, oldest search first. A cover
-    /// is accepted only for a search and a track in here, and once.
-    search_art: VecDeque<(u32, HashSet<String>)>,
+    /// The latest searches and the catalog ids of their results, oldest search first. A cover is accepted only for a search
+    /// and a track in here.
+    pub(super) search_art: VecDeque<(u32, HashSet<String>)>,
     /// The artists the page may open, and the order to forget them in.
     artists: HashSet<CatalogId>,
     artist_order: VecDeque<CatalogId>,
@@ -327,15 +310,15 @@ pub(super) struct Apple {
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
     /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
     hires_requests: VecDeque<(u32, String)>,
-    /// The latest artist pages and the pictures of each that are not sent yet: the artist, its albums and its songs by kind
-    /// and catalog id. A picture is accepted only for a page and an item in here, and once.
-    artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,
+    /// The latest artist pages and the pictures each can have: the artist, its albums and its songs by kind and catalog id.
+    /// A picture is accepted only for a page and an item in here.
+    pub(super) artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,
     /// The worker's browse account generation and enabled collections.
     browse_generation: u64,
     browse_enabled: AppleBrowseEnabled,
     /// Live browse art bindings by page scope: the exact generation, collection scope and art key to resource id map
     /// the accepted page carried. Entries go with their scope, refresh, eviction or account generation change.
-    browse_art: HashMap<u64, BrowseArtScope>,
+    pub(super) browse_art: HashMap<u64, BrowseArtScope>,
     state: Option<(AppleState, Option<AppleReason>)>,
     click: Option<u32>,
     /// An accepted Sign in click is waiting for the worker's status.
@@ -403,10 +386,10 @@ impl std::fmt::Debug for Apple {
 
 /// One live browse page scope's art bindings: a page's art key names one row occurrence key or card reference id.
 #[derive(Clone, Debug)]
-struct BrowseArtScope {
-    generation: u64,
-    collection: CollectionScope,
-    keys: HashMap<AppleBrowseArtKey, String>,
+pub(super) struct BrowseArtScope {
+    pub(super) generation: u64,
+    pub(super) collection: CollectionScope,
+    pub(super) keys: HashMap<AppleBrowseArtKey, String>,
     /// Library playlist card reference ids of this page, the only ids a track count metadata event may name.
     playlists: HashSet<String>,
 }
@@ -564,26 +547,6 @@ impl Router {
                 }
                 vec![Outbound::AppleSearchResults { query_id, tracks }]
             }
-            AppleEvent::SearchArt { query_id, id, path } => {
-                // The path is checked first, so a refused one does not use up the track's one cover.
-                if !is_art_path(&path) {
-                    return Vec::new();
-                }
-                let waiting = self
-                    .apple
-                    .search_art
-                    .iter_mut()
-                    .find(|(known, _)| *known == query_id)
-                    .is_some_and(|(_, ids)| ids.remove(id.as_str()));
-                if !waiting {
-                    return Vec::new();
-                }
-                vec![Outbound::AppleSearchArt {
-                    query_id,
-                    id: id.as_str().to_owned(),
-                    art_url: path,
-                }]
-            }
             AppleEvent::ArtistPage {
                 request,
                 artist,
@@ -709,32 +672,6 @@ impl Router {
                     play_excluded,
                 }]
             }
-            AppleEvent::ArtistArt {
-                request,
-                kind,
-                id,
-                path,
-            } => {
-                // The path is checked first, so a refused one does not use up the picture's one message.
-                if !is_art_path(&path) {
-                    return Vec::new();
-                }
-                let waiting = self
-                    .apple
-                    .artist_art
-                    .iter_mut()
-                    .find(|(known, _)| *known == request)
-                    .is_some_and(|(_, pictures)| pictures.remove(&(kind, id.as_str().to_owned())));
-                if !waiting {
-                    return Vec::new();
-                }
-                vec![Outbound::AppleArtistArt {
-                    request,
-                    kind,
-                    id,
-                    art_url: path,
-                }]
-            }
             AppleEvent::ArtistFailed { request, failure } => {
                 if self.take_artist_request(request).is_none() {
                     return Vec::new();
@@ -852,6 +789,12 @@ impl Router {
                 }]
             }
             AppleEvent::QueueArt { account, items } => self.queue_art_bindings(account, items),
+            AppleEvent::PageArt {
+                account,
+                scope,
+                page,
+                items,
+            } => self.page_art(account, scope, &page, items),
             AppleEvent::ArtState { account, records } => self.art_state(account, records),
             AppleEvent::HiResArtFailed { request } => {
                 self.apple.hires_requests.retain(|(id, _)| *id != request);
@@ -995,41 +938,6 @@ impl Router {
                     self.retire_browse_scope(scope);
                 }
                 Vec::new()
-            }
-            AppleEvent::BrowseArt {
-                generation,
-                collection,
-                scope,
-                art_key,
-                resource_id,
-                path,
-            } => {
-                if generation != self.apple.browse_generation
-                    || collection.provider != ResourceProvider::AppleMusic
-                    || !is_art_path(&path)
-                {
-                    return Vec::new();
-                }
-                let live = self.apple.browse_art.get(&scope).is_some_and(|binding| {
-                    binding.generation == generation
-                        && binding.collection == collection
-                        && binding.collection.provider == ResourceProvider::AppleMusic
-                        && binding
-                            .keys
-                            .get(&art_key)
-                            .is_some_and(|known| known == &resource_id)
-                });
-                if !live {
-                    return Vec::new();
-                }
-                vec![Outbound::AppleBrowseArt {
-                    provider: ResourceProvider::AppleMusic,
-                    generation,
-                    collection,
-                    art_key,
-                    resource_id,
-                    art_url: path,
-                }]
             }
             AppleEvent::BrowseMeta {
                 generation,
@@ -2801,16 +2709,46 @@ mod tests {
 
     const COVER: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
 
-    fn cover(router: &mut Router, query_id: u32, id: &str, path: &str) -> Vec<Outbound> {
-        router.apple_event(AppleEvent::SearchArt {
-            query_id,
+    /// Names one cover that is held, and says what of it reaches the page: nothing, or one message with the path.
+    fn tell_cover(
+        router: &mut Router,
+        scope: Option<u64>,
+        page: banana_ipc::ArtPage,
+        slot: banana_ipc::ArtSlot,
+        path: &str,
+    ) -> Vec<Outbound> {
+        let mut out = router.apple_event(AppleEvent::PageArt {
+            account: 1,
+            scope,
+            page,
+            items: vec![banana_ipc::PageArtBinding {
+                slot,
+                art: art(1, banana_ipc::ArtStatus::Ready, Some(path)),
+            }],
+        });
+        out.retain(|message| match message {
+            Outbound::AppleArtPage { items, .. } => items.iter().any(|i| i.art.art_url.is_some()),
+            other => panic!("{other:?}"),
+        });
+        out
+    }
+
+    fn cover(router: &mut Router, query: u32, id: &str, path: &str) -> Vec<Outbound> {
+        let slot = banana_ipc::ArtSlot::Picture {
+            role: ArtistArtKind::Song,
             id: CatalogId::new(id).unwrap(),
-            path: path.to_owned(),
-        })
+        };
+        tell_cover(
+            router,
+            None,
+            banana_ipc::ArtPage::Search { query },
+            slot,
+            path,
+        )
     }
 
     #[test]
-    fn a_cover_goes_to_the_page_only_for_a_listed_search_and_track_and_only_once() {
+    fn a_cover_goes_to_the_page_only_for_a_listed_search_and_track() {
         let (mut router, _) = router();
         // Nothing is listed yet: a cover for a search nobody answered is dropped.
         assert!(cover(&mut router, 4, "10", COVER).is_empty());
@@ -2819,12 +2757,13 @@ mod tests {
         assert!(
             matches!(
                 out.as_slice(),
-                [Outbound::AppleSearchArt { query_id: 4, id, art_url }] if id == "10" && art_url == COVER
+                [Outbound::AppleArtPage { page: banana_ipc::ArtPage::Search { query: 4 }, items, .. }]
+                    if items.len() == 1 && items[0].art.art_url.as_deref() == Some(COVER)
             ),
             "{out:?}"
         );
-        // The same cover again, a track the search did not return and another search: all dropped.
-        assert!(cover(&mut router, 4, "10", COVER).is_empty(), "once");
+        // It may be told again. A track the search did not return and another search: both dropped.
+        assert_eq!(cover(&mut router, 4, "10", COVER).len(), 1);
         assert!(
             cover(&mut router, 4, "99", COVER).is_empty(),
             "not a result"
@@ -2838,7 +2777,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_must_be_a_local_art_path_and_a_refused_one_does_not_use_up_the_track() {
+    fn a_cover_must_be_a_local_art_path() {
         let (mut router, _) = router();
         search_results(&mut router, 4, vec![apple("10", "t")]);
         for bad in [
@@ -3011,12 +2950,17 @@ mod tests {
         id: &str,
         path: &str,
     ) -> Vec<Outbound> {
-        router.apple_event(AppleEvent::ArtistArt {
-            request,
-            kind,
+        let slot = banana_ipc::ArtSlot::Picture {
+            role: kind,
             id: cid(id),
-            path: path.to_owned(),
-        })
+        };
+        tell_cover(
+            router,
+            None,
+            banana_ipc::ArtPage::Artist { request },
+            slot,
+            path,
+        )
     }
 
     #[test]
@@ -3379,7 +3323,7 @@ mod tests {
         assert!(open_artist(&mut router, 6, "800").is_empty());
         assert_eq!(router.take_apple_requests().len(), 1);
         assert!(not_listed(&open_artist(&mut router, 7, "930"), 7));
-        // Their pictures go out once each, and only for the kind and page that named them.
+        // Their pictures go out only for the kind and page that named them.
         assert!(
             picture(&mut router, 5, ArtistArtKind::Artist, "800", COVER).is_empty(),
             "a similar artist is not the page's artist"
@@ -3388,15 +3332,13 @@ mod tests {
             picture(&mut router, 5, ArtistArtKind::Similar, "800", COVER).len(),
             1
         );
-        assert!(picture(&mut router, 5, ArtistArtKind::Similar, "800", COVER).is_empty());
         assert!(picture(&mut router, 5, ArtistArtKind::Similar, "930", COVER).is_empty());
         assert!(picture(&mut router, 6, ArtistArtKind::Similar, "900", COVER).is_empty());
-        // The latest release has its own picture, once, even when it is also one of the albums.
+        // The latest release has its own picture, also when it is one of the albums.
         assert_eq!(
             picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).len(),
             1
         );
-        assert!(picture(&mut router, 5, ArtistArtKind::Album, "500", COVER).is_empty());
     }
 
     #[test]
@@ -3627,7 +3569,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_goes_to_the_page_only_for_a_listed_page_and_item_and_only_once() {
+    fn a_picture_goes_to_the_page_only_for_a_listed_page_and_item() {
         let (mut router, _) = router();
         assert!(
             picture(&mut router, 5, ArtistArtKind::Artist, "5765", COVER).is_empty(),
@@ -3641,12 +3583,9 @@ mod tests {
         ] {
             let out = picture(&mut router, 5, kind, id, COVER);
             assert!(
-                matches!(out.as_slice(), [Outbound::AppleArtistArt { request: 5, kind: k, id: i, art_url }] if *k == kind && i.as_str() == id && art_url == COVER),
+                matches!(out.as_slice(), [Outbound::AppleArtPage { page: banana_ipc::ArtPage::Artist { request: 5 }, items, .. }]
+                    if items[0].slot == banana_ipc::ArtSlot::Picture { role: kind, id: cid(id) }),
                 "{kind:?} {id}: {out:?}"
-            );
-            assert!(
-                picture(&mut router, 5, kind, id, COVER).is_empty(),
-                "{kind:?} once"
             );
         }
         // Another page, another kind for the same id, and an id the page did not name.
@@ -3670,7 +3609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_must_be_a_local_art_path_and_a_refused_one_does_not_use_up_its_picture() {
+    fn a_picture_must_be_a_local_art_path() {
         let (mut router, _) = router();
         artist_page(&mut router, 5, vec![apple("100", "t")], Vec::new());
         for bad in [
@@ -5173,14 +5112,19 @@ mod tests {
                    art_key: &str,
                    resource_id: &str,
                    path: &str| {
-            router.apple_event(AppleEvent::BrowseArt {
-                generation,
-                collection,
-                scope,
-                art_key: AppleBrowseArtKey::new(art_key).unwrap(),
-                resource_id: resource_id.to_owned(),
-                path: path.to_owned(),
-            })
+            tell_cover(
+                router,
+                Some(scope),
+                banana_ipc::ArtPage::Browse {
+                    generation,
+                    collection,
+                },
+                banana_ipc::ArtSlot::Item {
+                    key: AppleBrowseArtKey::new(art_key).unwrap(),
+                    id: resource_id.to_owned(),
+                },
+                path,
+            )
         };
         let path = "/art/0123456789abcdef0123456789abcdef.jpg";
         // Exact wire payload for a matching row cover.
@@ -5196,14 +5140,18 @@ mod tests {
         assert_eq!(
             json_out(&out),
             serde_json::json!([{
-                "op": "appleBrowseArt",
+                "op": "appleArtPage",
                 "payload": {
-                    "provider": "appleMusic",
                     "generation": 1,
-                    "collection": {"provider": "appleMusic", "key": "c7", "revision": 2},
-                    "art_key": "b3c-0",
-                    "resource_id": "w1-60-0",
-                    "art_url": path
+                    "page": {
+                        "kind": "browse",
+                        "generation": 1,
+                        "collection": {"provider": "appleMusic", "key": "c7", "revision": 2}
+                    },
+                    "items": [{
+                        "slot": {"kind": "item", "key": "b3c-0", "id": "w1-60-0"},
+                        "art": {"token": "01".repeat(16), "revision": 1, "state": "ready", "artUrl": path}
+                    }]
                 }
             }])
         );
@@ -5219,13 +5167,9 @@ mod tests {
                 path,
             );
             assert_eq!(
-                json_out(&out)[0]["payload"]["art_key"],
-                serde_json::json!(art_key),
+                json_out(&out)[0]["payload"]["items"][0]["slot"],
+                serde_json::json!({"kind": "item", "key": art_key, "id": resource_id}),
                 "{out:?}"
-            );
-            assert_eq!(
-                json_out(&out)[0]["payload"]["resource_id"],
-                serde_json::json!(resource_id)
             );
         }
         // Matching errors, another scope, wrong key or resource, a wrong provider and bad paths all drop.
@@ -5304,7 +5248,10 @@ mod tests {
         // The binding stays live while the scope lives, so a cached page re-served after store eviction may use a new path.
         let other = "/art/ffffffffffffffffffffffffffffffff.png";
         let out = art(&mut router, 1, collection.clone(), 60, "b3c-2", "d9", other);
-        assert_eq!(json_out(&out)[0]["payload"]["art_url"], other);
+        assert_eq!(
+            json_out(&out)[0]["payload"]["items"][0]["art"]["artUrl"],
+            other
+        );
 
         // Retiring the scope drops every binding it owned.
         assert!(
@@ -5464,19 +5411,20 @@ mod tests {
         }
         let path = "/art/0123456789abcdef0123456789abcdef.jpg";
         let mut art = |key: AppleBrowseArtKey, resource_id: String| {
-            router.apple_event(AppleEvent::BrowseArt {
+            let page = banana_ipc::ArtPage::Browse {
                 generation: 1,
                 collection: browse_collection(1),
-                scope: 15,
-                art_key: key,
-                resource_id,
-                path: path.into(),
-            })
+            };
+            let slot = banana_ipc::ArtSlot::Item {
+                key,
+                id: resource_id,
+            };
+            tell_cover(&mut router, Some(15), page, slot, path)
         };
         let kept = emitted_keys[0].clone();
         let routed = art(kept.clone(), expected.get(&kept).unwrap().clone());
         assert_eq!(
-            json_out(&routed)[0]["payload"]["art_key"],
+            json_out(&routed)[0]["payload"]["items"][0]["slot"]["key"],
             serde_json::json!(kept.as_str())
         );
         let dropped = trimmed[0].clone();
@@ -7023,6 +6971,131 @@ mod tests {
         let (next, rows) = queue_request(&mut router).expect("told");
         assert_eq!(next, account + 1);
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn page_covers_go_only_to_items_of_a_page_the_host_still_holds() {
+        use banana_ipc::ArtStatus::Ready;
+        use banana_ipc::{ArtPage, ArtSlot, PageArtBinding};
+        const P: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+        let (mut router, _) = router();
+        browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
+        let request = browse_request(AppleBrowseView::LibrarySongs);
+        router.relay_with_id(200, Inbound::AppleBrowse(request.clone()));
+        router.take_apple_requests();
+        let collection = CollectionScope {
+            provider: ResourceProvider::AppleMusic,
+            key: "c7".into(),
+            revision: 2,
+        };
+        router.apple_event(AppleEvent::BrowsePage {
+            id: 200,
+            generation: 1,
+            scope: 60,
+            collection: collection.clone(),
+            request,
+            items: vec![AppleBrowseItem::Song(AppleBrowseSongRow {
+                occurrence_key: "w1-60-0".into(),
+                position: 0,
+                track: apple("701", "Row"),
+                availability: AppleRowAvailability::Playable,
+                art_key: AppleBrowseArtKey::new("b3c-0"),
+            })],
+            next_cursor: None,
+            total: None,
+        });
+        let item = |key: &str, id: &str| ArtSlot::Item {
+            key: AppleBrowseArtKey::new(key).unwrap(),
+            id: id.into(),
+        };
+        let tell = |router: &mut Router, account, scope, page: &ArtPage, slots: Vec<ArtSlot>| {
+            let items = slots
+                .into_iter()
+                .map(|slot| PageArtBinding {
+                    slot,
+                    art: art(1, Ready, Some(P)),
+                })
+                .collect();
+            router.apple_event(AppleEvent::PageArt {
+                account,
+                scope,
+                page: page.clone(),
+                items,
+            })
+        };
+        let page = ArtPage::Browse {
+            generation: 1,
+            collection: collection.clone(),
+        };
+        let good = item("b3c-0", "w1-60-0");
+        // Only the item the page named is passed on, and the same page may be told again.
+        for _ in 0..2 {
+            let out = tell(
+                &mut router,
+                1,
+                Some(60),
+                &page,
+                vec![
+                    good.clone(),
+                    item("b3c-1", "w1-60-0"),
+                    item("b3c-0", "w1-60-1"),
+                ],
+            );
+            assert!(
+                matches!(&out[..], [Outbound::AppleArtPage { generation: 1, items, .. }]
+                    if items.len() == 1 && items[0].slot == good),
+                "{out:?}"
+            );
+        }
+        let old = ArtPage::Browse {
+            generation: 1,
+            collection: CollectionScope {
+                revision: 1,
+                ..collection
+            },
+        };
+        for (account, scope, page) in [
+            (2, Some(60), &page),
+            (1, Some(61), &page),
+            (1, None, &page),
+            (1, Some(60), &old),
+        ] {
+            assert!(tell(&mut router, account, scope, page, vec![good.clone()]).is_empty());
+        }
+        // A search answer names its songs by id, and nothing else.
+        search_results(&mut router, 9, vec![apple("10", "Found")]);
+        let song = |role, id: &str| ArtSlot::Picture {
+            role,
+            id: CatalogId::new(id).unwrap(),
+        };
+        let search = ArtPage::Search { query: 9 };
+        let slots = vec![
+            song(ArtistArtKind::Song, "10"),
+            song(ArtistArtKind::Song, "11"),
+            song(ArtistArtKind::Album, "10"),
+        ];
+        let out = tell(&mut router, 1, None, &search, slots.clone());
+        assert!(
+            matches!(&out[..], [Outbound::AppleArtPage { items, .. }] if items.len() == 1),
+            "{out:?}"
+        );
+        assert!(
+            tell(
+                &mut router,
+                1,
+                None,
+                &ArtPage::Search { query: 8 },
+                slots.clone()
+            )
+            .is_empty()
+        );
+        assert!(tell(&mut router, 1, None, &ArtPage::Artist { request: 9 }, slots).is_empty());
+        // The page goes: so do its covers.
+        router.apple_event(AppleEvent::BrowseScopeRetired {
+            generation: 1,
+            scope: 60,
+        });
+        assert!(tell(&mut router, 1, Some(60), &page, vec![good]).is_empty());
     }
 
     #[test]

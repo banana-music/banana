@@ -1,13 +1,16 @@
 import {send} from '../host.js';
-import {WIRE, cleanArtBindings, cleanArtState} from '../logic/appleWire.js';
+import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
 import {UP_NEXT_CAP, npShown, onPlayerChange, upRowHtml, upShown} from '../player/nowplaying.js';
-import {recoverBrokenArt} from '../appleBrowse.js';
-import {S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover} from './art.js';
+import {AP, setThumb} from '../apple.js';
+import {AA} from '../appleArtist.js';
+import {AB, artItem, syncAppleSidebar} from '../appleBrowse.js';
+import {route} from '../router.js';
+import {Lib, S, song} from '../state.js';
+import {artArrived, artBroken, artHtml, markArtBroken, settleArt, songCover, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
-import {artFailed} from '../views/index.js';
+import {artFailed, watchCover} from '../views/index.js';
 
 /* ---------- Covers of the player ----------
    The host names the cover of every Apple song in the queue by an opaque token and says where it stands: held at a local path,
@@ -18,23 +21,34 @@ import {artFailed} from '../views/index.js';
    tokens: token -> {token, revision, state, path, missed}. entries: queue entry key -> token. Both belong to one host
    generation, which changes with the account. held: the songs that draw a cover from here.
    asked: the tokens the page asked for because their rows are on screen past the first 25; the host keeps the first 25 by
-   itself, whether or not anything shows them. Everything is memory only. */
+   itself, whether or not anything shows them. Everything is memory only.
+   spots: token -> the things on the pages that draw this cover (a card, an album, an artist's picture, a song). The host names
+   them after each page (appleArtPage); nothing is downloaded until a cover is on screen. */
 export const MAX_ENTRIES = 1024;
+/* More than eight lists of 200 rows, eight artist pages and eight searches can name at once. */
+export const MAX_SPOTS = 4096;
 export const MAX_BATCH = 64;
 /* A row that scrolled away keeps its cover this long, so scrolling back and forth asks for nothing. */
 export const RELEASE_MS = 1000;
 const SYNC_MS = 100;
 export const ART = {
- gen: null, tokens: new Map(), entries: new Map(), held: new Set(),
+ gen: null, tokens: new Map(), entries: new Map(), spots: new Map(), held: new Set(),
  sub: Math.floor(Math.random() * 0xffffffff), seq: 0, asked: new Map(), timer: 0
 };
 
-function forget() { ART.tokens.clear(); ART.entries.clear(); }
+function forget() { ART.entries.clear(); prune(); }
+function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); }
+/* Keeps the records of the covers a queue entry or a page still names. */
+function prune() {
+ while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
+ const live = new Set(ART.entries.values());
+ for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); }
+}
 const queueEntries = () => [S.cur, ...S.up].filter(Boolean);
 
 /* Takes one record in. Returns the paths that can be drawn again though they had failed. */
 function take(r) {
- if (r.state === 'stale') { ART.tokens.delete(r.token); ART.asked.delete(r.token); return; }
+ if (r.state === 'stale') { ART.tokens.delete(r.token); ART.spots.delete(r.token); ART.asked.delete(r.token); tokenArt.delete(r.token); return; }
  const known = ART.tokens.get(r.token);
  if (known && r.revision < known.revision) return;
  // The host sends the path of a picture it holds: that clears an earlier failure, and the next failure is told again.
@@ -42,6 +56,7 @@ function take(r) {
  if (path && artBroken(path)) { artArrived(path); ART.revived = true; }
  else if (path && known && known.missed) ART.revived = true;
  ART.tokens.set(r.token, {token: r.token, revision: r.revision, state: r.state, path, missed: undefined});
+ if (path) tokenArt.set(r.token, path); else tokenArt.delete(r.token);
 }
 
 /* Gives every Apple song of the queue the cover of its entry and takes it from songs that left. True when a song draws
@@ -78,36 +93,110 @@ function afterRecords() {
 export function onArtBindings(p) {
  const m = cleanArtBindings(p);
  if (!m) return;
- if (m.generation !== ART.gen) { forget(); ART.asked.clear(); ART.gen = m.generation; }
+ if (m.generation !== ART.gen) { forgetAll(); ART.asked.clear(); ART.gen = m.generation; }
  else if (m.reset) forget();
  for (const {entry, art} of m.items) {
   take(art);
   ART.entries.delete(entry); ART.entries.set(entry, art.token);
  }
  while (ART.entries.size > MAX_ENTRIES) ART.entries.delete(ART.entries.keys().next().value);
- const live = new Set(ART.entries.values());
- for (const token of ART.tokens.keys()) if (!live.has(token)) ART.tokens.delete(token);
+ prune();
  afterRecords();
+}
+
+/* ---------- Covers of the pages ---------- */
+const songOf = (ids, id) => [...ids].map(x => Lib.songs.get(x)).find(s => s && s.apple && s.identity && s.identity.catalog === id);
+/* What a slot of a page the page still holds is drawn from, as [object, field]; a song keeps it as its thumbnail. */
+function spotsOf(page, slot) {
+ const out = [];
+ if (page.kind === 'browse') {
+  if (page.generation !== AB.gen) return out;
+  for (const entry of AB.cols.values()) {
+   const c = entry.collection;
+   if (!c || c.key !== page.collection.key || c.revision !== page.collection.revision) continue;
+   const it = artItem(entry, {artKey: slot.key, resourceId: slot.id});
+   if (it) out.push([it.kind === 'song' ? Lib.songs.get(it.sid) : it, 'art']);
+  }
+ } else if (page.kind === 'search') {
+  for (const e of AP.cache.values()) if (e.id === page.query) out.push([songOf(e.ids, slot.id), 'art']);
+ } else {
+  for (const e of AA.cache.values()) {
+   if (e.id !== page.request || e.state !== 'done') continue;
+   if (slot.role === 'song') out.push([songOf(e.songs, slot.id), 'art']);
+   else if (slot.role === 'album') for (const al of [e.latest, ...e.albums]) { if (al && al.id === slot.id) out.push([al, 'art']); }
+   else if (slot.role === 'similar') out.push([e.similar.find(x => x.id === slot.id), 'art']);
+   else if (slot.id === e.key) out.push([e, slot.role === 'artist' ? 'art' : slot.role]);
+  }
+ }
+ return out.filter(([target]) => target);
+}
+/* Puts the cover of `token` where its spots keep it. A cover that is not held now leaves the last one there: it is drawn
+   until it fails. */
+function settleSpots(token) {
+ const path = tokenArt.get(token);
+ for (const [target, field] of ART.spots.get(token) || []) {
+  target[field + 'Token'] = token;
+  if (!path) continue;
+  if (target.apple && target.identity) setThumb(target, path); else target[field] = path;
+ }
+}
+export function onArtPage(p) {
+ const m = cleanArtPage(p);
+ if (!m) return;
+ if (m.generation !== ART.gen) { forgetAll(); ART.asked.clear(); ART.gen = m.generation; }
+ const told = [];
+ for (const {slot, art} of m.items) {
+  const spots = spotsOf(m.page, slot);
+  if (!spots.length) continue;
+  take(art);
+  if (art.state === 'stale') continue;
+  const known = (ART.spots.get(art.token) || []).filter(([target, field]) => !spots.some(([t, f]) => t === target && f === field));
+  ART.spots.delete(art.token); ART.spots.set(art.token, known.concat(spots));
+  settleSpots(art.token);
+  told.push(art.token);
+ }
+ prune();
+ if (told.length) { afterRecords(); lay(told, true); }
+}
+/* Lays covers that arrived on what the pages draw of them, only the picture. `named` says the drawn covers may not carry their
+   token yet: the page is then drawn again once. A large cover is drawn again too, for its large form. */
+function lay(tokens, named = false) {
+ const changed = new Set(tokens);
+ let redraw = named;
+ for (const el of $$('#view .art[data-art], #pllist .art[data-art]')) {
+  const token = el.getAttribute('data-art');
+  if (!changed.has(token)) continue;
+  const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
+  if (!path || artBroken(path) || now === path) continue;
+  if (el.getAttribute('data-big') || el.classList.contains('cover') || !patchCover(el, artHtml({art: path}))) { redraw = true; continue; }
+  watchCover(base(el));
+ }
+ syncAppleSidebar(true);
+ if (redraw) artFailed();
 }
 
 export function onArtState(p) {
  const m = cleanArtState(p);
  if (!m || m.generation !== ART.gen) return;
  let retry = 0;
+ const changed = [];
  for (const r of m.items) {
   if (!ART.tokens.has(r.token)) continue;
   // The host had no room, or every try failed: a row still on screen asks again once the host says it may.
   if (r.retryMs && ART.asked.delete(r.token)) retry = Math.max(retry, r.retryMs);
   if (r.state === 'deferred' && r.retryMs) continue;
   take(r);
+  settleSpots(r.token);
+  changed.push(r.token);
  }
  afterRecords();
+ if (changed.some(token => ART.spots.has(token))) lay(changed);
  if (retry) wait(retry);
 }
 
 /* The account went: nothing of it is drawn from here any more. */
 export function dropArtRegistry() {
- forget(); ART.asked.clear(); ART.gen = null;
+ forgetAll(); ART.asked.clear(); ART.gen = null;
  settleQueueArt();
 }
 
@@ -136,8 +225,8 @@ export function patchRows(root) {
 }
 
 /* ---------- A cover that fails to load ----------
-   One capturing listener on the document sees every picture, since error does not bubble. The views keep their own handling of
-   their own pictures; here the host is told once per path, and the player's covers fall back at once, all that show it. */
+   One capturing listener on the document sees every picture, since error does not bubble. The host is told once per path, and
+   every cover that shows it falls back at once. A cover the host did not name (a local album) just falls back. */
 const CLONES = '.song-ghost, .coverfold, .coverfly, .dd-card';
 export function reportMiss(path) {
  const bound = [...ART.tokens.values()].filter(r => r.path === path);
@@ -156,12 +245,7 @@ export function onArtError(e) {
  const path = artPath(t.getAttribute('src'));
  if (!path) return;
  reportMiss(path);
- // The view's or the sidebar list's own listener runs after this one, marks the path and draws its list again.
- if (t.closest('#view, #pllist')) { queueMicrotask(() => { if (artBroken(path)) redrawWithout(); }); return; }
- if (markArtBroken(path)) {
-  recoverBrokenArt(path);
-  if ($$('#view img, #pllist img').some(img => img.getAttribute('src') === path)) artFailed();
- }
+ if (markArtBroken(path) && (t.closest('#view, #pllist') || $$('#view img, #pllist img').some(img => img.getAttribute('src') === path))) artFailed();
  redrawWithout();
 }
 
@@ -191,6 +275,22 @@ function onScreen() {
    else if (r.bottom > box.top - height && r.top < box.bottom + height && !want.has(token)) want.set(token, 'near');
   });
  }
+ const artist = route.name === 'appleArtist' ? AA.cache.get(route.id) : null;
+ for (const token of artist ? [artist.bannerToken, artist.logoToken] : []) if (ART.tokens.has(token)) want.set(token, 'visible');
+ for (const root of [$('#view'), $('#pllist')]) {
+  if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
+  const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
+  if (!(height > 0)) continue;
+  for (const el of root.querySelectorAll('.art[data-art]')) {
+   const token = el.getAttribute('data-art');
+   if (!ART.tokens.has(token) || want.get(token) === 'visible') continue;
+   const r = el.getBoundingClientRect();
+   if (!(r.bottom > r.top)) continue;
+   const beside = r.right <= all.left || r.left >= all.right;
+   if (r.bottom > top && r.top < bottom && !beside) want.set(token, 'visible');
+   else if (r.bottom > top - height && r.top < bottom + height && r.right > all.left - all.width && r.left < all.right + all.width) want.set(token, 'near');
+  }
+ }
  return want;
 }
 function wait(ms) {
@@ -204,8 +304,9 @@ export function syncDemand(now = Date.now()) {
  const want = onScreen(), add = [], remove = [];
  let later = false;
  for (const [token, visibility] of want) {
-  const known = ART.asked.get(token);
-  if (!known || known.visibility !== visibility) add.push({token, revision: ART.tokens.get(token).revision, visibility});
+  const known = ART.asked.get(token), {revision} = ART.tokens.get(token);
+  // An item that got another picture is asked for again: the host took the first request for the old one only.
+  if (!known || known.visibility !== visibility || known.revision !== revision) add.push({token, revision, visibility});
   else known.gone = 0;
  }
  for (const [token, known] of ART.asked) {
@@ -217,20 +318,20 @@ export function syncDemand(now = Date.now()) {
   const adds = add.splice(0, MAX_BATCH), removes = remove.splice(0, MAX_BATCH - adds.length);
   const id = send(WIRE.in.artDemand, {generation: ART.gen, subscription: ART.sub, sequence: ++ART.seq, add: adds, remove: removes});
   if (!Number.isSafeInteger(id)) return;
-  for (const {token, visibility} of adds) ART.asked.set(token, {visibility, gone: 0});
+  for (const {token, revision, visibility} of adds) ART.asked.set(token, {visibility, revision, gone: 0});
   for (const token of removes) ART.asked.delete(token);
  }
  if (later) ART.timer = wait(RELEASE_MS);
 }
 export function scheduleDemand() {
- if (ART.gen === null || (!ART.asked.size && S.up.length <= UP_NEXT_CAP)) return;
+ if (ART.gen === null || (!ART.asked.size && !ART.spots.size && S.up.length <= UP_NEXT_CAP)) return;
  clearTimeout(ART.timer);
  ART.timer = wait(SYNC_MS);
 }
 export function onListScroll(e) {
  const t = e && e.target;
- if (!t || !t.classList || !t.classList.contains('uplist')) return;
- grow(t);
+ if (!t || t.nodeType === 3) return;
+ if (t.classList && t.classList.contains('uplist')) grow(t);
  scheduleDemand();
 }
 

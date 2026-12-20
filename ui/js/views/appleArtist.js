@@ -49,16 +49,16 @@ function topRow(sid, ctx, years) {
  const playing = S.cur && S.cur.song === sid;
  const heart = likeableSong(s) ? heartBtn(sid, 'topheart') : '';
  return '<div class="toprow" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
-  '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
+  '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art, token: s.artToken}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
   '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button>' + heart + '</div>';
 }
 
 /* An album of this page as the card item the Apple browse cards use, so its Open, Play and More work as they do on Home. */
-const albumItem = (a, artist) => ({kind: 'card', ref: a.ref, title: a.name, subtitle: [artist, a.year].filter(Boolean).join(' · '), trackCount: a.trackCount, art: a.art});
+const albumItem = (a, artist) => ({kind: 'card', ref: a.ref, title: a.name, subtitle: [artist, a.year].filter(Boolean).join(' · '), trackCount: a.trackCount, art: a.art, artToken: a.artToken});
 
 function latestHtml(a, artist, key) {
  const date = a.released ? longDate(a.released) : a.year ? String(a.year) : '';
- const cover = artHtml({cover: fallbackCover(a.id), art: a.art});
+ const cover = artHtml({cover: fallbackCover(a.id), art: a.art, token: a.artToken});
  const head = '<section class="latest" aria-label="' + esc(ARTIST_LINES.latest) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.latest) + '</h2></div>';
  const tail = (date ? '<div class="d">' + esc(date) + '</div>' : '');
  const count = a.trackCount ? '<div class="s">' + esc(plural(a.trackCount, 'song', 'songs')) + '</div>' : '';
@@ -74,7 +74,7 @@ function albumCardHtml(a, artist, key) {
  const sub = [artist, a.year].filter(Boolean).join(' · ');
  if (a.ref) return appleCard(albumItem(a, artist), null, esc(key));
  // Its full name is its tooltip and the label of the group.
- return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
+ return '<div class="card" role="group" aria-label="' + esc(a.name + ', ' + sub) + '"><span class="cv">' + artHtml({cover: fallbackCover(a.id), art: a.art, token: a.artToken}) + '</span><span class="t two" title="' + esc(a.name) + '">' + esc(a.name) + '</span><span class="s">' + esc(sub) + '</span></div>';
 }
 
 /* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
@@ -95,7 +95,7 @@ export function viewAppleArtist(id) {
   const retry = e.error === 'notFound' || e.error === 'notListed' ? '' : '<p><button class="btn ghost" data-act="appleArtistRetry" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button></p>';
   return head(ARTIST_LINES.title) + '<div class="empty"><p class="warn" role="status">' + esc(text) + '</p>' + retry + '</div>';
  }
- const src = {cover: personCover(id), art: e.art};
+ const src = {cover: personCover(id), art: e.art, token: e.artToken};
  setTint(coverTint(src), 'glow');
  const ids = e.songs;
  const ctx = {key: 'appleArtist:' + id, ids, src: ids.length ? {kind: SOURCE_KIND, id, title: e.name} : null};
@@ -108,9 +108,9 @@ export function viewAppleArtist(id) {
  // load falls back to the plain avatar and the visible artist name, never a placeholder in place of the name.
  const bannerOk = !!e.banner && !artBroken(e.banner);
  const logoOk = !!e.logo && !artBroken(e.logo);
- const banner = bannerOk ? artHtml({art: e.banner}, 'artistbanner') : '';
+ const banner = bannerOk ? artHtml({art: e.banner, token: e.bannerToken}, 'artistbanner') : '';
  const title = logoOk
-  ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo}) + '</span>'
+  ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
   : esc(e.name);
  let html = '<div class="arthead' + (bannerOk ? ' hasbanner' : '') + '">' + banner + artHtml(src, 'avatar') + '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>' + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
  // The empty state is for a page with nothing at all: similar artists alone still make a page with links to open.
@@ -127,7 +127,7 @@ export function viewAppleArtist(id) {
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.
  const fans = e.similar.slice(0, circleCols);
  if (fans.length) {
-  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span></div>').join('');
+  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art, token: o.artToken}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span></div>').join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.fans) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.fans) + '</h2></div><div class="shelf" data-cols="' + circleCols + '">' + circles + '</div></section>';
  }
  return html;

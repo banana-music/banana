@@ -929,6 +929,8 @@ struct Rig {
     link: Link,
     fetcher: Arc<Fetcher>,
     diagnostics: Arc<Mutex<Vec<String>>>,
+    /// Set when a page shows every cover it is told of: the account number and the last demand it sent.
+    page: Option<(u32, u32)>,
 }
 
 fn new_rig(playable: &[&'static str]) -> Rig {
@@ -957,13 +959,102 @@ fn new_rig(playable: &[&'static str]) -> Rig {
         link,
         fetcher,
         diagnostics,
+        page: None,
     }
 }
 
+thread_local! {
+    /// The items each token was named for on the rig's page.
+    static PLACES: std::cell::RefCell<HashMap<[u8; 16], Vec<Place>>> = std::cell::RefCell::default();
+}
+
+/// An item of a page that can have a cover.
+type Place = (Option<u64>, ArtPage, ArtSlot);
+
 impl Rig {
+    /// From now on a page shows every cover the worker names, and asks for the ones it does not have.
+    fn showing(mut self) -> Self {
+        self.page = Some((0, 0));
+        self.show(&mut Vec::new(), 0);
+        self
+    }
+
+    /// The page's side of what `out` says from `from` on. It also gives the account number again after an account change,
+    /// as the host does.
+    fn show(&mut self, out: &mut Vec<WorkerOut>, from: usize) {
+        let Some((mut account, mut sequence)) = self.page else {
+            return;
+        };
+        let mut from = from;
+        loop {
+            if self.worker.art_account.is_none() {
+                account += 1;
+                self.worker.handle(queue_art(account, &[]), out);
+            }
+            let mut wants = Vec::new();
+            PLACES.with_borrow_mut(|places| {
+                for event in events(&out[from..]) {
+                    match event {
+                        AppleEvent::PageArt {
+                            scope, page, items, ..
+                        } => {
+                            for item in items {
+                                let place = (*scope, page.clone(), item.slot.clone());
+                                let known = places.entry(item.art.token.bytes()).or_default();
+                                if !known.contains(&place) {
+                                    known.push(place);
+                                }
+                                if item.art.state != ArtStatus::Ready {
+                                    wants.push(ArtWant {
+                                        token: item.art.token.clone(),
+                                        revision: item.art.revision,
+                                        visibility: ArtVisibility::Visible,
+                                    });
+                                }
+                            }
+                        }
+                        AppleEvent::BrowseScopeRetired { scope: gone, .. } => {
+                            for known in places.values_mut() {
+                                known.retain(|(scope, ..)| *scope != Some(*gone));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            from = out.len();
+            if wants.is_empty() {
+                break;
+            }
+            for add in wants.chunks(MAX_DEMAND_BATCH) {
+                sequence += 1;
+                let demand = AppleRequest::ArtDemand(AppleArtDemand {
+                    generation: account,
+                    subscription: 1,
+                    sequence,
+                    add: add.to_vec(),
+                    remove: Vec::new(),
+                });
+                self.worker.handle(WorkerMsg::Requests(vec![demand]), out);
+            }
+        }
+        self.page = Some((account, sequence));
+    }
+
+    /// A search answer with these songs.
+    fn search_covers(&mut self, query: u32, songs: &[AppleSong], out: &mut Vec<WorkerOut>) {
+        let from = out.len();
+        self.worker.register_songs(songs);
+        let pictures = self.worker.song_pictures(songs);
+        self.worker
+            .tell_pictures(ArtPage::Search { query }, pictures, out);
+        self.show(out, from);
+    }
+
     fn send(&mut self, message: WorkerMsg) -> Vec<WorkerOut> {
         let mut out = Vec::new();
         self.worker.handle(message, &mut out);
+        self.show(&mut out, 0);
         out
     }
 
@@ -973,10 +1064,12 @@ impl Rig {
         let mut seen = Vec::new();
         while !done(&seen) {
             assert!(Instant::now() < end, "timed out; saw {seen:?}");
+            let from = seen.len();
             while let Ok(message) = self.rx.try_recv() {
                 self.worker.handle(message, &mut seen);
             }
             self.worker.poll(&mut seen);
+            self.show(&mut seen, from);
             std::thread::sleep(Duration::from_millis(5));
         }
         seen
@@ -1384,13 +1477,46 @@ fn answer_search(rig: &Rig, ids: &[&str], art: Art) {
     answers.search_art = art;
 }
 
-/// The covers in some output: query, track id and route path, in order.
+/// Each item of a page that has its cover in some output, once, with the path.
+fn shown(out: &[WorkerOut]) -> Vec<(Place, String)> {
+    let mut shown = Vec::new();
+    let mut add = |place: Place, path: &Option<String>| {
+        if let Some(path) = path {
+            let cover = (place, path.clone());
+            if !shown.contains(&cover) {
+                shown.push(cover);
+            }
+        }
+    };
+    for event in events(out) {
+        match event {
+            AppleEvent::PageArt {
+                scope, page, items, ..
+            } => {
+                for item in items {
+                    add((*scope, page.clone(), item.slot.clone()), &item.art.art_url);
+                }
+            }
+            AppleEvent::ArtState { records, .. } => PLACES.with_borrow(|places| {
+                for record in records {
+                    for place in places.get(&record.token.bytes()).into_iter().flatten() {
+                        add(place.clone(), &record.art_url);
+                    }
+                }
+            }),
+            _ => {}
+        }
+    }
+    shown
+}
+
+/// The covers of search results in some output: query, track id and route path, in order.
 fn covers(out: &[WorkerOut]) -> Vec<(u32, String, String)> {
-    events(out)
+    shown(out)
         .into_iter()
-        .filter_map(|e| match e {
-            AppleEvent::SearchArt { query_id, id, path } => {
-                Some((*query_id, id.as_str().to_owned(), path.clone()))
+        .filter_map(|((_, page, slot), path)| match (page, slot) {
+            (ArtPage::Search { query }, ArtSlot::Picture { id, .. }) => {
+                Some((query, id.as_str().to_owned(), path))
             }
             _ => None,
         })
@@ -1416,15 +1542,15 @@ fn numbered(prefix: &str, count: usize) -> Vec<String> {
 
 #[test]
 fn search_results_go_out_first_without_art_then_each_cover_names_its_query_and_track() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     answer_search(&rig, &["101", "102"], Art::Own);
     rig.send(search(7));
     let first = rig.until(|seen| !events(seen).is_empty());
     assert!(
         matches!(
-            events(&first)[..],
-            [AppleEvent::SearchResults { query_id: 7, .. }]
-        ),
+            events(&first)[0],
+            AppleEvent::SearchResults { query_id: 7, .. }
+        ) && covers(&first).is_empty(),
         "the tracks are the first thing out, with no cover yet: {first:?}"
     );
     let rest = rig.until(|seen| covers(seen).len() == 2);
@@ -1451,7 +1577,7 @@ fn search_results_go_out_first_without_art_then_each_cover_names_its_query_and_t
 
 #[test]
 fn results_with_no_artwork_start_no_download() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.send(search(7));
     let out = rig.until(|seen| !events(seen).is_empty());
     assert_eq!(events(&out).len(), 1);
@@ -1462,7 +1588,7 @@ fn results_with_no_artwork_start_no_download() {
 
 #[test]
 fn an_image_wanted_by_several_tracks_is_fetched_once_and_each_track_gets_its_cover() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     answer_search(&rig, &["101", "102", "103"], Art::Shared);
     rig.send(search(7));
     let out = rig.until(|seen| covers(seen).len() == 3);
@@ -1485,88 +1611,50 @@ fn an_image_wanted_by_several_tracks_is_fetched_once_and_each_track_gets_its_cov
 }
 
 #[test]
-fn only_the_first_results_get_a_thumbnail_and_only_a_few_download_at_once() {
-    let mut rig = new_rig(&[]);
+fn every_result_gets_its_cover_and_only_a_few_download_at_once() {
+    let mut rig = new_rig(&[]).showing();
     let ids = numbered("3", 40);
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     answer_search(&rig, &refs, Art::Own);
     rig.send(search(7));
-    let out = rig.until(|seen| covers(seen).len() == MAX_THUMBS);
-    let late = rig.drain(Duration::from_millis(300));
-    assert!(covers(&late).is_empty(), "no cover past the limit");
-    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), MAX_THUMBS);
+    let out = rig.until(|seen| covers(seen).len() == 40);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 40);
     let got: HashSet<String> = covers(&out).into_iter().map(|(_, id, _)| id).collect();
-    assert_eq!(got, ids[..MAX_THUMBS].iter().cloned().collect());
+    assert_eq!(got, ids.iter().cloned().collect());
     let most = rig.fetcher.most.load(Ordering::SeqCst);
     assert!(
         (2..=MAX_BACKGROUND_ART_DOWNLOADS).contains(&most),
         "downloads run side by side, but never more than {MAX_BACKGROUND_ART_DOWNLOADS}: {most}"
     );
     assert!(rig.worker.art_running.is_empty());
-    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_waiters.is_empty());
-}
-
-#[test]
-fn waiting_thumbnails_are_bounded_and_the_oldest_waiting_one_goes_first() {
-    let mut rig = new_rig(&[]);
-    let mut out = Vec::new();
-    let all: Vec<Vec<String>> = (0..14)
-        .map(|q| numbered(&format!("{q}-"), MAX_THUMBS))
-        .collect();
-    for (q, ids) in all.iter().enumerate() {
-        let songs = songs_with_art(ids, Art::Own);
-        rig.worker.queue_thumbs(q as u32 + 1, &songs, &mut out);
-    }
-    // 100 images were asked for; four are downloading and no more than the cap are waiting.
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    assert_eq!(
-        rig.worker.art_waiters.len(),
-        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
-        "a dropped image keeps no waiter"
-    );
-    // The oldest waiting images went: the first search's, after its first four that were already downloading.
-    let waiting: HashSet<&str> = rig
-        .worker
-        .art_queue
-        .iter()
-        .map(|url| url.as_str())
-        .collect();
-    assert!(!waiting.contains(thumb_url("0-10", Art::Own).as_str()));
-    assert!(waiting.contains(thumb_url("3-24", Art::Own).as_str()));
-    assert!(covers(&out).is_empty());
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
 fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
     for (broken, size) in [(true, 0), (false, COVER_MAX_BYTES as usize + 1)] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         rig.fetcher.broken.store(broken, Ordering::SeqCst);
         rig.fetcher.size.store(size, Ordering::SeqCst);
         answer_search(&rig, &["101", "102"], Art::Own);
         rig.send(search(7));
         let out = rig.until(|seen| !events(seen).is_empty());
-        assert!(matches!(
-            events(&out)[..],
-            [AppleEvent::SearchResults { .. }]
-        ));
-        let fetcher = Arc::clone(&rig.fetcher);
-        let late = rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 2);
-        let mut late = late;
-        late.extend(rig.drain(Duration::from_millis(300)));
+        assert!(matches!(events(&out)[0], AppleEvent::SearchResults { .. }));
+        // A broken one is asked for again only after a second; a big one is tried at the two smaller sides at once.
+        let late = rig.drain(Duration::from_millis(600));
+        let tries = if broken { 2 } else { 6 };
+        assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), tries);
         assert!(covers(&late).is_empty(), "{late:?}");
         assert!(rig.worker.art_running.is_empty());
-        assert!(rig.worker.art_waiters.is_empty());
         // A good image after that works again.
         rig.fetcher.broken.store(false, Ordering::SeqCst);
         rig.fetcher.size.store(0, Ordering::SeqCst);
         answer_search(&rig, &["103"], Art::Own);
         rig.send(search(8));
-        let out = rig.until(|seen| covers(seen).len() == 1);
-        assert_eq!(covers(&out)[0].0, 8);
+        rig.until(|seen| covers(seen).iter().any(|(query, ..)| *query == 8));
     }
     // A thumbnail is held to the small limit; the same size is fine for the now playing art.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher
         .size
         .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
@@ -1585,7 +1673,7 @@ fn a_thumbnail_that_fails_or_is_too_big_gives_no_cover_and_frees_its_thread() {
 
 #[test]
 fn the_song_that_plays_from_a_result_reuses_the_thumbnail_without_another_download() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     answer_search(&rig, &["101"], Art::Own);
     rig.send(search(7));
     let out = rig.until(|seen| covers(seen).len() == 1);
@@ -1641,28 +1729,20 @@ fn arts(out: &[WorkerOut]) -> Vec<(EntryId, String)> {
         .collect()
 }
 
-/// The browse cover events in some output: generation, collection, scope, art key, resource id and route path.
+/// The covers of browse items in some output: generation, collection, scope, art key, resource id and route path.
 fn browse_arts(
     out: &[WorkerOut],
 ) -> Vec<(u64, CollectionScope, u64, AppleBrowseArtKey, String, String)> {
-    events(out)
+    shown(out)
         .into_iter()
-        .filter_map(|e| match e {
-            AppleEvent::BrowseArt {
-                generation,
-                collection,
-                scope,
-                art_key,
-                resource_id,
-                path,
-            } => Some((
-                *generation,
-                collection.clone(),
-                *scope,
-                art_key.clone(),
-                resource_id.clone(),
-                path.clone(),
-            )),
+        .filter_map(|((scope, page, slot), path)| match (page, slot) {
+            (
+                ArtPage::Browse {
+                    generation,
+                    collection,
+                },
+                ArtSlot::Item { key, id },
+            ) => Some((generation, collection, scope?, key, id, path)),
             _ => None,
         })
         .collect()
@@ -1686,7 +1766,7 @@ fn item_resource_id(item: &AppleBrowseItem) -> Option<String> {
 
 #[test]
 fn a_search_thumbnail_and_the_playing_song_share_one_download_search_first() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(400, Ordering::SeqCst);
     answer_search(&rig, &["101"], Art::Own);
     rig.send(search(7));
@@ -1707,16 +1787,13 @@ fn a_search_thumbnail_and_the_playing_song_share_one_download_search_first() {
     assert_eq!(art.len(), 1);
     assert_eq!(art[0].0, EntryId::from_raw(1));
     assert!(art[0].1.starts_with("/art/") && art[0].1.ends_with(".png"));
-    assert_ne!(
-        art[0].1, cover,
-        "the playing song has a copy in the list that searches do not touch"
-    );
+    assert!(rig.worker.art.store.holds(&cover) && rig.worker.art.store.holds(&art[0].1));
     assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.art_in_flight.is_empty());
 }
 
 #[test]
 fn a_search_thumbnail_and_the_playing_song_share_one_download_playback_first() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(400, Ordering::SeqCst);
     rig.send(load(Some(slot(1, "101")), [None, None]));
     rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
@@ -1734,46 +1811,43 @@ fn a_search_thumbnail_and_the_playing_song_share_one_download_playback_first() {
     got.sort();
     assert_eq!(got, [(7, "101".to_owned()), (7, "102".to_owned())]);
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
+    assert!(rig.worker.art_in_flight.is_empty());
 }
 
 #[test]
 fn an_image_too_big_for_a_thumbnail_is_still_fetched_for_the_playing_song() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(300, Ordering::SeqCst);
-    rig.fetcher
-        .size
-        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
+    *rig.fetcher.big_contains.lock().unwrap() = vec!["300x300"];
     answer_search(&rig, &["101"], Art::Own);
     rig.send(search(7));
     rig.until(|seen| !events(seen).is_empty());
     rig.send(load(Some(slot(1, "101")), [None, None]));
     rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
-    let out = rig.until(|seen| !arts(seen).is_empty());
-    assert!(
-        covers(&out).is_empty(),
-        "the thumbnail was too big: no cover"
-    );
-    let late = rig.drain(Duration::from_millis(200));
-    assert!(covers(&late).is_empty());
-    // The thumbnail download, then the playing song's own fetch after it said no.
+    let out = rig.until(|seen| !arts(seen).is_empty() && !covers(seen).is_empty());
+    // The cover download, then the playing song's own fetch after it said no, and the cover at a smaller side.
+    let usual = thumb_url("101", Art::Own);
     assert_eq!(
-        fetched(&rig),
-        [thumb_url("101", Art::Own), thumb_url("101", Art::Own)]
+        *rig.fetcher.urls.lock().unwrap(),
+        [
+            usual.clone(),
+            usual.clone(),
+            usual.replace("300x300", "200x200")
+        ]
     );
+    assert_ne!(arts(&out)[0].1, covers(&out)[0].2);
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.play_after_thumb.is_empty() && rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.play_after_thumb.is_empty());
     assert!(rig.worker.art_running.is_empty() && rig.worker.art_in_flight.is_empty());
 }
 
 #[test]
 fn a_playing_song_takes_over_a_thumbnail_that_is_still_waiting_for_a_thread() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(200, Ordering::SeqCst);
     let ids = numbered("w", 10);
     let mut out = Vec::new();
-    rig.worker
-        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    rig.search_covers(7, &songs_with_art(&ids, Art::Own), &mut out);
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
     assert_eq!(rig.worker.art_queue.len(), 6);
     // w9 has not started. The playing song wants it now.
@@ -1795,35 +1869,34 @@ fn a_playing_song_takes_over_a_thumbnail_that_is_still_waiting_for_a_thread() {
         "the track in the results got its cover from that fetch"
     );
     assert_eq!(arts(&out).len(), 1);
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
 fn an_oversized_image_the_playing_song_fetched_first_is_never_a_search_thumbnail() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(400, Ordering::SeqCst);
     // Valid for playback, one byte over what a search thumbnail may be.
-    rig.fetcher
-        .size
-        .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
+    *rig.fetcher.big_contains.lock().unwrap() = vec!["300x300"];
     rig.send(load(Some(slot(1, "101")), [None, None]));
     rig.send(now_playing("101", Some(&thumb_url("101", Art::Own))));
     answer_search(&rig, &["101"], Art::Own);
     rig.send(search(7));
-    let out = rig.until(|seen| !arts(seen).is_empty());
-    assert!(
-        covers(&out).is_empty(),
-        "a shared download does not give search art: {out:?}"
+    let out = rig.until(|seen| !arts(seen).is_empty() && !covers(seen).is_empty());
+    assert_ne!(
+        arts(&out)[0].1,
+        covers(&out)[0].2,
+        "the big image is never the cover"
     );
-    let late = rig.drain(Duration::from_millis(200));
-    assert!(covers(&late).is_empty());
-    assert_eq!(fetched(&rig), [thumb_url("101", Art::Own)], "one request");
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    let usual = thumb_url("101", Art::Own);
+    let small = usual.replace("300x300", "200x200");
+    assert_eq!(*rig.fetcher.urls.lock().unwrap(), [usual, small]);
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
-fn an_oversized_image_already_in_the_main_list_gives_no_cover_and_no_new_download() {
-    let mut rig = new_rig(&[]);
+fn an_oversized_image_already_in_the_main_list_gives_a_smaller_cover() {
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher
         .size
         .store(COVER_MAX_BYTES as usize + 1, Ordering::SeqCst);
@@ -1835,32 +1908,33 @@ fn an_oversized_image_already_in_the_main_list_gives_no_cover_and_no_new_downloa
     answer_search(&rig, &["101", "102"], Art::Own);
     rig.fetcher.size.store(0, Ordering::SeqCst);
     rig.send(search(7));
-    let out = rig.until(|seen| covers(seen).len() == 1);
-    let late = rig.drain(Duration::from_millis(250));
-    assert!(covers(&late).is_empty());
-    assert_eq!(covers(&out)[0].1, "102", "only the other song gets a cover");
+    rig.until(|seen| covers(seen).len() == 2);
+    let held = thumb_url("101", Art::Own);
     assert_eq!(
         fetched(&rig),
-        [thumb_url("101", Art::Own), thumb_url("102", Art::Own)],
-        "the held image is not downloaded again"
+        [
+            held.replace("300x300", "200x200"),
+            held,
+            thumb_url("102", Art::Own)
+        ],
+        "the held image is not downloaded again at the side that is too big"
     );
     // A normal sized image already held is still a cover at once.
     answer_search(&rig, &["102"], Art::Own);
     rig.send(search(8));
     let out = rig.until(|seen| covers(seen).len() == 1);
     assert_eq!(covers(&out)[0].0, 8);
-    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 2);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 3);
 }
 
 #[test]
 fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_back() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(200, Ordering::SeqCst);
     rig.worker.fail_spawn = vec!["apple-art"];
     let ids = numbered("w", 10);
     let mut out = Vec::new();
-    rig.worker
-        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    rig.search_covers(7, &songs_with_art(&ids, Art::Own), &mut out);
     assert_eq!(rig.worker.art_queue.len(), 6);
     // w9 is waiting for a thread; the song takes it over, and its fetch thread does not start.
     rig.send(load(Some(slot(1, "w9")), [None, None]));
@@ -1871,16 +1945,10 @@ fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_ba
             .any(|line| line.contains("art fetch not started"))
     );
     assert!(rig.worker.art_in_flight.is_empty());
-    assert!(
-        rig.worker
-            .art_waiters
-            .contains_key(&source_key(&thumb_url("w9", Art::Own))),
-        "its search waiter is still there"
-    );
     assert_eq!(
         rig.worker.art_queue.len(),
         6,
-        "and its download is queued again"
+        "its download is queued again"
     );
     // Every cover still arrives, w9 from a thumbnail thread.
     let out = rig.until(|seen| covers(seen).len() == 10);
@@ -1891,23 +1959,22 @@ fn a_playback_fetch_that_cannot_start_after_a_takeover_puts_the_search_covers_ba
     rig.send(search(8));
     let out = rig.until(|seen| covers(seen).iter().any(|(q, ..)| *q == 8));
     assert_eq!(covers(&out).iter().filter(|(q, ..)| *q == 8).count(), 1);
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
 fn signing_out_drops_the_waiting_thumbnails_and_the_song_waiting_for_one() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(200, Ordering::SeqCst);
     let ids = numbered("w", 10);
     let mut out = Vec::new();
-    rig.worker
-        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    rig.search_covers(7, &songs_with_art(&ids, Art::Own), &mut out);
     rig.send(load(Some(slot(1, "w0")), [None, None]));
     rig.send(now_playing("w0", Some(&thumb_url("w0", Art::Own))));
     assert_eq!(rig.worker.play_after_thumb.len(), 1);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     assert!(rig.worker.play_after_thumb.is_empty());
-    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
     // The downloads that were running end without a word for anyone.
     let late = rig.drain(Duration::from_millis(500));
     assert!(
@@ -1918,23 +1985,21 @@ fn signing_out_drops_the_waiting_thumbnails_and_the_song_waiting_for_one() {
 }
 
 #[test]
-fn a_search_after_sign_out_refetches_current_waiters_and_discards_old_downloads() {
-    let mut rig = new_rig(&[]);
+fn a_search_after_sign_out_refetches_its_covers_and_discards_old_downloads() {
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(300, Ordering::SeqCst);
     let ids = numbered("w", 8);
     let mut out = Vec::new();
-    rig.worker
-        .queue_thumbs(7, &songs_with_art(&ids, Art::Own), &mut out);
+    rig.search_covers(7, &songs_with_art(&ids, Art::Own), &mut out);
     assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
     // A new search while w0 and w1 are still downloading joins their runs, but the old bytes cannot be reused.
     let again = numbered("w", 2)
         .into_iter()
         .chain(["w6".to_owned()])
         .collect::<Vec<_>>();
-    rig.worker
-        .queue_thumbs(8, &songs_with_art(&again, Art::Own), &mut out);
+    rig.search_covers(8, &songs_with_art(&again, Art::Own), &mut out);
     assert_eq!(
         rig.worker.art_queue.len(),
         1,
@@ -1953,7 +2018,7 @@ fn a_search_after_sign_out_refetches_current_waiters_and_discards_old_downloads(
             (8, "w1".to_owned()),
             (8, "w6".to_owned())
         ],
-        "current waiters survive the stale completions and get fresh covers"
+        "covers asked for now survive the stale completions and are fetched fresh"
     );
     // w0 and w1 were fetched again after their obsolete runs completed; w2/w3 old runs were discarded.
     let mut urls = fetched(&rig);
@@ -1970,7 +2035,7 @@ fn a_search_after_sign_out_refetches_current_waiters_and_discards_old_downloads(
     expected.sort();
     assert_eq!(
         urls, expected,
-        "old runs are discarded and the current waiters are fetched fresh"
+        "old runs are discarded and the covers asked for now are fetched fresh"
     );
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 7);
     for id in ["w0", "w1", "w6"] {
@@ -1984,12 +2049,12 @@ fn a_search_after_sign_out_refetches_current_waiters_and_discards_old_downloads(
         rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS,
         "never more than {MAX_BACKGROUND_ART_DOWNLOADS} downloads at once"
     );
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
-fn a_stale_foreground_completion_requeues_the_current_waiters_requested_url() {
-    let mut rig = new_rig(&[]);
+fn a_stale_foreground_completion_fetches_the_address_the_page_s_cover_has() {
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(250, Ordering::SeqCst);
     let old_url = helper_playback_url("101", 600);
     *rig.fetcher.fail_contains.lock().unwrap() = Some("600x600".to_owned());
@@ -2011,109 +2076,17 @@ fn a_stale_foreground_completion_requeues_the_current_waiters_requested_url() {
     assert_eq!(
         rig.fetcher.count.load(Ordering::SeqCst),
         2,
-        "the old URL failed and the fresh waiter URL was fetched once"
+        "the old URL failed and the URL of the cover was fetched once"
     );
     let mut urls = fetched(&rig);
     urls.sort();
     let mut expected = vec![old_url, thumb_url("101", Art::Crop)];
     expected.sort();
-    assert_eq!(
-        urls, expected,
-        "the requeue used the new waiter's requested URL"
-    );
+    assert_eq!(urls, expected, "the cover's own URL was used");
     let key = source_key(&thumb_url("101", Art::Crop));
     assert!(rig.worker.art.store.find_source(&key).is_some());
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_in_flight.is_empty());
-    assert!(rig.worker.art_running.is_empty());
-}
-
-#[test]
-fn a_stale_foreground_requeue_uses_the_bounded_priority_queue() {
-    let mut rig = new_rig(&[]);
-    rig.fetcher.delay.store(400, Ordering::SeqCst);
-    let old_url = helper_playback_url("stale", 600);
-    let fresh_url = thumb_url("stale", Art::Crop);
-    assert_ne!(old_url, fresh_url);
-    assert_eq!(source_key(&old_url), source_key(&fresh_url));
-    rig.send(load(Some(slot(1, "stale")), [None, None]));
-    rig.send(now_playing("stale", Some(&old_url)));
-    assert_eq!(rig.worker.art_in_flight.len(), 1);
-    let fetcher = Arc::clone(&rig.fetcher);
-    rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 1);
-    rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
-    // New background work fills all four slots and the bounded queue with older browse sources and search covers.
-    rig.fetcher.delay.store(800, Ordering::SeqCst);
-    let collection = CollectionScope {
-        provider: ResourceProvider::AppleMusic,
-        key: "c9".into(),
-        revision: 1,
-    };
-    let browse_refs: Vec<BrowseArtRef> = (0..MAX_BACKGROUND_ART_QUEUE + 10)
-        .map(|n| BrowseArtRef {
-            art_key: AppleBrowseArtKey::new(format!("b9-{n}")).unwrap(),
-            resource_id: format!("r-{n}"),
-            source: ArtworkUrl::parse(&format!(
-                "https://is1-ssl.mzstatic.com/image/thumb/q-{n}/300x300bb.jpg"
-            ))
-            .unwrap(),
-        })
-        .collect();
-    let mut out = Vec::new();
-    rig.worker
-        .queue_browse_art(1, collection.clone(), 9, &browse_refs, &mut out);
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(
-        rig.worker.art_queue.len(),
-        MAX_BACKGROUND_ART_QUEUE - MAX_BACKGROUND_ART_DOWNLOADS
-    );
-    let search_ids = numbered("s-", MAX_THUMBS);
-    rig.worker
-        .queue_thumbs(2, &songs_with_art(&search_ids, Art::Own), &mut out);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    // Current-generation waiter asks for the alias while old foreground fetch still runs.
-    rig.worker.queue_thumbs(
-        3,
-        &songs_with_art(&["stale".to_owned()], Art::Crop),
-        &mut out,
-    );
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    assert!(rig.worker.art_waiters.contains_key(&source_key(&fresh_url)));
-
-    // Let the old foreground fetch finish stale; the 800 ms background runs still occupy all four slots.
-    rig.drain(Duration::from_millis(500));
     assert!(rig.worker.art_in_flight.is_empty());
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(
-        rig.worker.art_queue.len(),
-        MAX_BACKGROUND_ART_QUEUE,
-        "stale requeue is trimmed to the bounded source cap"
-    );
-    let queued: Vec<&ArtworkUrl> = rig.worker.art_queue.iter().collect();
-    assert!(
-        queued.iter().any(|url| url.as_str() == fresh_url),
-        "fresh waiter URL is queued"
-    );
-    assert!(
-        queued.iter().all(|url| url.as_str() != old_url),
-        "the retiring fetch URL is not retried"
-    );
-    let queue_keys: HashSet<String> = queued.iter().map(|url| art_source_key(url)).collect();
-    for id in &search_ids {
-        let key = source_key(&thumb_url(id, Art::Own));
-        assert!(queue_keys.contains(&key), "search source {id} kept");
-    }
-    let browse_key = |n: usize| {
-        source_key(&format!(
-            "https://is1-ssl.mzstatic.com/image/thumb/q-{n}/300x300bb.jpg"
-        ))
-    };
-    assert!(
-        !queue_keys.contains(&browse_key(35)),
-        "oldest queued browse source dropped first"
-    );
-    assert!(queue_keys.contains(&browse_key(36)));
-    assert!(queue_keys.contains(&browse_key(63)));
-    assert!(rig.worker.art_waiters.contains_key(&source_key(&fresh_url)));
+    assert!(rig.worker.art_running.is_empty());
 }
 
 // ---------- artists of results, and artist pages ----------
@@ -2174,15 +2147,12 @@ fn mix_request(request: u32, artist: &str) -> WorkerMsg {
 
 /// The pictures of an artist page in some output: request, kind, id and path, in order.
 fn pictures(out: &[WorkerOut]) -> Vec<(u32, ArtistArtKind, String, String)> {
-    events(out)
+    shown(out)
         .into_iter()
-        .filter_map(|e| match e {
-            AppleEvent::ArtistArt {
-                request,
-                kind,
-                id,
-                path,
-            } => Some((*request, *kind, id.as_str().to_owned(), path.clone())),
+        .filter_map(|((_, page, slot), path)| match (page, slot) {
+            (ArtPage::Artist { request }, ArtSlot::Picture { role, id }) => {
+                Some((request, role, id.as_str().to_owned(), path))
+            }
             _ => None,
         })
         .collect()
@@ -2304,7 +2274,7 @@ fn a_lookup_for_artists_that_fails_changes_nothing_but_the_log() {
 
 #[test]
 fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_picture() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = vec!["201".into(), "202".into()];
@@ -2389,7 +2359,7 @@ fn an_artist_page_gives_the_page_first_then_the_artists_of_its_songs_then_each_p
 
 #[test]
 fn an_image_two_items_of_a_page_share_is_fetched_once_and_each_gets_its_picture() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = vec!["201".into(), "202".into()];
@@ -2414,7 +2384,7 @@ fn an_image_two_items_of_a_page_share_is_fetched_once_and_each_gets_its_picture(
 
 #[test]
 fn a_full_artist_page_stays_inside_the_download_caps() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = numbered("2", 20);
@@ -2426,7 +2396,7 @@ fn a_full_artist_page_stays_inside_the_download_caps() {
     assert_eq!(pictures(&out).len(), 45);
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 45);
     assert!(rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS);
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
 }
 
 #[test]
@@ -2478,7 +2448,10 @@ fn artist_traffic(out: &[WorkerOut]) -> usize {
                 e,
                 AppleEvent::ArtistPage { .. }
                     | AppleEvent::ArtistFailed { .. }
-                    | AppleEvent::ArtistArt { .. }
+                    | AppleEvent::PageArt {
+                        page: ArtPage::Artist { .. },
+                        ..
+                    }
                     | AppleEvent::TrackArtists(_)
             )
         })
@@ -2506,7 +2479,7 @@ fn wait_for_request(rig: &mut Rig, part: &str) {
 #[test]
 fn an_artist_page_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported() {
     for new_sign_in in [false, true] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         {
             let mut a = rig.link.0.lock().unwrap();
             a.hold_artist = true;
@@ -2553,7 +2526,10 @@ fn search_traffic(out: &[WorkerOut]) -> usize {
                 e,
                 AppleEvent::SearchResults { .. }
                     | AppleEvent::SearchFailed { .. }
-                    | AppleEvent::SearchArt { .. }
+                    | AppleEvent::PageArt {
+                        page: ArtPage::Search { .. },
+                        ..
+                    }
                     | AppleEvent::TrackArtists(_)
             )
         })
@@ -2563,7 +2539,7 @@ fn search_traffic(out: &[WorkerOut]) -> usize {
 #[test]
 fn a_search_in_flight_at_sign_out_or_a_new_sign_in_is_never_reported_and_a_fresh_one_works() {
     for new_sign_in in [false, true] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         {
             let mut a = rig.link.0.lock().unwrap();
             a.hold_search = true;
@@ -3199,6 +3175,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
         link,
         fetcher,
         diagnostics,
+        page: None,
     }
 }
 
@@ -4039,7 +4016,7 @@ fn library_albums_artists_and_artist_albums_open_through_typed_references() {
 
 #[test]
 fn browse_pages_emit_typed_art_keys_then_cover_events_in_display_order() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     let generation = sign_in_browse(&mut rig);
     rig.link.0.lock().unwrap().browse_art = Art::Own;
@@ -4051,7 +4028,7 @@ fn browse_pages_emit_typed_art_keys_then_cover_events_in_display_order() {
         .expect("page event");
     let first_art = events(&out)
         .iter()
-        .position(|event| matches!(event, AppleEvent::BrowseArt { .. }))
+        .position(|event| matches!(event, AppleEvent::PageArt { .. }))
         .expect("art event");
     assert!(
         page_event < first_art,
@@ -4163,84 +4140,9 @@ fn browse_pages_emit_typed_art_keys_then_cover_events_in_display_order() {
 }
 
 #[test]
-fn browse_art_refs_cover_each_shelf_preview_and_stay_capped() {
-    // Three shelves of ten: each shelf's first six preview cards carry keys in display order; its hidden tail is keyless.
-    let mut rig = new_rig(&[]);
-    quick_browse(&mut rig);
-    let generation = sign_in_browse(&mut rig);
-    {
-        let mut link = rig.link.0.lock().unwrap();
-        link.browse_art = Art::Own;
-        link.browse_shelves = 3;
-    }
-    rig.send(browse_msg(130, req(AppleBrowseView::Recommendations)));
-    let visible = 3 * BROWSE_SHELF_ART_COLS;
-    let out = rig.until(|seen| page_for(seen, 130).is_some() && browse_arts(seen).len() == visible);
-    let page = page_for(&out, 130).expect("recommendations page");
-    let scope = page.2;
-    let mut expected_pairs = Vec::new();
-    for (shelf_index, item) in page.4.iter().enumerate() {
-        let AppleBrowseItem::Shelf(shelf) = item else {
-            panic!("shelf expected")
-        };
-        assert_eq!(
-            shelf.items.len(),
-            MAX_APPLE_SHELF_ITEMS,
-            "the page keeps every shelf item even when only the preview gets covers"
-        );
-        for (index, nested) in shelf.items.iter().enumerate() {
-            let key = item_art_key(nested);
-            if index < BROWSE_SHELF_ART_COLS {
-                let expected =
-                    format!("b{scope:x}-{}", shelf_index * BROWSE_SHELF_ART_COLS + index);
-                assert_eq!(
-                    key.as_ref().map(AppleBrowseArtKey::as_str),
-                    Some(expected.as_str()),
-                    "shelf {shelf_index} item {index}"
-                );
-                expected_pairs.push((expected, item_resource_id(nested).expect("resource id")));
-            } else {
-                assert_eq!(
-                    key, None,
-                    "hidden shelf item {shelf_index}:{index} stays keyless"
-                );
-            }
-        }
-    }
-    let arts = browse_arts(&out);
-    assert_eq!(arts.len(), visible);
-    let mut got_pairs: Vec<(String, String)> = Vec::new();
-    for (event_generation, collection, event_scope, key, resource_id, path) in &arts {
-        assert_eq!(*event_generation, generation);
-        assert_eq!(collection.provider, ResourceProvider::AppleMusic);
-        assert_eq!(collection.revision, 1);
-        assert_eq!(*event_scope, scope);
-        assert!(
-            path.starts_with("/art/") && path.ends_with(".png"),
-            "{path}"
-        );
-        got_pairs.push((key.as_str().to_owned(), resource_id.clone()));
-    }
-    expected_pairs.sort();
-    got_pairs.sort();
-    assert_eq!(got_pairs, expected_pairs);
-    assert_eq!(
-        rig.fetcher.count.load(Ordering::SeqCst),
-        visible,
-        "hidden shelf tails start no download"
-    );
-    assert!(
-        rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS,
-        "background covers share the four slots"
-    );
-    rig.drain(Duration::from_millis(50));
-    assert!(rig.worker.art_running.is_empty());
-    assert!(rig.worker.art_queue.is_empty());
-    assert!(rig.worker.art_waiters.is_empty());
-
-    // Seven shelves of ten reach the 36-cover page cap: the first six shelves get their preview keys, later shelves
-    // stay keyless.
-    let mut rig = new_rig(&[]);
+fn every_item_of_every_shelf_has_a_key_and_gets_its_cover_when_it_is_shown() {
+    // Seven shelves of ten: more than the 36 covers a page used to be held to, and four items past the sixth of a shelf.
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     let generation = sign_in_browse(&mut rig);
     {
@@ -4248,63 +4150,81 @@ fn browse_art_refs_cover_each_shelf_preview_and_stay_capped() {
         link.browse_art = Art::Own;
         link.browse_shelves = 7;
     }
+    let count = 7 * MAX_APPLE_SHELF_ITEMS;
     rig.send(browse_msg(131, req(AppleBrowseView::Recommendations)));
-    let out = rig.until(|seen| {
-        page_for(seen, 131).is_some() && browse_arts(seen).len() == MAX_BROWSE_ART_REFS
-    });
+    let out = rig.until(|seen| page_for(seen, 131).is_some() && browse_arts(seen).len() == count);
     let page = page_for(&out, 131).expect("recommendations page");
     let scope = page.2;
-    let mut key_index = 0usize;
-    for (shelf_index, item) in page.4.iter().enumerate() {
+    let mut expected = Vec::new();
+    for item in &page.4 {
         let AppleBrowseItem::Shelf(shelf) = item else {
             panic!("shelf expected")
         };
-        for (index, nested) in shelf.items.iter().enumerate() {
-            let key = item_art_key(nested);
-            if index < BROWSE_SHELF_ART_COLS && key_index < MAX_BROWSE_ART_REFS {
-                assert_eq!(
-                    key.as_ref().map(AppleBrowseArtKey::as_str),
-                    Some(format!("b{scope:x}-{key_index}").as_str()),
-                    "key {key_index}"
-                );
-                key_index += 1;
-            } else {
-                assert_eq!(
-                    key, None,
-                    "shelf {shelf_index} item {index} past the page cover cap"
-                );
-            }
+        assert_eq!(shelf.items.len(), MAX_APPLE_SHELF_ITEMS);
+        for nested in &shelf.items {
+            let key = item_art_key(nested).expect("a key");
+            assert_eq!(key.as_str(), format!("b{scope:x}-{}", expected.len()));
+            expected.push((key.as_str().to_owned(), item_resource_id(nested).unwrap()));
         }
     }
-    assert_eq!(key_index, MAX_BROWSE_ART_REFS);
-    let arts = browse_arts(&out);
-    assert_eq!(arts.len(), MAX_BROWSE_ART_REFS);
-    assert!(
-        arts.iter().all(
-            |(event_generation, _, event_scope, _, _, path)| *event_generation == generation
-                && *event_scope == scope
-                && path.starts_with("/art/")
-        ),
-        "{arts:?}"
-    );
-    let keys: HashSet<String> = arts
-        .iter()
-        .map(|(_, _, _, key, _, _)| key.as_str().to_owned())
-        .collect();
-    assert_eq!(keys.len(), MAX_BROWSE_ART_REFS);
+    let mut got = Vec::new();
+    for (told, collection, told_scope, key, resource_id, path) in browse_arts(&out) {
+        assert_eq!((told, told_scope), (generation, scope));
+        assert_eq!(collection.revision, 1);
+        assert!(path.starts_with("/art/") && path.ends_with(".png"));
+        got.push((key.as_str().to_owned(), resource_id));
+    }
+    expected.sort();
+    got.sort();
+    assert_eq!(got, expected);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), count);
+    assert!(rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS);
+}
+
+#[test]
+fn a_cover_that_is_never_shown_is_never_downloaded_and_one_scrolled_away_leaves_the_queue() {
+    let mut rig = art_rig(&[]);
+    rig.send(queue_art(1, &[]));
+    rig.fetcher.delay.store(100, Ordering::SeqCst);
+    let ids = numbered("5", 20);
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    answer_search(&rig, &refs, Art::Own);
+    rig.send(search(7));
+    let out = rig.until(|seen| !page_covers(seen).is_empty());
+    rig.drain(Duration::from_millis(100));
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 0);
+    let told: Vec<ArtRecord> = page_covers(&out).into_iter().map(|(.., art)| art).collect();
+    assert_eq!(told.len(), 20);
+    // Ten are shown; before the last six get a thread the page scrolls past all of them.
+    for (n, art) in told[..10].iter().enumerate() {
+        rig.send(want(n as u32 + 1, art));
+    }
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::ArtDemand(
+        AppleArtDemand {
+            generation: 1,
+            subscription: 1,
+            sequence: 11,
+            add: Vec::new(),
+            remove: told[..10].iter().map(|art| art.token.clone()).collect(),
+        },
+    )]));
+    art_idle(&mut rig);
     assert_eq!(
         rig.fetcher.count.load(Ordering::SeqCst),
-        MAX_BROWSE_ART_REFS
+        MAX_BACKGROUND_ART_DOWNLOADS,
+        "only the ones already downloading"
     );
-    rig.drain(Duration::from_millis(50));
-    assert!(rig.worker.art_running.is_empty());
-    assert!(rig.worker.art_queue.is_empty());
-    assert!(rig.worker.art_waiters.is_empty());
+    // Shown again, one that left the queue is fetched after all.
+    let mut out = rig.send(want(12, &told[9]));
+    out.extend(art_idle(&mut rig));
+    assert!(events(&out).iter().any(|event| matches!(event,
+        AppleEvent::ArtState { records, .. }
+            if records.iter().any(|art| art.token == told[9].token && ready(art)))));
 }
 
 #[test]
 fn cached_browse_pages_reuse_keys_and_requeue_evicted_covers_while_refresh_gets_new_keys() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     let generation = sign_in_browse(&mut rig);
     rig.link.0.lock().unwrap().browse_art = Art::Own;
@@ -4347,7 +4267,8 @@ fn cached_browse_pages_reuse_keys_and_requeue_evicted_covers_while_refresh_gets_
     );
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), count_before);
 
-    // Evict both cover records from the bounded store; re-serving the cached page re-queues the same keys.
+    // The page shows something else meanwhile, and other covers fill the bounded store.
+    rig.worker.art_registry.release_demand();
     for n in 0..THUMB_ART_CAP {
         rig.worker.art.store.insert_thumb(
             &format!("https://is1-ssl.mzstatic.com/evict/{n}/300x300bb.jpg"),
@@ -4366,8 +4287,7 @@ fn cached_browse_pages_reuse_keys_and_requeue_evicted_covers_while_refresh_gets_
     }
     let page_out = rig.send(browse_msg(142, req(AppleBrowseView::LibraryAlbums)));
     let requeued = page_for(&page_out, 142).expect("cached albums page is served at once");
-    let mut out = rig.until(|seen| browse_arts(seen).len() == 2);
-    out.extend(page_out);
+    rig.until(|seen| browse_arts(seen).len() == 2);
     assert_eq!(requeued.2, old_scope);
     let requeued_keys: Vec<String> = requeued
         .4
@@ -4415,7 +4335,7 @@ fn asking_for_a_first_page_again_brings_back_the_dropped_covers_of_every_cached_
     // Library Songs followed onto its second page, then the shared cover list dropped every cover (other sections
     // filled it). The page still shows both pages' rows, so asking for the first page again must bring back the covers
     // of both pages, under the same row keys, without reading Apple again.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.link.0.lock().unwrap().browse_art = Art::Own;
@@ -4432,8 +4352,8 @@ fn asking_for_a_first_page_again_brings_back_the_dropped_covers_of_every_cached_
     let second_page = page_for(&second, 301).expect("second page");
     let mut all = first;
     all.extend(second);
-    all.extend(rig.until(|seen| !browse_arts(seen).is_empty()));
-    all.extend(rig.drain(Duration::from_millis(60)));
+    all.extend(art_idle(&mut rig));
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 3);
     let keys: HashSet<String> = first_page
         .4
         .iter()
@@ -4442,6 +4362,8 @@ fn asking_for_a_first_page_again_brings_back_the_dropped_covers_of_every_cached_
         .map(|key| key.as_str().to_owned())
         .collect();
     assert_eq!(keys.len(), 3, "three rows with covers over two pages");
+    // The page shows something else meanwhile, and other covers fill the bounded store.
+    rig.worker.art_registry.release_demand();
     for n in 0..THUMB_ART_CAP {
         rig.worker.art.store.insert_thumb(
             &format!("https://is1-ssl.mzstatic.com/evict/{n}/300x300bb.jpg"),
@@ -4516,7 +4438,7 @@ fn cards(shelf: &AppleBrowseShelf) -> Vec<&AppleBrowseCard> {
 
 #[test]
 fn a_catalog_search_gives_four_typed_shelves_in_order_with_covers() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     let out = rig.browse(500, search_req("  His   World "));
@@ -4925,9 +4847,9 @@ fn playlist_counts_wait_for_page_reads_and_keep_a_steady_pace() {
 }
 
 #[test]
-fn browse_art_waiters_stop_on_sign_out_and_page_retirement_without_stale_events() {
-    // Sign out while browse covers are downloading: no stale BrowseArt event is reported.
-    let mut rig = new_rig(&[]);
+fn browse_covers_stop_on_sign_out_and_page_retirement_without_stale_events() {
+    // Sign out while browse covers are downloading: no stale cover is reported.
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(200, Ordering::SeqCst);
@@ -4935,9 +4857,8 @@ fn browse_art_waiters_stop_on_sign_out_and_page_retirement_without_stale_events(
     rig.send(browse_msg(150, req(AppleBrowseView::LibraryAlbums)));
     let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 150));
     assert!(browse_arts(&out).is_empty(), "covers are still downloading");
-    assert_eq!(rig.worker.art_waiters.len(), 2);
+    assert_eq!(rig.worker.art_running.len(), 2);
     rig.send(auth(AuthState::SignedOut));
-    assert!(rig.worker.art_waiters.is_empty());
     assert!(rig.worker.art_queue.is_empty());
     let late = rig.drain(Duration::from_millis(500));
     assert!(browse_arts(&late).is_empty(), "{late:?}");
@@ -4947,8 +4868,8 @@ fn browse_art_waiters_stop_on_sign_out_and_page_retirement_without_stale_events(
         "in-flight covers from before sign-out must not land in the store"
     );
 
-    // Refresh retiring the old page scope drops its waiters; only the new scope's keys may produce art events.
-    let mut rig = new_rig(&[]);
+    // Refresh retires the old page scope: only the new scope's keys may get covers.
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(250, Ordering::SeqCst);
@@ -4994,7 +4915,7 @@ fn browse_covers_are_purged_from_the_shared_store_on_sign_out_and_generation_cha
     let covers =
         ["browse-l.one", "browse-l.two"].map(|name| source_key(&thumb_url(name, Art::Own)));
     let loaded = |id: u32| {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         quick_browse(&mut rig);
         let generation = sign_in_browse(&mut rig);
         rig.link.0.lock().unwrap().browse_art = Art::Own;
@@ -5054,7 +4975,7 @@ fn browse_covers_are_purged_from_the_shared_store_on_sign_out_and_generation_cha
 
 #[test]
 fn an_account_switch_discards_old_bytes_and_fetches_the_new_generation_cover() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     let first_generation = sign_in_browse(&mut rig);
     rig.fetcher.delay.store(500, Ordering::SeqCst);
@@ -5078,11 +4999,11 @@ fn an_account_switch_discards_old_bytes_and_fetches_the_new_generation_cover() {
     assert_eq!(
         fetcher.count.load(Ordering::SeqCst),
         2,
-        "new waiters joined the old running sources"
+        "the new page's covers joined the old running sources"
     );
     assert!(rig.worker.art.store.is_empty());
 
-    // Stale completions reject old bytes and free their slots for fresh fetches of the current waiters.
+    // Stale completions reject old bytes and free their slots for fresh fetches.
     rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 4);
     assert!(
         rig.worker.art.store.is_empty(),
@@ -5133,13 +5054,12 @@ fn an_account_switch_discards_old_bytes_and_fetches_the_new_generation_cover() {
     assert_eq!(urls, expected);
     rig.drain(Duration::from_millis(50));
     assert!(rig.worker.art_running.is_empty());
-    assert!(rig.worker.art_waiters.is_empty());
 }
 
 #[test]
 fn delayed_browse_covers_cannot_repopulate_the_store_after_sign_out_or_generation_change() {
     for cleanup in ["page sign out", "helper replacement"] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         quick_browse(&mut rig);
         sign_in_browse(&mut rig);
         rig.fetcher.delay.store(200, Ordering::SeqCst);
@@ -5200,6 +5120,7 @@ fn browse_cache_bytes_charge_retained_art_refs_to_the_page_budget() {
                 + art_ref.art_key.as_str().len()
                 + art_ref.resource_id.len()
                 + art_ref.source.as_str().len()
+                + art_ref.item.id.len()
         })
         .sum();
     assert_eq!(browse_art_refs_bytes(&page.art_refs), expected_refs);
@@ -5213,7 +5134,7 @@ fn browse_cache_bytes_charge_retained_art_refs_to_the_page_budget() {
 #[test]
 fn missing_failed_or_oversized_browse_covers_leave_placeholders() {
     for (broken, size) in [(true, 0), (false, COVER_MAX_BYTES as usize + 1)] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         quick_browse(&mut rig);
         sign_in_browse(&mut rig);
         rig.fetcher.broken.store(broken, Ordering::SeqCst);
@@ -5223,22 +5144,19 @@ fn missing_failed_or_oversized_browse_covers_leave_placeholders() {
         let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 160));
         let page = page_for(&out, 160).expect("albums page");
         assert!(page.4.iter().filter_map(item_art_key).count() == 2);
-        let fetcher = Arc::clone(&rig.fetcher);
-        let late = rig.until(|_| fetcher.count.load(Ordering::SeqCst) == 2);
-        let mut late = late;
-        late.extend(rig.drain(Duration::from_millis(250)));
+        let late = rig.drain(Duration::from_millis(600));
+        let tries = if broken { 2 } else { 6 };
+        assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), tries);
         assert!(browse_arts(&late).is_empty(), "{late:?}");
-        rig.drain(Duration::from_millis(100));
         assert!(rig.worker.art_running.is_empty());
-        assert!(rig.worker.art_waiters.is_empty());
         assert!(rig.worker.art_queue.is_empty());
     }
 }
 
 #[test]
 fn search_and_browse_covers_share_one_scheduler_in_either_arrival_order() {
-    // Search first: its background download of the shared source is joined by browse waiters.
-    let mut rig = new_rig(&[]);
+    // Search first: its background download of the shared source is joined by the browse cards.
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(250, Ordering::SeqCst);
@@ -5279,7 +5197,7 @@ fn search_and_browse_covers_share_one_scheduler_in_either_arrival_order() {
     );
 
     // Browse first: search joins the running background cover for the same source.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(250, Ordering::SeqCst);
@@ -5371,7 +5289,7 @@ fn crop_and_size_differences_dedupe_by_canonical_source() {
     );
 
     // Playback first with the helper's unresolved {c} URL; the search template resolves to bb and joins the same fetch.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(250, Ordering::SeqCst);
     answer_search(&rig, &["101"], Art::Crop);
     let play = helper_playback_url("101", 600);
@@ -5390,7 +5308,7 @@ fn crop_and_size_differences_dedupe_by_canonical_source() {
     assert_eq!(fetched(&rig), [play]);
 
     // Search first with Rust's 300x300bb URL; playback with the helper's 600x600{c} URL joins the running cover.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.fetcher.delay.store(250, Ordering::SeqCst);
     answer_search(&rig, &["101"], Art::Crop);
     rig.send(search(7));
@@ -5416,14 +5334,14 @@ fn crop_and_size_differences_dedupe_by_canonical_source() {
         [thumb_url("101", Art::Crop)],
         "the running search cover was not fetched again"
     );
-    assert!(rig.worker.art_running.is_empty() && rig.worker.art_waiters.is_empty());
+    assert!(rig.worker.art_running.is_empty());
     assert!(rig.worker.play_after_thumb.is_empty());
 }
 
 #[test]
 fn playback_first_oversized_or_small_cover_serves_browse_and_search_under_one_byte_rule() {
     for (size, want_cover) in [(COVER_MAX_BYTES as usize + 1, false), (0, true)] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         quick_browse(&mut rig);
         sign_in_browse(&mut rig);
         rig.fetcher.delay.store(200, Ordering::SeqCst);
@@ -5445,22 +5363,18 @@ fn playback_first_oversized_or_small_cover_serves_browse_and_search_under_one_by
             // The browse cards get the shared image from the same foreground fetch.
             assert_eq!(browse_arts(&out).len(), 2);
         } else {
-            let late = rig.drain(Duration::from_millis(150));
+            let late = art_idle(&mut rig);
             assert!(browse_arts(&late).is_empty(), "{late:?}");
         }
-        assert_eq!(
-            rig.fetcher.count.load(Ordering::SeqCst),
-            1,
-            "no second download"
-        );
-        assert_eq!(fetched(&rig), [source]);
+        let usual = fetched(&rig).into_iter().filter(|url| *url == source);
+        assert_eq!(usual.count(), 1, "no second download of the same side");
     }
 }
 
 #[test]
 fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
     // Browse cover downloading first: playback joins through play_after_thumb and adopts the cover copy.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(200, Ordering::SeqCst);
@@ -5486,8 +5400,8 @@ fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
     );
     assert!(rig.worker.play_after_thumb.is_empty());
 
-    // Browse covers queued first: playback takes over a queued source and still serves the browse waiters.
-    let mut rig = new_rig(&[]);
+    // Browse covers queued first: playback takes over a queued source and the browse card still gets it.
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.fetcher.delay.store(200, Ordering::SeqCst);
@@ -5501,10 +5415,9 @@ fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
             .art_queue
             .iter()
             .any(|url| url.as_str() == queued_url),
-        "the last visible preview card of the third shelf waits in the shared queue"
+        "a card of the third shelf waits in the shared queue"
     );
-    // Three shelves of ten preview only six cards each: 18 covers in all.
-    let visible = 3 * BROWSE_SHELF_ART_COLS;
+    let visible = 3 * MAX_APPLE_SHELF_ITEMS;
     rig.send(load(Some(slot(1, "pl.2.5")), [None, None]));
     rig.send(now_playing("pl.2.5", Some(&queued_url)));
     assert_eq!(rig.worker.art_in_flight.len(), 1);
@@ -5520,154 +5433,9 @@ fn search_and_browse_first_keep_working_when_playback_takes_over_or_joins() {
     assert!(
         browse_arts(&out)
             .iter()
-            .any(|(_, _, _, key, _, _)| key.as_str().ends_with("-17")),
-        "the taken-over cover still reaches its browse waiter"
+            .any(|(_, _, _, key, _, _)| key.as_str().ends_with("-25")),
+        "the taken-over cover still reaches its browse card"
     );
-}
-
-#[test]
-fn browse_and_search_queue_shares_the_bounded_source_cap_with_search_priority() {
-    let collection = CollectionScope {
-        provider: ResourceProvider::AppleMusic,
-        key: "c9".into(),
-        revision: 1,
-    };
-    let browse_refs = |prefix: &str, count: usize, start: usize| -> Vec<BrowseArtRef> {
-        (start..start + count)
-            .map(|n| BrowseArtRef {
-                art_key: AppleBrowseArtKey::new(format!("b9-{prefix}{n}")).unwrap(),
-                resource_id: format!("r-{prefix}{n}"),
-                source: ArtworkUrl::parse(&format!(
-                    "https://is1-ssl.mzstatic.com/image/thumb/browse-{prefix}{n}/300x300bb.jpg"
-                ))
-                .unwrap(),
-            })
-            .collect()
-    };
-    let browse_key = |prefix: &str, n: usize| {
-        source_key(&format!(
-            "https://is1-ssl.mzstatic.com/image/thumb/browse-{prefix}{n}/300x300bb.jpg"
-        ))
-    };
-    let search_keys: Vec<String> = numbered("s-", MAX_THUMBS)
-        .iter()
-        .map(|id| source_key(&thumb_url(id, Art::Own)))
-        .collect();
-
-    // Search fills the queue first. A later Home/Library browse load drops its own new sources before it can evict
-    // queued search work the user is waiting on.
-    let mut rig = new_rig(&[]);
-    let mut out = Vec::new();
-    for q in 0..14 {
-        rig.worker.queue_thumbs(
-            q + 1,
-            &songs_with_art(&numbered(&format!("{q}-"), MAX_THUMBS), Art::Own),
-            &mut out,
-        );
-    }
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    let queued_before: Vec<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
-    let refs = browse_refs("a", MAX_BROWSE_ART_REFS, 0);
-    rig.worker
-        .queue_browse_art(1, collection.clone(), 9, &refs, &mut out);
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    assert_eq!(
-        rig.worker.art_waiters.len(),
-        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
-        "every remaining search waiter stays and the dropped browse sources keep none"
-    );
-    let queued_after: Vec<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
-    assert_eq!(
-        queued_after, queued_before,
-        "the browse load evicted none of the queued search sources"
-    );
-    assert!(
-        !rig.worker
-            .art_waiters
-            .keys()
-            .any(|key| key.contains("/browse-a")),
-        "dropped browse sources have no waiter left"
-    );
-    assert!(
-        rig.worker
-            .art_queue
-            .iter()
-            .all(|url| !url.as_str().contains("/browse-a")),
-        "when the search queue is full a new browse source waits for nobody"
-    );
-
-    // Browse fills the queue first. A search load evicts the oldest queued browse sources, never the new search
-    // sources, and a later browse load again drops browse sources before touching queued search work.
-    let mut rig = new_rig(&[]);
-    let mut out = Vec::new();
-    let refs = browse_refs("b", MAX_BACKGROUND_ART_QUEUE + 10, 0);
-    rig.worker
-        .queue_browse_art(1, collection.clone(), 10, &refs, &mut out);
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(
-        rig.worker.art_queue.len(),
-        MAX_BACKGROUND_ART_QUEUE - MAX_BACKGROUND_ART_DOWNLOADS,
-        "70 browse sources leave 4 running and 56 queued before any search arrives"
-    );
-    assert_eq!(
-        rig.worker.art_waiters.len(),
-        MAX_BACKGROUND_ART_QUEUE,
-        "the oldest browse sources dropped at the initial cap"
-    );
-    assert!(!rig.worker.art_waiters.contains_key(&browse_key("b", 0)));
-    assert!(rig.worker.art_waiters.contains_key(&browse_key("b", 10)));
-    assert!(rig.worker.art_waiters.contains_key(&browse_key("b", 69)));
-
-    rig.worker.queue_thumbs(
-        1,
-        &songs_with_art(&numbered("s-", MAX_THUMBS), Art::Own),
-        &mut out,
-    );
-    assert_eq!(rig.worker.art_running.len(), MAX_BACKGROUND_ART_DOWNLOADS);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    assert_eq!(
-        rig.worker.art_waiters.len(),
-        MAX_BACKGROUND_ART_QUEUE + MAX_BACKGROUND_ART_DOWNLOADS,
-        "every queued search source and the remaining browse sources keep a waiter"
-    );
-    let queued_keys: HashSet<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
-    for key in &search_keys {
-        assert!(
-            queued_keys.contains(key),
-            "search source {key} stays queued"
-        );
-        assert!(rig.worker.art_waiters.contains_key(key));
-    }
-    // Queue order before search: browse 14..69. The 25 search sources push out the oldest 21 browse sources, 14..34.
-    assert!(!rig.worker.art_waiters.contains_key(&browse_key("b", 34)));
-    for n in [35, 69] {
-        let key = browse_key("b", n);
-        assert!(queued_keys.contains(&key), "browse source {n} stays queued");
-        assert!(rig.worker.art_waiters.contains_key(&key));
-    }
-
-    // One more browse load: its own new sources wait, and the remaining oldest browse sources go first; search stays.
-    let refs = browse_refs("c", 5, 0);
-    rig.worker
-        .queue_browse_art(1, collection, 11, &refs, &mut out);
-    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
-    let queued_keys: HashSet<String> = rig.worker.art_queue.iter().map(art_source_key).collect();
-    for n in 35..40 {
-        assert!(
-            !rig.worker.art_waiters.contains_key(&browse_key("b", n)),
-            "oldest browse source {n} dropped"
-        );
-    }
-    assert!(queued_keys.contains(&browse_key("b", 40)));
-    for key in &search_keys {
-        assert!(
-            queued_keys.contains(key),
-            "search source {key} still queued"
-        );
-        assert!(rig.worker.art_waiters.contains_key(key));
-    }
 }
 
 #[test]
@@ -6378,7 +6146,7 @@ fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
 
 #[test]
 fn a_search_started_before_sign_out_cannot_repopulate_the_allowlist_afterwards() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     let generation = sign_in_browse(&mut rig);
     rig.link.0.lock().unwrap().hold_search = true;
@@ -6411,7 +6179,7 @@ fn a_search_started_before_sign_out_cannot_repopulate_the_allowlist_afterwards()
             event,
             AppleEvent::SearchResults { .. }
                 | AppleEvent::SearchFailed { .. }
-                | AppleEvent::SearchArt { .. }
+                | AppleEvent::PageArt { .. }
                 | AppleEvent::TrackArtists(_)
         )),
         "a stale search must not reach the host allowlist or name artists afterwards: {late:?}"
@@ -7662,7 +7430,7 @@ fn a_missing_mix_artist_ends_as_not_found() {
 
 #[test]
 fn an_artist_page_carries_the_latest_release_similar_artists_and_song_years_with_their_pictures() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = vec!["201".into(), "202".into()];
@@ -7747,7 +7515,7 @@ fn an_artist_page_with_none_of_the_new_views_is_the_page_it_was() {
 
 #[test]
 fn a_full_artist_page_with_similar_artists_stays_inside_the_download_caps() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = numbered("2", 20);
@@ -7762,7 +7530,7 @@ fn a_full_artist_page_with_similar_artists_stays_inside_the_download_caps() {
     assert_eq!(pictures(&out).len(), want);
     assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), want);
     assert!(rig.fetcher.most.load(Ordering::SeqCst) <= MAX_BACKGROUND_ART_DOWNLOADS);
-    assert!(rig.worker.art_waiters.is_empty() && rig.worker.art_queue.is_empty());
+    assert!(rig.worker.art_queue.is_empty());
     let kinds: HashSet<_> = pictures(&out)
         .into_iter()
         .filter(|(_, kind, ..)| *kind == ArtistArtKind::Similar)
@@ -7784,7 +7552,7 @@ fn page_event(out: &[WorkerOut]) -> &AppleEvent {
 fn optional_views_the_helper_finds_too_large_cost_only_themselves() {
     // Sol's probe: the four views together passed the helper's cap by about 70 KiB. The optional views are a read of their
     // own now, so their refusal leaves the core page whole.
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_songs = vec!["201".into(), "202".into()];
@@ -7900,7 +7668,7 @@ fn a_page_the_helper_refuses_even_as_top_songs_is_a_calm_failure() {
 #[test]
 fn the_optional_views_in_flight_at_sign_out_or_a_new_sign_in_are_never_reported() {
     for new_sign_in in [false, true] {
-        let mut rig = new_rig(&[]);
+        let mut rig = new_rig(&[]).showing();
         {
             let mut a = rig.link.0.lock().unwrap();
             a.hold_extras = true;
@@ -7945,7 +7713,7 @@ fn the_optional_views_in_flight_at_sign_out_or_a_new_sign_in_are_never_reported(
 
 #[test]
 fn a_latest_release_with_no_cover_keeps_the_cover_of_the_album_with_the_same_id() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_albums = vec!["301".into()];
@@ -8402,59 +8170,6 @@ fn only_the_newest_waiting_large_cover_is_kept_behind_the_running_one() {
 }
 
 #[test]
-fn home_covers_survive_a_followed_sidebar_playlist_cover_burst() {
-    let collection = CollectionScope {
-        provider: ResourceProvider::AppleMusic,
-        key: "home".into(),
-        revision: 1,
-    };
-    let refs = |prefix: &str, count: usize| -> Vec<BrowseArtRef> {
-        (0..count)
-            .map(|n| BrowseArtRef {
-                art_key: AppleBrowseArtKey::new(format!("b9-{prefix}{n}")).unwrap(),
-                resource_id: format!("r-{prefix}{n}"),
-                source: ArtworkUrl::parse(&format!(
-                    "https://is1-ssl.mzstatic.com/image/thumb/{prefix}-{n}/300x300bb.jpg"
-                ))
-                .unwrap(),
-            })
-            .collect()
-    };
-    let mut rig = new_rig(&[]);
-    rig.fetcher.delay.store(1, Ordering::SeqCst);
-    let mut out = Vec::new();
-    let home = refs("home", MAX_BROWSE_ART_REFS);
-    let sidebar = refs("side", 200);
-    rig.worker
-        .queue_browse_art(1, collection.clone(), 9, &home, &mut out);
-    rig.worker
-        .queue_browse_art(1, collection, 10, &sidebar, &mut out);
-    let home_key = source_key(
-        ArtworkUrl::parse("https://is1-ssl.mzstatic.com/image/thumb/home-0/300x300bb.jpg")
-            .unwrap()
-            .as_str(),
-    );
-    assert!(
-        rig.worker.art_waiters.contains_key(&home_key),
-        "home covers are not evicted by the followed sidebar pages"
-    );
-    assert_eq!(
-        rig.worker.art_waiters.len(),
-        MAX_BROWSE_ART_REFS + 200,
-        "every Home and first sidebar cover keeps a waiter"
-    );
-    let fetcher = Arc::clone(&rig.fetcher);
-    rig.until(|_| fetcher.count.load(Ordering::SeqCst) == MAX_BROWSE_ART_REFS + 200);
-    let urls = fetched(&rig);
-    assert_eq!(urls.len(), MAX_BROWSE_ART_REFS + 200);
-    assert!(urls.iter().any(|url| url.contains("/home-0/")));
-    assert!(urls.iter().any(|url| url.contains("/home-35/")));
-    rig.drain(Duration::from_millis(20));
-    assert!(rig.worker.art_waiters.is_empty());
-    assert!(rig.worker.art_queue.is_empty() && rig.worker.art_running.is_empty());
-}
-
-#[test]
 fn library_playlist_missing_counts_are_read_completely_and_reported_once() {
     let mut rig = new_rig(&[]);
     quick_browse(&mut rig);
@@ -8727,7 +8442,7 @@ fn a_playlist_count_with_music_videos_stays_neutral_instead_of_undercounting_son
 }
 #[test]
 fn library_artist_catalog_artwork_becomes_a_real_card_avatar() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
     rig.link.0.lock().unwrap().browse_artist_art = Art::Own;
@@ -8758,17 +8473,15 @@ fn library_artist_catalog_artwork_becomes_a_real_card_avatar() {
 
 #[test]
 fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     rig.link.0.lock().unwrap().artist_art = Art::Own;
     rig.link.0.lock().unwrap().artist_editorial = true;
     rig.send(artist_request(203, "5765"));
     let out = rig.until(|seen| {
-        let kinds: Vec<ArtistArtKind> = events(seen)
-            .iter()
-            .filter_map(|event| match event {
-                AppleEvent::ArtistArt { kind, id, .. } if id.as_str() == "5765" => Some(*kind),
-                _ => None,
-            })
+        let kinds: Vec<ArtistArtKind> = pictures(seen)
+            .into_iter()
+            .filter(|(_, _, id, _)| id == "5765")
+            .map(|(_, kind, ..)| kind)
             .collect();
         kinds.contains(&ArtistArtKind::Banner) && kinds.contains(&ArtistArtKind::Logo)
     });
@@ -8778,7 +8491,7 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
         .expect("page");
     let first_art = events(&out)
         .iter()
-        .position(|event| matches!(event, AppleEvent::ArtistArt { .. }))
+        .position(|event| matches!(event, AppleEvent::PageArt { .. }))
         .expect("art");
     assert!(
         page_at < first_art,
@@ -8792,26 +8505,11 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
             && !fetched_urls.contains(&thumb_url("artist-logo", Art::Own)),
         "editorial art is never fetched as a 300 px JPEG square"
     );
-    assert!(
-        events(&out).iter().any(|event| matches!(
-            event,
-            AppleEvent::ArtistArt {
-                kind: ArtistArtKind::Banner,
-                ..
-            }
-        )) && events(&out).iter().any(|event| matches!(
-            event,
-            AppleEvent::ArtistArt {
-                kind: ArtistArtKind::Logo,
-                ..
-            }
-        ))
-    );
 }
 
 #[test]
 fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
-    let mut rig = new_rig(&[]);
+    let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_editorial = true;
@@ -8854,13 +8552,13 @@ fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
     );
     let late = rig.drain(Duration::from_millis(100));
     assert!(
-        !events(&out)
+        !page_covers(&out)
             .iter()
-            .chain(events(&late).iter())
-            .any(|event| matches!(
-                event,
-                AppleEvent::ArtistArt {
-                    kind: ArtistArtKind::Banner | ArtistArtKind::Logo,
+            .chain(page_covers(&late).iter())
+            .any(|(_, slot, _)| matches!(
+                slot,
+                ArtSlot::Picture {
+                    role: ArtistArtKind::Banner | ArtistArtKind::Logo,
                     ..
                 }
             )),
@@ -9518,10 +9216,12 @@ fn art_idle(rig: &mut Rig) -> Vec<WorkerOut> {
     let end = Instant::now() + Duration::from_secs(20);
     let mut seen = Vec::new();
     loop {
+        let from = seen.len();
         while let Ok(message) = rig.rx.try_recv() {
             rig.worker.handle(message, &mut seen);
         }
         rig.worker.poll(&mut seen);
+        rig.show(&mut seen, from);
         let worker = &rig.worker;
         if worker.art_queue.is_empty()
             && worker.art_running.is_empty()
@@ -9628,7 +9328,7 @@ fn a_playback_lookup_keeps_the_artwork_of_the_songs_it_confirms() {
 }
 
 #[test]
-fn shelf_items_past_the_preview_are_registered_and_load_when_they_are_demanded() {
+fn shelf_items_are_registered_and_load_when_they_are_demanded() {
     let mut rig = art_rig(&[]);
     quick_browse(&mut rig);
     sign_in_browse(&mut rig);
@@ -9653,19 +9353,14 @@ fn shelf_items_past_the_preview_are_registered_and_load_when_they_are_demanded()
         })
         .collect();
     for (n, binding) in bindings.iter().enumerate() {
-        let expected = if n < BROWSE_SHELF_ART_COLS {
-            ArtState::Ready
-        } else {
-            ArtState::Registered
-        };
-        assert_eq!(binding.state, expected, "item {n}");
+        assert_eq!(binding.state, ArtState::Registered, "item {n}");
     }
     demand(&mut rig, 1, &bindings[6..], ArtPriority::Visible);
     art_idle(&mut rig);
     for binding in &bindings[6..] {
         assert_eq!(state(&rig, binding.token), ArtState::Ready);
     }
-    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 10);
+    assert_eq!(rig.fetcher.count.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -9753,17 +9448,18 @@ fn more_demanded_covers_than_the_queue_holds_are_deferred_and_all_arrive() {
 
 #[test]
 fn search_covers_the_full_queue_had_no_room_for_still_arrive() {
-    let mut rig = art_rig(&[]);
+    let mut rig = art_rig(&[]).showing();
     let mut out = Vec::new();
-    let searches = MAX_BACKGROUND_ART_QUEUE / MAX_THUMBS + 3;
+    let searches = MAX_BACKGROUND_ART_QUEUE / 25 + 3;
     for q in 0..searches {
-        let songs = songs_with_art(&numbered(&format!("{q}-"), MAX_THUMBS), Art::Own);
-        rig.worker.queue_thumbs(q as u32 + 1, &songs, &mut out);
+        let songs = songs_with_art(&numbered(&format!("{q}-"), 25), Art::Own);
+        rig.search_covers(q as u32 + 1, &songs, &mut out);
     }
-    assert!(!rig.worker.art_deferred.is_empty());
-    let out = art_idle(&mut rig);
-    assert_eq!(covers(&out).len(), searches * MAX_THUMBS);
-    assert!(rig.worker.art_deferred.is_empty() && rig.worker.art_waiters.is_empty());
+    assert_eq!(rig.worker.art_queue.len(), MAX_BACKGROUND_ART_QUEUE);
+    out.extend(art_idle(&mut rig));
+    // The last states go out a bounded number at a time.
+    out.extend(rig.drain(Duration::from_millis(100)));
+    assert_eq!(covers(&out).len(), searches * 25);
 }
 
 #[test]
@@ -10576,4 +10272,125 @@ fn a_row_far_down_whose_record_was_pushed_out_gets_a_new_token_when_it_is_asked_
     told(&out, &mut known);
     assert_ne!(known[&30].token, old.token);
     assert_eq!(known[&30].state, ArtStatus::Registered, "{:?}", known[&30]);
+}
+
+// ---------- covers of page items ----------
+
+/// The covers told for page items, in order: the page, the item's place and the record.
+fn page_covers(out: &[WorkerOut]) -> Vec<(ArtPage, ArtSlot, ArtRecord)> {
+    events(out)
+        .into_iter()
+        .filter_map(|event| match event {
+            AppleEvent::PageArt { page, items, .. } => Some(
+                items
+                    .iter()
+                    .map(|item| (page.clone(), item.slot.clone(), item.art.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn want(sequence: u32, art: &ArtRecord) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::ArtDemand(AppleArtDemand {
+        generation: 1,
+        subscription: 1,
+        sequence,
+        add: vec![ArtWant {
+            token: art.token.clone(),
+            revision: art.revision,
+            visibility: ArtVisibility::Visible,
+        }],
+        remove: Vec::new(),
+    })])
+}
+
+#[test]
+fn the_items_of_a_page_get_the_tokens_of_their_covers_also_when_the_host_names_its_account_later() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    let generation = sign_in_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_art = Art::Own;
+    let mut out = rig.browse(400, req(AppleBrowseView::LibraryAlbums));
+    out.extend(art_idle(&mut rig));
+    assert!(
+        page_covers(&out).is_empty(),
+        "no account number yet, so nothing to name covers under"
+    );
+    let page = page_for(&out, 400).expect("albums page");
+    let items: Vec<ArtSlot> = page
+        .4
+        .iter()
+        .filter_map(|item| {
+            Some(ArtSlot::Item {
+                key: item_art_key(item)?,
+                id: item_resource_id(item)?,
+            })
+        })
+        .collect();
+    assert_eq!(items.len(), 2);
+    let told = page_covers(&rig.send(queue_art(1, &[])));
+    assert_eq!(
+        told.iter()
+            .map(|(_, slot, _)| slot.clone())
+            .collect::<Vec<_>>(),
+        items
+    );
+    assert!(told.iter().all(|(page, ..)| matches!(
+        page,
+        ArtPage::Browse { generation: told, .. } if *told == generation
+    )));
+    assert_ne!(told[0].2.token, told[1].2.token);
+    // The same page asked for again names the same tokens.
+    let again = page_covers(&rig.browse(401, req(AppleBrowseView::LibraryAlbums)));
+    assert_eq!(
+        again
+            .iter()
+            .map(|(.., art)| art.token.clone())
+            .collect::<Vec<_>>(),
+        told.iter()
+            .map(|(.., art)| art.token.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_page_item_whose_record_was_pushed_out_is_named_again_when_it_is_asked_for() {
+    let mut rig = art_rig(&[]);
+    rig.send(queue_art(1, &[]));
+    answer_search(&rig, &["101"], Art::Own);
+    rig.send(search(7));
+    let mut out = rig.until(|seen| !page_covers(seen).is_empty());
+    out.extend(art_idle(&mut rig));
+    let (page, slot, old) = page_covers(&out).remove(0);
+    assert_eq!(page, ArtPage::Search { query: 7 });
+    rig.worker.register_songs(&songs_with_art(
+        &numbered("c", MAX_COLD_RECORDS + 10),
+        Art::Own,
+    ));
+    let told = page_covers(&rig.send(want(1, &old)));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((&told[0].0, &told[0].1), (&page, &slot));
+    assert_ne!(told[0].2.token, old.token);
+    // A page that reports the old one lost is told the new one just the same.
+    let miss = WorkerMsg::Requests(vec![AppleRequest::ArtMiss(AppleArtMiss {
+        generation: 1,
+        token: old.token.clone(),
+        revision: old.revision,
+        art_url: format!("/art/{}.jpg", "0".repeat(32)),
+    })]);
+    let again = page_covers(&rig.send(miss));
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].2.token, told[0].2.token);
+    // Asked for by its new token it is shown.
+    let mut out = rig.send(want(2, &told[0].2));
+    out.extend(art_idle(&mut rig));
+    assert!(
+        events(&out).iter().any(|event| matches!(event,
+            AppleEvent::ArtState { records, .. }
+                if records.iter().any(|art| art.token == told[0].2.token && ready(art)))),
+        "{out:?}"
+    );
 }
