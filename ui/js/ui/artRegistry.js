@@ -43,6 +43,7 @@ function prune() {
  while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
  const live = new Set(ART.entries.values());
  for (const token of ART.tokens.keys()) if (!live.has(token) && !ART.spots.has(token)) { ART.tokens.delete(token); tokenArt.delete(token); }
+ return live;
 }
 const queueEntries = () => [S.cur, ...S.up].filter(Boolean);
 
@@ -140,23 +141,57 @@ function settleSpots(token) {
   if (target.apple && target.identity) setThumb(target, path); else target[field] = path;
  }
 }
+// A refresh replaces card objects. Another cached page may still show the same cover.
+// Build this index only when a token has an earlier, different target in this batch.
+function cachedPictures() {
+ const pictures = new Set();
+ for (const entry of AB.cols.values()) {
+  for (const item of entry.items) {
+   if (item.kind === 'shelf') for (const child of item.items) pictures.add(child);
+   else pictures.add(item);
+  }
+ }
+ for (const artist of AA.cache.values()) {
+  if (artist.state !== 'done') continue;
+  pictures.add(artist);
+  pictures.add(artist.latest);
+  for (const album of artist.albums) pictures.add(album);
+  for (const similar of artist.similar) pictures.add(similar);
+ }
+ return pictures;
+}
+
 export function onArtPage(p) {
  const m = cleanArtPage(p);
  if (!m) return;
- if (m.generation !== ART.gen) { forgetAll(); ART.asked.clear(); ART.gen = m.generation; }
- const told = [];
+ const reset = m.generation !== ART.gen;
+ if (reset) { forgetAll(); ART.asked.clear(); ART.gen = m.generation; }
+ const told = [], songs = new Set();
+ let pictures;
  for (const {slot, art} of m.items) {
   const spots = spotsOf(m.page, slot);
   if (!spots.length) continue;
   take(art);
   if (art.state === 'stale') continue;
-  const known = (ART.spots.get(art.token) || []).filter(([target, field]) => !spots.some(([t, f]) => t === target && f === field));
-  ART.spots.delete(art.token); ART.spots.set(art.token, known.concat(spots));
+  const known = (ART.spots.get(art.token) || []).filter(([target, field]) => {
+   if (spots.some(([t, f]) => t === target && f === field)) return false;
+   if (target.apple && target.identity) return Lib.songs.get(target.id) === target;
+   pictures ??= cachedPictures();
+   return pictures.has(target);
+  });
+  const targets = known.concat(spots);
+  ART.spots.delete(art.token); ART.spots.set(art.token, targets);
+  for (const [target] of targets) if (target.apple && target.identity) songs.add(target.id);
   settleSpots(art.token);
   told.push(art.token);
  }
- prune();
- if (told.length) { afterRecords(); lay(told, true); }
+ const bound = prune();
+ if (!told.length) return;
+ // A page can change a player cover through a shared token or a song thumbnail.
+ if (reset || ART.revived || told.some(token => bound.has(token)) ||
+     (songs.size && queueEntries().some(e => songs.has(e.song)))) afterRecords();
+ else scheduleDemand();
+ lay(told, true);
 }
 /* Lays covers that arrived on what the pages draw of them, only the picture. `named` says the drawn covers may not carry their
    token yet: the page is then drawn again once. A large cover is drawn again too, for its large form. */
