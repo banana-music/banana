@@ -1,0 +1,94 @@
+import {field} from '../logic/util.js';
+import {onPlayerChange} from '../player/nowplaying.js';
+import {hintSongDirection} from '../player/songTransition.js';
+import {S, curSong, position, seekDrag, songFromMeta} from '../state.js';
+import {$} from '../ui/dom.js';
+import {onLinkQueued, scSong} from '../soundcloud.js';
+import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
+import {onQueueSnapshot} from '../radio.js';
+import {settleQueueArt} from '../ui/artRegistry.js';
+import {played} from './preview.js';
+
+export const L = {prompt: null, query: 0, results: null};
+/* Availability is internally tagged on the wire: {state:"queued"|"checking"|"confirmed"} or
+   {state:"unavailable", reason:"fileMissing"|...}. Anything malformed reads as available. */
+export function entryOf(v) {
+ const e = v && v.entry; if (!e) return null;
+ const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
+ const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
+ return {key: e.id, song: scSong(e) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
+}
+/* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
+   metadata-only snapshot that repeats the core's last position. */
+let appleSample = {key: null, ms: null};
+/* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
+   Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
+function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
+function collectionSourceZone(v) {
+ const src = v && v.entry && v.entry.origin && v.entry.origin.source && v.entry.origin.source.source;
+ return src && typeof src === 'object' ? String(src.kind) + ':' + String(src.id) : '';
+}
+function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
+/* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
+function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
+export function applySnapshot(p) {
+ const open = !!p && p.state === 'open';
+ const prevKey = S.cur && S.cur.key;
+ const prevSong = curSong();
+ const prevSongId = prevSong ? prevSong.id : null;
+ const prevPlaying = S.playing, prevPending = S.playPending;
+ const prevUpKeys = S.up.map(e => e.key);
+ const heldPos = position();
+ S.locked = !open;
+ beginQueueArt();
+ S.cur = open && p.current ? entryOf(p.current) : null;
+ S.up = open ? [].concat(
+  (p.picks || []).map(v => upEntry(v, 'p')),
+  (p.lane || []).map(v => upEntry(v, laneZone(v))),
+  (p.tail || []).map(v => upEntry(v, tailZone(v)))
+ ).filter(Boolean) : [];
+ // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
+ // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
+ // that changes the song (those default to Next).
+ if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
+ const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
+ if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
+ S.playing = open && !!p.playing;
+ S.playPending = open && !!field(p, 'playPending', 'play_pending');
+ const now = performance.now();
+ if (!seekDrag) {
+  const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
+  const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
+  // A different snapshot position for the same Apple item is a new sample from the core (a seek or a clock
+  // correction); an equal position is a metadata-only snapshot repeating the core's last known position.
+  const freshSample = !(sameApple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
+  if (!open) { S.posMs = 0; S.at = now; }
+  else if (sameApple && S.playing && !S.playPending) {
+   if (prevPlaying && !prevPending) {
+    // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
+    // metadata snapshot never rewinds it.
+    if (freshSample) { S.posMs = snapMs; S.at = now; }
+   } else {
+    // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
+    S.posMs = Math.max(snapMs, heldPos); S.at = now;
+   }
+  } else if (sameApple && S.playPending) {
+   // Hold the position while Apple Music starts; the clock does not rise before confirmation, and a new occurrence
+   // of the same item may start again from zero.
+   S.posMs = snapMs; S.at = now;
+  } else {
+   S.posMs = snapMs; S.at = now;
+  }
+  appleSample = open && S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
+ }
+ S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
+ S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
+ S.undo = open ? p.undo || null : null;
+ const src = open ? field(p, 'laneSource', 'lane_source') : null; S.source = src || null;
+ if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
+ if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
+ if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
+ onQueueSnapshot({upKeys: prevUpKeys});
+ onPlayerChange();
+ if (artChanged) refreshSearchArt();
+}

@@ -1,461 +1,40 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
-import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from './logic/libraryOrder.js';
 import {cleanSettings} from './logic/settingsModel.js';
-import {clamp, field, plural, shuffleArr} from './logic/util.js';
-import {nudgeSkip, renderVolume} from './player/bar.js';
+import {field, plural} from './logic/util.js';
+import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
-import {hintSongDirection, noteSongDirection} from './player/songTransition.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
-import {H, Lib, S, album, artist, curSong, isLocal, loadLibrary, metaOf, position, save, seekDrag, seekMarker, song, songFromMeta, songPlays, store} from './state.js';
+import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
-import {onLinkError, onLinkQueued, scSong} from './soundcloud.js';
-import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts, isSongPlayable} from './providers.js';
-import {appleEntrySong, beginQueueArt, endQueueArt, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus, refreshSearchArt} from './apple.js';
+import {onLinkError} from './soundcloud.js';
+import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
+import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
-import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated, cancelRelated} from './radio.js';
+import {onAppleMix, onAppleMixFailed, onRadioConnection} from './radio.js';
 import {onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
-import {onArtBindings, onArtPage, onArtState, settleQueueArt} from './ui/artRegistry.js';
-import {WIRE, cleanMix} from './logic/appleWire.js';
+import {onArtBindings, onArtPage, onArtState} from './ui/artRegistry.js';
+import {WIRE} from './logic/appleWire.js';
+import {Sim, persistResume, played} from './host/preview.js';
+import {L, entryOf, applySnapshot} from './host/snapshot.js';
+import {QUEUE_CAP, Q, quiet, addingArtistSongs, onArtistPlay, PLAY, isBoundedSource, A, NOTICE, onNotice} from './host/commands.js';
 
-// The only module that talks to the desktop host (window.banana), plus the silent demo engine.
-/* ---------- Player model: preview engine or the Rust host ---------- */
+export {Sim, persistResume, played};
+export {L, entryOf, applySnapshot};
+export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE, onNotice};
+
+// Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
 
 export function send(op, payload) {
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
-/* The most songs one batch queues after the one it starts, or adds to Up next. A longer action sends the rest in paced
-   batches (see queueTracks), so a long list reaches the queue in full without flooding the bridge or blocking the page. */
-export const QUEUE_CAP = 60;
-// One batch per half second matches the desktop bridge's message refill rate.
-const QUEUE_BATCH_MS = 500;
-export let Q = null;
-const quietGroups = [];
-// A bulk action sends many commands; fold the matching host notices into one message per action across every paced batch.
-export function quiet(n, kind, text) {
- if (!(n > 0)) { quietGroups.length = 0; Q = null; return null; }
- const batches = Math.max(0, Math.ceil(n / QUEUE_CAP) - 1);
- const group = {left: n, kind, text, until: performance.now() + 4000 + batches * QUEUE_BATCH_MS};
- quietGroups.push(group);
- Q = group;
- return group;
-}
-/* Host commands for a long list go QUEUE_CAP at a time, one batch per QUEUE_BATCH_MS. Add to queue sends songs in list
-   order, each one joining the end. Play next puts the list at the front of Up next, nearest song first, in one of two ways:
-   - a list that fits one batch is sent last to first as plain Play next commands, all in one go, so no song can be played
-     between them;
-   - a longer list is sent first to last as one run (playNextRun): the first song starts the run at the front and every later
-     song, in this batch or a later one, lands right behind the last one sent and ahead of any older queue. So the nearest
-     songs are queued first and Next plays them in order while the rest of the list is still loading. */
-const queueJobs = [];
-let queueTimer = 0;
-let artistPlay = null;
-export const addingArtistSongs = id => artistPlay?.artist === id;
-function onArtistPlay(payload) {
- const page = cleanMix(payload);
- if (!page || page.request !== artistPlay?.request) return;
- const tracks = page.tracks.filter(track => {
-  const id = track.identity.catalog;
-  if (artistPlay.ids.has(id)) return false;
-  artistPlay.ids.add(id);
-  return true;
- });
- if (tracks.length) queueTracks('appendArtistTrack', tracks);
- if (payload.done === true) {
-  const {artist} = artistPlay;
-  artistPlay = null;
-  if (route.name === 'appleArtist' && route.id === artist) renderView({keepFocus: true});
- }
-}
-function queueTracks(op, tracks, group = null) {
- if (!tracks.length) return;
- const job = {op, tracks, group, sent: 0, reverse: false, atomic: false};
- if (op === 'playNext' && tracks.length > QUEUE_CAP) job.op = 'playNextRun';
- else if (op === 'playNext') { job.reverse = true; job.atomic = true; }
- queueJobs.push(job);
- pumpQueueJobs();
-}
-function pumpQueueJobs() {
- if (queueTimer) return;
- let budget = QUEUE_CAP;
- while (budget > 0 && queueJobs.length) {
-  const job = queueJobs[0];
-  // A short Play next is never split across two batches: its songs would reach the queue in the wrong order.
-  if (job.atomic && job.sent === 0 && job.tracks.length > budget && budget < QUEUE_CAP) break;
-  const take = Math.min(budget, job.tracks.length - job.sent);
-  for (let n = 0; n < take; n++) {
-   const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
-   send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
-   job.sent++;
-  }
-  budget -= take;
-  if (job.sent >= job.tracks.length) queueJobs.shift();
- }
- if (queueJobs.length) queueTimer = setTimeout(() => { queueTimer = 0; pumpQueueJobs(); }, QUEUE_BATCH_MS);
-}
-/* Starting playback or clearing the queue drops songs still waiting from an earlier bulk action, so they cannot land in
-   the new queue after the user already moved on. The folded toast of a dropped action no longer counts the songs that were
-   never sent, says nothing, and only waits briefly for the notices of the songs that did go out, so a later action's notices
-   and Undo are never swallowed by it. */
-function cancelQueueJobs() {
- if (artistPlay) {
-  const {artist} = artistPlay;
-  artistPlay = null;
-  if (route.name === 'appleArtist' && route.id === artist) renderView({keepFocus: true});
- }
- const now = performance.now();
- for (const job of queueJobs) {
-  const g = job.group;
-  if (!g) continue;
-  g.left -= job.tracks.length - job.sent;
-  g.text = '';
-  g.until = Math.min(g.until, now + CANCELLED_QUIET_MS);
-  if (g.left <= 0) { const at = quietGroups.indexOf(g); if (at >= 0) quietGroups.splice(at, 1); }
- }
- if (Q && !quietGroups.includes(Q)) Q = quietGroups[quietGroups.length - 1] || null;
- queueJobs.length = 0;
- if (queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
-}
-// How long a dropped action keeps folding the notices of the songs it already sent.
-const CANCELLED_QUIET_MS = 1500;
 
-export const Sim = {
- hist: [], list: [], key: 0,
- entry(id) { return {key: ++this.key, song: id}; },
- // Like the host: unshuffled runs forward from the start; shuffled plays the start, then every other song.
- start(ids, at, src) { if (!ids.length) return; noteSongDirection('next'); this.list = ids.slice(); const order = S.shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(ids[at]); S.up = order.map(id => this.entry(id)); S.source = src; S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(ids[at]); },
- now(id) { noteSongDirection('next'); if (S.cur) this.hist.push(S.cur.song); S.cur = this.entry(id); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(id); },
- next(ids) { S.up = ids.map(id => this.entry(id)).concat(S.up); this.sync(); },
- addEnd(ids) { S.up = S.up.concat(ids.map(id => this.entry(id))); this.sync(); },
- move(key, dir) { const i = S.up.findIndex(e => e.key === key), j = dir === 'up' ? i - 1 : dir === 'down' ? i + 1 : -1; if (i < 0 || j < 0 || j >= S.up.length) return; const row = S.up[i]; S.up[i] = S.up[j]; S.up[j] = row; this.sync(); },
- toggle() { if (!S.cur) { const r = store.recent[0]; if (r && song(r)) this.now(r); return; } S.posMs = position(); S.at = performance.now(); S.playing = !S.playing; this.sync(); },
- skip(auto) {
-  noteSongDirection('next');
-  if (auto && S.repeat === 'one' && S.cur) { S.posMs = 0; S.at = performance.now(); this.sync(); return; }
-  if (!S.up.length && S.repeat === 'all' && this.list.length) { S.up = (S.shuffle ? shuffleArr(this.list) : this.list).map(id => this.entry(id)); }
-  if (!S.up.length) { if (S.cur) { S.posMs = 0; S.playing = false; S.at = performance.now(); this.sync(); } return; }
-  if (S.cur) this.hist.push(S.cur.song);
-  S.cur = S.up.shift(); S.posMs = 0; S.at = performance.now(); if (!auto) S.playing = true; this.sync(); played(S.cur.song);
- },
- prev() { noteSongDirection('prev'); if (position() > 3000 || !this.hist.length) { S.posMs = 0; S.at = performance.now(); this.sync(); return; } if (S.cur) S.up.unshift(S.cur); S.cur = this.entry(this.hist.pop()); S.posMs = 0; S.at = performance.now(); S.playing = true; this.sync(); },
- seek(ms) { S.posMs = ms; S.at = performance.now(); this.sync(); },
- jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
- remove(key) { S.up = S.up.filter(e => e.key !== key); this.sync(); },
- // Moves queue entry `key` to index `to` of Up next (the drag reorder); insert() puts new songs at an index.
- moveTo(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },
- insert(ids, at) { S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...ids.map(id => this.entry(id))); this.sync(); },
- clear() { S.up = []; this.sync(); },
- setShuffle(on) { S.shuffle = on; if (on) S.up = shuffleArr(S.up); this.sync(); },
- setRepeat(m) { S.repeat = m; this.sync(); },
- sync() { S.canNext = S.up.length > 0 || (S.repeat === 'all' && this.list.length > 0); S.hasHistory = this.hist.length > 0; persistResume(); onPlayerChange(); }
-};
-export function persistResume() { if (!store.settings.resume || !S.cur) return; store.resume = {song: S.cur.song, posMs: Math.round(position()), up: S.up.slice(0, 100).map(e => e.song)}; save(); }
-export function played(id) {
- // A SoundCloud or Apple Music item lives only in this queue: it is not added to recents or play counts.
- const s = song(id); if (!s || s.sc || s.apple) return;
- store.recent = [id].concat(store.recent.filter(x => x !== id)).slice(0, 50);
- if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
- store.songPlays[id] = songPlays(id) + 1;
- save();
-}
-
-/* Where the music that is playing came from decides whether Banana may add songs of its own after it. A list the user chose
-   on purpose (an artist page, a playlist, an album) plays only that music: no Autoplay and no related songs after its last
-   song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
-   page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
-export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'playlist', 'album']);
-export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
-
-/* Actions: one surface for the UI, two engines behind it */
-export const A = {
- playList(ids, at = 0, src = null, shuffle = false, pick = false) {
-  const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
-  const playable = [];
-  let pickedAt = -1;
-  for (const [index, id] of ids.entries()) {
-   if (!isSongPlayable(contextPlaylist, song(id))) continue;
-   if (index === at) pickedAt = playable.length;
-   playable.push(id);
-  }
-  if (!playable.length || (pick && pickedAt < 0)) return;
-  noteSongDirection('next');
-  PLAY.bounded = isBoundedSource(src);
-  cancelRelated();
-  // The host only accepts a position in its full playlist. Send explicit tracks for a subset.
-  const wholePlaylist = contextPlaylist && playable.length === contextPlaylist.songIds.length &&
-   playable.every((id, index) => id === contextPlaylist.songIds[index]);
-  ids = playable;
-  at = Math.max(0, pickedAt);
-  if (shuffle) at = Math.floor(Math.random() * ids.length);
-  if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
-  if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
-  cancelQueueJobs();
-  if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-  if (wholePlaylist && !contextPlaylist.local) { send('startCollection', {source: {kind: 'playlist', id: src.id, title: src.title}, startAt: at}); return; }
-  // Albums the host library marks as collections start on the host, which fills the tracks itself. A filtered or
-  // reordered table keeps the explicit track path so the queue matches what is on screen.
-  const al = src && src.kind === 'album' ? album(src.id) : null;
-  const wholeAlbum = al && al.collection === true && ids.length === al.songIds.length && ids.every((id, index) => id === al.songIds[index]);
-  if (wholeAlbum) { send('startCollection', {source: {kind: 'album', id: src.id, title: src.title}, startAt: at}); return; }
-  // A local library host fills an artist from its albums in library order, each album in track order.
-  // Play starts at the top of that order; a picked song starts at its own place in it.
-  const ar = src && src.kind === 'artist' && isLocal() ? artist(src.id) : null;
-  if (ar) { const order = hostArtistOrder(Lib, ar.id); const startAt = shuffle ? Math.floor(Math.random() * order.length) : pick ? Math.max(0, order.indexOf(ids[at])) : 0; send('startCollection', {source: {kind: 'artist', id: ar.id, title: ar.name}, startAt}); return; }
-  // A local library host plays the whole library in its own order, up to its first HOST_COLLECTION_CAP
-  // songs, and takes the start as a place in the album lists it sent. Shuffle starts at a random song
-  // inside the cap. A filtered or reordered view sends its visible tracks instead.
-  if (src && src.kind === 'library' && isLocal()) {
-   const full = localLibraryIds(Lib);
-   const wholeLibrary = ids.length === full.length && ids.every((id, index) => id === full[index]);
-   if (wholeLibrary) {
-    const ok = hostLibraryEntries(Lib).filter(e => e.full < HOST_COLLECTION_CAP);
-    const e = shuffle ? ok[Math.floor(Math.random() * ok.length)] : pick ? ok.find(x => x.id === ids[at]) : ok[0];
-    if (e) { send('startCollection', {source: {kind: 'library', id: 'library', title: 'Library'}, startAt: e.at}); return; }
-   }
-  }
-  // Artists, liked songs, the library and local playlists have no host collection: play the pick, then queue the whole
-  // rest in order, in paced batches when it is longer than one batch.
-  const rest = shuffle ? shuffleArr(ids.filter((_, i) => i !== at)) : ids.slice(at + 1);
-  const tracks = rest.map(metaOf).filter(Boolean);
-  const group = quiet(tracks.length, 'added', src ? 'Playing ' + src.title : '');
-  const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
-  queueTracks('playNext', tracks, group);
-  if (m && src?.kind === 'appleArtist' && !shuffle && !pick) {
-   const request = send(WIRE.in.artistPlay, {artist: src.id});
-   if (Number.isSafeInteger(request)) {
-    const queued = S.up.map(entry => metaOf(entry.song)?.identity?.catalog);
-    artistPlay = {request, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
-    if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
-   }
-  }
- },
- playSong(id, ctx, rowIndex) {
-  const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
-  if (!isSongPlayable(playlist, song(id))) return;
-  // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
-  if (ctx && ctx.ids && !ctx.solo) {
-   const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);
-   if (i >= 0) return A.playList(ctx.ids, i, ctx.src, false, true);
-  }
-  noteSongDirection('next');
-  PLAY.bounded = false;
-  cancelRelated();
-  if (!live) return Sim.now(id);
-  cancelQueueJobs();
-  const m = metaOf(id);
-  if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
- },
- queueNext(ids, playlist = null) {
-  ids = ids.filter(id => isSongPlayable(playlist, song(id)));
-  if (!ids.length) return;
-  if (!live) {
-   Sim.next(ids);
-   toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next');
-   return;
-  }
-  const tracks = ids.map(metaOf).filter(Boolean);
-  if (!tracks.length) return;
-  const group = tracks.length > 1 ? quiet(tracks.length, 'added', tracks.length + ' songs will play next') : null;
-  queueTracks('playNext', tracks, group);
- },
- /* Add to queue appends after every Play next pick and the collection lane. Host commands are sent in list order because each
-    one joins the end. */
- addToQueue(ids, playlist = null) {
-  ids = ids.filter(id => isSongPlayable(playlist, song(id)));
-  if (!ids.length) return;
-  if (!live) {
-   Sim.addEnd(ids);
-   toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the end of the queue' : ids.length + ' songs added to the end of the queue');
-   return;
-  }
-  const tracks = ids.map(metaOf).filter(Boolean);
-  if (!tracks.length) return;
-  const group = tracks.length > 1 ? quiet(tracks.length, 'addedAtEnd', tracks.length + ' songs added to the end of the queue') : null;
-  queueTracks('addToEnd', tracks, group);
- },
- toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
- next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
- // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
- prev() { seekMarker.count++; noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
- seekPreview(ms) { seekMarker.count++; if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
- seek(ms) { ms = Math.round(ms); seekMarker.count++; if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
- seekCancel() { if (live) send('seekCancel'); },
- jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
- move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
- remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
- // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end of its own zone), for the drag reorder and the
- // keyboard step. The core moves entries only inside a zone (Play next picks, one collection source, the Add to queue tail). A live
- // host with the moveTo op does the whole move in ONE command: one Undo step and one notice however far the song travels (a
- // command per place would fill the five-step Undo stack and Undo would move it back one place). A move that would leave its
- // zone is refused here, before anything is sent, so the page never shows an order the host will not have. A host without
- // moveTo still takes the one-place step. A.move(key, 'up' | 'down') is the row arrow.
- canMove() { return !live || hasOp('moveTo') || hasOp('move'); },
- reorder(key, beforeKey = null) {
-  const from = S.up.findIndex(e => e.key === key);
-  if (from < 0 || !A.canMove()) return false;
-  let before = beforeKey, to = before === null ? S.up.length - 1 : S.up.findIndex(e => e.key === before);
-  if (to < 0) return false;
-  const zone = S.up[from].zone;
-  if (live && zone) {
-   // The last entry of its own zone: "the end" and a drop on the edge of the next zone both mean just after it.
-   let last = from; S.up.forEach((e, i) => { if (e.zone === zone) last = i; });
-   if (before !== null && S.up[to].zone !== zone) { if (to === last + 1 && last > from) { before = null; to = last; } else return false; }
-   else if (before === null) to = last;
-  }
-  if (before !== null && from < to) to--;
-  if (to === from) return false;
-  if (!live) return Sim.moveTo(key, to);
-  if (!hasOp('moveTo') && Math.abs(to - from) !== 1) return false;
-  // The page shows the new order at once; the host's next queue snapshot confirms it or puts the entry back.
-  const [e] = S.up.splice(from, 1); S.up.splice(to, 0, e); onPlayerChange();
-  if (hasOp('moveTo')) send('moveTo', {entry: key, before});
-  else send('move', {entry: key, direction: to < from ? 'up' : 'down'});
-  return true;
- },
- // Adds songs to Up next. In the demo player they go to `at` (an index); a live host has no insert command, so they join the
- // end of the queue (Add to queue) and the row arrows or a drag reorder them from there.
- queueAt(ids, at) {
-  if (live) { A.addToQueue(ids); return; }
-  ids = ids.filter(id => isSongPlayable(null, song(id)));
-  if (!ids.length) return;
-  Sim.insert(ids, at);
-  toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue');
- },
- clear() { cancelAutoplay(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
- shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
- repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
- // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
- volume(v, muted, silent = false) {
-  S.volume = clamp(Math.round(v), 0, 100);
-  S.muted = !!muted || S.volume === 0;
-  S.volumeEdited = true;
-  if (live && !silent) send('setVolume', {percent: S.volume, muted: S.muted});
-  renderVolume();
- },
- skipUnavailable(key) { noteSongDirection('next'); if (live) send('skipUnavailable', {entry: key}); },
- retry(key) { if (live) send('retryEntry', {entry: key}); }
-};
-
-/* ---------- Live bridge adapter ---------- */
-export const L = {prompt: null, query: 0, results: null};
-/* Availability is internally tagged on the wire: {state:"queued"|"checking"|"confirmed"} or
-   {state:"unavailable", reason:"fileMissing"|...}. Anything malformed reads as available. */
-export function entryOf(v) {
- const e = v && v.entry; if (!e) return null;
- const av = v.availability, state = av && typeof av === 'object' ? av.state : av;
- const unavailable = state === 'unavailable' ? (typeof av.reason === 'string' && av.reason ? av.reason : 'unavailable') : null;
- return {key: e.id, song: scSong(e) || appleEntrySong(v) || songFromMeta(e.track), unavailable, checking: state === 'checking'};
-}
-/* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
-   metadata-only snapshot that repeats the core's last position. */
-let appleSample = {key: null, ms: null};
-/* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
-   Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
-function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
-function collectionSourceZone(v) {
- const src = v && v.entry && v.entry.origin && v.entry.origin.source && v.entry.origin.source.source;
- return src && typeof src === 'object' ? String(src.kind) + ':' + String(src.id) : '';
-}
-function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
-/* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
-function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
-export function applySnapshot(p) {
- const open = !!p && p.state === 'open';
- const prevKey = S.cur && S.cur.key;
- const prevSong = curSong();
- const prevSongId = prevSong ? prevSong.id : null;
- const prevPlaying = S.playing, prevPending = S.playPending;
- const prevUpKeys = S.up.map(e => e.key);
- const heldPos = position();
- S.locked = !open;
- beginQueueArt();
- S.cur = open && p.current ? entryOf(p.current) : null;
- S.up = open ? [].concat(
-  (p.picks || []).map(v => upEntry(v, 'p')),
-  (p.lane || []).map(v => upEntry(v, laneZone(v))),
-  (p.tail || []).map(v => upEntry(v, tailZone(v)))
- ).filter(Boolean) : [];
- // Previous puts the old current queue entry back at the front of its queue group; that exact entry id (not
- // the song identity, which may repeat later in the queue) tells a media-key Previous from any other snapshot
- // that changes the song (those default to Next).
- if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
- const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
- if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
- S.playing = open && !!p.playing;
- S.playPending = open && !!field(p, 'playPending', 'play_pending');
- const now = performance.now();
- if (!seekDrag) {
-  const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
-  const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
-  // A different snapshot position for the same Apple item is a new sample from the core (a seek or a clock
-  // correction); an equal position is a metadata-only snapshot repeating the core's last known position.
-  const freshSample = !(sameApple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
-  if (!open) { S.posMs = 0; S.at = now; }
-  else if (sameApple && S.playing && !S.playPending) {
-   if (prevPlaying && !prevPending) {
-    // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
-    // metadata snapshot never rewinds it.
-    if (freshSample) { S.posMs = snapMs; S.at = now; }
-   } else {
-    // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
-    S.posMs = Math.max(snapMs, heldPos); S.at = now;
-   }
-  } else if (sameApple && S.playPending) {
-   // Hold the position while Apple Music starts; the clock does not rise before confirmation, and a new occurrence
-   // of the same item may start again from zero.
-   S.posMs = snapMs; S.at = now;
-  } else {
-   S.posMs = snapMs; S.at = now;
-  }
-  appleSample = open && S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
- }
- S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
- S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
- S.undo = open ? p.undo || null : null;
- const src = open ? field(p, 'laneSource', 'lane_source') : null; S.source = src || null;
- if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
- if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
- if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
- onQueueSnapshot({upKeys: prevUpKeys});
- onPlayerChange();
- if (artChanged) refreshSearchArt();
-}
-export const NOTICE = {
- added: k => 'Added ' + k.title + (k.then ? ' · Then ' + k.then : ' · Next in queue'),
- addedToEnd: k => k.added + ' added to the end', addedAtEnd: k => 'Added ' + k.title + ' · At the end of the queue',
- cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
- nothingNew: () => 'All songs already queued',
- removed: k => k.title + ' removed', moved: k => k.title + ' moved to ' + k.position, jumped: k => 'Jumped to ' + k.title,
- started: k => 'Started ' + field(k, 'sourceTitle', 'source_title'),
- undoApplied: () => 'Undone', undoUnavailable: () => 'That change can no longer be undone', nothingToUndo: () => 'Nothing to undo',
- endOfQueue: () => 'End of queue', playbackCorrected: k => 'Now playing ' + field(k, 'nowTitle', 'now_title') + '. The queue was updated to match.',
- playerRestarted: () => 'The player restarted. Your queue is intact. Press play to continue.',
- accountSuspended: () => 'Sign in again to keep listening. Your queue is paused.',
- accountCleared: () => 'Signed out. This session was cleared.'
-};
-export function onNotice(p) {
- const k = p && p.kind; if (!k || !NOTICE[k.kind]) return;
- const now = performance.now();
- for (let i = quietGroups.length - 1; i >= 0; i--) if (now >= quietGroups[i].until) quietGroups.splice(i, 1);
- if (Q && !quietGroups.includes(Q)) Q = quietGroups[quietGroups.length - 1] || null;
- for (let i = 0; i < quietGroups.length; i++) {
-  const q = quietGroups[i];
-  if (k.kind !== q.kind) continue;
-  if (--q.left <= 0) {
-   quietGroups.splice(i, 1); Q = quietGroups[quietGroups.length - 1] || null;
-   if (q.text) toast(q.text);
-  }
-  return;
- }
- toast(NOTICE[k.kind](k), p.undo != null ? () => send('undo', {scope: {kind: 'notice', token: p.undo}}) : null);
-}
 export function onPrompt(p) {
  if (!p || p.id === undefined) return;
  if (L.prompt) send('resolveKeepQueue', {prompt: L.prompt, choice: 'cancel'});
@@ -554,6 +133,7 @@ export function onSettings(p) {
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
 }
+
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
