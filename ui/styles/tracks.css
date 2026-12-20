@@ -1,0 +1,129 @@
+/* Track table */
+.tt{width:100%;border-collapse:separate;border-spacing:0 0}
+.tt th{height:36px;padding:0 0 8px;text-align:left;font-size:14px;font-weight:500;color:var(--text2);border-bottom:1px solid var(--b2)}
+.tt th.n{width:64px;padding-left:16px}
+.tt th.al{width:24.2%}
+.tt th.tm{width:80px;text-align:right;padding-right:12px}
+.tt th.lk{width:100px}
+.tt td{padding:0;height:52px}
+.tt.covers td{height:64px}
+.tt tbody tr{content-visibility:auto;contain-intrinsic-size:auto 64px}
+.tt tbody tr:first-child td{padding-top:0}
+.tt tbody tr td:first-child{border-radius:8px 0 0 8px}
+.tt tbody tr td:last-child{border-radius:0 8px 8px 0}
+.tt tbody tr:nth-child(odd) td{background:var(--s2)}
+.tt tbody tr:hover td{background:var(--s5)}
+.tt tbody tr.playing td{background:var(--accent-soft)}
+.tt tbody tr:focus-visible{outline:none}
+.tt tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--text),inset 0 -2px 0 var(--text)}
+.tt tbody tr:focus-visible td:first-child{box-shadow:inset 2px 2px 0 var(--text),inset 0 -2px 0 var(--text)}
+.tt tbody tr:focus-visible td:last-child{box-shadow:inset -2px 2px 0 var(--text),inset 0 -2px 0 var(--text)}
+.tt .n{position:relative;padding-left:16px;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
+.tt .n .rowplay{position:absolute;left:12px;top:50%;margin-top:-16px;width:32px;height:32px;display:grid;place-items:center;border-radius:50%;color:var(--text);opacity:0}
+.tt .n .rowplay svg{width:16px;height:16px}
+.tt tr:hover .n .num,.tt tr:focus-within .n .num,.tt tr.playing .n .num{visibility:hidden}
+.tt tr:hover .n .rowplay,.tt tr:focus-within .n .rowplay{opacity:1}
+.tt tr.playing .n .bn-np{display:block}
+.tt tr.playing:hover .n .bn-np,.tt tr.playing:focus-within .n .bn-np{display:none}
+.tt .n .bn-np{display:none;position:absolute;left:16px;top:50%;margin-top:-8.75px;overflow:visible}
+:root.light .tt tr.playing .n .bn-np g{fill:var(--accent-text)}
+.tt .ti{display:flex;align-items:center;gap:14px;min-width:0;padding-right:16px}
+.tt .ti .art{width:44px;height:44px;border-radius:6px}
+.tt .ti .tx{min-width:0}
+.tt .ti .tl{font-size:15px;font-weight:500;line-height:20px}
+.tt .ti .ar{font-size:13px;color:var(--text2);line-height:18px}
+.tt tr.playing .tl{color:var(--accent-text)}
+.tt .al{font-size:14px;color:var(--text2);padding-right:16px}
+.tt .tm{text-align:right;font-size:14px;color:var(--text2);padding-right:12px;font-variant-numeric:tabular-nums}
+.tt .lk{padding-left:5px}
+/* Per-list tools: filter field, visible count, sortable headers and the empty filter state */
+.listtools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}
+.listfield{position:relative;display:flex;align-items:center;gap:8px;width:min(280px,100%);height:36px;padding:0 12px;border:1px solid var(--field-line);border-radius:18px;background:var(--field);color:var(--text2)}
+.listfield>svg{width:15px;height:15px;flex:none;color:var(--text2);pointer-events:none}
+.listfield input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;font-size:13px;color:var(--text)}
+.listfield input::placeholder{color:var(--placeholder)}
+.listfield input::-webkit-search-cancel-button{display:none}
+.listclear{display:grid;place-items:center;width:24px;height:24px;flex:none;padding:0;border-radius:50%;color:var(--text2);transition:background var(--t-fast),color var(--t-fast)}
+.listclear:hover,.listclear.hv{background:var(--hover2);color:var(--text)}
+.listclear svg{width:12px;height:12px}
+.listcount{font-size:13px;color:var(--text2);white-space:nowrap}
+.listreset{font-size:13px;font-weight:600}
+.listreset:hover,.listreset.hv{color:var(--text)}
+.tt th .listsortbtn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px;margin:0 -2px;border-radius:6px;font:500 14px/1 var(--ui);color:var(--text2);white-space:nowrap;transition:color var(--t-fast),background var(--t-fast)}
+.listsortbtn:hover,.listsortbtn.hv{color:var(--text);background:var(--hover)}
+.listsortbtn.on{color:var(--text)}
+.listsortbtn:focus-visible{outline-offset:-2px}
+.sortind{font-size:9px;line-height:1;color:var(--text2)}
+.listheadpair{display:inline-flex;align-items:center;gap:2px}
+.listheadsep{color:var(--faint);font-size:12px}
+.listempty{padding:48px 16px;text-align:center;color:var(--text2)}
+.listempty-t{font-size:17px;font-weight:600;color:var(--text);margin:0 0 6px;overflow-wrap:anywhere}
+.listempty p{margin:0 0 6px}
+.listempty .btn{margin-top:14px}
+.tt .lkacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
+/* Local playlist editing: description, folder chip, and per-row remove control */
+.colacts.placts{gap:8px;flex-wrap:wrap}
+.colacts.placts .btn{padding:0 14px;gap:7px}
+.pldesc{margin:8px 0 0;max-width:64ch;font-size:15px;line-height:1.45;color:var(--text2);white-space:pre-line;overflow-wrap:anywhere}
+.plhint{margin:12px 0 0;padding:0 2px;font-size:13px;color:var(--faint)}
+.plfolderchip{display:inline-flex;align-items:center;gap:6px}
+.plfolderchip svg{width:13px;height:13px}
+.tt .rowacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.tt .rowremove{display:grid;place-items:center;width:28px;height:28px;flex:none;border-radius:50%;color:var(--text2);opacity:0;transition:opacity var(--t-fast),color var(--t-fast),background var(--t-fast)}
+.tt .rowremove svg{width:13px;height:13px}
+.tt tr:hover .rowremove,.tt tr.hv .rowremove,.tt tr:focus-within .rowremove,.tt .rowremove:focus-visible{opacity:1}
+.rowremove:hover,.rowremove.hv{background:var(--hover2);color:var(--text)}
+.tt .rowremove:focus-visible{outline-offset:-2px}
+@media (hover:none){.tt .rowremove{opacity:1}}
+/* Long titles and album names must not size the table: their text has no width of its own, so it
+   truncates in its column instead of pushing Time and the heart out of view. The number column keeps
+   a gap before the cover even when the window is too narrow for its 64px. */
+.tt .ti,.tt td.al>.ellipsis{contain:inline-size}
+.tt.covers .ti{contain-intrinsic-inline-size:58px}
+.tt .n{padding-right:16px}
+.textlink{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px}
+.textlink:hover{text-decoration:underline;color:var(--text)}
+.heart{position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text2);transition:color var(--t-fast),transform var(--t-fast) var(--ease)}
+.heart svg{width:17px;height:17px;fill:none;transition:fill var(--t-fast) var(--ease),transform var(--t-fast) var(--ease)}
+.heart:hover,.heart.hv{color:var(--text);transform:scale(1.06)}
+/* The one heart animation (ui/heart.js, the play bar handoff): a like or unlike pops the heart, scale 1 > .7 > 1.25 > 1 over
+   .42s, and a like also bursts six 5px dots 16px from its centre, evenly round from the top, over .5s after .08s. Every heart
+   in Banana is drawn by heartBtn, so rows, search, headers and the play bar all share this. */
+.heart.pop svg{animation:pbPop .42s cubic-bezier(.3,.7,.2,1)}
+@keyframes pbPop{0%{transform:scale(1)}35%{transform:scale(.7)}70%{transform:scale(1.25)}100%{transform:scale(1)}}
+.hburst{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none}
+.hburst i{position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;border-radius:50%;background:currentColor;opacity:0}
+.hburst i:nth-child(1){--dx:0px;--dy:-16px}
+.hburst i:nth-child(2){--dx:14px;--dy:-8px}
+.hburst i:nth-child(3){--dx:14px;--dy:8px}
+.hburst i:nth-child(4){--dx:0px;--dy:16px}
+.hburst i:nth-child(5){--dx:-14px;--dy:8px}
+.hburst i:nth-child(6){--dx:-14px;--dy:-8px}
+.heart.burst .hburst i{animation:pbBurst .5s .08s ease-out both}
+@keyframes pbBurst{0%{opacity:1;transform:translate(0,0) scale(1)}100%{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.3)}}
+.heart[aria-pressed="true"]{color:var(--accent)}
+.heart[aria-pressed="true"] svg{fill:currentColor}
+:root.light .heart[aria-pressed="true"]{color:#C99A00}
+.empty{padding:56px 0;text-align:center;color:var(--text2)}
+.empty h2{font-size:22px;color:var(--text);margin-bottom:8px}
+.empty p+p{margin-top:6px}
+
+/* SoundCloud credit: SoundCloud's own logo, unaltered, linked to the work. The white logo sits on the
+   dark shell and the black one on the light shell, as its guidelines ask (light on dark, dark on light). */
+.sclogo{display:inline-flex;align-items:center;flex:none;padding:5px 6px;border-radius:6px;transition:background var(--t-fast)}
+.sclogo:hover{background:var(--hover2)}
+.sclogo img{display:block;height:12px;width:auto}
+.sclogo .logo-light,:root.light .sclogo .logo-dark{display:none}
+:root.light .sclogo .logo-light{display:block}
+/* A pasted link on the search page */
+.scbox{display:flex;align-items:center;gap:16px;max-width:760px;padding:14px 14px 14px 20px;border-radius:14px;background:var(--field);border:1px solid var(--field-line)}
+.scurl{flex:1;min-width:0;font-size:15px;color:var(--text-soft)}
+.scbox .btn{flex:none}
+.scbox .btn[aria-busy="true"]{cursor:progress}
+.scmsg{min-height:20px;margin-top:12px;font-size:14px;line-height:20px;color:var(--text2)}
+.scmsg.warn{color:var(--text)}
+.scnote{display:flex;align-items:center;gap:10px;margin-top:20px;max-width:760px;font-size:13px;line-height:18px;color:var(--faint)}
+.scnote .sclogo{margin-left:-6px}
+
+/* Banana now playing mark (supplied now-playing-mark.css handles the bounce and reduced motion). */
+.bn-np{overflow:visible}

@@ -1,0 +1,31 @@
+/* Apple Music Library, Liked songs and Apple details */
+.pagehead .titleline{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 18px}
+.srctabs{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.srctab{height:32px;padding:0 13px;border-radius:16px;font-size:14px;font-weight:500;color:var(--text2);white-space:nowrap;transition:background var(--t-fast),color var(--t-fast)}
+.srctab:hover,.srctab.hv{background:var(--hover);color:var(--text)}
+.srctab[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+.pilltabs{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px;max-width:100%;padding:3px;margin-top:12px;border:1px solid var(--b2);border-radius:10px;background:var(--s2)}
+.pilltab{height:30px;padding:0 13px;border-radius:7px;font-size:14px;font-weight:500;color:var(--text2);white-space:nowrap;transition:background var(--t-fast),color var(--t-fast)}
+.pilltab:hover,.pilltab.hv{background:var(--hover);color:var(--text)}
+.pilltab[aria-pressed="true"]{background:var(--s5);color:var(--accent-text);font-weight:600}
+.titleline .pilltabs{margin-top:0}
+.pagehead+.pilltabs{margin-top:-8px;margin-bottom:20px}
+.sechead h2 .srcsub{font:500 13px/1 var(--ui);color:var(--text2);margin-left:8px}
+.groupacts{display:flex;align-items:center;gap:2px;margin-left:12px}
+.likesrc+.likesrc{margin-top:36px}
+.likesrc .sechead{align-items:center}
+.likesrc .scmsg{padding:0 2px}
+/* An upload or unavailable Apple row never shows a play mark or hides its number on hover; the note beside it says why */
+.tt tbody tr.off .n .rowplay,.tt tbody tr.off:hover .n .rowplay,.tt tbody tr.off:focus-within .n .rowplay{display:none}
+.tt tbody tr.off:hover .n .num,.tt tbody tr.off:focus-within .n .num{visibility:visible}
+/* Apple library playlists: the Home plcard row shape, with separate Play and More controls on the card */
+.aplcard{position:relative;min-width:0}
+.aplcard .plcard{display:flex;align-items:center;gap:16px;width:100%;height:96px;padding:0 12px;border-radius:12px;background:var(--s4);text-align:left;transition:background var(--t-fast)}
+.aplcard .plcard:hover,.aplcard .plcard.hv{background:var(--s5)}
+.aplcard .plcard .art{width:72px;height:72px;border-radius:8px}
+.aplcard .t{font-weight:500;font-size:16px;line-height:22px}
+.aplcard .s{font-size:13px;color:var(--text2);line-height:18px;margin-top:2px}
+.aplcard .hoverplay{top:26px;right:48px;width:44px;height:44px}
+.aplcard .hoverplay svg{width:18px;height:18px}
+.aplcard .cardmore{top:8px;right:8px}
+.plskel{height:96px;border-radius:12px;background:var(--s4)}

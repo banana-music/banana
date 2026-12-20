@@ -156,7 +156,7 @@ test('Apple search hearts use Banana-owned local likes, update duplicate rows an
  assert.equal(raw.appleLikes['8001'].title, 'Local Like Hit', 'Banana keeps its own local Apple like');
  assert.equal('ref' in raw.appleLikes['8001'], false);
  // The CSS gives the outline heart, filled accent, hover lift, click pop and reduced-motion fallback.
- const css = read('ui/styles/components.css');
+ const css = read('ui/styles/tracks.css');
  assert.match(css, /\.heart\{position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var\(--text2\);transition:color var\(--t-fast\),transform var\(--t-fast\) var\(--ease\)\}/);
  assert.match(css, /\.heart svg\{width:17px;height:17px;fill:none;transition:fill var\(--t-fast\) var\(--ease\),transform var\(--t-fast\) var\(--ease\)\}/);
  assert.match(css, /\.heart:hover,\.heart\.hv\{color:var\(--text\);transform:scale\(1\.06\)\}/);
@@ -680,7 +680,7 @@ test('visible More buttons render on song rows, Up next rows and cards, then ope
  const np = env.el('#np').innerHTML;
  assert.match(np, /<div class="uprow" role="listitem" data-song="d101">[\s\S]*?<button class="iconbtn" data-act="rowMore" data-key="7" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Salt Lines">/);
  // CSS: hidden at rest, visible on hover/focus/expanded and always visible on touch/narrow layouts.
- const css = read('ui/styles/components.css'), player = read('ui/styles/player.css'), search = read('ui/styles/search.css'), resp = read('ui/styles/responsive.css');
+ const css = read('ui/styles/playlists.css'), player = read('ui/styles/player.css'), search = read('ui/styles/search.css'), resp = read('ui/styles/responsive.css');
  assert.match(css, /\.menu \.mi-ic svg\{width:14px;height:14px\}/);
  assert.match(player, /\.uprow:hover \.iconbtn,\.uprow:focus-within \.iconbtn,\.uprow \.iconbtn\[aria-expanded="true"\],\.uprow\.hv \.iconbtn\{opacity:1\}/);
  assert.match(search, /\.findCard:hover \.cardmore,\.findCard:focus-within \.cardmore,\.findCard \.cardmore\[aria-expanded="true"\],\.findCard\.hv \.cardmore\{opacity:1\}/);

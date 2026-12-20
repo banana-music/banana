@@ -52,7 +52,7 @@ export function openMenu(btn, items, opts = {}) {
  const r = {left: raw.left / z, right: raw.right / z, top: raw.top / z, bottom: raw.bottom / z};
  const vw = innerWidth / z, vh = innerHeight / z;
  // The sidebar's sort and filter menu sits under the Playlists header flush with the window's left edge; its width and item size
- // are in components.css (reference 18).
+ // are in playlists.css (reference 18).
  if (opts.align === 'side') m.dataset.kind = 'side'; else if (opts.kind) m.dataset.kind = opts.kind; else delete m.dataset.kind;
  m.style.maxHeight = '';
  const mw = m.offsetWidth, mh = m.offsetHeight;

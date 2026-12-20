@@ -1,5 +1,5 @@
 /* Full-screen Now playing and the mini player (backlog item 42). Both are views of the play bar's player: their controls reuse the
-   bar's classes (.ctl, .ctl.big, .ctl.tg, .prog, .seek, .vol, .heart in playbar.css, player.css and components.css), so the morph,
+   bar's classes (.ctl, .ctl.big, .ctl.tg, .prog, .seek, .vol, .heart in playbar.css, player.css and tracks.css), so the morph,
    the dots, the slider wake-up, the heart pop and the burst are the handoff's and are not redefined here. Motion below (the rise
    of the view, the queue drawer, the slider cover on a song change) is removed by the one reduced-motion rule in motion.css
    (the Reduce animations setting and the OS preference both set .reduce-motion on <html>). */

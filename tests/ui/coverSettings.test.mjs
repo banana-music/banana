@@ -164,7 +164,7 @@ test('Settings is a gear at the far right of the top bar and the sidebar has no 
  const gearHover = selectorBody('.topbar .gear:hover:not(:disabled)');
  assert.equal(decl(gearHover, 'background'), 'var(--s5)');
  assert.equal(decl(gearHover, 'color'), 'var(--text)');
- assert.doesNotMatch(css['components.css'], /\.side \.navitem\.settings/, 'the old pinned Settings row style is gone');
+ assert.doesNotMatch(Object.values(css).join('\n'), /\.side \.navitem\.settings/, 'the old pinned Settings row style is gone');
  assert.match(MAIN, /\$\('#settingsBtn'\)\.innerHTML = icon\('settings', 2\);/, 'main.js draws the gear with stroke 2 and no label');
  const svg = icon('settings', 2);
  assert.match(svg, /^<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"/);
@@ -471,7 +471,7 @@ test('short windows shrink the big cover so the playlist list keeps scrolling ro
  for (const [prop, val] of [['flex', '1'], ['min-height', '0'], ['overflow-y', 'auto'], ['overflow-x', 'hidden'], ['scrollbar-gutter', 'stable'], ['margin-right', '-4px'], ['padding-bottom', '6px']]) assert.equal(decl(list, prop), val, 'playlist list ' + prop);
  assert.equal(find('.pllist::-webkit-scrollbar', 'width'), '4px');
  assert.equal(find('.pllist::-webkit-scrollbar-thumb', 'background'), 'var(--b3)');
- assert.match(css['components.css'], /@supports not selector\(::-webkit-scrollbar\)\{\.pllist\{scrollbar-width:thin;scrollbar-color:var\(--b3\) transparent\}\}/);
+ assert.match(css['sidebar.css'], /@supports not selector\(::-webkit-scrollbar\)\{\.pllist\{scrollbar-width:thin;scrollbar-color:var\(--b3\) transparent\}\}/);
  // Short windows compact the sidebar chrome and shrink the cover further.
  const short = '@media (max-height:840px)';
  assert.equal(find('.side', 'padding-top', short), '12px');

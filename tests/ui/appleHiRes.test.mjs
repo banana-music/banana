@@ -355,7 +355,7 @@ test('a hidden Now playing cover asks for nothing, the visible sidebar cover sti
 });
 
 test('the layer fades in over the same box, and reduced motion shows it at once', () => {
-  const css = read('ui/styles/components.css');
+  const css = read('ui/styles/collections.css');
   assert.match(css, /\.art>img\.hi\{position:absolute;inset:0;display:block;opacity:0;transition:opacity [^;}]+;pointer-events:none\}/);
   assert.match(css, /\.art>img\.hi\.in\{opacity:1\}/);
   assert.match(css, /\.art\{display:block;position:relative;overflow:hidden;/, 'the layer is held in the cover box: no layout shift');

@@ -268,7 +268,7 @@ export function renderPlaylists(opts) {
  scheduleSyncRetries();
  syncSling();
 }
-/* Whether the list goes on above or below what shows, for the fade at that edge (components.css). Run after each draw, on
+/* Whether the list goes on above or below what shows, for the fade at that edge (sidebar.css). Run after each draw, on
    scroll and when the list's own box changes (window size, the sidebar cover, the search field). */
 export function markListEdges() {
  const el = $('#pllist'), below = el.scrollHeight - el.clientHeight - el.scrollTop;

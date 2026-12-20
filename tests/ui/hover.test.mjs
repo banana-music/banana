@@ -1,5 +1,6 @@
 // Predictive hover: the pure pointer maths (ui/js/logic/pointerPredict.js) and the DOM controller (ui/js/hover.js),
 // driven with plain-object stand-ins for the page, the pointer and the frame clock.
+import { componentStyles } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -620,7 +621,7 @@ test('the page wiring: surfaces, preloads, one start-up call, and no layout or s
 });
 
 test('every hover rule of a surface lists its .hv twin, so an early hover looks exactly like the real one', () => {
-  const css = ['styles/components.css', 'styles/player.css'].map(ui).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = [componentStyles, ui('styles/player.css')].join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   const lists = css.split('}').map(r => r.split('{')[0].trim()).filter(Boolean).map(l => l.split(',').map(p => p.trim()));
   // A selector that says :hover on a surface must have the same selector with .hv in its list. These do not,
   // on purpose: text links and controls that are not hover surfaces (no early hover), the player and sidebar
