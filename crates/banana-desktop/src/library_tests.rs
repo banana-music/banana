@@ -1871,3 +1871,178 @@ mod folder_watch_tests {
         calls(4);
     }
 }
+
+// ---- The saved playback --------------------------------------------------
+
+fn local_song_ids(out: &ScanOutput) -> Vec<LocalId> {
+    out.library
+        .songs
+        .iter()
+        .filter_map(|song| match &song.identity {
+            banana_core::ids::TrackIdentity::Local(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resume_file(scratch: &Scratch) -> PathBuf {
+    scratch.0.join("playback.json")
+}
+
+fn load_saved(scratch: &Scratch) -> Option<banana_core::session::ResumeState> {
+    banana_store::load_resume(&banana_store::resume_backend(&scratch.0))
+}
+
+/// Writes a saved queue the way the last run would have, then starts the core over the fixture folder.
+fn start_with_saved_playback(
+    scratch: &Scratch,
+    songs: &[LocalId],
+) -> (
+    CoreHandle,
+    thread::JoinHandle<()>,
+    mpsc::Receiver<CoreEvent>,
+    u32,
+) {
+    let out = real_scan(&scratch.art_dir());
+    // Half way into the first song, so the saved second is inside it.
+    let position_ms = out.library.songs[0].duration_ms / 2;
+    assert!(position_ms > 0, "the first fixture song has a length");
+    let state = banana_core::session::ResumeState {
+        current: Some(songs[0].clone()),
+        position_ms,
+        up_next: songs[1..3].to_vec(),
+        shuffle: false,
+        repeat: banana_core::queue::RepeatMode::All,
+    };
+    banana_store::save_resume(&mut banana_store::resume_backend(&scratch.0), &state).unwrap();
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (scanner, _started) = FakeScanner::new(vec![], out);
+    let (core, worker, events, _indexes) =
+        start_core(scratch, &[&root], ScanCache::default(), scanner);
+    (core, worker, events, position_ms)
+}
+
+/// The first queue snapshot that `wanted` accepts.
+fn wait_snapshot(
+    events: &mpsc::Receiver<CoreEvent>,
+    wanted: impl Fn(&banana_core::session::QueueSnapshot) -> bool,
+) {
+    loop {
+        if let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap() {
+            for message in messages {
+                if let Outbound::Snapshot(snapshot) = message
+                    && wanted(&snapshot)
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn paused_at(position: u32) -> impl Fn(&banana_core::session::QueueSnapshot) -> bool {
+    move |snapshot| {
+        matches!(
+            snapshot,
+            banana_core::session::QueueSnapshot::Open {
+                current: Some(_),
+                playing: false,
+                position_ms,
+                ..
+            } if *position_ms == position
+        )
+    }
+}
+
+#[test]
+fn the_core_thread_brings_back_the_saved_queue_paused_and_keeps_it_current() {
+    let scratch = Scratch::new("resume-back");
+    let ids = local_song_ids(&real_scan(&scratch.art_dir()));
+    assert!(ids.len() >= 3, "the fixture folder has songs to queue");
+    let (core, worker, events, position) = start_with_saved_playback(&scratch, &ids);
+    wait_snapshot(&events, paused_at(position));
+
+    // Until the listener does something the saved file stays as the last run left it.
+    let before = fs::read(resume_file(&scratch)).unwrap();
+    thread::sleep(Duration::from_millis(1_200));
+    assert_eq!(fs::read(resume_file(&scratch)).unwrap(), before);
+
+    // Next moves on and the move is saved before Banana quits.
+    core.send(ui_frame("next", json!({}))).unwrap();
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    let saved = load_saved(&scratch).expect("the queue is saved on the way out");
+    assert_eq!(saved.current, Some(ids[1].clone()));
+    assert_eq!(saved.up_next, [ids[2].clone()]);
+    assert_eq!(saved.repeat, banana_core::queue::RepeatMode::All);
+}
+
+#[test]
+fn clearing_the_queue_or_switching_resume_off_deletes_the_saved_file() {
+    let scratch = Scratch::new("resume-clear");
+    let ids = local_song_ids(&real_scan(&scratch.art_dir()));
+    let (core, worker, events, position) = start_with_saved_playback(&scratch, &ids);
+    wait_snapshot(&events, paused_at(position));
+    assert!(resume_file(&scratch).is_file());
+
+    core.send(ui_frame("clearQueue", json!({}))).unwrap();
+    wait_until(|| !resume_file(&scratch).exists());
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    assert!(
+        !resume_file(&scratch).exists(),
+        "quitting does not bring the cleared song back"
+    );
+
+    let scratch = Scratch::new("resume-off");
+    let (core, worker, events, position) = start_with_saved_playback(&scratch, &ids);
+    wait_snapshot(&events, paused_at(position));
+    core.send(ui_frame(
+        "setSetting",
+        json!({"key": "resume", "value": false}),
+    ))
+    .unwrap();
+    wait_until(|| !resume_file(&scratch).exists());
+    core.send(ui_frame("next", json!({}))).unwrap();
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    assert!(
+        !resume_file(&scratch).exists(),
+        "nothing is saved while the switch is off"
+    );
+}
+
+#[test]
+fn a_saved_queue_is_deleted_when_resume_is_off_at_start_up() {
+    // The switch was turned off during the last run, so the file is deleted on the first pass.
+    let scratch = Scratch::new("resume-startoff");
+    let ids = local_song_ids(&real_scan(&scratch.art_dir()));
+    let state = banana_core::session::ResumeState {
+        current: Some(ids[0].clone()),
+        position_ms: 5_000,
+        up_next: Vec::new(),
+        shuffle: false,
+        repeat: banana_core::queue::RepeatMode::Off,
+    };
+    banana_store::save_resume(&mut banana_store::resume_backend(&scratch.0), &state).unwrap();
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (scanner, _started) = FakeScanner::new(vec![], real_scan(&scratch.art_dir()));
+    let (library, _indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner);
+    let (events_tx, _events) = mpsc::channel();
+    let prefs = Preferences {
+        resume: false,
+        ..Preferences::default()
+    };
+    let (core, worker) = CoreHandle::spawn_with_library(
+        HostMode::Demo,
+        prefs,
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library),
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+    wait_until(|| !resume_file(&scratch).exists());
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}

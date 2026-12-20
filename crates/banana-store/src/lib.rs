@@ -3,6 +3,7 @@
 mod files;
 mod likes;
 mod prefs;
+mod resume;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -16,4 +17,5 @@ pub use prefs::{
     LibrarySyncChoice, MAX_PREFS_BYTES, MemoryPrefsBackend, Preferences, PrefsBackend,
     PrefsWarning, load_prefs, save_prefs,
 };
+pub use resume::{RESUME_QUEUE_CAP, load_resume, resume_backend, save_resume};
 pub use search::{DocId, SearchHit, SearchIndex};

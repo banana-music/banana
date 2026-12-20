@@ -28,6 +28,8 @@ pub struct Preferences {
     /// Media keys control playback. Files written before this field existed
     /// load as `true`.
     pub media_keys: bool,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again. On until the user turns it off.
+    pub resume: bool,
     /// The equalizer and loudness normalization for local playback. Files written before
     /// these existed load with the equalizer off and normalization off.
     pub sound: SoundSettings,
@@ -48,6 +50,7 @@ impl Default for Preferences {
             tour_dismissed: false,
             close_to_tray: true,
             media_keys: true,
+            resume: true,
             sound: SoundSettings::default(),
             prefer_embedded_art: true,
             watch_folders: false,

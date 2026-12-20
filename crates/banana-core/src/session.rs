@@ -1,6 +1,6 @@
 use crate::account::{AccountMatch, AccountScoped, WipeReason};
 use crate::history::{HISTORY_CAP, History};
-use crate::ids::{EntryId, EntryIdAllocator, TrackIdentity};
+use crate::ids::{EntryId, EntryIdAllocator, LocalId, TrackIdentity};
 use crate::notice::{Notice, NoticeKind};
 use crate::player::{
     Availability, PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
@@ -125,12 +125,32 @@ pub enum AccountEvent {
     SignedOut,
 }
 
+/// Local queue and committed position, independent of the engine and UI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeState {
+    pub current: Option<LocalId>,
+    pub position_ms: u32,
+    pub up_next: Vec<LocalId>,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Command(Command),
     Player(PlayerReport),
     Account(AccountEvent),
-    Tick { now_ms: u64 },
+    Tick {
+        now_ms: u64,
+    },
+    RestorePaused {
+        current: Option<TrackMeta>,
+        position_ms: u32,
+        up_next: Vec<TrackMeta>,
+        shuffle: bool,
+        repeat: RepeatMode,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,6 +367,37 @@ impl Session {
             }
             Input::Tick { .. } => self.replaying_current = false,
             Input::Player(_) => {}
+            Input::RestorePaused {
+                current,
+                position_ms,
+                up_next,
+                shuffle,
+                repeat,
+            } => {
+                if self.account == AccountState::Active
+                    && self.queue.current.is_none()
+                    && self.queue.upcoming().next().is_none()
+                {
+                    self.shuffle = shuffle;
+                    self.repeat = repeat;
+                    self.queue.tail = up_next
+                        .into_iter()
+                        .map(|track| self.new_entry(track, Origin::Queued))
+                        .collect();
+                    self.queue.current = current.map(|track| {
+                        let entry = self.new_entry(track, Origin::Pick);
+                        self.queue.played.insert(entry.id);
+                        entry
+                    });
+                    self.playing = false;
+                    self.position_ms = if self.queue.current.is_some() {
+                        self.clamp_position(position_ms)
+                    } else {
+                        0
+                    };
+                    changes.load();
+                }
+            }
         }
         let window = changes.window.then(|| self.build_window());
         let mut effects = Vec::new();
@@ -360,6 +411,54 @@ impl Session {
         effects.extend(changes.wiped.map(Effect::Wiped));
         effects.extend(changes.notice.map(Effect::Notice));
         effects
+    }
+
+    /// Changes with every committed change to the queue, the shown state and the reported position, so the host can skip
+    /// samples that did not change.
+    pub fn resume_revision(&self) -> u64 {
+        self.rev
+    }
+
+    /// Whether anything is playing or waiting in Up next.
+    pub fn has_queue(&self) -> bool {
+        self.queue.current.is_some() || self.queue.upcoming().next().is_some()
+    }
+
+    /// What is worth keeping across a restart, and what the host needs to decide when to keep it: the current entry, whether
+    /// it plays, and the local part of the queue. Apple Music and SoundCloud entries are left out, and with one of them
+    /// current there is no current song and no position. At most `limit` songs of Up next are kept.
+    pub fn resume_state(&self, limit: usize) -> Option<(Option<EntryId>, bool, ResumeState)> {
+        if self.account != AccountState::Active {
+            return None;
+        }
+        fn local(entry: &Entry) -> Option<LocalId> {
+            match &entry.track.identity {
+                TrackIdentity::Local(id) => Some(id.clone()),
+                _ => None,
+            }
+        }
+        let entry = self.queue.current.as_ref();
+        let current = entry.and_then(local);
+        Some((
+            entry.map(|entry| entry.id),
+            self.playing,
+            ResumeState {
+                position_ms: if current.is_some() {
+                    self.position_ms
+                } else {
+                    0
+                },
+                current,
+                up_next: self
+                    .queue
+                    .upcoming()
+                    .filter_map(local)
+                    .take(limit)
+                    .collect(),
+                shuffle: self.shuffle,
+                repeat: self.repeat,
+            },
+        ))
     }
 
     /// The caller can report the redacted error for a rejected command.
