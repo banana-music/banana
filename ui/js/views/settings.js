@@ -162,7 +162,7 @@ export function sectionHtml(id) {
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Saved artwork. Banana loads it again when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
  return '';

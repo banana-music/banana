@@ -8322,11 +8322,35 @@ fn large_covers_are_never_fetched_without_an_account_or_a_known_apple_address() 
 
 #[test]
 fn a_large_cover_finishing_after_the_account_changed_is_dropped_without_a_word() {
+    let scratch = crate::art_tests::Scratch::new("hires-account");
+    let old = MemoryArt::with_hires_directory(&scratch.0);
+    let cached = large_url("dd");
+    let bytes = vec![0xff, 0xd8, 0xff, 0xda, 0xff, 0xd9];
+    assert!(
+        old.insert_hires(old.hires_epoch(), &cached, ArtKind::Jpeg, bytes)
+            .is_some()
+    );
+    drop(old);
     let mut rig = signed_in_rig(&[]);
+    let store = Arc::new(MemoryArt::with_hires_directory(&scratch.0));
+    rig.worker.art = Arc::new(ArtPipe {
+        fetcher: rig.fetcher.clone(),
+        store: Arc::clone(&store),
+    });
+    let saved = show_cover(&rig, "dd");
+    rig.send(ask_hires(7, &saved));
+    rig.until(|seen| hires_answer(seen, 7).is_some());
+    assert_eq!(
+        large_fetches(&rig, "dd"),
+        0,
+        "a saved cover avoids a network request"
+    );
     let shown = show_cover(&rig, "ee");
     rig.fetcher.delay.store(300, Ordering::SeqCst);
     assert!(rig.send(ask_hires(1, &shown)).is_empty());
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
+    assert_eq!(store.find_hires(&cached), None);
+    assert_eq!(store.read_hires_disk(store.hires_epoch(), &cached), None);
     let out = rig.drain(Duration::from_millis(600));
     assert!(
         hires_answer(&out, 1).is_none() && !hires_failed(&out, 1),

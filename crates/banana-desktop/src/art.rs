@@ -20,7 +20,7 @@ use std::{
     fs::{self, File, FileTimes},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, mpsc},
+    sync::{Arc, Mutex, RwLock, mpsc},
     thread,
 };
 
@@ -235,7 +235,6 @@ fn write_hires_disk(
     let result = (|| {
         file.write_all(&hires_checksum(source, bytes))?;
         file.write_all(bytes)?;
-        file.sync_all()?;
         drop(file);
         fs::rename(&stage, &target)
     })();
@@ -253,6 +252,7 @@ pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     state: RwLock<MemoryArtState>,
     hires_dir: Option<PathBuf>,
+    hires_disk: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -290,6 +290,7 @@ impl Default for MemoryArt {
             seed: std::collections::hash_map::RandomState::new(),
             state: RwLock::default(),
             hires_dir: None,
+            hires_disk: Mutex::default(),
         }
     }
 }
@@ -320,9 +321,9 @@ impl MemoryArt {
     /// Reads a cached image after the worker has resolved a checked Apple URL.
     pub fn read_hires_disk(&self, epoch: u64, source: &str) -> Option<Vec<u8>> {
         let dir = self.hires_dir.as_ref()?;
-        // Keep disk access ordered with writes and clears.
-        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        if state.hires_epoch != epoch || !fs::symlink_metadata(dir).ok()?.is_dir() {
+        // Serialize disk operations without holding the lock the artwork route reads.
+        let _disk = self.hires_disk.lock().unwrap_or_else(|e| e.into_inner());
+        if self.hires_epoch() != epoch || !fs::symlink_metadata(dir).ok()?.is_dir() {
             return None;
         }
         let path = dir.join(hires_disk_name(source));
@@ -349,9 +350,12 @@ impl MemoryArt {
     }
 
     pub fn clear_hires_cache(&self) -> io::Result<()> {
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        state.hires.clear();
-        state.hires_epoch = state.hires_epoch.wrapping_add(1);
+        let _disk = self.hires_disk.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            // Keep the routes already in use alive. Only the disk cache is reclaimed here.
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.hires_epoch = state.hires_epoch.wrapping_add(1);
+        }
         let Some(dir) = &self.hires_dir else {
             return Ok(());
         };
@@ -494,10 +498,6 @@ impl MemoryArt {
         {
             return Some(route_path(&found.key, kind));
         }
-        if let Some(dir) = &self.hires_dir {
-            // A disk failure leaves the cover available through the existing memory route.
-            let _ = write_hires_disk(dir, source, &bytes, HIRES_DISK_MAX_BYTES, HIRES_DISK_CAP);
-        }
         let key = self.fresh_key(&mut state);
         let mut total = list_bytes(&state.hires);
         while !state.hires.is_empty()
@@ -508,13 +508,22 @@ impl MemoryArt {
                 total = total.saturating_sub(old.bytes.len());
             }
         }
+        let bytes: Arc<[u8]> = bytes.into();
         state.hires.push_back(MemoryArtEntry {
             key,
             kind,
             source: source.to_owned(),
-            bytes: bytes.into(),
+            bytes: Arc::clone(&bytes),
             origin: None,
         });
+        drop(state);
+        if let Some(dir) = &self.hires_dir {
+            let _disk = self.hires_disk.lock().unwrap_or_else(|e| e.into_inner());
+            if self.hires_epoch() == epoch {
+                // A disk failure leaves the cover available through the existing memory route.
+                let _ = write_hires_disk(dir, source, &bytes, HIRES_DISK_MAX_BYTES, HIRES_DISK_CAP);
+            }
+        }
         Some(route_path(&key, kind))
     }
 

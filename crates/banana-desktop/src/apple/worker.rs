@@ -1402,7 +1402,7 @@ impl<P: HelperPort> Worker<P> {
                 self.engine_out(engine_out, out);
             }
             AppleRequest::SignOut => {
-                self.forget_account_work();
+                self.clear_signed_out_account(out);
                 self.signed_in = false;
                 self.send(&HelperCommand::SignOut, out);
                 self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
@@ -1608,6 +1608,13 @@ impl<P: HelperPort> Worker<P> {
         self.play_after_thumb.clear();
     }
 
+    fn clear_signed_out_account(&mut self, out: &mut Vec<WorkerOut>) {
+        self.forget_account_work();
+        if self.art.store.clear_hires_cache().is_err() {
+            out.push(WorkerOut::Log("apple artwork cache clear failed".into()));
+        }
+    }
+
     /// Searches, artist pages and artist lookups of an earlier account are not answered: the host forgot them with that
     /// account, and a late answer must not give its songs or artists to the next one. Work for the player (the engine's
     /// lookups) and the account's own reads go on.
@@ -1676,7 +1683,7 @@ impl<P: HelperPort> Worker<P> {
                     // A sign-out the helper reports ends the account as much as the page's Sign out does. Also when the worker
                     // took the account for signed out already (an expired authorization), since the router wipes it either way.
                     if auth.state == AuthState::SignedOut {
-                        self.forget_account_work();
+                        self.clear_signed_out_account(out);
                         self.signed_in = false;
                         self.invalidate_browse(AppleBrowseFailure::NotConnected, out);
                     }
@@ -2367,7 +2374,7 @@ impl<P: HelperPort> Worker<P> {
                     if event == AppleEvent::Account(AppleAccount::Expired) {
                         // Definitive authorization loss: the account generation rises and every read of the old
                         // authorization (evidence, searches, artist pages, lookups, browse state) is retired.
-                        self.forget_account_work();
+                        self.clear_signed_out_account(out);
                         self.signed_in = false;
                         self.invalidate_browse(AppleBrowseFailure::Expired, out);
                     }

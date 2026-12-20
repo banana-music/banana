@@ -804,7 +804,10 @@ fn page_requests_reach_the_shell_and_repeats_are_dropped() {
     assert!(started.recv_timeout(Duration::from_millis(300)).is_err());
     assert_eq!(scanner.calls().len(), 3);
     assert_eq!(art.read_hires_disk(art.hires_epoch(), source), None);
-    assert_eq!(art.find_hires(source), None);
+    assert!(
+        art.find_hires(source).is_some(),
+        "existing art routes keep serving"
+    );
 
     // An index that is not in the list is refused by the host and changes nothing.
     core.send(ui_frame("removeFolder", json!({"index": 5})))

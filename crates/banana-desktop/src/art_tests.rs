@@ -15,10 +15,10 @@ fn url(hex: &str, ext: &str) -> String {
     format!("{ART_PREFIX}{hex}.{ext}")
 }
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("banana-art-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -876,7 +876,10 @@ fn hires_disk_survives_restart_rejects_damage_and_respects_cache_clear() {
     restarted.clear_hires_cache().unwrap();
     assert!(unrelated.exists());
     assert_eq!(restarted.find_source("thumb"), Some(thumb));
-    assert_eq!(restarted.find_hires(source), None);
+    assert!(
+        restarted.find_hires(source).is_some(),
+        "cache clear keeps a displayed route"
+    );
     assert_eq!(
         restarted.insert_hires(epoch, source, ArtKind::Jpeg, bytes),
         None
