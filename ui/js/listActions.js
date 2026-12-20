@@ -40,7 +40,7 @@ export function resetListSort(key) {
 export function clearListFilter(key) {
   clearListQuery(key);
   typeAhead.reset();
-  renderView({keepFocus: true});
+  renderView({keepFocus: true, resetText: true});
   focusFilter(key);
   return true;
 }
@@ -48,15 +48,10 @@ export function clearListFilter(key) {
 export function onListFilterInput(t) {
   if (!t || !t.dataset || typeof t.dataset.listFilter !== 'string') return false;
   const key = t.dataset.listFilter;
-  const start = typeof t.selectionStart === 'number' ? t.selectionStart : null;
-  const end = typeof t.selectionEnd === 'number' ? t.selectionEnd : null;
   setListQuery(key, t.value);
   typeAhead.reset();
   renderView({keepFocus: true});
-  const input = focusFilter(key);
-  if (input && start !== null && typeof input.setSelectionRange === 'function') {
-    try { input.setSelectionRange(start, end === null ? start : end); } catch { /* not a text selection */ }
-  }
+  focusFilter(key);
   return true;
 }
 
@@ -76,7 +71,7 @@ export function listFilterKey(e, t) {
     if (typeof e.preventDefault === 'function') e.preventDefault();
     clearListQuery(key);
     typeAhead.reset();
-    renderView({keepFocus: true});
+    renderView({keepFocus: true, resetText: true});
     focusFilter(key);
     return true;
   }

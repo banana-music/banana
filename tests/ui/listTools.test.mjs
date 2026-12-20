@@ -8,7 +8,7 @@ const env = installEnv();
 const { A, QUEUE_CAP } = await import('../../ui/js/host.js');
 const { Lib, store, metaOf, loadLibrary, save, flushSave, KEY } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
-const { renderView } = await import('../../ui/js/views/index.js');
+const { beginViewComposition, endViewComposition, renderView } = await import('../../ui/js/views/index.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { applyListSort, resetListSort, onListFilterInput, onListFilterEvent, listFilterKey, listToolsAction, rowTypeAheadKey } = await import('../../ui/js/listActions.js');
 const { createTypeAhead, typeAhead, setListQuery, clearListQuery, listQueryOf, arrangeListItems, nextSortState, cleanListSort, persistentListSort, clearAllListQueries, appleItemFields, appleItemText } = await import('../../ui/js/logic/listTools.js');
@@ -391,6 +391,21 @@ test('IME composition does not redraw the filter and compositionend applies the 
  assert.equal(onListFilterEvent({ type: 'input', isComposing: true, target: input('zulu') }), false);
  assert.equal(listQueryOf('library'), '', 'a composing input event changes nothing yet');
  assert.deepEqual(rowIds(html()), ['s1', 's2', 's3'], 'the list is not redrawn mid-composition');
+ const view = env.el('#view');
+ const composing = input('zulu');
+ const oldContains = view.contains;
+ view.contains = el => el === composing;
+ document.activeElement = composing;
+ try {
+   beginViewComposition(composing);
+   const before = view.innerHTML = '<p>Render waiting for composition</p>';
+   renderView({keepFocus: true});
+   assert.equal(view.innerHTML, before, 'background renders wait without replacing the composing field');
+   endViewComposition(composing);
+ } finally {
+   view.contains = oldContains;
+   document.activeElement = null;
+ }
  assert.equal(onListFilterEvent({ type: 'compositionend', target: input('zulu') }), true);
  assert.equal(listQueryOf('library'), 'zulu');
  assert.deepEqual(rowIds(html()), ['s1'], 'the finished composed text applies the filter');
