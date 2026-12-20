@@ -36,6 +36,7 @@ pub enum Sender {
 pub enum OpName {
     // Ui
     Search,
+    SoundCloudSearch,
     PlayNext,
     PlayNextRun,
     AddToEnd,
@@ -112,6 +113,9 @@ pub struct RawEnvelope {
 pub enum Inbound {
     Command(banana_core::session::Command),
     Search {
+        query: String,
+    },
+    SoundCloudSearch {
         query: String,
     },
     AddSoundCloudLink(banana_core::soundcloud::Permalink),
@@ -205,6 +209,7 @@ impl fmt::Debug for Inbound {
                 .field("query_len", &query.len())
                 .finish(),
             Self::AddSoundCloudLink(_) => f.write_str("AddSoundCloudLink"),
+            Self::SoundCloudSearch { .. } => f.write_str("SoundCloudSearch"),
             Self::PlayerReport(report) => f.debug_tuple("PlayerReport").field(report).finish(),
             Self::Authorized { music_user_token } => f
                 .debug_struct("Authorized")
@@ -426,6 +431,14 @@ pub enum Outbound {
     SearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    SoundCloudCatalogStatus {
+        available: bool,
+    },
+    SoundCloudSearchResults {
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -1161,6 +1174,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
         Sender::Ui => matches!(
             op,
             Search
+                | SoundCloudSearch
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
@@ -1374,15 +1388,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SoundCloudLinkPayload { permalink } = parse(payload)?;
             Inbound::AddSoundCloudLink(permalink)
         }
-        Search | AppleSearch => {
+        Search | AppleSearch | SoundCloudSearch => {
             let SearchPayload { query } = parse(payload)?;
             if query.len() > MAX_QUERY_BYTES {
                 return Err(IpcError::Bounds);
             }
-            if op == AppleSearch {
-                Inbound::AppleSearch { query }
-            } else {
-                Inbound::Search { query }
+            match op {
+                AppleSearch => Inbound::AppleSearch { query },
+                SoundCloudSearch if query.len() <= 120 => Inbound::SoundCloudSearch { query },
+                SoundCloudSearch => return Err(IpcError::Bounds),
+                _ => Inbound::Search { query },
             }
         }
         AppleSignIn => {

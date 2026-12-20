@@ -63,6 +63,73 @@ export const LOOKUP_TIMEOUT_MS = 15000;
 /* One link at a time: the host also refuses a second while one resolves. */
 export const SC = {state: 'idle', link: null, error: null, timer: 0};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
+const catalog = {available: false, term: '', request: null, tracks: [], state: '', timer: 0};
+
+export function onCatalogStatus(payload) {
+ const available = payload?.available === true && hasOp('soundCloudSearch');
+ if (available === catalog.available) return;
+ catalog.available = available;
+ resetCatalogSearch();
+ rerender();
+}
+
+export function resetCatalogSearch() {
+ clearTimeout(catalog.timer);
+ Object.assign(catalog, {term: '', request: null, tracks: [], state: '', timer: 0});
+}
+
+export function onCatalogResults(payload) {
+ if (catalog.request === null || payload?.query_id !== catalog.request) return;
+ clearTimeout(catalog.timer);
+ catalog.request = null;
+ catalog.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, 25) : [];
+ catalog.state = payload.failed === true ? 'failed' : 'done';
+ rerender();
+}
+
+export function catalogPanel(raw) {
+ if (!catalog.available) return '';
+ const term = raw.trim();
+ const heading = '<h1>SoundCloud results for ' + esc(term) + '</h1>';
+ const retry = '<button class="btn ghost" data-act="scSearchRetry">Try again</button>';
+ if (new TextEncoder().encode(term).length > 120) {
+  resetCatalogSearch();
+  return '<div class="find">' + heading + '<p>Shorten your search and try again.</p></div>';
+ }
+ if (term !== catalog.term) {
+  resetCatalogSearch();
+  catalog.term = term;
+  catalog.state = 'loading';
+  catalog.timer = setTimeout(() => {
+   catalog.request = send('soundCloudSearch', {query: term});
+   catalog.timer = setTimeout(() => {
+    catalog.request = null;
+    catalog.state = 'failed';
+    rerender();
+   }, 25000);
+  }, 350);
+ }
+ let body;
+ if (catalog.state === 'loading') body = '<p role="status">Searching SoundCloud...</p>';
+ else if (catalog.state === 'failed') body = '<p role="status">Could not reach SoundCloud. ' + retry + '</p>';
+ else {
+  const rows = catalog.tracks.flatMap(track => {
+   const link = scLink(track?.identity?.soundCloud);
+   if (!link || typeof track.title !== 'string' || typeof track.artist !== 'string' || !track.artist) return [];
+   const pending = SC.state === 'adding';
+   const feedback = SC.link === link && SC.state !== 'idle'
+    ? '<p role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</p>' : '';
+   return '<div class="srow"><div><strong>' + esc(track.title) + '</strong><p>Uploaded by ' + esc(track.artist)
+    + '</p>' + scLogo(link, 'Open ' + track.title + ' on SoundCloud', '', true) + ' '
+    + '<a class="textlink" href="' + esc(link) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
+    + feedback + '</div><button class="btn ghost" data-act="scSearchAdd" data-link="' + esc(link) + '"'
+    + (pending ? ' disabled' : '') + '>Add to queue</button></div>';
+  });
+  body = rows.length ? rows.join('') : '<p>No SoundCloud tracks found.</p>';
+ }
+ return '<div class="find">' + heading + body + '</div>';
+}
+
 function settle(state, error = null) { clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error; rerender(); }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 

@@ -806,6 +806,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
+            | Inbound::SoundCloudSearch { .. }
             | Inbound::AddSoundCloudLink(_)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }

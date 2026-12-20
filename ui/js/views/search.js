@@ -12,7 +12,7 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
+import {addLink, catalogPanel, looksLikeSoundCloud, linkPanel, resetCatalogSearch, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -305,10 +305,9 @@ function localGenreHtml() {
  const chips = genres.map(g => '<button class="genrechip" data-act="findGenre" data-id="' + esc(g.name) + '" data-fk="genre-search-' + esc(g.key) + '" aria-label="Browse ' + esc(g.name) + ' in search">' + esc(g.name) + '<span>' + g.count + '</span></button>').join('');
  return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this PC</h2></div><div class="genrechips" role="group" aria-label="Browse on this PC genres">' + chips + '</div></section>';
 }
-/* Spotify and SoundCloud have no search in Banana yet (a SoundCloud link can still be pasted), and Apple Music search needs
-   the connected account. Picking one of them says so instead of looking like a search that found nothing. */
 function noSearchYet(id) {
- if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
+ if (id === 'soundcloud') return 'SoundCloud search is unavailable. Paste a SoundCloud track link to add it to the queue. ';
+ if (id === 'spotify') return 'Banana can\'t search Spotify yet. ';
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
 }
@@ -345,6 +344,10 @@ export function viewSearch(query) {
  const q = query.trim();
  if (last !== q) { tab='all'; last=q; }
  scheduleCatalog(q);
+ if (source === 'soundcloud' && q && !looksLikeSoundCloud(q)) {
+  const panel = catalogPanel(q);
+  if (panel) return panel;
+ } else resetCatalogSearch();
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
  const status = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
@@ -390,6 +393,8 @@ export function searchKeys(e) {
  return true;
 }
 export function searchAction(act,b) {
+ if (act === 'scSearchAdd') { addLink(b.dataset.link); return true; }
+ if (act === 'scSearchRetry') { resetCatalogSearch(); renderView({keepFocus:true}); return true; }
  switch (act) {
   case 'findRetry': {
    const term = clipQuery(searchText(route.q || ''));

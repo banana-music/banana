@@ -10,7 +10,7 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
-import {onLinkError} from './soundcloud.js';
+import {onCatalogResults, onCatalogStatus, onLinkError} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
@@ -143,6 +143,8 @@ export function onBridge(m) {
    case 'notice': onNotice(m.payload); break;
    case 'prompt': onPrompt(m.payload); break;
    case 'searchResults': onResults(m.payload); break;
+   case 'soundCloudCatalogStatus': onCatalogStatus(m.payload); break;
+   case 'soundCloudSearchResults': onCatalogResults(m.payload); break;
    case 'library': if (m.payload && typeof m.payload === 'object' && Array.isArray(m.payload.songs)) { dropStaging(); libraryArrived(); applyLibrary(cleanLibrary(m.payload)); } break;
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;

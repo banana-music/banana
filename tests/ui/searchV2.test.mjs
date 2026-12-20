@@ -110,7 +110,37 @@ test('the source filter shows only that source\'s version, and the header has no
  assert.match(resultsHtml('zzzz', catalog, 6, 'local'), /Nothing from On this computer\. Try All sources\./);
  // Sources with no search in Banana yet say so, instead of looking like a search that found nothing.
  assert.match(resultsHtml('zzzz', catalog, 6, 'spotify'), /Nothing from Spotify\. Banana can't search Spotify yet\. Try All sources\./);
- assert.match(resultsHtml('zzzz', catalog, 6, 'soundcloud'), /Banana can't search SoundCloud yet\./);
+ assert.match(resultsHtml('zzzz', catalog, 6, 'soundcloud'), /SoundCloud search is unavailable\. Paste a SoundCloud track link/);
+});
+
+test('SoundCloud catalog replies match the current search and keep link attribution', async t => {
+ const {catalogPanel, onCatalogResults, onCatalogStatus} = await import('../../ui/js/soundcloud.js');
+ t.mock.timers.enable({apis: ['setTimeout']});
+ const queries = [];
+ const previous = window.banana.soundCloudSearch;
+ window.banana.soundCloudSearch = ({query}) => queries.push(query);
+ try {
+  onCatalogStatus({available: true});
+  assert.match(catalogPanel('first'), /Searching SoundCloud/);
+  t.mock.timers.tick(350);
+  assert.match(catalogPanel('second'), /Searching SoundCloud/);
+  t.mock.timers.tick(350);
+  assert.deepEqual(queries, ['first', 'second']);
+  const track = {identity: {soundCloud: 'https://soundcloud.com/artist/song'}, title: 'A & B', artist: 'Artist'};
+  onCatalogResults({query_id: 1, tracks: [track]});
+  assert.match(catalogPanel('second'), /Searching SoundCloud/);
+  onCatalogResults({query_id: 2, tracks: [track]});
+  const html = catalogPanel('second');
+  assert.match(html, /A &amp; B/);
+  assert.match(html, /Uploaded by Artist/);
+  assert.match(html, /href="https:\/\/soundcloud\.com\/artist\/song"[^>]+>Open on SoundCloud/);
+  assert.match(html, /data-act="scSearchAdd"/);
+  onCatalogStatus({available: false});
+  assert.equal(catalogPanel('second'), '');
+ } finally {
+  onCatalogStatus({available: false});
+  window.banana.soundCloudSearch = previous;
+ }
 });
 
 test('the source pill shows all four logos or the picked source, names the filter and keeps it while typing', t => {

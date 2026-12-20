@@ -6,7 +6,7 @@ use banana_host::{
     resolve_link,
 };
 use banana_ipc::{
-    IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
+    Inbound, IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
 };
 use banana_store::{
@@ -62,6 +62,71 @@ pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
+struct SoundCloudCatalog;
+
+impl SoundCloudCatalog {
+    fn spawn(origin: &str, tx: mpsc::Sender<CoreMsg>) -> Option<mpsc::SyncSender<(u32, String)>> {
+        let catalog = soundcloud::Catalog::new(origin).ok()?;
+        let (jobs, rx) = mpsc::sync_channel::<(u32, String)>(1);
+        thread::Builder::new()
+            .name("banana-soundcloud-catalog".into())
+            .spawn(move || {
+                let available = catalog.available().unwrap_or(false);
+                if tx
+                    .send(CoreMsg::SoundCloudCatalogStatus(available))
+                    .is_err()
+                    || !available
+                {
+                    return;
+                }
+                let mut cache = std::collections::VecDeque::new();
+                while let Ok((mut id, mut query)) = rx.recv() {
+                    while let Ok(latest) = rx.try_recv() {
+                        (id, query) = latest;
+                    }
+                    let hit =
+                        cache
+                            .iter()
+                            .position(|(key, _, saved): &(String, Vec<_>, Instant)| {
+                                key == &query && saved.elapsed() < Duration::from_secs(30)
+                            });
+                    let result = if let Some(hit) = hit {
+                        Ok(cache[hit].1.clone())
+                    } else {
+                        let result = catalog.search(&query);
+                        if let Ok(tracks) = &result {
+                            if cache.len() == 24 {
+                                cache.pop_front();
+                            }
+                            cache.push_back((query, tracks.clone(), Instant::now()));
+                        }
+                        result
+                    };
+                    if tx
+                        .send(CoreMsg::SoundCloudSearchResults(id, result))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(jobs)
+    }
+}
+
+fn catalog_result(
+    query_id: u32,
+    result: Result<Vec<banana_core::track::TrackMeta>, banana_api::ApiError>,
+) -> Outbound {
+    let failed = result.is_err();
+    Outbound::SoundCloudSearchResults {
+        query_id,
+        tracks: result.unwrap_or_default(),
+        failed,
+    }
+}
+
 /// The system's open-at-sign-in entry on its way to the router. Only the shell makes one, so tests never register Banana.
 pub struct StartupControl(pub Box<dyn StartupRegistration>);
 
@@ -81,6 +146,11 @@ pub enum CoreMsg {
     ReplyError(IpcError),
     SoundCloudLink(ResolvedLink),
     SoundCloudReport(PlayerReport),
+    SoundCloudCatalogStatus(bool),
+    SoundCloudSearchResults(
+        u32,
+        Result<Vec<banana_core::track::TrackMeta>, banana_api::ApiError>,
+    ),
     /// The main thread picked and validated a folder. The core thread saves the
     /// list and rescans.
     RootAdded(String),
@@ -677,13 +747,44 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    let catalog = soundcloud.as_ref().and_then(|(_, tx)| {
+        let origin = option_env!("BANANA_SOUNDCLOUD_BROKER_URL")?;
+        SoundCloudCatalog::spawn(origin, tx.clone())
+    });
+    let mut catalog_available = false;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
     loop {
         match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
-                let mut messages = router.handle(sender, &bytes);
+                let decoded = banana_ipc::decode(&bytes, sender);
+                if let Ok((id, Inbound::SoundCloudSearch { query })) = decoded {
+                    if catalog_available
+                        && catalog
+                            .as_ref()
+                            .is_some_and(|jobs| jobs.try_send((id, query)).is_ok())
+                    {
+                        continue;
+                    }
+                    if !deliver(
+                        &mut sink,
+                        vec![catalog_result(id, Err(banana_api::ApiError::Offline))],
+                    ) {
+                        break;
+                    }
+                    continue;
+                }
+                let asked_settings = matches!(decoded, Ok((_, Inbound::RequestSettings)));
+                let mut messages = match decoded {
+                    Ok((id, message)) => router.relay_with_id(id, message),
+                    Err(_) => router.handle(sender, &bytes),
+                };
+                if asked_settings && catalog.is_some() {
+                    messages.push(Outbound::SoundCloudCatalogStatus {
+                        available: catalog_available,
+                    });
+                }
                 if let (Some((art, tx)), Some(request)) =
                     (&soundcloud, router.take_soundcloud_link())
                 {
@@ -715,6 +816,20 @@ fn run(
                     }
                     let _ = sink(CoreEvent::Quit);
                     return;
+                }
+            }
+            Ok(CoreMsg::SoundCloudCatalogStatus(available)) => {
+                catalog_available = available;
+                if !deliver(
+                    &mut sink,
+                    vec![Outbound::SoundCloudCatalogStatus { available }],
+                ) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::SoundCloudSearchResults(id, result)) => {
+                if !deliver(&mut sink, vec![catalog_result(id, result)]) {
+                    break;
                 }
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
