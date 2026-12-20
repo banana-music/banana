@@ -10,14 +10,14 @@ import {appleSavedRecords} from './browse/savedPlaylists.js';
 import {announce, announceLoading, pageRegion} from './browse/pageUpdates.js';
 import {BROWSE_FOLLOW_MS, BROWSE_TIMEOUT_MS, HOME_FOLLOW_MAX_PAGES, HOME_GROUP_TARGET, LIBRARY_FIRST_TARGET, LIBRARY_FOLLOW_MAX_PAGES, RECOVERY_MAX_PAGES, SIDEBAR_MAX_PAGES, SIDEBAR_RETRIES, SIDEBAR_RETRY_MS, ensureCol, ensureHome, ensureLibrary, ensureLiked, request, requestCatalog, retryCol, retrySidebarPlaylists, syncAppleSidebar} from './browse/requests.js';
 import {BROWSE_COUNT_REPAINT_MS, artItem, cardArt, cardToken, dropBrowse, itemKey, listRouteValid, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState, onAppleDisconnected} from './browse/responses.js';
-import {PLAYED_LIMIT, actCollection, appleContextTarget, arrangedItems, isApplePlaylistSaved, itemMenu, noteApplePlayed, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu, openSavedPlaylist, playLoaded, playLoadedNow, removeApplePlaylist, rowStartOf, saveApplePlaylist, sidebarCard} from './browse/actions.js';
+import {PLAYED_LIMIT, actCollection, appleContextTarget, arrangedItems, itemMenu, noteApplePlayed, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu, openSavedPlaylist, playLoaded, playLoadedNow, removeApplePlaylist, rowStartOf, saveApplePlaylist, sidebarCard} from './browse/actions.js';
 
 export {AB, COL_LIMIT, HOME_FEEDS, LIST_MAX_PAGES, LIST_PAGE_ROWS, MAX_LIST_ITEMS, SIDEBAR_VIEW, browseOn, browseSupported, clearReg, colKey, colOf, homeOn, isStaleCode, listRoute, openList, reg, viewOn};
 export {appleSavedRecords};
 export {announce, announceLoading};
 export {BROWSE_FOLLOW_MS, BROWSE_TIMEOUT_MS, HOME_FOLLOW_MAX_PAGES, HOME_GROUP_TARGET, LIBRARY_FIRST_TARGET, LIBRARY_FOLLOW_MAX_PAGES, RECOVERY_MAX_PAGES, SIDEBAR_MAX_PAGES, SIDEBAR_RETRIES, SIDEBAR_RETRY_MS, ensureCol, ensureHome, ensureLibrary, ensureLiked, request, requestCatalog, retryCol, retrySidebarPlaylists, syncAppleSidebar};
 export {BROWSE_COUNT_REPAINT_MS, artItem, cardArt, cardToken, dropBrowse, itemKey, listRouteValid, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState, onAppleDisconnected};
-export {PLAYED_LIMIT, actCollection, appleContextTarget, isApplePlaylistSaved, noteApplePlayed, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu, playLoaded, removeApplePlaylist, saveApplePlaylist, sidebarCard};
+export {PLAYED_LIMIT, actCollection, appleContextTarget, noteApplePlayed, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu, playLoaded, removeApplePlaylist, saveApplePlaylist, sidebarCard};
 
 const cardOpenable = item => !!(item && item.kind === 'card' && item.ref && detailViewOf(item.ref));
 

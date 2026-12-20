@@ -3,7 +3,7 @@ import {A, live} from './host.js';
 import {motionReduced} from './motion.js';
 import {isReorderRow} from './reorder.js';
 import {ROW, isSelected, selectedIds, count} from './selection.js';
-import {Lib, S, album, albumTitle, artistName, song, store} from './state.js';
+import {Lib, album, artistName, song, store} from './state.js';
 import {zoomFactor} from './shellZoom.js';
 import {artHtml, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
@@ -175,7 +175,6 @@ function drop() {
  land(d, {x: r.left + r.width / 2, y: r.top + r.height / 2});
 }
 function abort() { const d = cleanup(); land(d, null); }
-export function cancelGhost() { if (g) abort(); }
 
 /* ---------- Pointer wiring ---------- */
 export function initDragDrop() {
