@@ -347,6 +347,7 @@ impl Router {
             open_at_startup: startup.unwrap_or(false),
             prefer_embedded: self.prefs.prefer_embedded_art,
             watch_folders: self.prefs.watch_folders,
+            discord: self.prefs.discord,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -445,6 +446,7 @@ impl Router {
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
+            SettingKey::Discord => &mut self.prefs.discord,
         };
         if *slot != value {
             *slot = value;

@@ -50,6 +50,7 @@ export const lockOf = k => {
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'preferEmbedded') return artworkLock();
  if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ if (k === 'discord') return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
@@ -190,7 +191,7 @@ export function sectionHtml(id) {
   case 'system': return group('Window', [
    sw('openAtStartup', 'Open Banana when Windows starts', 'Starts Banana by itself when you sign in to Windows.'),
    sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
-   sw('discord', 'Show what I am playing on Discord', '')
+   sw('discord', 'Show what I am playing on Discord', 'Shares the current song over Discord\'s local app connection when Discord is running.')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),

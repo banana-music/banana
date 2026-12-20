@@ -22,6 +22,7 @@ use std::{
 use crate::{
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
+    discord_rpc::{DiscordPresence, presence_from_snapshot},
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
@@ -537,6 +538,7 @@ fn run(
         router.sync_apple_volume();
     }
     let mut gate = RequestGate::default();
+    let discord = DiscordPresence::start();
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -661,5 +663,12 @@ fn run(
         {
             side.send(requests);
         }
+        let discord_on = router.preferences().discord;
+        let track = if discord_on {
+            presence_from_snapshot(&router.snapshot())
+        } else {
+            None
+        };
+        discord.update(discord_on, track);
     }
 }
