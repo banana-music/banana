@@ -1,0 +1,60 @@
+# The interface
+
+The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`, stylesheets under `ui/styles/`, two web fonts and one image. There is no framework, no bundler and no build step. The desktop app embeds the files at compile time and serves them from memory.
+
+## Layout
+
+`ui/index.html` loads one script, `ui/js/main.js`, which imports everything else and wires the page together. The HTML also links every stylesheet and preloads every module so they load in parallel.
+
+| Folder in `ui/js/` | What it holds |
+|---|---|
+| top level | `main.js`, `state.js` (shared state), `router.js` (the current view), `host.js` (the only link to the app), feature modules such as `actions.js`, `radio.js`, `shortcuts.js` and `sleepTimer.js` |
+| `host/` | `commands.js` sends commands, `snapshot.js` applies the app's queue snapshots, `preview.js` simulates playback when there is no app |
+| `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple pages. `views/index.js` picks the view for the route and draws it |
+| `player/` | The player bar, Now playing, the mini and fullscreen players, sliders and the song change animation |
+| `logic/` | Pure functions with no DOM: cleaning data from the app, search ranking, playlists, colors, settings |
+| `ui/` | Small DOM helpers: `dom.js`, menus, toasts, icons, and `art.js` and `artRegistry.js` for covers |
+| `browse/` | Requests and responses for the Apple browse pages |
+
+Views draw by building HTML strings and replacing the view's content. Clicks and keys reach the page through listeners that `main.js` installs, never through `onclick` attributes, which the CSP blocks.
+
+## Talking to the host
+
+Only `ui/js/host.js` may use `window.banana`, the object that `crates/banana-ipc/src/bridge.js` puts on the page. A test fails if any other file names it.
+
+- `send(op, payload)` in `host.js` sends a command. `window.banana` has one method per allowed operation, and the app rejects anything else.
+- `connectHost()` registers the listener for the app's replies. Each reply is a typed message, such as a queue snapshot, a library page, settings or a notice, and `host.js` hands it to the module that owns it.
+- `live` is `false` when the page runs without the app, for example in a plain browser or in tests. The page then plays the built-in demo songs silently through `host/preview.js`.
+
+The message format is shared with the Rust side. See [ipc.md](ipc.md) before you add or change a message.
+
+## Styles and the CSP
+
+`ui/styles/tokens.css` defines the design tokens (colors, font stacks, layout sizes) and `base.css` the font faces and base rules. Each other stylesheet covers one area, for example `sidebar.css`, `tracks.css`, `player.css`, `settings.css` and `responsive.css`. Order matters: `index.html` links them in cascade order, and `tests/ui/componentStyles.mjs` loads the component sheets in that same order for tests that span several sheets.
+
+The app serves every file with this Content Security Policy, set in `crates/banana-desktop/src/config.rs`:
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self';
+connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none';
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+So the page has no inline scripts or styles, no `style` or event handler attributes, no remote files and no network requests. Covers come from the app's own `/art/` route. `tests/ui/static.test.mjs` checks the shipped files for these rules.
+
+## Adding a file
+
+- A new module needs an `import` from an existing module and a `<link rel="modulepreload">` line in `index.html`. The static test fails if the preload list and the module files differ.
+- A new stylesheet needs a `<link rel="stylesheet">` line in `index.html` at the right place in the cascade.
+- Only these kinds of file may ship: `.js`, `.css`, `.woff2`, the font licence texts and the SoundCloud logo images. `build.rs` fails on an unknown extension, and the static test fails on an unexpected file.
+- Rebuild the app (`cargo run -p banana-desktop`) to see a change in the window, because the files are embedded.
+
+## UI tests
+
+The interface tests live in `tests/ui/` and run with `npm test` on Node's built-in runner. They import the real page modules in Node. `tests/ui/env.mjs` installs minimal stand-ins for the browser, so a test can call a view's render function and check the HTML it builds.
+
+- Larger areas have a folder of helpers and fixtures next to their test file, for example `tests/ui/appleLibrary/` and `tests/ui/appleHome/`.
+- `tests/ui/static.test.mjs` checks the page files themselves: no inline code, local stylesheets only, the full preload list and the allowed file types.
+- Some tests read Rust source as text, for example the browse limits in `crates/banana-desktop/src/apple/worker.rs`. Keep those names where the tests look for them.
+
+These tests do not render pixels. Check visual changes in the running app.
