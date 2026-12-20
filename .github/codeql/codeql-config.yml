@@ -1,0 +1,13 @@
+name: CodeQL config
+
+paths-ignore:
+  - "tests/**"
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/*_tests/**"
+  - "**/*.test.js"
+  - "**/*.test.mjs"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "crates/banana-apple/examples/fake_helper.rs"
+  - "tools/fixtures/**"
