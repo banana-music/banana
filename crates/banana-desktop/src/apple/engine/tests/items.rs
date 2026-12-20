@@ -1,0 +1,182 @@
+use super::*;
+
+#[test]
+fn a_new_item_sets_the_target_first_then_one_set_queue_seek_and_play() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.player(
+        ms(0),
+        window(1, Some(slot(1, "a1")), [None, None], true, 30_500),
+        &mut helper,
+    );
+    assert_eq!(
+        helper.take(),
+        ["target a1 30.5 playing", "setQueue a1", "seek 30.5", "play"]
+    );
+    // Not playing, from the start: only the queue.
+    engine.player(
+        ms(10),
+        window(2, Some(slot(2, "a2")), [None, None], false, 0),
+        &mut helper,
+    );
+    assert_eq!(helper.take(), ["target a2 0 stopped", "setQueue a2"]);
+}
+
+/// Security, PR #57: the wired path never leaves an Apple item to the supervisor's mirror. Every `setQueue` is preceded
+/// by a target naming the same item, and no target is ever cleared.
+#[test]
+fn the_wired_path_never_falls_back_to_the_mirror_for_an_apple_item() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    let steps = [
+        window(1, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+        PlayerCommand::Pause,
+        window(2, Some(slot(2, "a2")), [None, None], true, 5_000),
+        window(3, None, [None, None], false, 0),
+        PlayerCommand::ResetSession,
+        window(4, Some(slot(1, "a1")), [None, None], false, 0),
+    ];
+    let mut log = Vec::new();
+    for (n, step) in steps.into_iter().enumerate() {
+        engine.player(ms(n as u64 * 2_000), step, &mut helper);
+        log.extend(helper.take());
+    }
+    assert!(!log.contains(&"target none".to_owned()), "{log:?}");
+    for (n, line) in log.iter().enumerate() {
+        if let Some(id) = line.strip_prefix("setQueue ") {
+            let before = log[..n].iter().rev().find(|l| l.starts_with("target "));
+            assert!(
+                before.is_some_and(|t| t.starts_with(&format!("target {id} "))),
+                "setQueue {id} without its target first: {log:?}"
+            );
+        }
+    }
+    assert!(
+        !log.iter().any(|l| l == "never"),
+        "no helper next or previous"
+    );
+}
+
+#[test]
+fn the_same_item_in_a_newer_window_is_not_reloaded() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(5_000),
+        window(2, Some(slot(1, "a1")), [None, None], true, 40_000),
+        &mut helper,
+    );
+    assert!(helper.take().is_empty(), "no setQueue, no seek");
+    engine.player(
+        ms(6_000),
+        window(3, Some(slot(1, "a1")), [None, None], false, 40_000),
+        &mut helper,
+    );
+    assert!(helper.take().contains(&"pause".to_owned()));
+}
+
+#[test]
+fn helper_events_become_core_reports_for_the_current_item_only() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.player(
+        ms(0),
+        window(7, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    // Before the helper names the item, nothing counts.
+    assert!(reports(&engine.notice(ms(10), time(1.0), &mut helper)).is_empty());
+    assert!(reports(&engine.notice(ms(10), now_playing("other"), &mut helper)).is_empty());
+    assert_eq!(
+        reports(&engine.notice(ms(20), now_playing("a1"), &mut helper)),
+        [PlayerReport::Accepted {
+            rev: WindowRev(7),
+            entry: entry(1)
+        }]
+    );
+    assert!(
+        reports(&engine.notice(ms(20), now_playing("a1"), &mut helper)).is_empty(),
+        "once"
+    );
+    assert_eq!(
+        reports(&engine.notice(ms(30), state(Playback::Playing), &mut helper)),
+        [PlayerReport::Started { entry: entry(1) }]
+    );
+    assert_eq!(
+        reports(&engine.notice(ms(40), time(12.25), &mut helper)),
+        [PlayerReport::Position {
+            entry: entry(1),
+            position_ms: 12_250
+        }]
+    );
+    assert_eq!(
+        reports(&engine.notice(ms(50), state(Playback::Ended), &mut helper)),
+        [PlayerReport::Ended { entry: entry(1) }]
+    );
+    assert!(
+        reports(&engine.notice(ms(60), state(Playback::Completed), &mut helper)).is_empty(),
+        "ended once"
+    );
+}
+
+#[test]
+fn a_settled_helper_side_pause_reaches_the_core_and_the_target() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(500), time(42.0), &mut helper);
+    // A pause right after a command may be MusicKit passing through.
+    engine.player(
+        ms(10_000),
+        PlayerCommand::Seek {
+            position_ms: 50_000,
+        },
+        &mut helper,
+    );
+    helper.take();
+    assert!(reports(&engine.notice(ms(10_100), state(Playback::Paused), &mut helper)).is_empty());
+    engine.notice(ms(10_200), state(Playback::Playing), &mut helper);
+    // The helper pauses on its own (an audio device went away): the core and the restore target follow (W14).
+    let out = engine.notice(ms(20_000), state(Playback::Paused), &mut helper);
+    assert_eq!(
+        reports(&out),
+        [PlayerReport::Paused {
+            entry: entry(1),
+            position_ms: 50_000
+        }]
+    );
+    assert_eq!(helper.take(), ["target a1 50 stopped"]);
+}
+
+#[test]
+fn ended_moves_the_target_to_the_next_apple_item_or_stops_it() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.player(
+        ms(0),
+        window(1, Some(slot(1, "a1")), [Some(slot(2, "a2")), None], true, 0),
+        &mut helper,
+    );
+    engine.notice(ms(10), now_playing("a1"), &mut helper);
+    engine.notice(ms(10), time(179.5), &mut helper);
+    helper.take();
+    engine.notice(ms(20), state(Playback::Ended), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing"],
+        "TPROBE6: not the end of the finished item"
+    );
+
+    let mut engine = AppleEngine::default();
+    engine.player(
+        ms(0),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    engine.notice(ms(10), now_playing("a1"), &mut helper);
+    engine.notice(ms(10), time(179.5), &mut helper);
+    helper.take();
+    engine.notice(ms(20), state(Playback::Ended), &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a1 179.5 stopped"],
+        "a local item or nothing comes next"
+    );
+}
