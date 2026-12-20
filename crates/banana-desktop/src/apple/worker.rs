@@ -1452,10 +1452,17 @@ impl<P: HelperPort> Worker<P> {
                     if let Some(path) = path.filter(|_| current == Some(entry)) {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
-                } else if self.requeue_current_art_waiters(&source, current_epoch) {
+                } else {
                     // Obsolete foreground fetch: its bytes were rejected by the store epoch. Requeue the URL current
                     // waiters asked for through the bounded scheduler so the shared source cap and priority eviction hold.
-                    self.finish_art_queue(out);
+                    // A cover still demanded is wanted again too.
+                    let requeued = self.requeue_current_art_waiters(&source, current_epoch);
+                    let now = self.now();
+                    self.art_registry.settle(&source, &ArtFetched::Stale, now);
+                    self.drive_art_demand(out);
+                    if requeued {
+                        self.finish_art_queue(out);
+                    }
                 }
             }
             WorkerMsg::Thumb {
@@ -1479,8 +1486,11 @@ impl<P: HelperPort> Worker<P> {
                     }
                 } else {
                     // Obsolete background fetch: do not consume waiters that arrived for the current epoch; queue a
-                    // fresh fetch using the URL those waiters asked for once this running slot is freed.
+                    // fresh fetch using the URL those waiters asked for once this running slot is freed. A cover still
+                    // demanded is wanted again too.
                     requeued = self.requeue_current_art_waiters(&source, current_epoch);
+                    let now = self.now();
+                    self.art_registry.settle(&source, &ArtFetched::Stale, now);
                 }
                 if let Some((entry, retry_url)) = self.play_after_thumb.remove(&source) {
                     self.play_art_after_thumb(entry, &source, &retry_url, !stale && stored, out);
@@ -3562,6 +3572,12 @@ impl<P: HelperPort> Worker<P> {
         // Also clear from browse reset so any reset path drops covers and moves the store epoch; account generation
         // changes do the same in drop_old_account_work even when no browse collection was active.
         self.art.store.clear_thumbs();
+        // After an account change the registry is empty already. When a sign-in is only confirmed, what the queue and the
+        // pages asked for since it began belongs to this same account: they keep their tokens, and their covers are
+        // fetched again. Waiters set aside were of the old store epoch and are never answered.
+        let now = self.now();
+        self.art_registry.store_cleared(now);
+        self.art_deferred.clear();
         self.browse.collections.clear();
         self.browse.cursors.clear();
         self.browse.detail_refs.clear();

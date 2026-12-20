@@ -151,7 +151,7 @@ pub(crate) enum ArtFetched {
     TooBig,
     /// The bytes are not a JPEG or PNG.
     Rejected,
-    /// The account changed while it ran.
+    /// The store was emptied while it ran, so its bytes were refused.
     Stale,
     Failed,
 }
@@ -309,6 +309,29 @@ impl ArtRegistry {
         *self = Self::new(Arc::clone(&self.store), self.max_bytes);
         self.counters = counters;
         self.retry_base = retry_base;
+    }
+
+    /// Takes the store's purge when the records stay: the same account goes on, so its queue and pages keep their tokens.
+    /// Takes every byte lease again and asks again for the covers somebody needs. Call once right after
+    /// [`MemoryArt::clear_thumbs`], which dropped all leases. A download that was running ends as [`ArtFetched::Stale`].
+    pub(crate) fn store_cleared(&mut self, now: Duration) {
+        for record in self.records.values().filter(|record| record.leases_bytes) {
+            if let Ok(source) = &record.asset {
+                self.store.lease(source);
+            }
+        }
+        let lost: Vec<String> = self
+            .assets
+            .iter()
+            .filter(|(_, asset)| asset.state == ArtState::Ready)
+            .map(|(source, _)| source.clone())
+            .collect();
+        for source in lost {
+            if self.priority(&source).is_some() {
+                self.want_source(&source, now);
+                self.note_source_changed(&source);
+            }
+        }
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -712,6 +735,8 @@ impl ArtRegistry {
         };
         let mut smaller = false;
         match fetched {
+            // It says nothing about the image, so it only frees a source that was waiting for it.
+            ArtFetched::Stale if asset.state != ArtState::Requested => return false,
             ArtFetched::Rejected => {
                 asset.state = ArtState::Rejected;
                 self.counters.rejected += 1;

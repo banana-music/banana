@@ -10045,3 +10045,128 @@ fn records_nobody_leases_are_bounded_and_leased_ones_stay() {
     assert_eq!(state(&rig, second.token), ArtState::Stale);
     assert!(rig.worker.art_registry.counters().evicted >= 11);
 }
+
+#[test]
+fn a_download_the_store_reset_outdated_is_fetched_again_for_a_cover_still_demanded() {
+    let mut rig = art_rig(&[]);
+    let cover = known_songs(&mut rig, &["101".to_owned()]).remove(0);
+    rig.fetcher.delay.store(100, Ordering::SeqCst);
+    demand(
+        &mut rig,
+        1,
+        std::slice::from_ref(&cover),
+        ArtPriority::Visible,
+    );
+    // The store epoch moves while the download runs.
+    rig.worker.art.store.clear_thumbs();
+    art_idle(&mut rig);
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    art_idle(&mut rig);
+    assert_eq!(state(&rig, cover.token), ArtState::Ready);
+}
+
+#[test]
+fn a_playing_song_s_outdated_download_leaves_its_demanded_cover_to_be_fetched_again() {
+    let mut rig = art_rig(&[]);
+    let cover = known_songs(&mut rig, &["101".to_owned()]).remove(0);
+    let source = source_key(&thumb_url("101", Art::Own));
+    let epoch = rig.worker.art.store.epoch();
+    rig.worker.art_in_flight.insert(source.clone());
+    demand(
+        &mut rig,
+        1,
+        std::slice::from_ref(&cover),
+        ArtPriority::Visible,
+    );
+    assert!(
+        rig.worker.art_running.is_empty(),
+        "the playing song's download serves it"
+    );
+    rig.worker.art.store.clear_thumbs();
+    rig.send(WorkerMsg::Art {
+        entry: EntryId::from_raw(1),
+        source,
+        epoch,
+        path: None,
+    });
+    art_idle(&mut rig);
+    assert_eq!(state(&rig, cover.token), ArtState::Ready);
+}
+
+#[test]
+fn the_next_account_gets_a_cover_the_last_account_was_still_downloading() {
+    let mut rig = art_rig(&[]);
+    let old = known_songs(&mut rig, &["101".to_owned()]).remove(0);
+    rig.fetcher.delay.store(100, Ordering::SeqCst);
+    demand(
+        &mut rig,
+        1,
+        std::slice::from_ref(&old),
+        ArtPriority::Visible,
+    );
+    rig.worker.drop_old_account_work();
+    let new = known_songs(&mut rig, &["101".to_owned()]).remove(0);
+    demand(
+        &mut rig,
+        1,
+        std::slice::from_ref(&new),
+        ArtPriority::Visible,
+    );
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    art_idle(&mut rig);
+    assert_eq!(state(&rig, new.token), ArtState::Ready);
+    assert_eq!(state(&rig, old.token), ArtState::Stale);
+}
+
+#[test]
+fn covers_asked_for_before_the_sign_in_is_confirmed_come_back_and_stay_held() {
+    let mut rig = art_rig(&[]);
+    rig.link.0.lock().unwrap().hold_library = true;
+    rig.send(auth(AuthState::SignedIn));
+    wait_for_request(&mut rig, "/v1/me/library/songs");
+    // The queue and the page ask as soon as they can, before the account is confirmed.
+    let covers = known_songs(&mut rig, &["101", "102", "103"].map(str::to_owned));
+    rig.worker
+        .pin_queue_tracks(Some(&track("101")), &[], &mut Vec::new());
+    demand(&mut rig, 1, &covers[1..2], ArtPriority::Visible);
+    art_idle(&mut rig);
+    assert_eq!(state(&rig, covers[0].token), ArtState::Ready);
+    assert_eq!(state(&rig, covers[1].token), ArtState::Ready);
+    rig.worker.art_state_updates();
+    // One more is still downloading when the confirmation empties the store.
+    rig.fetcher.delay.store(300, Ordering::SeqCst);
+    demand(&mut rig, 2, &covers[2..], ArtPriority::Visible);
+    let epoch = rig.worker.art.store.epoch();
+    rig.link.0.lock().unwrap().hold_library = false;
+    release(&rig);
+    rig.until(|seen| evidence_events(seen) == 1);
+    assert_ne!(rig.worker.art.store.epoch(), epoch);
+    rig.fetcher.delay.store(1, Ordering::SeqCst);
+    art_idle(&mut rig);
+    for cover in &covers {
+        assert_eq!(state(&rig, cover.token), ArtState::Ready);
+    }
+    let told = rig.worker.art_state_updates();
+    for cover in &covers {
+        let update = told.iter().find(|update| update.token == cover.token);
+        assert!(
+            update.is_some_and(|update| update.path.is_some()),
+            "the page hears the new path"
+        );
+    }
+    // Their leases came back with them: other covers do not push them out, and one that is let go leaves.
+    let churn = |rig: &Rig, name: &str| {
+        for n in 0..THUMB_ART_CAP + 60 {
+            let store = &rig.worker.art.store;
+            store.insert_thumb(&format!("{name}{n}"), ArtKind::Png, PNG.to_vec());
+        }
+    };
+    churn(&rig, "a");
+    for cover in &covers {
+        assert_eq!(state(&rig, cover.token), ArtState::Ready);
+    }
+    rig.worker.pin_queue_tracks(None, &[], &mut Vec::new());
+    churn(&rig, "b");
+    assert_eq!(state(&rig, covers[0].token), ArtState::Registered);
+    assert_eq!(state(&rig, covers[1].token), ArtState::Ready);
+}
