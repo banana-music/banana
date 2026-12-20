@@ -115,6 +115,8 @@ struct Harness {
     clock: ManualClock,
     reports: Vec<PlayerReport>,
     elapsed_ms: u64,
+    /// Frames the worker is known to have queued beyond what the sink has been told to render ([`Harness::feed`]).
+    credit: u64,
 }
 
 impl Harness {
@@ -133,6 +135,7 @@ impl Harness {
             clock,
             reports: Vec::new(),
             elapsed_ms: 0,
+            credit: 0,
         };
         result.until(|reports| reports.contains(&PlayerReport::Ready));
         result
@@ -157,6 +160,8 @@ impl Harness {
 
     fn send(&mut self, command: PlayerCommand) {
         self.engine.apply(&command).unwrap();
+        // The queue may be flushed or refilled by it: what was known about it no longer holds.
+        self.credit = 0;
     }
 
     fn load(
@@ -179,9 +184,50 @@ impl Harness {
         wait(|| self.engine.controls.playing.load(Ordering::Acquire));
     }
 
+    /// Waits until the worker has at least `frames` queued ahead of the sink, or has nothing more to queue, so the sink
+    /// never renders silence only because the worker was slow (the manual clock runs far faster than real time, and a busy
+    /// machine can hold the worker back for longer than the sink's queue lasts). Looks at the worker's report only after a
+    /// whole turn of its loop that began once the sink had rendered everything it was told to. Gives up after two seconds
+    /// and says so, for a state in which the worker does not feed at all (the caller then stops waiting for a while).
+    #[must_use]
+    fn feed(&mut self, frames: u64) -> bool {
+        if self.credit >= frames {
+            self.credit = self.credit.saturating_sub(frames);
+            return true;
+        }
+        let controls = &self.engine.controls;
+        if !controls.playing.load(Ordering::Acquire) {
+            return true;
+        }
+        let feed = &controls.feed;
+        let first = feed.turns.load(Ordering::Acquire);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if feed.turns.load(Ordering::Acquire) >= first + 2 {
+                let ahead = feed.ahead.load(Ordering::Acquire);
+                if feed.drained.load(Ordering::Acquire) {
+                    self.credit = u64::MAX;
+                    return true;
+                }
+                if ahead >= frames {
+                    self.credit = ahead - frames;
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn advance(&mut self, milliseconds: u64) {
+        let mut feeding = true;
         for chunk in (0..milliseconds).step_by(10) {
             let ms = (milliseconds - chunk).min(10);
+            if feeding {
+                feeding = self.feed(ms * u64::from(RATE) / 1000);
+            }
             self.elapsed_ms += ms;
             self.clock.advance(Duration::from_millis(ms));
             let frames = self.elapsed_ms * u64::from(RATE) / 1000;
@@ -1439,9 +1485,12 @@ fn the_host_confirming_the_next_song_in_the_middle_of_a_crossfade_does_not_cut_i
     let out = harness.clock.capture.lock().unwrap().0.clone();
     let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
     let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    let low = out[begins..last].iter().position(|s| *s <= 0.24);
     assert!(
-        out[begins..last].iter().all(|s| *s > 0.24),
-        "no gap, no restart"
+        low.is_none(),
+        "no gap, no restart: the output is at {} {} frames into the fade",
+        out[begins + low.unwrap_or(0)],
+        low.unwrap_or(0)
     );
     assert!((143_900..=144_000).contains(&(last + 1 - begins)));
     let step = out[begins..last]

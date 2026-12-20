@@ -134,6 +134,23 @@ pub(crate) struct Controls {
     pub(crate) generation: AtomicU64,
     pub(crate) gain: AtomicU32,
     pub(crate) sound: SoundControls,
+    /// Test only: what the worker last said about how far ahead of the sink it is, so a test that moves the manual clock
+    /// can wait for the worker instead of racing it (a worker that falls behind a clock that runs faster than real time
+    /// leaves silence in the output).
+    #[cfg(test)]
+    pub(crate) feed: Feed,
+}
+
+/// The worker's report on its queue, once per turn of its loop.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Feed {
+    /// Turns of the worker's loop so far.
+    pub(crate) turns: AtomicU64,
+    /// Frames queued that the sink has not rendered, as of the last turn.
+    pub(crate) ahead: AtomicU64,
+    /// Nothing more to queue: no song waits and nothing is left of the one that played.
+    pub(crate) drained: AtomicBool,
 }
 
 impl Default for Controls {
@@ -144,6 +161,8 @@ impl Default for Controls {
             generation: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
             sound: SoundControls::default(),
+            #[cfg(test)]
+            feed: Feed::default(),
         }
     }
 }

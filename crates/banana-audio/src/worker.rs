@@ -240,7 +240,27 @@ impl Worker {
         self.update_resampler();
         self.update_device_switch();
         self.fill();
+        #[cfg(test)]
+        self.report_feed();
         true
+    }
+
+    /// Test only: says how far ahead of the sink the queue is (see [`output::Feed`]).
+    #[cfg(test)]
+    fn report_feed(&self) {
+        let rendered = self.pipe.as_ref().map_or(self.written, |pipe| {
+            pipe.progress.submitted.load(Ordering::Acquire)
+        });
+        let feed = &self.controls.feed;
+        feed.ahead
+            .store(self.written.saturating_sub(rendered), Ordering::Release);
+        feed.drained.store(
+            self.pending.is_empty()
+                && self.overlap.is_none()
+                && self.sample_cursor >= self.samples.len(),
+            Ordering::Release,
+        );
+        feed.turns.fetch_add(1, Ordering::Release);
     }
 
     /// Applies a new resampler quality. Songs not yet converting take it as they start. When the song playing is being
