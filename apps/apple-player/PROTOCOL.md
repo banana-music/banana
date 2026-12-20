@@ -46,6 +46,7 @@ Every shape is a GET through MusicKit's own API wrapper; no path, URL, header or
 | `libraryAlbumTracks` | `id` | `/v1/me/library/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `libraryArtistAlbums` | `id` | `/v1/me/library/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogAlbumTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/albums/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
+| `catalogArtistAlbums` | `storefront`, `id` | `/v1/catalog/<storefront>/artists/<id>/albums` | `limit`, `offset`, `l?` | 25 / 100 |
 | `catalogPlaylistTracks` | `storefront`, `id` | `/v1/catalog/<storefront>/playlists/<id>/tracks` | `limit`, `offset`, `l?` | 25 / 100 |
 | `genres` | `storefront` | `/v1/catalog/<storefront>/genres` | `limit`, `offset`, `l?` | 20 / 20 |
 | `charts` | `storefront`, optional `genre` | `/v1/catalog/<storefront>/charts` | `types=songs`, `chart=most-played`, `genre?`, `limit`, `offset`, `l?` | 10 / 200 |

@@ -3218,3 +3218,36 @@ fn a_catalog_search_with_missing_buckets_is_empty_and_a_wrong_shape_is_refused()
         Err(AppleJsonError::TooManyItems)
     );
 }
+
+#[test]
+fn artist_album_pages_skip_other_resources_and_compilations_and_validate_next() {
+    let album = |id: &str, compilation: bool| {
+        json!({
+            "id": id, "type": "albums",
+            "attributes": {"name": "An album", "releaseDate": "2024-02-01", "isCompilation": compilation, "isSingle": false}
+        })
+    };
+    let mut body = json!({
+        "data": [album("123", false), album("124", true), {"type": "songs", "id": "125"}, album("../bad", false)],
+        "next": "/v1/catalog/us/artists/10/albums?offset=100"
+    });
+    let page = parse_artist_albums(&body, "us", "10", 100, 0, None).unwrap();
+    assert_eq!(page.albums.len(), 1);
+    assert_eq!(page.albums[0].id.as_str(), "123");
+    assert_eq!(page.albums[0].released.unwrap().iso(), "2024-02-01");
+    assert_eq!(page.next_offset, Some(100));
+    for next in [
+        "/v1/catalog/us/artists/11/albums?offset=100",
+        "/v1/catalog/us/artists/10/albums?offset=0",
+        "/v1/catalog/us/artists/10/albums?offset=100&limit=25",
+    ] {
+        body["next"] = json!(next);
+        assert_eq!(
+            parse_artist_albums(&body, "us", "10", 100, 0, None)
+                .unwrap()
+                .next_offset,
+            None
+        );
+    }
+    assert!(parse_artist_albums(&json!({"data": "bad"}), "us", "10", 100, 0, None).is_err());
+}

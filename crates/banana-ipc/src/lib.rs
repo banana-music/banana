@@ -76,6 +76,7 @@ pub enum OpName {
     AppleRetry,
     AppleSearch,
     AppleArtist,
+    AppleArtistPlay,
     AppleMix,
     AppleBrowse,
     AppleHiResArt,
@@ -163,6 +164,9 @@ pub enum Inbound {
     AppleArtist {
         artist: banana_core::ids::CatalogId,
     },
+    AppleArtistPlay {
+        artist: banana_core::ids::CatalogId,
+    },
     /// A Banana-built "Similar artists mix": the seed song's catalog id and its credited artist. Both must be ids the host
     /// already gave the page.
     AppleMix {
@@ -237,6 +241,7 @@ impl fmt::Debug for Inbound {
                 .debug_struct("AppleArtist")
                 .field("artist", artist)
                 .finish(),
+            Self::AppleArtistPlay { .. } => f.write_str("AppleArtistPlay"),
             Self::AppleMix { seed, artist } => f
                 .debug_struct("AppleMix")
                 .field("seed", seed)
@@ -442,6 +447,13 @@ pub enum Outbound {
         similar: Vec<AppleSimilarArtist>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         years: Vec<AppleSongYear>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        play_excluded: Vec<banana_core::ids::CatalogId>,
+    },
+    AppleArtistPlay {
+        request: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        done: bool,
     },
     /// A Banana-built Similar artists mix, the answer to an `appleMix`: the seed song first, then top songs of its artist
     /// and up to [`MAX_APPLE_MIX_SIMILAR`] similar artists, interleaved, deduplicated, without songs already current or
@@ -1173,6 +1185,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleRetry
                 | AppleSearch
                 | AppleArtist
+                | AppleArtistPlay
                 | AppleMix
                 | AppleBrowse
                 | AppleHiResArt
@@ -1356,13 +1369,17 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let AppleSignInPayload { click } = parse(payload)?;
             Inbound::AppleSignIn { click }
         }
-        AppleArtist => {
+        AppleArtist | AppleArtistPlay => {
             let AppleArtistPayload { artist } = parse(payload)?;
             if !is_apple_path_id(&artist) {
                 return Err(IpcError::Bounds);
             }
             let artist = banana_core::ids::CatalogId::new(artist).map_err(|_| IpcError::Bounds)?;
-            Inbound::AppleArtist { artist }
+            if op == AppleArtistPlay {
+                Inbound::AppleArtistPlay { artist }
+            } else {
+                Inbound::AppleArtist { artist }
+            }
         }
         AppleMix => {
             let AppleMixPayload { seed, artist } = parse(payload)?;

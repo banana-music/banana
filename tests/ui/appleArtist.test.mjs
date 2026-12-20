@@ -279,10 +279,10 @@ test('Play and Shuffle and a song row start an Apple queue through the existing 
   env.take();
   A.playList(ctx.ids, 0, ctx.src, false);
   let calls = env.take();
-  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext', 'playNext'], 'the first song now, the rest after it');
+  assert.deepEqual(calls.map(c => c[0]), ['playNow', 'playNext', 'playNext', 'appleArtistPlay'], 'the top songs start before the catalog read');
   assert.deepEqual(calls[0][1].track.identity, { catalog: 'a1' });
   assert.equal(calls[0][1].origin, 'pick');
-  assert.deepEqual(calls.slice(1).map(c => c[1].track.identity.catalog), ['a3', 'a2'], 'sent last first, so the queue runs in order');
+  assert.deepEqual(calls.slice(1, 3).map(c => c[1].track.identity.catalog), ['a3', 'a2'], 'sent last first, so the queue runs in order');
   // A row picks its own song and keeps the order after it.
   A.playSong(ctx.ids[1], ctx);
   calls = env.take();
@@ -1037,4 +1037,46 @@ test('a hostile album title is text on a card that opens', () => {
   const html = view();
   assert.ok(!html.includes(BAD));
   assert.match(html, new RegExp('aria-label="Open ' + ESCAPED.replace(/[()]/g, '\\$&') + '"'));
+});
+
+test('artist Play starts before catalog reads and only the current request appends', () => {
+  reset();
+  const {request} = open('5765');
+  withTimers(() => page(request, {play_excluded: ["a3"]}));
+  const ctx = ctxs.get('appleArtist:5765');
+  assert.deepEqual(ctx.ids.map(id => song(id).identity.catalog), ['a1', 'a2', 'a3']);
+  assert.deepEqual(ctx.playIds.map(id => song(id).identity.catalog), ['a1', 'a2']);
+  let play = 700;
+  window.banana.appleArtistPlay = payload => {
+    env.calls.push(['appleArtistPlay', payload]);
+    return ++play;
+  };
+  const reply = (request, tracks, done = false) =>
+    onBridge({op: 'appleArtistPlay', payload: {request, tracks, done}});
+  try {
+    env.take();
+    A.playList(ctx.playIds, 0, ctx.src);
+    assert.deepEqual(env.take().map(c => c[0]), ['playNow', 'playNext', 'appleArtistPlay']);
+    assert.match(view(), /Adding more songs/);
+    reply(play, [track('a1'), track('x1'), track('x2')]);
+    assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['x1', 'x2']);
+    reply(play, [track('x2'), track('x3')]);
+    assert.deepEqual(env.take().filter(c => c[0] === 'addToEnd').map(c => c[1].track.identity.catalog), ['x3']);
+    A.clear();
+    assert.ok(env.take().some(c => c[0] === 'clearQueue'));
+    reply(play, [track('x4')]);
+    assert.ok(!env.take().some(c => c[0] === 'addToEnd'));
+    A.playList(ctx.playIds, 0, ctx.src);
+    A.playSong(ctx.ids[1], ctx);
+    env.take();
+    reply(play, [track('x5')]);
+    assert.ok(!env.take().some(c => c[0] === 'addToEnd'));
+    A.playList(ctx.playIds, 0, ctx.src);
+    env.take();
+    reply(play, [], true);
+    assert.doesNotMatch(view(), /Adding more songs/);
+    assert.ok(!env.take().some(c => ['clearQueue', 'addToEnd'].includes(c[0])));
+  } finally {
+    delete window.banana.appleArtistPlay;
+  }
 });

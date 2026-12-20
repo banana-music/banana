@@ -700,6 +700,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleRetry,
         OpName::AppleSearch,
         OpName::AppleArtist,
+        OpName::AppleArtistPlay,
         OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
@@ -716,7 +717,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 45);
+    assert_eq!(actual.len(), expected.len());
     assert_eq!(
         actual
             .into_iter()
@@ -1599,6 +1600,7 @@ fn apple_outbound_messages_have_exact_json() {
     // The artist page, its pictures, its failure and the artist references.
     let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
+        play_excluded: Vec::new(),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1638,6 +1640,7 @@ fn apple_outbound_messages_have_exact_json() {
                 {"id": "2002", "name": "Second", "reference": {"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d7"}}]}})
     );
     let full = Outbound::AppleArtistPage {
+        play_excluded: Vec::new(),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),

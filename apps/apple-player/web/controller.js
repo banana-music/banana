@@ -98,6 +98,7 @@
     libraryAlbumTracks: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
     libraryArtistAlbums: { keys: ['shape', 'id', 'limit', 'offset', 'language'], id: true, maxLimit: 100, defaultLimit: 25 },
     catalogAlbumTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
+    catalogArtistAlbums: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     catalogPlaylistTracks: { keys: ['shape', 'storefront', 'id', 'limit', 'offset', 'language'], id: true, storefront: true, maxLimit: 100, defaultLimit: 25 },
     genres: { keys: ['shape', 'storefront', 'limit', 'offset', 'language'], storefront: true, maxLimit: 20, defaultLimit: 20 },
     charts: { keys: ['shape', 'storefront', 'genre', 'limit', 'offset', 'language'], storefront: true, maxLimit: 200, defaultLimit: 10 },
@@ -177,6 +178,9 @@
         break;
       case 'libraryArtistAlbums':
         path = '/v1/me/library/artists/' + p.id + '/albums';
+        break;
+      case 'catalogArtistAlbums':
+        path = '/v1/catalog/' + p.storefront + '/artists/' + p.id + '/albums';
         break;
       case 'catalogAlbumTracks':
         path = '/v1/catalog/' + p.storefront + '/albums/' + p.id + '/tracks';
