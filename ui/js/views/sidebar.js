@@ -4,12 +4,11 @@ import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppl
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
 import {Lib, save, store} from '../state.js';
-import {artHtml, markArtBroken} from '../ui/art.js';
+import {artHtml} from '../ui/art.js';
+import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon, navIcon, serviceIcon, serviceStack} from '../ui/icons.js';
-import {artFailed} from './index.js';
 import {bindListDrag, flipRows, isDragging, morphList, rowTops} from './sidebarMotion.js';
-import {recoverBrokenArt} from '../appleBrowse.js';
 
 export function renderDemoNote() { const d = $('#demo'); d.hidden = !(Lib.data && Lib.data.demo === true); d.innerHTML = d.hidden ? '' : icon('info') + '<span>Silent demo, fictional songs</span>'; }
 /* ---------- Rendering: sidebar ---------- */
@@ -146,7 +145,7 @@ function playlistRow(p, opts) {
  // key, so the list is patched in place (sidebarMotion.js morphList) and each row keeps its element across redraws.
  const gone = !!(opts.query && !(opts.marks && opts.marks.has(p.id)));
  const hit = opts.marks ? opts.marks.get(p.id) : null;
- const button = '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + (gone ? ' tabindex="-1"' : '') + ' aria-roledescription="' + (opts.query ? 'playlist' : 'playlist, draggable') + '" data-mk="b">' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + titleHtml(p.title, hit) + '</span>' + body + '</span></button>';
+ const button = '<button class="plrow' + (unavailable ? ' off' : '') + '" ' + act + ' data-id="' + esc(p.id) + '" data-fk="pl:' + esc(p.id) + '"' + (current ? ' aria-current="page"' : '') + (gone ? ' tabindex="-1"' : '') + ' aria-roledescription="' + (opts.query ? 'playlist' : 'playlist, draggable') + '" data-mk="b">' + artHtml({cover: p.cover, art: p.art, token: p.artToken}) + '<span class="ellipsis"><span class="t ellipsis db">' + titleHtml(p.title, hit) + '</span>' + body + '</span></button>';
  return '<div class="plr' + (gone ? ' gone' : '') + '" data-mk="r:' + esc(p.id) + '" data-id="' + esc(p.id) + '"' + (gone ? ' inert' : '') + '><div class="plr-in" data-mk="i">' + button + '</div></div>';
 }
 /* A playlist title with the letters that match the search wrapped in <mark> (yellow text, no background). */
@@ -308,12 +307,10 @@ function drawList(html, busy, flip) {
  } else if (had && !inside) { /* nothing was focused in the list */ }
  if (flip) flipRows(el, before);
  $$('img[data-tint-src]', el).forEach(img => {
-  if (img._plBound) return;
-  img._plBound = true;
-  const failed = () => { const src = img.getAttribute('src'); if (markArtBroken(src)) { artFailed(); recoverBrokenArt(src); } };
-  if (img.complete) { if (img.naturalWidth === 0) failed(); return; }
-  img.addEventListener('error', failed, {once: true});
+  // One that failed before it was in the page is reported here; any later one reaches the page's own listener.
+  if (img.complete && img.naturalWidth === 0) onArtError({target: img});
  });
+ scheduleDemand();
 }
 /* The playlist search field is always in the page (index.html): a grid row that grows from 0 to 1fr pushes the list down, and
    .pl-search-open on the sidebar reveals the box from the search icon's side (sidebar-motion.css). Closed, it is

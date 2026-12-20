@@ -1002,21 +1002,18 @@ test('a browse song links its artist once the host names it, and a row that cann
 // ---------- covers ----------
 
 const ART1 = '/art/0123456789abcdef0123456789abcdef.jpg', ART2 = '/art/fedcba9876543210fedcba9876543210.png';
-const bart = (pageId, artKey, resourceId, art = ART1, extra = {}) => onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 }, art_key: artKey, resource_id: resourceId, art_url: art, ...extra } });
+/* One token per item, the same each time it is named. */
+const tokens = new Map();
+const tokenOf = item => { if (!tokens.has(item)) tokens.set(item, (tokens.size + 1).toString(16).padStart(32, '0')); return tokens.get(item); };
+const bart = (pageId, artKey, resourceId, art = ART1, { generation = GEN, collection = { provider: 'appleMusic', key: 'k' + pageId, revision: 0 } } = {}) => onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'browse', generation, collection }, items: [{ slot: { kind: 'item', key: artKey, id: resourceId }, art: { token: tokenOf([pageId, artKey, resourceId].join(' ')), revision: 1, state: 'ready', artUrl: art } }] } });
 const imgs = html => [...html.matchAll(/<img alt="" src="([^"]*)" data-tint-src>/g)].map(m => m[1]);
 
-test('the browse cover message is read exactly: six fields, a typed key and a local art path only', () => {
-  const ok = { provider: 'appleMusic', generation: 3, collection: { provider: 'appleMusic', key: 'c7', revision: 2 }, art_key: 'b1e-4', resource_id: 'w3-1e-4', art_url: ART1 };
-  assert.equal(wire.WIRE.out.browseArt, 'appleBrowseArt');
-  assert.deepEqual(wire.cleanBrowseArt(ok), { generation: 3, collection: { key: 'c7', revision: 2 }, artKey: 'b1e-4', resourceId: 'w3-1e-4', art: ART1 });
-  for (const bad of [
-    { art_url: 'https://is1-ssl.mzstatic.com/image/thumb/x/300x300bb.jpg' }, { art_url: '/art/0123.jpg' }, { art_url: ART1 + '?x' },
-    { art_key: 'a/b' }, { art_key: '' }, { art_key: 'k'.repeat(65) }, { resource_id: '../x' }, { provider: 'onThisPc' },
-    { generation: -1 }, { collection: { provider: 'appleMusic', key: 'c7' } }, { collection: { provider: 'other', key: 'c7', revision: 2 } },
-    { scope: 4 }, { artUrl: ART1 }
-  ]) assert.equal(wire.cleanBrowseArt({ ...ok, ...bad }), null, JSON.stringify(bad));
-  const { art_url, ...noUrl } = ok;
-  assert.equal(wire.cleanBrowseArt(noUrl), null);
+test('the page cover message names a page of this provider and its items by typed key only', () => {
+  const ok = { generation: 7, page: { kind: 'browse', generation: 3, collection: { provider: 'appleMusic', key: 'c7', revision: 2 } }, items: [{ slot: { kind: 'item', key: 'b1e-4', id: 'w3-1e-4' }, art: { token: 'a'.repeat(32), revision: 1, state: 'registered' } }] };
+  assert.equal(wire.WIRE.out.artPage, 'appleArtPage');
+  assert.deepEqual(wire.cleanArtPage(ok), { generation: 7, page: { kind: 'browse', generation: 3, collection: { key: 'c7', revision: 2 } }, items: [{ slot: { key: 'b1e-4', id: 'w3-1e-4' }, art: { token: 'a'.repeat(32), revision: 1, state: 'registered', path: undefined, retryMs: 0 } }] });
+  for (const bad of [{ generation: -1 }, { collection: { provider: 'appleMusic', key: 'c7' } }, { collection: { provider: 'other', key: 'c7', revision: 2 } }, { collection: null }, { kind: 'search' }]) assert.equal(wire.cleanArtPage({ ...ok, page: { ...ok.page, ...bad } }), null, JSON.stringify(bad));
+  for (const bad of [{ key: 'a/b' }, { key: '' }, { key: 'k'.repeat(65) }, { id: '../x' }, { kind: 'picture' }]) assert.deepEqual(wire.cleanArtPage({ ...ok, items: [{ ...ok.items[0], slot: { ...ok.items[0].slot, ...bad } }] }).items, [], JSON.stringify(bad));
   // Items keep artKey only in the handle form; anything else is dropped and the item stays.
   const items = wire.cleanBrowseItems([row(1, { artKey: 'b1-0' }), row(2, { artKey: '/art/x.jpg' }), card('z1', 'Z', { artKey: 'b1-2' }), card('z2', 'Y', { artKey: 'https://x' })]);
   assert.deepEqual(items.map(it => it.artKey), ['b1-0', undefined, 'b1-2', undefined]);
@@ -1030,7 +1027,7 @@ test('Home cards and rows draw the local cover the host sends for their key, and
   bart(rec, 'b1-0', 'ca1');
   let html = viewHome();
   assert.deepEqual(imgs(html), [ART1]);
-  assert.match(html, new RegExp('aria-label="Open Covered"><span class="art "><img alt="" src="' + escRe(ART1) + '"'));
+  assert.match(html, new RegExp('aria-label="Open Covered"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '"'));
   // Stale or mismatched covers change nothing: another generation, collection, revision, resource or key, or a remote path.
   bart(recent, 'b2-0', 'ca3', ART2, { generation: GEN + 1 });
   bart(rec, 'b2-0', 'ca3', ART2);
@@ -1061,7 +1058,7 @@ test('an album page shows its card cover in the header and its rows get their ow
   const id = lastId('albumTracks');
   page(id, 'albumTracks', [row(911, { position: 0, artKey: 'b4-0' }), row(912, { position: 1 })], { detail: ref('album', 'hd1') });
   let html = view();
-  assert.match(html, new RegExp('^<div class="colhead"><span class="art cover" data-big="' + escRe(ART1) + '"><img alt="" src="' + escRe(ART1) + '" data-tint-src></span><div class="info"><div class="kind">Album</div><h1>Header album</h1>'));
+  assert.match(html, new RegExp('^<div class="colhead"><span class="art cover" data-big="' + escRe(ART1) + '"(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '" data-tint-src></span><div class="info"><div class="kind">Album</div><h1>Header album</h1>'));
   assert.equal(imgs(html).length, 1, 'rows wait for their own covers');
   bart(id, 'b4-0', 'w1-1-911', ART2);
   renderView({ keepFocus: true });
@@ -1092,7 +1089,7 @@ test('a Library section redraws on its own when its covers arrive', async () => 
   page(id, 'libraryPlaylists', [{ ...plCard('lr1', 'Road trip'), artKey: 'b8-0' }, plCard('lr2', 'No art')]);
   assert.deepEqual(imgs(view()), []);
   bart(id, 'b8-0', 'lr1');
-  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+  await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 50));
   assert.deepEqual(imgs(view()), [ART1], 'the Library page drew the cover without any other redraw');
   back();
 });
@@ -1104,7 +1101,7 @@ test('a cover that fails to load draws the placeholder until the host sends that
   bart(rec, 'b5-0', 'bk1', ART2);
   assert.deepEqual(imgs(viewHome()), [ART2]);
   // Let the first cover's redraw run, so the one below can only come from the second message.
-  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+  await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 50));
   assert.equal(markArtBroken(ART2), true);
   assert.equal(markArtBroken(ART2), false, 'marked once');
   assert.equal(markArtBroken('https://x/a.jpg'), false, 'only local art paths');
@@ -1115,7 +1112,7 @@ test('a cover that fails to load draws the placeholder until the host sends that
   // The host sends the very same path again: the card already names it, yet the page still redraws on its own.
   bart(rec, 'b5-0', 'bk1', ART2);
   assert.equal(artBroken(ART2), false);
-  await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+  await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 50));
   assert.deepEqual(imgs(view()), [ART2]);
 });
 
@@ -1125,11 +1122,109 @@ test('covers go with the account: after sign-out an old cover message changes no
   status('signedOut');
   bart(rec, 'b6-0', 'so1');
   assert.equal(AB.cols.size, 0);
-  assert.equal(AB.artTimer, 0);
+  assert.equal(AB.countTimer, 0);
   const { rec: rec2 } = connect();
   page(rec2, 'recommendations', [shelf('g1', 'Mix', [card('so1', 'Gone', { artKey: 'b6-0' })])]);
   bart(rec, 'b6-0', 'so1', ART1, { generation: GEN - 1 });
   assert.deepEqual(imgs(viewHome()), []);
+});
+
+// ---------- covers by token ----------
+
+const { ART, onArtError, syncDemand, RELEASE_MS } = await import('../../ui/js/ui/artRegistry.js');
+const hex = n => n.toString(16).padStart(32, '0');
+const TOK = n => hex(5000 + n), PATH = n => '/art/' + hex(n) + '.jpg';
+const named = (n, state = 'registered', path = PATH(n)) => ({ token: TOK(n), revision: 1, state, ...(state === 'ready' ? { artUrl: path } : {}) });
+const artPage = (pageId, items, extra = {}) => onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'browse', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 } }, items: items.map(([key, id, art]) => ({ slot: { kind: 'item', key, id }, art })), ...extra } });
+const artStates = (...items) => onBridge({ op: 'appleArtState', payload: { generation: 7, items } });
+let artMsg = 0;
+for (const op of ['appleArtDemand', 'appleArtMiss']) window.banana[op] = payload => { env.calls.push([op, payload]); return ++artMsg; };
+const sentArt = op => env.calls.filter(c => c[0] === op).map(c => c[1]);
+/* Lays the covers the view has drawn out in a column, 300 px each, in a window 600 px high. */
+function laidOut(f) {
+  const v = env.el('#view'), all = v.querySelectorAll, rect = v.getBoundingClientRect;
+  let scrolled = 0;
+  v.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 1000, width: 1000 });
+  v.querySelectorAll = sel => sel !== '.art[data-art]' ? [] : [...v.innerHTML.matchAll(/data-art="([0-9a-f]{32})"/g)].map((m, i) => ({ getAttribute: () => m[1], getBoundingClientRect: () => ({ top: i * 300 - scrolled, bottom: i * 300 + 290 - scrolled, left: 0, right: 290 }) }));
+  try { return f(y => { scrolled = y; }); } finally { v.querySelectorAll = all; v.getBoundingClientRect = rect; }
+}
+
+test('a page asks only for the covers on screen, past the sixth of a shelf too, and draws each when it comes', () => {
+  const { rec } = connect();
+  const ids = Array.from({ length: 10 }, (_, i) => 'tk' + i);
+  page(rec, 'recommendations', [shelf('g1', 'Mix', ids.map((id, i) => card(id, 'Card ' + i, { artKey: 'b1-' + i })))]);
+  artPage(rec, ids.map((id, i) => ['b1-' + i, id, named(i)]));
+  renderView({ keepFocus: true });
+  assert.deepEqual(imgs(view()), [], 'a named cover is not downloaded by itself');
+  env.take();
+  laidOut(scroll => {
+    syncDemand(0);
+    const [ask] = sentArt('appleArtDemand');
+    assert.equal(ask.generation, 7);
+    assert.deepEqual(ask.add.map(w => [w.token, w.visibility]), [[TOK(0), 'visible'], [TOK(1), 'visible'], [TOK(2), 'near'], [TOK(3), 'near']]);
+    syncDemand(1);
+    assert.equal(sentArt('appleArtDemand').length, 1, 'asked once');
+    // The last card of the shelf, which never got a cover before.
+    scroll(9 * 300);
+    syncDemand(10);
+    const last = sentArt('appleArtDemand').at(-1);
+    assert.equal(last.add.find(w => w.token === TOK(9)).visibility, 'visible');
+    syncDemand(10 + RELEASE_MS);
+    assert.ok(sentArt('appleArtDemand').at(-1).remove.includes(TOK(0)), 'released once it is gone for a moment');
+  });
+  artStates(named(9, 'ready'));
+  assert.deepEqual(imgs(viewHome()), [PATH(9)]);
+});
+
+test('an item that gets another picture while it is on screen is asked for again under its new revision', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('rv1', 'Renewed', { artKey: 'b1-0' })])]);
+  artPage(rec, [['b1-0', 'rv1', named(41)]]);
+  renderView({ keepFocus: true });
+  env.take();
+  laidOut(() => {
+    syncDemand(0);
+    artStates({ ...named(41), revision: 2 });
+    syncDemand(1);
+    syncDemand(2);
+    assert.deepEqual(sentArt('appleArtDemand').map(m => m.add.map(w => w.revision)), [[1], [2]]);
+  });
+});
+
+test('a lost page cover is reported once, falls back and comes back, also under the same list', () => {
+  const { rec, recent } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('ls1', 'Shared', { artKey: 'b1-0' })])]);
+  page(recent, 'recent', [row(941, { artKey: 'b2-0' })]);
+  artPage(rec, [['b1-0', 'ls1', named(21, 'ready', PATH(20))]]);
+  artPage(recent, [['b2-0', 'w1-1-941', named(22, 'ready', PATH(20))]]);
+  assert.deepEqual(imgs(viewHome()), [PATH(20), PATH(20)]);
+  env.take();
+  const broken = { tagName: 'IMG', getAttribute: () => PATH(20), classList: { contains: () => false }, closest: sel => sel === '.art' || sel.includes('#view') ? {} : null };
+  onArtError({ target: broken });
+  onArtError({ target: broken });
+  assert.deepEqual(sentArt('appleArtMiss'), [{ generation: 7, token: TOK(21), revision: 1, art_url: PATH(20) }]);
+  assert.deepEqual(env.calls.filter(c => c[0] === 'appleBrowse'), [], 'the list itself is not read again');
+  assert.deepEqual(imgs(viewHome()), [], 'no broken picture anywhere');
+  artStates(named(21, 'ready', PATH(29)), named(22, 'ready', PATH(29)));
+  assert.deepEqual(imgs(viewHome()), [PATH(29), PATH(29)]);
+});
+
+test('covers of a page the page no longer holds, or of another account, change nothing', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('fx1', 'Mine', { artKey: 'b1-0' })])]);
+  const before = ART.tokens.size;
+  const item = ['b1-0', 'fx1', named(31, 'ready')];
+  artPage(rec + 500, [item]);
+  artPage(rec, [['b1-9', 'fx1', named(31, 'ready')]]);
+  artPage(rec, [['b1-0', 'other', named(31, 'ready')]]);
+  artPage(rec, [item], { page: { kind: 'browse', generation: GEN - 1, collection: { provider: 'appleMusic', key: 'k' + rec, revision: 0 } } });
+  artPage(rec, [['b1-0', 'fx1', { ...named(31, 'ready'), artUrl: 'https://is1-ssl.mzstatic.com/a.jpg' }]]);
+  assert.deepEqual(imgs(viewHome()), []);
+  assert.equal(ART.tokens.size, before);
+  artPage(rec, [item]);
+  assert.deepEqual(imgs(viewHome()), [PATH(31)]);
+  status('signedOut');
+  assert.equal(ART.tokens.size + ART.spots.size, 0, 'everything goes with the account');
 });
 
 // ---------- review fixes: the live player, account changes and the detail tint ----------
@@ -1149,11 +1244,11 @@ test('a late browse cover for the song already playing redraws the player at onc
     assert.doesNotMatch(bar(), /<img/);
     // The cover arrives after the player was drawn: Now playing and the player bar take it with no other redraw.
     bart(rec, 'b9-0', 'w1-1-951', ART1);
-    assert.match(np(), new RegExp('<span class="art bigart" data-big="' + escRe(ART1) + '"><img alt="" src="' + escRe(ART1) + '" data-tint-src>'));
+    assert.match(np(), new RegExp('<span class="art bigart" data-big="' + escRe(ART1) + '"(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART1) + '" data-tint-src>'));
     assert.match(bar(), new RegExp('<img alt="" src="' + escRe(ART1) + '"'));
     // A song in Up next gets its cover in the list beside it.
     bart(rec, 'b9-1', 'w1-1-952', ART2);
-    assert.match(np(), new RegExp('<div class="uprow" role="listitem" data-song="' + escRe(queued) + '"><button class="upbtn"[^>]*><span class="upgrip" aria-hidden="true"></span><span class="art "><img alt="" src="' + escRe(ART2) + '"'));
+    assert.match(np(), new RegExp('<div class="uprow" role="listitem" data-song="' + escRe(queued) + '"><button class="upbtn"[^>]*><span class="upgrip" aria-hidden="true"></span><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="' + escRe(ART2) + '"'));
     // A song the player does not show changes nothing there.
     const before = np();
     bart(rec, 'b9-2', 'w1-1-953', ART2);

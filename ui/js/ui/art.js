@@ -23,7 +23,7 @@ export function coverSvg(c, opts = {}) {
  }
  return '<svg viewBox="0 0 100 100" preserveAspectRatio="' + par + '" aria-hidden="true">' + body + '</svg>';
 }
-export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); return a ? {cover: a.cover, art: a.art} : {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; }
+export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); if (a) return {cover: a.cover, art: a.art}; const c = {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; if (s.artToken) c.token = s.artToken; return c; }
 
 /* Art paths that failed to load (the host dropped the picture from memory, so the route answers 404). They draw the same
    placeholder as a missing cover until the host sends that path again, which means it holds the picture once more. Memory
@@ -53,17 +53,24 @@ export function settleArt(s) {
  s.art = all.find(url => !brokenArt.has(url)) || all[0];
 }
 
+/* The name the host gave a cover (ui/artRegistry.js). It is on the drawn cover with or without a picture, so the page can ask
+   for the covers that are on screen. */
+const ART_TOKEN = /^[0-9a-f]{32}$/;
+/* token -> the path the host holds that cover at now. Kept by ui/artRegistry.js. */
+export const tokenArt = new Map();
 export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
  // draws the cover.
- const art = artPath(src && src.art);
+ const own = artPath(src && src.art), named = src && src.token ? artPath(tokenArt.get(src.token)) : undefined;
+ const art = own && !brokenArt.has(own) ? own : named || own;
  const ok = art && !brokenArt.has(art);
  const img = ok ? '<img alt="" src="' + esc(art) + '" data-tint-src>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
  // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
  const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';
  const hi = ok && opts.big ? hiImgHtml(artPath(opts.hi), opts.hiShown) : '';
- return '<span class="art ' + cls + '"' + big + '>' + img + hi + '</span>';
+ const token = src && typeof src.token === 'string' && ART_TOKEN.test(src.token) ? ' data-art="' + src.token + '"' : '';
+ return '<span class="art ' + cls + '"' + big + token + '>' + img + hi + '</span>';
 }
 /* The high-resolution layer of a large cover: no tint sampling (the cover beneath keeps the tint), hidden from assistive
    technology, and drawn already shown when the page has loaded it before, so a redraw does not fade it again. */

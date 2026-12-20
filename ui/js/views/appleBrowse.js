@@ -1,6 +1,6 @@
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
-import {HOME_FEEDS, announceLoading, cardArt, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
+import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, viewOn} from '../appleBrowse.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
 import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
@@ -18,7 +18,7 @@ import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Home, Library and the list pages ----------
    Drawn from the entries in appleBrowse.js only. Every text from the host goes through esc(). Artwork is Banana's own
-   deterministic cover until the host sends the item's cover as a local art path (appleBrowseArt); no remote image ever
+   deterministic cover until the host sends the item's cover as a local art path (ui/artRegistry.js); no remote image ever
    loads. Controls carry data-ai (the registry token the click resolves) and
    data-fk (a key that stays the same across redraws, so focus survives a redraw, a resize and an answer arriving). On a list
    page item i is keyed "i<i>": a track row and a song card that can't play carry it as is, other cards add ":o", ":p" or ":m"
@@ -26,10 +26,10 @@ import {heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
 
 /* A card's placeholder is seeded by its title and subtitle, the same seed as its detail header (detailCover), so both draw
    the same one until the card's own cover arrives. */
-export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art};
+export const coverOf = it => it.kind === 'song' ? songCover(it.sid) : {cover: fallbackCover((it.title || '') + '\u0000' + (it.subtitle || '')), art: it.art, token: it.artToken};
 /* The detail header's cover: the card's local cover once the host sent one, else the card's placeholder. Its tint comes from
    the real picture once sampled, and from the placeholder before that. */
-const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined});
+const headCover = r => ({...detailCover(r), art: r.ref ? cardArt(r.ref) : undefined, token: r.ref ? cardToken(r.ref) : undefined});
 const headTint = r => coverTint(headCover(r)) || coverTint(detailCover(r));
 const subOf = it => {
  if (it.kind === 'song') return it.track.artist;

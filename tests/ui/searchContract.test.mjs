@@ -4,7 +4,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {browsePayload, cleanBrowseState, cleanBrowsePage, cleanBrowseFailed, cleanBrowseArt} from '../../ui/js/logic/appleWire.js';
+import {browsePayload, cleanBrowseState, cleanBrowsePage, cleanBrowseFailed, cleanArtPage} from '../../ui/js/logic/appleWire.js';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/search-contract.json', import.meta.url)));
 
@@ -57,13 +57,15 @@ test('covers name a row or card of the page and a local path only', () => {
  const page = cleanBrowsePage(fixture.page.payload);
  const keys = new Set(page.items.flatMap(s => s.items).filter(x => x.artKey).map(x => x.artKey + ' ' + (x.kind === 'song' ? x.key : x.ref.id)));
  for (const {payload} of fixture.art) {
-  const art = cleanBrowseArt(payload);
-  assert.ok(art, JSON.stringify(payload));
-  assert.match(art.art, /^\/art\/[0-9a-f]{32}\.(jpg|png)$/);
-  assert.deepEqual(art.collection, page.collection);
-  assert.ok(keys.has(art.artKey + ' ' + art.resourceId), art.artKey);
+  const told = cleanArtPage(payload);
+  assert.deepEqual(told.page, {kind: 'browse', generation: page.generation, collection: page.collection});
+  const [{slot, art}] = told.items;
+  assert.match(art.path, /^\/art\/[0-9a-f]{32}\.(jpg|png)$/);
+  assert.ok(keys.has(slot.key + ' ' + slot.id), slot.key);
  }
- assert.equal(cleanBrowseArt({...fixture.art[0].payload, art_url: 'https://is1-ssl.mzstatic.com/x.jpg'}), null);
+ const remote = structuredClone(fixture.art[0].payload);
+ remote.items[0].art.artUrl = 'https://is1-ssl.mzstatic.com/x.jpg';
+ assert.deepEqual(cleanArtPage(remote).items, []);
 });
 
 test('every failure keeps its code, including a rate limit as busy', () => {

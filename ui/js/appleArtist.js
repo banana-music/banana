@@ -1,6 +1,6 @@
-import {appleConnected, appleTrackId, setThumb} from './apple.js';
+import {appleConnected, appleTrackId} from './apple.js';
 import {A, live, send} from './host.js';
-import {WIRE, cleanArtistArt, cleanArtistFailed, cleanArtistPage, cleanTrackArtists} from './logic/appleWire.js';
+import {WIRE, cleanArtistFailed, cleanArtistPage, cleanTrackArtists} from './logic/appleWire.js';
 import {APPLE_ID, identKey} from './logic/clean.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {go, route} from './router.js';
@@ -11,15 +11,13 @@ import {renderView} from './views/index.js';
    One entry per artist the page asked for, kept by catalog id: its state, name, songs, albums, latest release, similar artists,
    the release years of songs and the artist's picture. An entry belongs to
    the request it sent. AA.pending maps the message id of each request still waiting to its entry; an id is in there only until
-   its page settles (page, failure or timeout), so a late answer for it has no entry to change. Pictures name the request they
-   follow and the item they are for, and anything else is dropped, so a late picture for a replaced or pushed out page never
-   lands on another page. Helper text never reaches this file: the host sends closed enums and plain metadata. */
+   its page settles (page, failure or timeout), so a late answer for it has no entry to change. Its pictures come by token
+   (ui/artRegistry.js). Helper text never reaches this file: the host sends closed enums and plain metadata. */
 
 export const ARTIST_CACHE_LIMIT = 8;
 export const ARTIST_TIMEOUT_MS = 15000;
-export const ARTIST_ART_REPAINT_MS = 150;
 
-export const AA = {cache: new Map(), pending: new Map(), artTimer: 0};
+export const AA = {cache: new Map(), pending: new Map()};
 export const appleArtistOf = id => AA.cache.get(id) || null;
 
 const repaint = () => { if (route.name === 'appleArtist' || route.name === 'search') renderView({keepFocus: true}); };
@@ -54,7 +52,6 @@ function remember(entry) {
 export function dropAppleArtists() {
  for (const entry of AA.cache.values()) retire(entry);
  AA.cache.clear(); AA.pending.clear();
- clearTimeout(AA.artTimer); AA.artTimer = 0;
 }
 /* After a sign out or a new account generation the host forgets the artists it named, so the page stops linking them: the
    player and any page drawing those songs show their artists as plain text until the host names them again. */
@@ -136,32 +133,6 @@ export function onAppleArtistFailed(p) {
  const error = f.code === 'appleBusy' ? 'busy' : f.code === 'notFound' ? 'notFound' : f.code === 'notListed' ? 'notListed' : 'unavailable';
  if (error === 'notListed') forgetArtistLink(entry.key);
  settle(entry, 'failed', error);
-}
-
-/* One picture, sent after the page. It belongs to the page that has this request in the cache and to an item that page named:
-   the artist, one of its albums (or its latest release), one of its songs or one of its similar artists. A song keeps it as a
-   thumbnail, like a search result. */
-export function onAppleArtistArt(p) {
- if (!appleConnected()) return;
- const a = cleanArtistArt(p);
- if (!a) return;
- let entry = null;
- for (const e of AA.cache.values()) if (e.id === a.request) { entry = e; break; }
- if (!entry || entry.state !== 'done') return;
- let changed = false;
- if (a.kind === 'artist') { if (a.id === entry.key && entry.art !== a.art) { entry.art = a.art; changed = true; } }
- else if (a.kind === 'banner') { if (a.id === entry.key && entry.banner !== a.art) { entry.banner = a.art; changed = true; } }
- else if (a.kind === 'logo') { if (a.id === entry.key && entry.logo !== a.art) { entry.logo = a.art; changed = true; } }
- else if (a.kind === 'album') {
-  // The latest release is often one of the albums too: one picture serves both.
-  for (const al of [entry.latest, ...entry.albums]) if (al && al.id === a.id && al.art !== a.art) { al.art = a.art; changed = true; }
- }
- else if (a.kind === 'similar') { const o = entry.similar.find(x => x.id === a.id); if (o && o.art !== a.art) { o.art = a.art; changed = true; } }
- else {
-  const s = entry.songs.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
-  if (s && setThumb(s, a.art)) changed = true;
- }
- if (changed && !AA.artTimer) AA.artTimer = setTimeout(() => { AA.artTimer = 0; repaint(); }, ARTIST_ART_REPAINT_MS);
 }
 
 /* The credited artists of songs the page has. Only a song the page holds as an Apple song takes them; each credited name

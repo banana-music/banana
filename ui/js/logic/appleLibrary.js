@@ -142,7 +142,7 @@ export function sidebarAppleRows(items, played) {
   out.push({
    id: appleRowId(it.ref), title: it.title, sub, source: 'apple', ref: it.ref, order: out.length,
    trackCount: Number.isInteger(it.trackCount) && it.trackCount > 0 ? it.trackCount : null,
-   cover: fallbackCover(it.title + '\u0000' + sub), art: typeof it.art === 'string' ? it.art : undefined,
+   cover: fallbackCover(it.title + '\u0000' + sub), art: typeof it.art === 'string' ? it.art : undefined, artToken: it.artToken,
    played: Number.isFinite(at) ? at : 0
   });
  }
@@ -286,7 +286,7 @@ export function savedAppleRows(saved, runRefs, cards, played) {
   const row = {
    id: rec.id, title, sub, source: 'apple', order: 1000 + out.length,
    trackCount: Number.isInteger(trackCount) && trackCount > 0 ? trackCount : null,
-   cover: fallbackCover(title + '\u0000' + sub), art: card && typeof card.art === 'string' ? card.art : undefined,
+   cover: fallbackCover(title + '\u0000' + sub), art: card && typeof card.art === 'string' ? card.art : undefined, artToken: card ? card.artToken : undefined,
    played: Number.isFinite(at) ? at : 0
   };
   if (ref) row.ref = ref;

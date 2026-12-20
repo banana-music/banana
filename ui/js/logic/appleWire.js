@@ -9,8 +9,6 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    Host to page:
      appleStatus {state, reason?, click?}      closed enums, no free text
      appleSearchResults {query_id, tracks}     query_id is snake case, at most 25 tracks
-     appleSearchArt {query_id, id, art_url}    the cover of one result, sent after appleSearchResults, one message each;
-                                               id is the catalog id of the track, art_url a local art route path
      appleSearchFailed {query_id, code}        code is appleBusy or appleUnavailable; names the search that failed
      error {code}                              appleUnavailable, appleBusy for Apple transport refusals; bounds and
                                                notAllowed are shared with every request and stay on the normal error path
@@ -18,7 +16,7 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
  in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt', artDemand: 'appleArtDemand', artMiss: 'appleArtMiss'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artState: 'appleArtState'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -30,7 +28,6 @@ export const WIRE = {
                                                released?, trackCount?, reference?}); latest is one more album, the artist's latest release;
                                                similar at most 10 {id, name} artists the page may open; years the release year of
                                                some songs ({id, year}). The last three may be absent
-     appleArtistArt {request, kind, id, art_url}  one picture after the page, kind artist|album|song|similar, id the catalog id
      appleArtistFailed {request, code}         code appleUnavailable, appleBusy, notFound or notListed (the host no longer holds
                                                the artist) */
 export const ARTIST_FAILURES = ['appleUnavailable', 'appleBusy', 'notFound', 'notListed'];
@@ -79,17 +76,6 @@ export function cleanTracks(list) {
   out.push({identity, title, artist: str(t.artist), album: str(t.album) || null, durationMs: ms > 0 ? Math.min(ms, 86400000) : null, libraryId: null});
  }
  return out;
-}
-
-/* One cover for one result: the search it belongs to, the catalog id of the track and a local art route path. Null for
-   anything else, so a message with a remote address or the wrong field names changes nothing. */
-export function cleanSearchArt(p) {
- if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
- const queryId = own(p, WIRE.field.queryId) ? p[WIRE.field.queryId] : undefined;
- const id = own(p, WIRE.field.trackId) ? p[WIRE.field.trackId] : undefined;
- const art = own(p, WIRE.field.coverUrl) ? artUrl(p[WIRE.field.coverUrl]) : undefined;
- if (!u32(queryId) || typeof id !== 'string' || !APPLE_ID.test(id) || art === undefined) return null;
- return {queryId, id, art};
 }
 
 const isAppleId = v => typeof v === 'string' && APPLE_ID.test(v);
@@ -180,13 +166,6 @@ export function cleanArtistPage(p) {
  return result;
 }
 
-/* One picture on an artist page: the page request, what it is for, the catalog id and a local art route path. */
-export function cleanArtistArt(p) {
- if (!record(p) || !u32(p.request) || !ARTIST_ART_KINDS.includes(p.kind) || !isAppleId(p.id)) return null;
- const art = own(p, WIRE.field.coverUrl) ? artUrl(p[WIRE.field.coverUrl]) : undefined;
- return art === undefined ? null : {request: p.request, kind: p.kind, id: p.id, art};
-}
-
 /* A failed artist page: the request it answers and a known code. An unknown code still ends the request, as unavailable. */
 export function cleanArtistFailed(p) {
  if (!record(p) || !u32(p.request)) return null;
@@ -225,12 +204,8 @@ export function cleanMixFailed(p) {
                                                                 catalog playlist id as non-reference metadata (safe id text,
                                                                 never a host handle or address).
      appleBrowseFailed {id, provider, generation, view, detail?, code}   code is one of BROWSE_FAILURES
-     appleBrowseArt {provider, generation, collection, art_key, resource_id, art_url}
-                                                                the cover of one row or card, sent after its page: art_key is the
-                                                                artKey that item carried, resource_id its occurrenceKey (a song row)
-                                                                or its reference id (a card), art_url a local art route path
-   Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names a cover the host may send
-   later; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
+   Song rows and cards may carry artKey, an opaque handle of the same form as the others. It names the item in appleArtPage,
+   which tells its cover; it is never a URL. No URL, raw body, token or API path crosses here. Handles are short opaque strings the page only
    echoes back. */
 export const BROWSE_VIEWS = ['recommendations', 'recent', 'librarySongs', 'libraryAlbums', 'libraryArtists', 'favorites', 'libraryPlaylists', 'playlistTracks', 'albumTracks', 'artistAlbums', 'search', 'genres', 'charts'];
 export const BROWSE_FAILURES = ['timeout', 'busy', 'offline', 'forbidden', 'expired', 'malformed', 'notConnected', 'notFound', 'invalidRequest', 'stale', 'unavailable', 'favoritesUnavailable'];
@@ -388,18 +363,6 @@ export function cleanBrowseFailed(p) {
  return s ? {...s, code: BROWSE_FAILURES.includes(p.code) ? p.code : 'unavailable'} : null;
 }
 
-/* One browse cover, or null. The fields are exactly these six: an extra field, another provider, a bad handle or anything
-   but a local art route path drops the whole message, so a remote address never reaches an image. */
-const BROWSE_ART_FIELDS = ['provider', 'generation', 'collection', 'art_key', 'resource_id', 'art_url'];
-export function cleanBrowseArt(p) {
- if (!record(p) || Object.keys(p).some(k => !BROWSE_ART_FIELDS.includes(k))) return null;
- if (p.provider !== 'appleMusic' || !gen(p.generation) || !handle(p.art_key) || !handle(p.resource_id)) return null;
- const c = p.collection;
- if (!record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
- const art = own(p, 'art_url') ? artUrl(p.art_url) : undefined;
- if (art === undefined) return null;
- return {generation: p.generation, collection: {key: c.key, revision: c.revision}, artKey: p.art_key, resourceId: p.resource_id, art};
-}
 /* A real track count for one playlist card of a live page, or null. Exactly these six fields; the host already checked
    that the card and page scope exist. */
 const BROWSE_META_FIELDS = ['provider', 'generation', 'collection', 'resource_id', 'track_count'];
@@ -425,10 +388,13 @@ export function cleanHiResArt(p) {
  return art && hiRes ? {request: p.request, art, hiRes} : null;
 }
 
-/* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */
 /* Covers by token (ui/artRegistry.js):
      appleArtBindings {generation, reset, items: [{entry, art}]}   host to page: the cover of queue entries, by entry id; art is
                                                {token, revision, state, artUrl?, retryMs?}; at most 64 items
+     appleArtPage {generation, page, items: [{slot, art}]}   host to page: the covers of the items of one page it sent before;
+                                               page is {kind: browse, generation, collection}, {kind: search, query} or
+                                               {kind: artist, request}; slot is {kind: item, key, id} (the artKey and the
+                                               occurrence key or reference id of a row or card) or {kind: picture, role, id}
      appleArtState {generation, items: [art]}  host to page: covers whose state changed
      appleArtDemand {generation, subscription, sequence, add: [{token, revision, visibility}], remove: [token]}   page to host
      appleArtMiss {generation, token, revision, art_url}   page to host: a local path that could not be shown
@@ -452,6 +418,30 @@ export const cleanArtBindings = p => cleanArtItems(p, i => {
  return art ? {entry: i.entry, art} : null;
 });
 
+function cleanArtPlace(p) {
+ if (!record(p)) return null;
+ if (p.kind === 'search') return u32(p.query) ? {kind: 'search', query: p.query} : null;
+ if (p.kind === 'artist') return u32(p.request) ? {kind: 'artist', request: p.request} : null;
+ const c = p.collection;
+ if (p.kind !== 'browse' || !gen(p.generation) || !record(c) || c.provider !== 'appleMusic' || !handle(c.key) || !gen(c.revision)) return null;
+ return {kind: 'browse', generation: p.generation, collection: {key: c.key, revision: c.revision}};
+}
+function cleanArtSlot(s, kind) {
+ if (!record(s)) return null;
+ if (kind === 'browse') return s.kind === 'item' && handle(s.key) && handle(s.id) ? {key: s.key, id: s.id} : null;
+ if (s.kind !== 'picture' || !isAppleId(s.id) || !(kind === 'search' ? s.role === 'song' : ARTIST_ART_KINDS.includes(s.role))) return null;
+ return {role: s.role, id: s.id};
+}
+export function cleanArtPage(p) {
+ const page = record(p) ? cleanArtPlace(p.page) : null;
+ const m = page && cleanArtItems(p, i => {
+  const slot = record(i) ? cleanArtSlot(i.slot, page.kind) : null, art = slot && cleanArtRecord(i.art);
+  return art ? {slot, art} : null;
+ });
+ return m ? {generation: m.generation, page, items: m.items} : null;
+}
+
+/* The query as the host takes it: at most MAX_QUERY_BYTES of UTF-8. */
 export function clipQuery(text) {
  const enc = new TextEncoder();
  let q = String(text ?? '').trim();
