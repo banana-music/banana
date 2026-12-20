@@ -38,7 +38,7 @@ import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
-import {measureShelves, renderView} from './views/index.js';
+import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
 import {onSearchInput, searchAction, searchKeys} from './views/search.js';
 import {bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {ctxFromEl} from './views/shared.js';
@@ -238,8 +238,10 @@ document.addEventListener('input', e => {
  if (t.matches && t.matches('input[data-plcover-color]')) { updatePlaylistCoverPreview(); return; }
  if (t.matches('input[type=range][data-set]')) { rangeSetting(t); return; }
 });
+document.addEventListener('compositionstart', e => beginViewComposition(e.target));
 document.addEventListener('compositionend', e => {
  const t = e.target;
+ endViewComposition(t);
  if (t && t.dataset && typeof t.dataset.listFilter === 'string') onListFilterEvent(e);
 });
 document.addEventListener('change', e => {

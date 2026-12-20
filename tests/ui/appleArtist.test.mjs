@@ -849,7 +849,7 @@ test('a page with only similar artists is a page with links, not an empty one', 
 });
 
 test('keyboard focus stays on the control that had it when the page is drawn again', async () => {
-  const { focusKey, restoreFocus } = await import('../../ui/js/ui/focus.js');
+  const { focusKey, restoreFocus, textSelection } = await import('../../ui/js/ui/focus.js');
   const node = attrs => ({ tagName: 'BUTTON', getAttribute: k => (k in attrs ? attrs[k] : null), focus(o) { this.focused = o; } });
   // The key names the control by its action, id and label.
   const row = node({ 'data-act': 'playTop', 'data-ctx': 'appleArtist:5765', 'data-id': 'x10', 'data-song': 'x10', 'aria-label': 'Play Nobody' });
@@ -865,6 +865,15 @@ test('keyboard focus stays on the control that had it when the page is drawn aga
   assert.equal(focusKey({ contains: () => true }, node({})), null);
   assert.equal(restoreFocus({ querySelector: () => null }, key), false);
   assert.equal(restoreFocus(root, null), false);
+
+  const input = Object.assign(node({'aria-label': 'Filter songs'}), {
+    tagName: 'INPUT', value: 'typed text', selectionStart: 1, selectionEnd: 5, selectionDirection: 'backward',
+  });
+  const replacement = {...input, value: '', setSelectionRange(...args) { this.selection = args; }};
+  const fallback = {contains: el => el === input, querySelector: key => key === 'input[aria-label="Filter songs"]' ? replacement : null};
+  assert.equal(restoreFocus(fallback, focusKey(fallback, input), textSelection(input)), true);
+  assert.equal(replacement.value, 'typed text');
+  assert.deepEqual(replacement.selection, [1, 5, 'backward']);
 
   // The page: a picture arrives while Follow has focus, the page is drawn again, and Follow has focus again.
   const request = openDesigned();

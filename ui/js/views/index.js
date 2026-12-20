@@ -6,7 +6,7 @@ import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {markArtBroken, sampleImage} from '../ui/art.js';
 import {$, $$} from '../ui/dom.js';
-import {focusKey, restoreFocus} from '../ui/focus.js';
+import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
@@ -27,20 +27,34 @@ function fkOf(v) {
  if (!a || typeof v.contains !== 'function' || !v.contains(a) || !a.dataset) return null;
  return a.dataset.fk || null;
 }
-function restoreFk(v, fk) {
- if (!fk || typeof v.querySelector !== 'function') return false;
- const el = v.querySelector('[data-fk="' + CSS.escape(fk) + '"]');
- if (!el || typeof el.focus !== 'function') return false;
- el.focus({preventScroll: true});
- return true;
+let composing = null, deferredView = null;
+
+export function beginViewComposition(el) {
+ if ($('#view').contains?.(el) && textSelection(el)) composing = el;
+}
+
+export function endViewComposition(el) {
+ if (composing !== el) return;
+ composing = null;
+ const request = deferredView;
+ if (!request) return;
+ // Give the composition's final input event a chance to update state first.
+ setTimeout(() => { if (deferredView === request) renderView(request); }, 0);
 }
 
 export function renderView(opts = {}) {
+ const v = $('#view'), active = document.activeElement;
+ if (opts.keepFocus && composing && active === composing && v.contains?.(composing)) {
+  deferredView = opts;
+  return;
+ }
+ if (composing !== active || !opts.keepFocus) composing = null;
+ deferredView = null;
  ctxs.clear(); clearReg(); measureCols();
- const v = $('#view');
  // A drag holding rows of the page that is about to be redrawn would act on rows that are gone.
  cancelWithin(v);
  const fk = fkOf(v);
+ const text = opts.keepFocus && !opts.resetText && v.contains?.(active) ? textSelection(active) : null;
  let html;
  switch (route.name) {
   case 'appleList': html = viewAppleList(route); break;
@@ -65,7 +79,7 @@ export function renderView(opts = {}) {
  v.innerHTML = html;
  const hero = route.name === 'search' && v.querySelector?.('.findTop');
  if (hero?.dataset?.accent && /^#[0-9a-f]{6}$/i.test(hero.dataset.accent)) hero.style.setProperty('--glow', hero.dataset.accent + '57');
- const kept = restoreFk(v, fk);
+ const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  restoreShelves(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
@@ -85,7 +99,7 @@ export function renderView(opts = {}) {
   img.addEventListener('error', () => { failed(img); }, {once: true});
  });
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
- if (focused && !kept) restoreFocus(v, focused);
+ if (focused && !kept) restoreFocus(v, focused, text);
  renderNav(); renderPlaylists(); markPlaying();
  selectionAfterRender(route);
 }
