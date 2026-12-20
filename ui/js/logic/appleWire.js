@@ -17,8 +17,8 @@ import {APPLE_ID, cleanIdentity, str} from './clean.js';
    There is no gate flag on the wire: the host sends appleStatus only while the Apple route is on.
    A page that never receives one shows nothing about Apple. */
 export const WIRE = {
- in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
- out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt'},
+ in: {signIn: 'appleSignIn', signOut: 'appleSignOut', retry: 'appleRetry', search: 'appleSearch', artist: 'appleArtist', artistPlay: 'appleArtistPlay', mix: 'appleMix', browse: 'appleBrowse', hiResArt: 'appleHiResArt'},
+ out: {status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', searchArt: 'appleSearchArt', artistPage: 'appleArtistPage', artistArt: 'appleArtistArt', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', mix: 'appleMix', mixFailed: 'appleMixFailed', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', browseFailed: 'appleBrowseFailed', browseArt: 'appleBrowseArt', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt'},
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
@@ -175,7 +175,9 @@ export function cleanArtistPage(p) {
  for (const y of (Array.isArray(p.years) ? p.years : []).slice(0, MAX_ARTIST_SONGS)) {
   if (record(y) && isAppleId(y.id) && have.has(y.id) && !years.has(y.id) && cleanYear(y.year) !== null) years.set(y.id, y.year);
  }
- return {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
+ const result = {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
+ if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
+ return result;
 }
 
 /* One picture on an artist page: the page request, what it is for, the catalog id and a local art route path. */

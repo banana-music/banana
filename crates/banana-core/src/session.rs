@@ -41,6 +41,10 @@ pub enum Command {
     AddToEnd {
         track: TrackMeta,
     },
+    /// Append one artist catalog result without a notice or an undo step.
+    AppendArtistTrack {
+        track: TrackMeta,
+    },
     /// Clear every upcoming entry. The current song keeps playing; one Undo step restores them.
     ClearQueue,
     /// A link resolved by the native host. No UI payload can construct this command.
@@ -512,7 +516,8 @@ impl Session {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
             Command::PlayNextRun { track, join } => self.queue_pick_run(track, join, changes),
-            Command::AddToEnd { track } => self.queue_add_to_end(track, changes),
+            Command::AddToEnd { track } => self.queue_add_to_end(track, true, changes),
+            Command::AppendArtistTrack { track } => self.queue_add_to_end(track, false, changes),
             Command::ClearQueue => self.clear_queue(changes),
             Command::QueueSoundCloud {
                 track,
@@ -936,20 +941,22 @@ impl Session {
         changes.say(NoticeKind::Jumped { title }, undo);
     }
 
-    fn queue_add_to_end(&mut self, track: TrackMeta, changes: &mut Changes) {
+    fn queue_add_to_end(&mut self, track: TrackMeta, manual: bool, changes: &mut Changes) {
         let entry = self.new_entry(track, Origin::Queued);
-        let title = entry.track.title.clone();
-        let undo = self.record(
-            UndoLabel::PlayNext {
-                title: title.clone(),
-            },
-            UndoAction::RemoveInserted {
-                entries: vec![entry.id],
-            },
-        );
+        if manual {
+            let title = entry.track.title.clone();
+            let undo = self.record(
+                UndoLabel::PlayNext {
+                    title: title.clone(),
+                },
+                UndoAction::RemoveInserted {
+                    entries: vec![entry.id],
+                },
+            );
+            changes.say(NoticeKind::AddedAtEnd { title }, undo);
+        }
         self.queue.tail.push(entry);
         changes.load();
-        changes.say(NoticeKind::AddedAtEnd { title }, undo);
     }
 
     fn clear_queue(&mut self, changes: &mut Changes) {

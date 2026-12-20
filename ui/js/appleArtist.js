@@ -121,6 +121,7 @@ export function onAppleArtistPage(p) {
  if (a.artist !== entry.key) { settle(entry, 'failed', 'unavailable'); return; }
  entry.name = a.name;
  entry.songs = a.songs.map(appleTrackId);
+ entry.playSongs = a.playExcluded ? entry.songs.filter((_, i) => !a.playExcluded.has(a.songs[i].identity.catalog)) : entry.songs;
  entry.albums = a.albums;
  entry.latest = a.latest;
  entry.similar = a.similar;

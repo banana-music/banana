@@ -1846,3 +1846,112 @@ fn every_run_song_is_undoable_and_says_what_it_added() {
     undo(&mut s, UndoScope::Global);
     assert_eq!(titles(&s.queue.picks), ["S1"]);
 }
+
+#[test]
+fn artist_appends_never_use_up_or_break_the_undo_steps() {
+    let arrivals = |count: usize| -> Vec<String> { (0..count).map(|n| format!("C{n}")).collect() };
+    let arrive = |s: &mut Session, names: &[String]| {
+        for name in names {
+            let effects = command(s, Command::AppendArtistTrack { track: track(name) });
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Notice(_))),
+                "a background add says nothing"
+            );
+        }
+    };
+    // Nothing, one, exactly the depth of the undo list, and more than it.
+    for count in [0, 1, 5, 6, 12] {
+        let names = arrivals(count);
+        let expected = |base: &[&str]| -> Vec<String> {
+            base.iter()
+                .map(|title| (*title).to_owned())
+                .chain(names.iter().cloned())
+                .collect()
+        };
+        let current = |s: &Session| -> Vec<String> {
+            titles(&s.queue.tail)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+
+        // A manual remove, then songs arrive: its Undo still works and keeps the songs that arrived.
+        let mut s = session();
+        start(&mut s, "list", &["A", "B"], 0);
+        for name in ["X", "Y", "Z"] {
+            command(&mut s, Command::AddToEnd { track: track(name) });
+        }
+        let steps = s.undo.len();
+        let removed = s.queue.tail[0].id;
+        let token = notice(&command(&mut s, Command::Remove { entry: removed }))
+            .undo
+            .expect("a manual remove is undoable");
+        arrive(&mut s, &names);
+        assert_eq!(s.undo.len(), steps + 1, "{count} arrivals recorded steps");
+        let effects = undo(&mut s, UndoScope::Notice(token));
+        assert_undo_preserves_playback(&effects);
+        assert_eq!(current(&s), expected(&["X", "Y", "Z"]), "remove, {count}");
+        assert_eq!(s.queue.tail[0].id, removed);
+
+        // The same for the last song: it comes back ahead of the songs that arrived after it.
+        let mut s = session();
+        start(&mut s, "list", &["A", "B"], 0);
+        for name in ["X", "Y", "Z"] {
+            command(&mut s, Command::AddToEnd { track: track(name) });
+        }
+        let last = s.queue.tail[2].id;
+        let token = notice(&command(&mut s, Command::Remove { entry: last }))
+            .undo
+            .expect("a manual remove is undoable");
+        arrive(&mut s, &names);
+        undo(&mut s, UndoScope::Notice(token));
+        assert_eq!(current(&s), expected(&["X", "Y", "Z"]), "last, {count}");
+
+        // A manual move.
+        let mut s = session();
+        start(&mut s, "list", &["A", "B"], 0);
+        for name in ["X", "Y", "Z"] {
+            command(&mut s, Command::AddToEnd { track: track(name) });
+        }
+        let moved = s.queue.tail[1].id;
+        let token = notice(&command(
+            &mut s,
+            Command::Move {
+                entry: moved,
+                direction: MoveDirection::Up,
+            },
+        ))
+        .undo
+        .expect("a manual move is undoable");
+        arrive(&mut s, &names);
+        undo(&mut s, UndoScope::Global);
+        assert_eq!(current(&s), expected(&["X", "Y", "Z"]), "move, {count}");
+        assert!(
+            undo(&mut s, UndoScope::Notice(token))
+                .iter()
+                .any(|effect| matches!(effect, Effect::Notice(_)))
+        );
+
+        // Add to queue keeps its own notice and Undo, and Undo takes away only that song.
+        let mut s = session();
+        start(&mut s, "list", &["A", "B"], 0);
+        arrive(&mut s, &names);
+        let effects = command(&mut s, Command::AddToEnd { track: track("W") });
+        let added = notice(&effects);
+        assert!(matches!(added.kind, NoticeKind::AddedAtEnd { .. }));
+        let token = added.undo.expect("Add to queue is undoable");
+        arrive(
+            &mut s,
+            &names
+                .iter()
+                .map(|name| format!("{name}x"))
+                .collect::<Vec<_>>(),
+        );
+        undo(&mut s, UndoScope::Notice(token));
+        let mut want = names.clone();
+        want.extend(names.iter().map(|name| format!("{name}x")));
+        assert_eq!(current(&s), want, "add, {count}");
+    }
+}

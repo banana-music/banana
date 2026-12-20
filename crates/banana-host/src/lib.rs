@@ -500,6 +500,14 @@ impl Router {
     }
 
     fn route(&mut self, id: u32, message: Inbound) -> Vec<Outbound> {
+        if matches!(
+            &message,
+            Inbound::Command(
+                Command::PlayNow { .. } | Command::StartCollection { .. } | Command::ClearQueue
+            ) | Inbound::AppleSignOut
+        ) {
+            self.cancel_artist_play();
+        }
         if let Some(outbound) = self.apple_inbound(id, &message) {
             return outbound;
         }
@@ -611,6 +619,7 @@ impl Router {
             | Inbound::AppleRetry
             | Inbound::AppleSearch { .. }
             | Inbound::AppleArtist { .. }
+            | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleMix { .. }
             | Inbound::AppleBrowse(_)
             | Inbound::AppleHiResArt { .. } => {
@@ -685,6 +694,14 @@ impl Router {
                 track: self.prepare_track(track)?,
                 join,
             },
+            Command::AppendArtistTrack { track } => {
+                if !self.apple.enabled || !matches!(&track.identity, TrackIdentity::Catalog(_)) {
+                    return Err(IpcError::NotAllowed);
+                }
+                Command::AppendArtistTrack {
+                    track: self.prepare_track(track)?,
+                }
+            }
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },
