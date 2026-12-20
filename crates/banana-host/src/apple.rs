@@ -7,6 +7,10 @@
 //! The route sits after the SoundCloud route in `apply_engine_command`. An Apple `current` goes to the Apple engine and the
 //! base engine gets an empty window; the base engine's `next` is cut before the first Apple item; transport commands go to
 //! the engine that owns `current`; `SetVolume` and `ResetSession` go to every engine.
+//!
+//! This file keeps the request and event types, the route state and the switches that turn the route on. The rest of
+//! the Apple side of [`Router`] is in the modules below: `events` (worker events), `inbound` (page messages),
+//! `allowlist` (what the page may name), `account` (account changes) and `pages` (fitting pages into one frame).
 
 use super::Router;
 use super::queue_art::{QueueArt, QueueArtRow};
