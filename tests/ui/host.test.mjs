@@ -107,3 +107,36 @@ test('demo Shuffle queues every other song, even when it starts on the last one'
   assert.deepEqual(S.up.map(e => e.song), ids.slice(3), 'unshuffled still runs forward from the start');
   S.cur = null; S.up = []; S.playing = false; env.take();
 });
+
+test('queue actions and bridge notices share the current batch until its final reply', () => {
+  const ids = useLibrary([{ id: 'al.batch', size: 2 }]);
+  host.quiet(0);
+  A.queueNext(ids);
+  const batch = host.Q;
+  assert.equal(batch.left, 2);
+  const reply = { op: 'notice', payload: { kind: { kind: 'added' } } };
+  onBridge(reply);
+  assert.equal(host.Q, batch);
+  assert.equal(batch.left, 1);
+  onBridge(reply);
+  assert.equal(host.Q, null);
+  env.take();
+});
+
+test('a paged library replaces the current library only after its last page', t => {
+  t.after(host.dropStaging);
+  useLibrary([{ id: 'al.old', size: 1 }]);
+  const next = localLibrary([{ id: 'al.new', size: 2 }]);
+  Object.assign(host.LIB, host.pullState('requestLibrary'));
+  onBridge({ op: 'libraryBegin', payload: { gen: 7 } });
+  onBridge({ op: 'libraryPage', payload: { gen: 7, seq: 0, artists: next.artists, albums: next.albums } });
+  assert.equal(host.PG.next, 1);
+  assert.equal(host.requestLibrary(), false);
+  assert.deepEqual([...Lib.albums.keys()], ['al.old']);
+  onBridge({ op: 'libraryPage', payload: { gen: 7, seq: 1, songs: next.songs, last: true } });
+  assert.equal(host.PG.gen, null);
+  assert.equal(host.PG.applied, 7);
+  assert.equal(host.LIB.got, true);
+  assert.deepEqual([...Lib.albums.keys()], ['al.new']);
+  assert.deepEqual(localLibraryIds(Lib), [localId(1), localId(2)]);
+});
