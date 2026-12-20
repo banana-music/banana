@@ -1,6 +1,6 @@
 # The interface
 
-The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`, stylesheets under `ui/styles/`, two web fonts and one image. There is no framework, no bundler and no build step. The desktop app embeds the files at compile time and serves them from memory.
+The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`, stylesheets under `ui/styles/`, two web fonts and two SoundCloud logo images. There is no framework, no bundler and no build step. The desktop app embeds the files at compile time and serves them from memory.
 
 ## Layout
 

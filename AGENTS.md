@@ -31,7 +31,7 @@ tests/ui/      Node tests for ui/js (node:test, a fake DOM in env.mjs)
 apps/apple-player/   Hidden castLabs Electron helper that runs MusicKit JS, NDJSON over stdio (PROTOCOL.md)
 tools/fixtures/      make-fixtures.mjs writes the audio fixtures for banana-library tests
 assets/brand/  Logo sources
-docs/          Product plan and the rights study. Not code docs
+docs/          Developer guides (architecture, ui, ipc, local-playback, apple-music), the product plan and the rights study
 .github/       CI (ci.yml) and CodeQL (codeql.yml, codeql/codeql-config.yml)
 ```
 
