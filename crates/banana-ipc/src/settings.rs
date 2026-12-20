@@ -147,5 +147,8 @@ pub struct AudioOutputSnapshot {
 }
 
 /// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.
-pub const LOCKED_SETTINGS: [LockedSetting; 2] =
-    [LockedSetting::OpenAtStartup, LockedSetting::AutoUpdate];
+pub const LOCKED_SETTINGS: [LockedSetting; 3] = [
+    LockedSetting::OpenAtStartup,
+    LockedSetting::Discord,
+    LockedSetting::AutoUpdate,
+];

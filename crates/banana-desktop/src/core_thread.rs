@@ -670,7 +670,13 @@ fn run(
         PlaybackFile::new(backend, saved, enabled)
     });
     let mut gate = RequestGate::default();
-    let discord = DiscordPresence::start();
+    let discord = if crate::discord_rpc::configured_client_id().is_some() {
+        router.enable_discord();
+        Some(DiscordPresence::start())
+    } else {
+        None
+    };
+    let mut last_discord_on = false;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -779,6 +785,18 @@ fn run(
             let messages = router.tick(now_ms);
             drain_log(&mut router);
             on_tick(now_ms);
+            if let Some(presence) = &discord {
+                let discord_on = router.preferences().discord;
+                if discord_on || last_discord_on {
+                    let track = if discord_on {
+                        presence_from_snapshot(&router.snapshot())
+                    } else {
+                        None
+                    };
+                    presence.update(discord_on, track);
+                    last_discord_on = discord_on;
+                }
+            }
             next_tick = now + TICK_INTERVAL;
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                 break;
@@ -804,13 +822,6 @@ fn run(
         {
             side.send(requests);
         }
-        let discord_on = router.preferences().discord;
-        let track = if discord_on {
-            presence_from_snapshot(&router.snapshot())
-        } else {
-            None
-        };
-        discord.update(discord_on, track);
     }
     if let Some(file) = &mut playback_file {
         file.flush(&mut router, Instant::now(), true);

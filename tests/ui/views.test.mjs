@@ -132,8 +132,10 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, locked: [] } });
   assert.match(startup(), /aria-checked="false"[^>]* disabled data-locked="true"/);
   assert.deepEqual(lockOf('openAtStartup'), { value: false, note: 'Not available on this PC.' });
-  // Discord presence is a live host switch when the host sends the field, and locked when it does not.
+  // Discord presence is locked honestly when the host lists it as locked, and live when available.
   assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available on this PC.' });
+  onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['discord', 'autoUpdate'] } });
+  assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available in this build.' });
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['autoUpdate'] } });
   const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('system'))[0];
   assert.match(discordSw(), /aria-checked="false"/);

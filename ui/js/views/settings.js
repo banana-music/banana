@@ -51,7 +51,10 @@ export const lockOf = k => {
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
  if (k === 'preferEmbedded') return artworkLock();
  if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
- if (k === 'discord') return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ if (k === 'discord') {
+  if (Array.isArray(H.settings?.locked) && H.settings.locked.includes('discord')) return {value: false, note: 'Not available in this build.'};
+  return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ }
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};

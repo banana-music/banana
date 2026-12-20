@@ -2058,7 +2058,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "discord": false,
                 "volume": 70,
                 "muted": false,
-                "locked": ["openAtStartup", "autoUpdate"],
+                "locked": ["openAtStartup", "discord", "autoUpdate"],
                 "folders": [],
                 "scan": {"state": "idle", "songs": 0,
                          "skipped": {"unsupported": 0, "unreadable": 0, "overCap": 0}},
@@ -2222,7 +2222,7 @@ fn open_at_startup_stays_locked_and_writes_nothing_without_a_shell_control() {
     assert_eq!(settings["openAtStartup"], false);
     assert_eq!(
         settings["locked"],
-        serde_json::json!(["openAtStartup", "autoUpdate"])
+        serde_json::json!(["openAtStartup", "discord", "autoUpdate"])
     );
     assert!(router.take_prefs_to_save().is_none());
 }
@@ -2235,7 +2235,7 @@ fn open_at_startup_follows_the_system_and_only_the_switch_writes_it() {
     assert_eq!(settings["openAtStartup"], false);
     assert_eq!(
         settings["locked"],
-        serde_json::json!(["autoUpdate"]),
+        serde_json::json!(["discord", "autoUpdate"]),
         "a control that can say makes the switch live"
     );
     assert!(
@@ -2270,7 +2270,7 @@ fn open_at_startup_is_locked_when_the_system_cannot_say_and_a_refusal_reports_th
     assert_eq!(settings["openAtStartup"], false);
     assert_eq!(
         settings["locked"],
-        serde_json::json!(["openAtStartup", "autoUpdate"])
+        serde_json::json!(["openAtStartup", "discord", "autoUpdate"])
     );
     assert!(
         state.lock().unwrap().writes.is_empty(),

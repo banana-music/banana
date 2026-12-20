@@ -17,6 +17,15 @@ use std::{
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
+const OP_PING: u32 = 3;
+const OP_PONG: u32 = 4;
+
+/// Maximum frames read while waiting for one RPC reply (skips/answers pings).
+const MAX_REPLY_FRAMES: usize = 16;
+/// Maximum time `Drop` waits for the RPC worker thread before detaching so quit cannot hang on a frozen pipe.
+const STOP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
+/// Drift threshold (seconds) above which a playing position update counts as a seek or Repeat One restart.
+const SEEK_DRIFT_SECS: u64 = 2;
 
 /// Hard cap on any reply read from the local pipe.
 const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -221,48 +230,71 @@ fn open_discord_pipe() -> Option<std::fs::File> {
     None
 }
 
+fn read_reply(pipe: &mut (impl Read + Write), expected_nonce: Option<&str>) -> io::Result<Value> {
+    for _ in 0..MAX_REPLY_FRAMES {
+        let (op, reply) = read_frame(pipe)?;
+        match op {
+            OP_CLOSE => {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "discord closed pipe",
+                ));
+            }
+            OP_PING => {
+                let pong = encode_frame(OP_PONG, &reply)?;
+                pipe.write_all(&pong)?;
+                pipe.flush()?;
+            }
+            OP_FRAME => match expected_nonce {
+                None => return Ok(reply),
+                Some(want) if reply.get("nonce").and_then(Value::as_str) == Some(want) => {
+                    return Ok(reply);
+                }
+                Some(_) => {
+                    // Ignore unrelated frames (e.g., DISPATCH events) until the matching reply arrives.
+                }
+            },
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected discord ipc opcode",
+                ));
+            }
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "too many frames without matching reply",
+    ))
+}
+
 fn send_handshake(pipe: &mut (impl Read + Write), client_id: &str) -> io::Result<()> {
     let hello = json!({"v": 1, "client_id": client_id});
     let frame = encode_frame(OP_HANDSHAKE, &hello)?;
     pipe.write_all(&frame)?;
     pipe.flush()?;
-    let (op, _reply) = read_frame(pipe)?;
-    if op == OP_CLOSE {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            "discord closed handshake",
-        ));
-    }
-    if op != OP_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected handshake reply",
-        ));
-    }
-    Ok(())
+    read_reply(pipe, None).map(|_| ())
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn send_activity(
     pipe: &mut (impl Read + Write),
     track: Option<&PresenceTrack>,
     nonce: u64,
+    now_unix: u64,
 ) -> io::Result<()> {
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let payload = activity_payload(track, std::process::id(), nonce, now_unix);
     let frame = encode_frame(OP_FRAME, &payload)?;
     pipe.write_all(&frame)?;
     pipe.flush()?;
-    let (op, _reply) = read_frame(pipe)?;
-    if op == OP_CLOSE {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionReset,
-            "discord closed pipe",
-        ));
-    }
-    Ok(())
+    let nonce_str = nonce.to_string();
+    read_reply(pipe, Some(&nonce_str)).map(|_| ())
 }
 
 /// Coalesced state passed from the core thread to the Discord RPC thread.
@@ -281,9 +313,15 @@ pub(crate) struct DiscordPresence {
 }
 
 impl DiscordPresence {
-    /// Starts the background worker with the configured build-time client ID (if any).
+    /// Starts the background worker only when a build-time client ID is configured.
     pub(crate) fn start() -> Self {
         let client_id = configured_client_id().map(str::to_owned);
+        if client_id.is_none() {
+            return Self {
+                shared: Arc::new((Mutex::new(SharedState::default()), Condvar::new())),
+                thread: None,
+            };
+        }
         Self::start_with(client_id, Box::new(open_discord_pipe), RECONNECT_INTERVAL)
     }
 
@@ -333,12 +371,46 @@ impl Drop for DiscordPresence {
             cv.notify_one();
         }
         if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+            // Bounded wait so a frozen Discord pipe can never block quit indefinitely.
+            let deadline = Instant::now() + STOP_JOIN_TIMEOUT;
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 }
 
-/// Key fields sent to Discord, omitting `elapsed_ms` while playing so ticks don't spam `SET_ACTIVITY`.
+/// Computes the Unix start second for a playing track when elapsed time is known.
+fn start_second(track: &Option<PresenceTrack>, now_unix: u64) -> Option<u64> {
+    let t = track.as_ref()?;
+    if !t.playing {
+        return None;
+    }
+    let elapsed_ms = t.elapsed_ms?;
+    Some(now_unix.saturating_sub(u64::from(elapsed_ms / 1000)))
+}
+
+/// Returns true when the desired track differs from what was last sent (including seeks / Repeat One restarts).
+fn needs_update(
+    sent_once: bool,
+    last_sent: &Option<PresenceTrack>,
+    last_sent_start: Option<u64>,
+    next: &Option<PresenceTrack>,
+    now_unix: u64,
+) -> bool {
+    if !sent_once || comparable_track(next) != comparable_track(last_sent) {
+        return true;
+    }
+    match (last_sent_start, start_second(next, now_unix)) {
+        (Some(prev), Some(curr)) => prev.abs_diff(curr) > SEEK_DRIFT_SECS,
+        (None, Some(_)) | (Some(_), None) => true,
+        (None, None) => false,
+    }
+}
+
 fn comparable_track(track: &Option<PresenceTrack>) -> Option<(&str, &str, Option<&str>, bool)> {
     track.as_ref().map(|t| {
         (
@@ -358,18 +430,26 @@ fn run_worker<P: Read + Write + Send + 'static>(
 ) {
     let mut pipe: Option<P> = None;
     let mut last_sent: Option<PresenceTrack> = None;
+    let mut last_sent_start: Option<u64> = None;
     let mut sent_once = false;
     let mut nonce: u64 = 1;
     let mut next_connect = Instant::now();
 
     loop {
+        let now_unix = unix_now_secs();
         let (enabled, track, stop) = {
             let (lock, cv) = &*shared;
             let mut state = match lock.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            if !state.stop && pipe.is_none() && state.enabled && client_id.is_some() {
+            if !state.stop && client_id.is_none() {
+                // No client ID configured: sleep cleanly until stopped or updated, never busy-loop.
+                let seen = state.version;
+                state = cv
+                    .wait_while(state, |s| !s.stop && s.version == seen)
+                    .unwrap_or_else(|e| e.into_inner());
+            } else if !state.stop && pipe.is_none() && state.enabled {
                 let now = Instant::now();
                 if now < next_connect {
                     let wait = next_connect.saturating_duration_since(now);
@@ -382,24 +462,29 @@ fn run_worker<P: Read + Write + Send + 'static>(
             } else if !state.stop
                 && (state.enabled == pipe.is_some())
                 && (!state.enabled
-                    || (sent_once
-                        && comparable_track(&state.track) == comparable_track(&last_sent)))
+                    || !needs_update(
+                        sent_once,
+                        &last_sent,
+                        last_sent_start,
+                        &state.track,
+                        now_unix,
+                    ))
             {
                 let seen = state.version;
-                let guard = cv
+                state = cv
                     .wait_while(state, |s| !s.stop && s.version == seen)
                     .unwrap_or_else(|e| e.into_inner());
-                state = guard;
             }
             (state.enabled, state.track.clone(), state.stop)
         };
 
         if !enabled || stop {
             if let Some(mut handle) = pipe.take() {
-                let _ = send_activity(&mut handle, None, nonce);
+                let _ = send_activity(&mut handle, None, nonce, unix_now_secs());
                 nonce = nonce.wrapping_add(1);
             }
             last_sent = None;
+            last_sent_start = None;
             sent_once = false;
             if stop {
                 break;
@@ -408,7 +493,6 @@ fn run_worker<P: Read + Write + Send + 'static>(
         }
 
         let Some(id) = client_id.as_deref() else {
-            // No client ID configured: stay idle without opening a pipe or logging errors.
             continue;
         };
 
@@ -421,6 +505,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
                     if send_handshake(&mut handle, id).is_ok() {
                         pipe = Some(handle);
                         sent_once = false;
+                        last_sent_start = None;
                     } else {
                         next_connect = Instant::now() + reconnect_interval;
                         continue;
@@ -433,19 +518,22 @@ fn run_worker<P: Read + Write + Send + 'static>(
             }
         }
 
-        if sent_once && comparable_track(&track) == comparable_track(&last_sent) {
+        let send_unix = unix_now_secs();
+        if !needs_update(sent_once, &last_sent, last_sent_start, &track, send_unix) {
             continue;
         }
 
         if let Some(handle) = pipe.as_mut() {
-            if send_activity(handle, track.as_ref(), nonce).is_ok() {
+            if send_activity(handle, track.as_ref(), nonce, send_unix).is_ok() {
                 nonce = nonce.wrapping_add(1);
+                last_sent_start = start_second(&track, send_unix);
                 last_sent = track;
                 sent_once = true;
             } else {
                 // Pipe closed or errored: drop quietly and reconnect lazily later.
                 pipe = None;
                 last_sent = None;
+                last_sent_start = None;
                 sent_once = false;
                 next_connect = Instant::now() + reconnect_interval;
             }
@@ -588,13 +676,25 @@ mod tests {
             pipe.write_all(&ready).expect("write ready");
             pipe.flush().expect("flush ready");
 
-            // Read playing, paused, and clear frames.
-            for _ in 0..3 {
+            // Read playing, paused, and clear frames, echoing nonce and verifying PING->PONG on the first reply.
+            for idx in 0..3 {
                 let (op, msg) = read_frame(&mut pipe).expect("read frame");
                 assert_eq!(op, OP_FRAME);
+                let nonce = msg["nonce"].clone();
                 let _ = tx.send(msg);
-                let ack = encode_frame(OP_FRAME, &json!({"cmd": "SET_ACTIVITY", "evt": null}))
-                    .expect("encode ack");
+                if idx == 0 {
+                    let ping = encode_frame(OP_PING, &json!({"k": "hi"})).expect("encode ping");
+                    pipe.write_all(&ping).expect("write ping");
+                    pipe.flush().expect("flush ping");
+                    let (pong_op, pong) = read_frame(&mut pipe).expect("read pong");
+                    assert_eq!(pong_op, OP_PONG);
+                    assert_eq!(pong["k"], "hi");
+                }
+                let ack = encode_frame(
+                    OP_FRAME,
+                    &json!({"cmd": "SET_ACTIVITY", "evt": null, "nonce": nonce}),
+                )
+                .expect("encode ack");
                 pipe.write_all(&ack).expect("write ack");
                 pipe.flush().expect("flush ack");
             }
@@ -652,5 +752,103 @@ mod tests {
 
         drop(presence);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn no_client_id_stays_idle_without_spinning() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let presence = DiscordPresence::start_with(
+            None,
+            Box::new(move || {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                None::<std::net::TcpStream>
+            }),
+            Duration::from_millis(20),
+        );
+        presence.update(
+            true,
+            Some(PresenceTrack {
+                title: "Idle Track".into(),
+                artist: "Artist".into(),
+                album: None,
+                playing: true,
+                elapsed_ms: Some(1_000),
+                duration_ms: Some(120_000),
+            }),
+        );
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "opener must never run without client ID"
+        );
+        drop(presence);
+    }
+
+    #[test]
+    fn drop_returns_within_bound_when_pipe_hangs() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind hanging server");
+        let addr = listener.local_addr().expect("local addr");
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        let _server = thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let _ = accepted_tx.send(());
+            // Hold the connection open and never reply to handshake or clear frames.
+            thread::sleep(Duration::from_secs(5));
+            drop(conn);
+        });
+        let presence = DiscordPresence::start_with(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(addr).ok()),
+            Duration::from_secs(15),
+        );
+        presence.update(
+            true,
+            Some(PresenceTrack {
+                title: "Hung Track".into(),
+                artist: "Artist".into(),
+                album: None,
+                playing: true,
+                elapsed_ms: Some(0),
+                duration_ms: Some(60_000),
+            }),
+        );
+        accepted_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("client connected");
+        let started = Instant::now();
+        drop(presence);
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "Drop must detach after its bounded wait instead of hanging on a frozen pipe"
+        );
+    }
+
+    #[test]
+    fn seek_or_restart_triggers_update_while_normal_tick_does_not() {
+        let track_a = Some(PresenceTrack {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: None,
+            playing: true,
+            elapsed_ms: Some(10_000),
+            duration_ms: Some(200_000),
+        });
+        let sent_start = start_second(&track_a, 1_000);
+        // Normal playback 1 second later: start second is unchanged (991 vs 990).
+        let tick = Some(PresenceTrack {
+            elapsed_ms: Some(11_000),
+            ..track_a.clone().unwrap()
+        });
+        assert!(!needs_update(true, &track_a, sent_start, &tick, 1_001));
+        // Seek backward / Repeat One restart: start second jumps.
+        let seek = Some(PresenceTrack {
+            elapsed_ms: Some(0),
+            ..track_a.clone().unwrap()
+        });
+        assert!(needs_update(true, &track_a, sent_start, &seek, 1_001));
     }
 }
