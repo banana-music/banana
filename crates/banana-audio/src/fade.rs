@@ -27,23 +27,11 @@ impl Fade {
         let (incoming, outgoing) = (position * FRAC_PI_2).sin_cos();
         (outgoing, incoming)
     }
-
-    /// One mixed frame of `outgoing` and `incoming` into `into`. `outgoing_scale` brings the outgoing stream to the level
-    /// the output will give the incoming one. A channel one side does not have counts as silence.
-    pub(crate) fn mix(
-        &self,
-        done: u64,
-        outgoing: Option<&[f32]>,
-        outgoing_scale: f32,
-        incoming: &[f32],
-        into: &mut [f32],
-    ) {
-        let (out_gain, in_gain) = self.gains(done);
-        mix_with(out_gain, in_gain, outgoing, outgoing_scale, incoming, into);
-    }
 }
 
-/// One frame at explicit levels, for the moment the outgoing stream has run out and the incoming one reaches full level.
+/// One mixed frame of `outgoing` and `incoming` into `into`, at the levels `gains` gave, or at levels the caller sets for the
+/// moment the outgoing stream has run out and the incoming one reaches full level. `outgoing_scale` brings the outgoing stream
+/// to the level the output will give the incoming one. A channel one side does not have counts as silence.
 pub(crate) fn mix_with(
     out_gain: f32,
     in_gain: f32,
@@ -109,12 +97,19 @@ mod tests {
     fn mixing_scales_the_outgoing_stream_and_treats_a_missing_one_as_silence() {
         let fade = Fade::new(4);
         let mut mixed = [9.0; 2];
-        fade.mix(0, Some(&[0.5, -0.5]), 2.0, &[0.25, 0.25], &mut mixed);
         let (out, incoming) = fade.gains(0);
+        mix_with(
+            out,
+            incoming,
+            Some(&[0.5, -0.5]),
+            2.0,
+            &[0.25, 0.25],
+            &mut mixed,
+        );
         assert!((mixed[0] - (0.5 * 2.0 * out + 0.25 * incoming)).abs() < 1e-6);
         assert!((mixed[1] - (-0.5 * 2.0 * out + 0.25 * incoming)).abs() < 1e-6);
-        fade.mix(2, None, 1.0, &[0.25, 0.25], &mut mixed);
-        let (_, incoming) = fade.gains(2);
+        let (out, incoming) = fade.gains(2);
+        mix_with(out, incoming, None, 1.0, &[0.25, 0.25], &mut mixed);
         assert!((mixed[0] - 0.25 * incoming).abs() < 1e-6);
         // A frame that is shorter than the output leaves the extra channel silent on that side.
         mix_with(0.5, 0.5, Some(&[1.0]), 1.0, &[1.0, 1.0], &mut mixed);
