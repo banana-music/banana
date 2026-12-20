@@ -495,6 +495,7 @@ test('the drawer drags and steps exactly like the panel: the same drag binding o
  assert.match(src, /if \(fsEl\) fsEl\.addEventListener\('keydown', altStep\)/);
  assert.match(src, /const queueRoot = \(\) =>[^]*'#fsQueue' : '#np'/, 'keyboard focus goes back into the drawer when the step happened there');
  assert.match(read('ui/js/player/fullscreen.js'), /cache\.queue = qk; cancelWithin\(q\);/);
+ assert.match(read('ui/js/player/fullscreen.js'), /if \(!r \|\| !open\) return false;\n cancelWithin\(r\);\n open = false;/);
  assert.match(read('ui/js/batch.js'), /t\.closest\('#np, #fs, #mini, #bar, dialog, #menu'\)/, 'Ctrl+A in the views is not "select every song"');
  assert.match(read('ui/styles/selection.css'), /\.uplist\.drag-on \.uprow\.lifted\{/, 'the drawer list is an .uplist, so it takes the lift and make-way styles');
  assert.match(fs.queueHtml(), /class="uplist fs-uplist"/);

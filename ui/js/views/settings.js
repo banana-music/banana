@@ -13,8 +13,6 @@ import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
 
-export const APP_VERSION = '0.0.0';
-
 /* ---------- Settings ---------- */
 export const SECTIONS = [
  ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
@@ -28,7 +26,7 @@ export const LOCK_NOTE = 'Not adjustable in the demo yet.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The scanner does not do these yet, so each shows what it really does and cannot be changed.
-export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}};
+export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}, syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -109,6 +107,11 @@ function accountRowsHtml() {
  for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
  return rows.join('');
 }
+function appVersionLabel() {
+ const version = document.documentElement.getAttribute?.('data-app-version');
+ return version ? 'Banana ' + version : 'Browser preview';
+}
+
 const NORMALIZATION_NOTE = 'Evens out loudness between songs with the ReplayGain or Sound Check tags in your files, and by measuring files that have none. Track puts every song at the same level. Album keeps the differences inside an album.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply.
@@ -126,7 +129,7 @@ export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
   case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
-   seg('syncPlaylists', 'Sync playlists', 'Edits you make in Banana will go back to the service they came from. Syncing arrives in a later update.', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
+   seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
   ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
@@ -189,7 +192,7 @@ export function sectionHtml(id) {
    sw('discord', 'Show what I am playing on Discord', '')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
-   row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
+   row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
