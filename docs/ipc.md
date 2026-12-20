@@ -1,0 +1,63 @@
+# Messages between the page and the app
+
+The page and the Rust side talk only through JSON messages. The types live in `crates/banana-ipc`, and the page side lives in `ui/js/host.js`. Both sides check every message against fixed lists and limits, so a change here always touches both.
+
+## Messages
+
+**From the page.** `crates/banana-ipc/src/bridge.js` is injected into the page before it loads, and only runs on the page's own origin, `https://banana.localhost`. It defines a frozen `window.banana` object with one method per allowed operation. A call such as `window.banana.next()` posts this envelope through `window.ipc.postMessage`:
+
+```json
+{"v": 1, "id": 7, "sender": "ui", "op": "next", "payload": {}}
+```
+
+- `v` is the protocol version, `PROTOCOL_VERSION` in `crates/banana-ipc/src/lib.rs`. Any other version is rejected.
+- `id` counts up from 1 for each message.
+- `sender` is `ui` for the page. The enum `Sender` also has `player` and `shell` for messages that come from inside the app, and `decode` rejects a message whose sender does not match the channel it came in on.
+- `op` must be one of the `OpName` variants, and `allowed(sender, op)` must accept it for that sender.
+- `payload` is always an object. Operations in the `emptyOps` list in `bridge.js` send `{}` no matter what the caller passes.
+
+Decoding has two stages: first the envelope with the payload left raw, then a typed payload struct for that operation. Every struct uses `deny_unknown_fields`, so an extra key fails the whole message. The result is an `Inbound` value that `Router::handle` in `crates/banana-host/src/lib.rs` acts on.
+
+**To the page.** The router answers with `Outbound` values. Each one is serialized as `{"op": "<name>", "payload": ...}` and delivered by running `window.__bananaReceive(<json>)` in the page. `to_ui_script` in `crates/banana-ipc/src/bridge.rs` builds that script and escapes `<`, `>`, `&` and the two Unicode line separators so the JSON cannot break out of it. `onBridge` in `ui/js/host.js` switches on `op` and passes the payload to the module that owns it. Examples are `snapshot` (the queue), `libraryBegin` and `libraryPage` (the library in pages), `settings`, `notice` and `searchResults`. `Outbound::Player` carries commands for a player and never reaches the page.
+
+```mermaid
+sequenceDiagram
+    participant P as Page (host.js)
+    participant J as bridge.js
+    participant S as Shell (bridge.rs)
+    participant R as Router
+    P->>J: window.banana.op(payload)
+    J->>S: postMessage({v, id, sender, op, payload})
+    S->>S: admit: origin, size, rate
+    S->>R: decode: version, sender, allowlist, payload schema
+    R-->>S: Outbound values
+    S-->>P: window.__bananaReceive({op, payload})
+```
+
+## Limits
+
+| Limit | Value | Where |
+|---|---|---|
+| Largest message | 65,536 bytes (`MAX_FRAME_BYTES`) | `crates/banana-ipc/src/lib.rs` |
+| Search query | 256 bytes (`MAX_QUERY_BYTES`) | same file |
+| Page message rate | a burst of 240, then 120 per second | `RateLimiter` in `crates/banana-ipc/src/bridge.rs` |
+| Listeners on `window.banana.onMessage` | 8 | `bridge.js` |
+
+`admit` in `bridge.rs` rejects a message from another origin, a message over the size limit and a message over the rate limit before anything decodes it. Inside the app, a frame is the JSON body behind a four-byte little-endian length.
+
+Lists sent to the page are capped as well. Library data arrives in pages, and the Apple messages have their own `MAX_APPLE_*` caps in the same file.
+
+## Adding a command
+
+A command from the page touches these places, in this order:
+
+1. **`OpName`** in `crates/banana-ipc/src/lib.rs`: add the variant.
+2. **`allowed`** in the same file: allow it for `Sender::Ui`.
+3. **`parse_payload`** in the same file: add a payload struct with `deny_unknown_fields` and map it to an `Inbound` value.
+4. **`bridge.js`**: add the name to `ops`, and to `emptyOps` if it takes no payload. `bridge_js_ops_exactly_match_the_ui_allowlist` in `crates/banana-ipc/src/tests.rs` fails if `ops` and the allowlist differ.
+5. **The router**: handle the new `Inbound` value in `Router::handle`.
+6. **The page**: call it through `send` in `ui/js/host.js`. No other file may use `window.banana`.
+
+A new message to the page needs an `Outbound` variant and a matching `case` in `onBridge`. Add tests on both sides: decoding and rejection in `crates/banana-ipc/src/tests.rs`, router behavior in `banana-host`, and the page's handling in `tests/ui/`.
+
+Remove a message only when both sides drop it in the same pull request.

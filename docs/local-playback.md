@@ -1,0 +1,60 @@
+# Local playback
+
+Local mode plays music files from folders the listener adds in Settings. Three parts do the work: the library scanner (`banana-library`), the desktop runtime that owns it (`crates/banana-desktop/src/library_worker.rs`) and the native audio engine (`banana-audio`).
+
+## Library scanning
+
+`LibraryRuntime` in `library_worker.rs` keeps the saved folders in `library.json` and a scan cache, both under `%LOCALAPPDATA%\Banana`. `LibraryWorker` runs one scan at a time on its own thread. A new scan cancels the running one, and only the newest scan reports a result.
+
+`banana_library::scan` walks each folder and keeps files with these extensions: `flac`, `m4a`, `mp4`, `alac`, `aac`, `mp3`, `wav`, `aif`, `aiff`, `ogg`, `oga` and `opus`. It skips hidden and system files and reads tags and embedded covers with lofty. The scan cache lets a later scan read only the files whose size or time changed.
+
+The scan has hard limits in `crates/banana-library/src/lib.rs`:
+
+| Limit | Value |
+|---|---|
+| Folder depth | 32 |
+| Folder entries | 100,000 |
+| Tracks | 50,000 |
+| File size | 2 GiB |
+
+For covers, the scanner uses the picture inside a file or a `cover.jpg`, `folder.jpg` or `front.png` in its folder. The "prefer embedded" setting picks which one comes first. The desktop serves covers to the page at `banana://localhost/art/<32 hex>.jpg` or `.png` through `crates/banana-desktop/src/art.rs`.
+
+A finished scan replaces the shared `Indexes` at once: the id-to-path table the engine uses and the artwork table the `/art/` route reads. With "watch folders" on, `crates/banana-desktop/src/folder_watch.rs` watches the saved folders on its own thread and asks for a rescan after the files have been quiet for a while.
+
+## Playback engine
+
+The router drives any `banana_playback::PlaybackEngine`. In Local mode it is `banana_audio::NativeEngine`, built by `native_engine` in `library_worker.rs`. The router sends `PlayerCommand`s and gets `PlayerReport`s back, so the engine never sees the queue, only the songs it is told to load.
+
+```mermaid
+flowchart TD
+    router[Router] -->|PlayerCommand| worker
+    subgraph engine [banana-audio]
+        decode[Decoder<br/>Symphonia] --> worker[Engine worker<br/>crossfade mix]
+        worker --> ring[Ring buffer]
+        ring --> output[Output thread<br/>equalizer, loudness, limiter]
+        output --> device[cpal device]
+    end
+    worker -->|PlayerReport| router
+```
+
+- **Decoding** uses Symphonia with FLAC, ALAC, PCM and WAV, AIFF, MP3, AAC in MP4, and Ogg Vorbis. `decode.rs` refuses `.opus` files, so the scanner lists them but they play as unavailable.
+- **Output** goes through cpal, in shared mode by default. The listener can pick a device and turn on WASAPI exclusive mode with a chosen sample rate, bit depth and resampler quality. `pcm.rs` converts samples to the format the device takes in exclusive mode.
+- **Ids, not paths.** The engine resolves a song id to a path through the shared indexes, so paths never pass through the page.
+
+The engine looks for an output device on its own thread, so building it is cheap. Demo mode uses the virtual-time fake engine from `banana-playback` instead and makes no sound.
+
+## Sound settings
+
+The settings types live in `crates/banana-core/src/sound.rs`, shared by the preferences file, the page messages, the router and the engine.
+
+| Setting | What it does | Code |
+|---|---|---|
+| Equalizer | Ten bands, with Flat, Rock, Pop, Jazz, Classical, Bass boost, Treble boost, Vocal and Custom presets | `dsp.rs` |
+| Normalization | Off, Track or Album. Aims at the ReplayGain 2 reference of -18 LUFS. Uses the file's own gain tag, or measures the file with the ITU-R BS.1770 gated method on a background thread when it has none | `loudness.rs` |
+| Crossfade | Fades the end of a song into the next one over 1 to 12 seconds (6 by default), with an equal-power curve. The engine worker mixes the two songs before the output | `fade.rs`, `worker.rs` |
+
+The equalizer, normalization and a peak limiter run on the output thread in floating point. With the equalizer flat and normalization off, the output skips them and the samples pass through untouched.
+
+The page changes these with the `setSound` message and reads them back in the settings snapshot.
+
+The engine's tests in `crates/banana-audio/src/tests.rs` run with a manual clock and a test output, so they need no audio device. CI does not play through a real device.

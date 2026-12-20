@@ -6,11 +6,10 @@ Read this file first. Use the map to go straight to the file you need instead of
 
 ## Commands
 
-Run all of these before you ask for a merge. CI runs the same set on `windows-latest`.
+Run these before you ask for a merge. CI runs the same set on `windows-latest`.
 
 ```
 npm test                                   # UI and Apple helper tests (Node 22.23.4, no packages to install)
-cd apps/apple-player && npm test           # helper tests on their own
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -19,7 +18,8 @@ git diff --check
 
 - Focused Rust tests: `cargo test --locked -p <crate>`, or a module, for example `cargo test --locked -p banana-desktop --lib apple::worker::tests`.
 - Run the app: `cargo run -p banana-desktop` (Windows only). `--bin banana-musickit-token` stores an Apple developer token from stdin.
-- One test in each npm suite is skipped when the castLabs Electron build is not downloaded. That is expected.
+- Helper tests on their own: `cd apps/apple-player && npm test`. The root `npm test` already includes them.
+- One helper test, the Electron build check, is skipped when the castLabs Electron build is not downloaded. It shows as 1 skipped in both runs. That is expected.
 - Toolchain: Rust 1.97.1 from `rust-toolchain.toml`, edition 2024.
 
 ## Map
@@ -31,7 +31,7 @@ tests/ui/      Node tests for ui/js (node:test, a fake DOM in env.mjs)
 apps/apple-player/   Hidden castLabs Electron helper that runs MusicKit JS, NDJSON over stdio (PROTOCOL.md)
 tools/fixtures/      make-fixtures.mjs writes the audio fixtures for banana-library tests
 assets/brand/  Logo sources
-docs/          Product plan and the rights study. Not code docs
+docs/          Developer guides (architecture, ui, ipc, local-playback, apple-music), the product plan and the rights study
 .github/       CI (ci.yml) and CodeQL (codeql.yml, codeql/codeql-config.yml)
 ```
 
@@ -51,7 +51,7 @@ docs/          Product plan and the rights study. Not code docs
 | `banana-auth` | Developer and user token separation, credential store |
 | `banana-store` | Preferences, resume state, in-memory search index |
 | `banana-os` | Media control, single instance and tray contracts, redacted diagnostics |
-| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard, job object, Credential Manager, folder watch |
+| `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, Credential Manager, folder watch, WASAPI exclusive mode, taskbar, start at sign in, window chrome and work area |
 
 ### UI (`ui/js`)
 
@@ -98,7 +98,7 @@ Never:
 - Add AI or agent credit lines to commits, PR text or comments.
 - Force push, bypass branch protection, or create releases or tags.
 - Add inline scripts, inline styles, event handler attributes or remote URLs to the page. The CSP in `config.rs` blocks them and `asset_tests.rs` fails.
-- Use `unsafe` outside `banana-win32`, or `println!`, `eprintln!` or `dbg!` outside build scripts (workspace lints).
+- Use `unsafe` outside `banana-win32`, or `println!`, `eprintln!` or `dbg!` (workspace lints). The few exceptions, such as `build.rs`, carry an explicit `#[allow]`.
 
 ## Traps
 
