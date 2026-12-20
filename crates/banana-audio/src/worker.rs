@@ -10,7 +10,10 @@ use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowSlot,
 };
 
+use banana_core::sound::Normalization;
+
 use crate::decode::Decoder;
+use crate::loudness::{Analyzer, Key, Settling, Tags, key_of};
 use crate::output::{Controls, DeviceEvent, Frame, Pipe};
 use crate::{EngineCmd, PathResolver};
 
@@ -21,6 +24,11 @@ type Resolver = dyn PathResolver + Send + Sync;
 struct Slot {
     entry: EntryId,
     decoder: Decoder,
+    /// The file's loudness tags, and the cache key for measuring it when it has none.
+    tags: Tags,
+    key: Option<Key>,
+    /// Where the song's gains stand. Nothing waits for them.
+    settling: Settling,
 }
 
 struct Span {
@@ -34,6 +42,9 @@ struct Span {
 }
 
 struct Worker {
+    analyzer: Analyzer,
+    /// The normalization mode the analyzer was last told about.
+    planned_mode: Normalization,
     resolver: Arc<Resolver>,
     controls: Arc<Controls>,
     reports: Sender<PlayerReport>,
@@ -65,7 +76,13 @@ pub(crate) fn run(
     reports: Sender<PlayerReport>,
     events: Receiver<DeviceEvent>,
 ) {
+    let analyzer = Analyzer::new({
+        let controls = controls.clone();
+        move || controls.stop.load(Ordering::Acquire)
+    });
     let mut worker = Worker {
+        analyzer,
+        planned_mode: Normalization::Off,
         resolver,
         controls,
         reports,
@@ -211,6 +228,7 @@ impl Worker {
         self.submitted = self.written;
         self.played = self.written;
         self.last_position = self.written;
+        self.plan_loudness();
     }
 
     fn load(&mut self, window: PlayerWindow) {
@@ -260,15 +278,12 @@ impl Worker {
                 .map(Some)
             };
             match result {
-                Ok(decoder) => {
+                Ok(opened) => {
                     if Some(slot.entry) == current {
                         self.current_ready = true;
                     }
-                    if let Some(decoder) = decoder {
-                        self.pending.push_back(Slot {
-                            entry: slot.entry,
-                            decoder,
-                        });
+                    if let Some(opened) = opened {
+                        self.pending.push_back(opened);
                     }
                     self.report(PlayerReport::Accepted {
                         rev: window.rev,
@@ -292,6 +307,7 @@ impl Worker {
             self.controls.playing.store(false, Ordering::Release);
         }
         self.window = Some(window);
+        self.plan_loudness();
         if self.unavailable && self.current.is_some() {
             self.fail(UnavailableReason::OutputUnavailable);
         }
@@ -310,7 +326,7 @@ impl Worker {
         !remaining.is_empty() && desired.starts_with(&remaining)
     }
 
-    fn open(&self, slot: &WindowSlot, position_ms: u32) -> Result<Decoder, UnavailableReason> {
+    fn open(&self, slot: &WindowSlot, position_ms: u32) -> Result<Slot, UnavailableReason> {
         let TrackIdentity::Local(id) = &slot.track.identity else {
             return Err(UnavailableReason::UnsupportedFormat);
         };
@@ -322,7 +338,13 @@ impl Worker {
         if position_ms > 0 {
             decoder.seek(position_ms)?;
         }
-        Ok(decoder)
+        Ok(Slot {
+            entry: slot.entry,
+            tags: decoder.tags(),
+            key: key_of(&path),
+            settling: Settling::default(),
+            decoder,
+        })
     }
 
     fn seek(&mut self, position_ms: u32) {
@@ -339,10 +361,10 @@ impl Worker {
         self.flush();
 
         match self.open(current, position_ms) {
-            Ok(decoder) => {
+            Ok(opened) => {
                 self.current_ready = true;
                 self.position_ms = position_ms;
-                self.pending.push_back(Slot { entry, decoder });
+                self.pending.push_back(opened);
                 self.report(PlayerReport::Position { entry, position_ms });
             }
             Err(reason) => {
@@ -352,10 +374,7 @@ impl Worker {
         }
         for slot in slots {
             match self.open(slot, 0) {
-                Ok(decoder) => self.pending.push_back(Slot {
-                    entry: slot.entry,
-                    decoder,
-                }),
+                Ok(opened) => self.pending.push_back(opened),
                 Err(reason) => self.report(PlayerReport::Rejected {
                     rev: window.rev,
                     entry: slot.entry,
@@ -363,6 +382,7 @@ impl Worker {
                 }),
             }
         }
+        self.plan_loudness();
     }
 
     fn fail(&mut self, reason: UnavailableReason) {
@@ -373,7 +393,29 @@ impl Worker {
         }
     }
 
+    /// Tells the analyzer which songs are still coming, so it drops the ones that were skipped,
+    /// and starts measuring every untagged song in the window at once, the current one first.
+    fn plan_loudness(&mut self) {
+        let mode = self.controls.sound.mode();
+        self.planned_mode = mode;
+        let wanted: Vec<Key> = self
+            .pending
+            .iter()
+            .filter(|slot| slot.tags.norm().is_none())
+            .filter_map(|slot| slot.key.clone())
+            .collect();
+        self.analyzer.set_wanted(wanted.clone());
+        if mode != Normalization::Off {
+            for key in &wanted {
+                self.analyzer.request(key);
+            }
+        }
+    }
+
     fn fill(&mut self) {
+        if self.controls.sound.mode() != self.planned_mode {
+            self.plan_loudness();
+        }
         if !self.current_ready {
             return;
         }
@@ -385,6 +427,11 @@ impl Worker {
             }
             let slot = &mut self.pending[0];
             let channels = pipe.format.channels;
+            let mode = self.controls.sound.mode();
+            // A song with no tags plays at its own level until its measurement is in.
+            let norm = slot
+                .settling
+                .norm(&slot.tags, slot.key.as_ref(), &self.analyzer, mode);
             if self.sample_cursor == self.samples.len() && !self.decoder_finished {
                 let result = slot.decoder.read(pipe.format, &mut self.samples);
                 self.sample_cursor = 0;
@@ -423,6 +470,7 @@ impl Worker {
                     self.generation,
                     self.written + 1,
                     &self.samples[self.sample_cursor..end],
+                    norm,
                 );
                 if pipe.ring.push(frame).is_err() {
                     break;

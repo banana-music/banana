@@ -18,15 +18,20 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
+use crate::loudness::Tags;
 use crate::output::Format;
 
 const CHUNK: usize = 512;
+/// A tag value larger than this is skipped. Loudness values are a few dozen bytes.
+const MAX_TAG_BYTES: usize = 8 * 1024;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_PACKET_FRAMES: usize = 65_536;
 const MAX_PACKET_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CHANNELS: usize = 32;
 
 pub(crate) struct Decoder {
+    tags: Tags,
+    rate: Option<u32>,
     reader: Box<dyn FormatReader>,
     codec: Box<dyn AudioDecoder>,
     track_id: u32,
@@ -55,13 +60,26 @@ impl Decoder {
         if file.metadata().map_err(open_reason)?.len() > MAX_FILE_BYTES {
             return Err(UnsupportedFormat);
         }
+        // Tags are read for their loudness values only. Pictures are never kept.
         let metadata_options = MetadataOptions::default()
-            .limit_tag_bytes(Limit::Maximum(0))
+            .limit_tag_bytes(Limit::Maximum(MAX_TAG_BYTES))
             .limit_visual_bytes(Limit::Maximum(0));
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let reader = symphonia::default::get_probe()
+        let mut reader = symphonia::default::get_probe()
             .probe(&Hint::new(), stream, Default::default(), metadata_options)
             .map_err(|_| UnsupportedFormat)?;
+        let mut tags = Tags::default();
+        {
+            let mut log = reader.metadata();
+            loop {
+                if let Some(revision) = log.current() {
+                    tags.merge(Tags::read(revision));
+                }
+                if log.pop().is_none() {
+                    break;
+                }
+            }
+        }
         let track = reader
             .default_track(TrackType::Audio)
             .ok_or(UnsupportedFormat)?;
@@ -89,6 +107,8 @@ impl Decoder {
             .map_err(|_| DecodeFailed)?;
 
         Ok(Self {
+            tags,
+            rate: params.sample_rate,
             track_id: track.id,
             time_base: track.time_base,
             reader,
@@ -100,6 +120,16 @@ impl Decoder {
             source_rate: None,
             eof: false,
         })
+    }
+
+    /// The loudness tags the file carries.
+    pub(crate) fn tags(&self) -> Tags {
+        self.tags
+    }
+
+    /// The sample rate the file declares, if it does.
+    pub(crate) fn rate(&self) -> Option<u32> {
+        self.rate
     }
 
     pub(crate) fn seek(&mut self, position_ms: u32) -> Result<(), UnavailableReason> {

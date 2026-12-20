@@ -240,8 +240,8 @@ export function onPlayerChange(opts = {}) {
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
  const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, artKey(s.art), appleCreditKey(s)] : 0, S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : u && u.apple ? 'a|' + artKey(u.art) : 0; }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickTag(e.key) ? '*' + pickTag(e.key).label : '')), S.locked, side, autoplayNotice()]);
  if (key !== lastNPKey) { lastNPKey = key; renderNP(); }
- // Local-only settings lock while an Apple Music song plays: an open Settings window follows the song.
- const appleNow = !!(s && s.apple);
+ // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
+ const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
  renderBar(); renderFullscreen(); renderMini(); markPlaying(); applyAccent(); renderSideCover();
  if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});

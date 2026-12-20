@@ -229,6 +229,14 @@ test('settings the engine cannot honour are disabled and show what Banana really
     for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     assert.ok(lockOf(key) === lock && lock.note, key + ' has a note');
   }
+  // The equalizer and normalization belong to a host that plays the audio. Without its word they are locked and show nothing applied.
+  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+    const found = controls(html, key);
+    assert.ok(found.length >= 1, key + ' has a control');
+    for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
+  }
+  assert.equal(lockOf('eq').note, LATER_NOTE);
+  assert.equal(controls(html, 'eqBands').length, 10, 'one slider for each band');
   assert.match(controls(html, 'gapless')[0], /aria-checked="true"/, 'gapless shows the engine\'s real behaviour');
   assert.match(controls(html, 'crossfade')[0], /aria-checked="false"/);
   assert.match(controls(html, 'eq')[0], /aria-checked="false"/);

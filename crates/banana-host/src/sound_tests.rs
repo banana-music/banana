@@ -1,0 +1,306 @@
+//! The equalizer and loudness choices: what the router accepts, remembers, passes to the
+//! engine, and refuses while a streaming source plays.
+
+use super::*;
+use banana_core::ids::EntryId;
+use banana_core::player::PlayerReport;
+use banana_core::sound::{EqPreset, LoudnessSource, Normalization, SoundSettings};
+use banana_playback::{EngineError, EngineKind};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Shared {
+    sound: Vec<SoundSettings>,
+    loudness: Loudness,
+}
+
+/// An engine that shapes its own sound, like the native one, and records what it is told.
+struct ShapingEngine(Arc<Mutex<Shared>>);
+
+impl PlaybackEngine for ShapingEngine {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Native
+    }
+
+    fn apply(&mut self, _command: &PlayerCommand) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn drain_reports(&mut self) -> Vec<PlayerReport> {
+        Vec::new()
+    }
+
+    fn set_sound(&mut self, sound: &SoundSettings) {
+        self.0.lock().unwrap().sound.push(*sound);
+    }
+
+    fn shapes_sound(&self) -> bool {
+        true
+    }
+
+    fn loudness(&self) -> Loudness {
+        self.0.lock().unwrap().loudness
+    }
+}
+
+fn router() -> (Router, Arc<Mutex<Shared>>) {
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let router = Router::with_local(
+        Box::new(ShapingEngine(shared.clone())),
+        LocalLibrary::default(),
+    );
+    (router, shared)
+}
+
+fn set(router: &mut Router, change: SoundChange) -> Vec<Outbound> {
+    router.relay(Inbound::SetSound(change))
+}
+
+fn sound_of(messages: &[Outbound]) -> SoundSnapshot {
+    messages
+        .iter()
+        .find_map(|message| match message {
+            Outbound::Settings(snapshot) => Some(snapshot.sound.clone()),
+            _ => None,
+        })
+        .expect("a settings answer")
+}
+
+fn rock() -> SoundChange {
+    SoundChange {
+        eq_on: Some(true),
+        preset: Some(EqPreset::Rock),
+        ..SoundChange::default()
+    }
+}
+
+#[test]
+fn the_engine_that_plays_local_files_is_offered_the_sound_choices() {
+    let (mut router, _) = router();
+    let sound = router.settings_snapshot().sound;
+    assert!(sound.available);
+    assert_eq!(sound.lock, None);
+    assert!(!sound.eq_on);
+    assert_eq!(sound.preset, EqPreset::Flat);
+    assert_eq!(sound.normalization, Normalization::Off);
+    assert_eq!(sound.bands, banana_core::sound::BAND_HZ);
+    // The same answer goes to a page that asks.
+    let answer = router.relay(Inbound::RequestSettings);
+    assert_eq!(sound_of(&answer), sound);
+}
+
+#[test]
+fn a_change_is_saved_passed_to_the_engine_and_answered_with_the_new_state() {
+    let (mut router, shared) = router();
+    let answer = set(&mut router, rock());
+    let sound = sound_of(&answer);
+    assert!(sound.eq_on);
+    assert_eq!(sound.preset, EqPreset::Rock);
+    assert_eq!(sound.steps, EqPreset::Rock.steps().unwrap());
+
+    let saved = router.take_prefs_to_save().expect("the change is saved");
+    assert!(saved.sound.eq_on);
+    assert_eq!(saved.sound.preset, EqPreset::Rock);
+    assert_eq!(
+        shared.lock().unwrap().sound.last().copied(),
+        Some(saved.sound)
+    );
+
+    // Saying the same thing again changes nothing, saves nothing and calls the engine no more.
+    let calls = shared.lock().unwrap().sound.len();
+    let _ = set(&mut router, rock());
+    assert!(router.take_prefs_to_save().is_none());
+    assert_eq!(shared.lock().unwrap().sound.len(), calls);
+}
+
+#[test]
+fn fields_that_are_not_sent_stay_as_they_were_and_custom_is_kept_beside_a_named_preset() {
+    let (mut router, shared) = router();
+    let _ = set(
+        &mut router,
+        SoundChange {
+            custom: Some([3, 0, 0, 0, 0, 0, 0, 0, 0, -3]),
+            ..SoundChange::default()
+        },
+    );
+    let _ = set(&mut router, rock());
+    let _ = set(
+        &mut router,
+        SoundChange {
+            normalization: Some(Normalization::Album),
+            ..SoundChange::default()
+        },
+    );
+    let sound = sound_of(&[Outbound::Settings(router.settings_snapshot())]);
+    assert!(sound.eq_on);
+    assert_eq!(sound.preset, EqPreset::Rock);
+    assert_eq!(sound.custom, [3, 0, 0, 0, 0, 0, 0, 0, 0, -3]);
+    assert_eq!(sound.normalization, Normalization::Album);
+    // The engine got the curve of the preset, not the saved custom one.
+    let last = shared.lock().unwrap().sound.last().copied().unwrap();
+    assert_eq!(last.applied(), EqPreset::Rock.steps().unwrap());
+}
+
+#[test]
+fn a_custom_curve_is_clamped_by_the_host_too() {
+    let (mut router, shared) = router();
+    let _ = set(
+        &mut router,
+        SoundChange {
+            eq_on: Some(true),
+            preset: Some(EqPreset::Custom),
+            custom: Some([127, -128, 30, -30, 0, 0, 0, 0, 0, 24]),
+            ..SoundChange::default()
+        },
+    );
+    let last = shared.lock().unwrap().sound.last().copied().unwrap();
+    assert_eq!(last.applied(), [24, -24, 24, -24, 0, 0, 0, 0, 0, 24]);
+}
+
+#[test]
+fn saved_choices_reach_the_engine_at_startup_without_being_saved_again() {
+    let (mut router, shared) = router();
+    let chosen = SoundSettings {
+        eq_on: true,
+        preset: EqPreset::Custom,
+        custom: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        normalization: Normalization::Track,
+    };
+    router.set_preferences(banana_store::Preferences {
+        sound: chosen,
+        ..banana_store::Preferences::default()
+    });
+    assert_eq!(shared.lock().unwrap().sound.last().copied(), Some(chosen));
+    assert!(router.take_prefs_to_save().is_none());
+    let sound = router.settings_snapshot().sound;
+    assert_eq!(sound.custom, chosen.custom);
+    assert_eq!(sound.normalization, Normalization::Track);
+}
+
+#[test]
+fn an_out_of_range_saved_curve_is_clamped_before_it_reaches_the_engine() {
+    let (mut router, shared) = router();
+    router.set_preferences(banana_store::Preferences {
+        sound: SoundSettings {
+            eq_on: true,
+            preset: EqPreset::Custom,
+            custom: [99; 10],
+            ..SoundSettings::default()
+        },
+        ..banana_store::Preferences::default()
+    });
+    let last = shared.lock().unwrap().sound.last().copied().unwrap();
+    assert_eq!(last.custom, [24; 10]);
+}
+
+#[test]
+fn the_choices_are_refused_while_soundcloud_plays_and_the_page_is_told_why() {
+    let (mut router, shared) = router();
+    router.soundcloud.active = Some(EntryId::from_raw(1));
+    let answer = set(&mut router, rock());
+    assert!(matches!(
+        answer[0],
+        Outbound::Error {
+            code: IpcError::NotAllowed
+        }
+    ));
+    let sound = sound_of(&answer);
+    assert_eq!(sound.lock, Some(SoundLock::SoundCloud));
+    assert!(!sound.eq_on, "nothing was stored");
+    assert!(router.take_prefs_to_save().is_none());
+    assert!(shared.lock().unwrap().sound.is_empty());
+}
+
+#[test]
+fn the_choices_are_refused_while_apple_music_plays() {
+    let (mut router, shared) = router();
+    router.apple.active = Some(EntryId::from_raw(2));
+    let answer = set(&mut router, rock());
+    assert!(matches!(
+        answer[0],
+        Outbound::Error {
+            code: IpcError::NotAllowed
+        }
+    ));
+    assert_eq!(sound_of(&answer).lock, Some(SoundLock::Apple));
+    assert!(router.take_prefs_to_save().is_none());
+    assert!(shared.lock().unwrap().sound.is_empty());
+}
+
+#[test]
+fn saved_choices_stay_and_apply_again_when_local_playback_returns() {
+    let (mut router, shared) = router();
+    let _ = set(&mut router, rock());
+    router.soundcloud.active = Some(EntryId::from_raw(1));
+    let locked = router.settings_snapshot().sound;
+    assert_eq!(locked.lock, Some(SoundLock::SoundCloud));
+    assert!(
+        locked.eq_on,
+        "the saved choice is shown as it is, not erased"
+    );
+    router.soundcloud.active = None;
+    assert_eq!(router.settings_snapshot().sound.lock, None);
+    let change = SoundChange {
+        normalization: Some(Normalization::Track),
+        ..SoundChange::default()
+    };
+    assert!(matches!(
+        set(&mut router, change)[..],
+        [Outbound::Settings(_)]
+    ));
+    assert_eq!(
+        shared.lock().unwrap().sound.last().unwrap().normalization,
+        Normalization::Track
+    );
+}
+
+#[test]
+fn nothing_is_offered_in_the_demo_or_with_an_engine_that_does_not_shape_sound() {
+    for mut router in [
+        Router::new(HostMode::Demo),
+        Router::with_local(
+            Box::new(FakePlaybackEngine::new(FakeScript::default())),
+            LocalLibrary::default(),
+        ),
+    ] {
+        let sound = router.settings_snapshot().sound;
+        assert!(!sound.available);
+        let answer = set(&mut router, rock());
+        assert!(matches!(
+            answer[0],
+            Outbound::Error {
+                code: IpcError::NotAllowed
+            }
+        ));
+        assert!(router.take_prefs_to_save().is_none());
+        assert!(!router.settings_snapshot().sound.eq_on);
+    }
+}
+
+#[test]
+fn a_tick_tells_the_page_once_when_the_loudness_source_or_the_lock_changes() {
+    let (mut router, shared) = router();
+    let settings = |messages: &[Outbound]| {
+        messages
+            .iter()
+            .filter(|m| matches!(m, Outbound::Settings(_)))
+            .count()
+    };
+    assert_eq!(settings(&router.tick(10)), 0);
+    shared.lock().unwrap().loudness = Loudness {
+        source: LoudnessSource::Tags,
+        album_fallback: true,
+    };
+    let first = router.tick(20);
+    assert_eq!(settings(&first), 1);
+    let sound = sound_of(&first);
+    assert_eq!(sound.loudness.source, LoudnessSource::Tags);
+    assert!(sound.loudness.album_fallback);
+    assert_eq!(settings(&router.tick(30)), 0, "told once");
+
+    router.soundcloud.active = Some(EntryId::from_raw(1));
+    let locked = router.tick(40);
+    assert_eq!(settings(&locked), 1);
+    assert_eq!(sound_of(&locked).lock, Some(SoundLock::SoundCloud));
+    assert_eq!(settings(&router.tick(50)), 0);
+}

@@ -1,5 +1,6 @@
 //! Device preferences: an allowlisted JSON document with clamping and reset-on-bad-input.
 
+use banana_core::sound::SoundSettings;
 use serde::{Deserialize, Serialize};
 
 /// Whether the listener wants their Apple library indexed into local search.
@@ -27,6 +28,9 @@ pub struct Preferences {
     /// Media keys control playback. Files written before this field existed
     /// load as `true`.
     pub media_keys: bool,
+    /// The equalizer and loudness normalization for local playback. Files written before
+    /// these existed load with the equalizer off and normalization off.
+    pub sound: SoundSettings,
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
@@ -42,6 +46,7 @@ impl Default for Preferences {
             tour_dismissed: false,
             close_to_tray: true,
             media_keys: true,
+            sound: SoundSettings::default(),
             prefer_embedded_art: true,
         }
     }
@@ -96,6 +101,7 @@ pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
                         return (defaults, Some(PrefsWarning::ResetToDefaults));
                     }
                     prefs.volume = prefs.volume.min(100);
+                    prefs.sound = prefs.sound.sanitized();
                     (prefs, None)
                 }
                 Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
@@ -110,6 +116,7 @@ pub fn save_prefs(b: &mut dyn PrefsBackend, p: &Preferences) -> std::io::Result<
     let normalized = Preferences {
         schema: 1,
         volume: p.volume.min(100),
+        sound: p.sound.sanitized(),
         ..p.clone()
     };
     let bytes = serde_json::to_vec(&normalized).map_err(|_| {

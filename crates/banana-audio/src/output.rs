@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,9 +8,18 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use banana_core::sound::{BANDS, Loudness, Normalization, SoundSettings};
+
+use crate::dsp::{Equalizer, Limiter};
+use crate::loudness::{Norm, loudness_from_status};
 use crate::{ManualClock, SinkFactory};
 
-const MAX_CHANNELS: usize = 32;
+/// Time the loudness gain takes to settle on a new value, in seconds.
+const LOUDNESS_RAMP_SECONDS: f64 = 0.01;
+/// The same for gains that arrive while their song is already playing, so the level eases over
+/// about a second instead of jumping.
+const LATE_LOUDNESS_RAMP_SECONDS: f64 = 0.4;
+pub(crate) const MAX_CHANNELS: usize = 32;
 const IDLE: Duration = Duration::from_millis(2);
 
 #[derive(Clone, Copy)]
@@ -29,18 +38,69 @@ impl Format {
 pub(crate) struct Frame {
     pub(crate) generation: u64,
     pub(crate) index: u64,
+    /// The loudness gains of the song this frame belongs to.
+    norm: Norm,
     samples: [f32; MAX_CHANNELS],
 }
 
 impl Frame {
-    pub(crate) fn new(generation: u64, index: u64, samples: &[f32]) -> Self {
+    pub(crate) fn new(generation: u64, index: u64, samples: &[f32], norm: Norm) -> Self {
         let mut frame = Self {
             generation,
             index,
+            norm,
             samples: [0.0; MAX_CHANNELS],
         };
         frame.samples[..samples.len()].copy_from_slice(samples);
         frame
+    }
+}
+
+/// The listener's sound choices, written by the engine handle and read by the output thread.
+pub(crate) struct SoundControls {
+    /// Counts changes, so the output thread knows when to read the rest again.
+    rev: AtomicU32,
+    steps: [AtomicI8; BANDS],
+    mode: AtomicU8,
+    /// What the output thread last played: the loudness source and fallback flag.
+    status: AtomicU8,
+}
+
+impl Default for SoundControls {
+    fn default() -> Self {
+        Self {
+            rev: AtomicU32::new(0),
+            steps: std::array::from_fn(|_| AtomicI8::new(0)),
+            mode: AtomicU8::new(0),
+            status: AtomicU8::new(0),
+        }
+    }
+}
+
+impl SoundControls {
+    pub(crate) fn set(&self, sound: &SoundSettings) {
+        for (slot, step) in self.steps.iter().zip(sound.applied()) {
+            slot.store(step, Ordering::Relaxed);
+        }
+        let mode = match sound.normalization {
+            Normalization::Off => 0,
+            Normalization::Track => 1,
+            Normalization::Album => 2,
+        };
+        self.mode.store(mode, Ordering::Relaxed);
+        self.rev.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn mode(&self) -> Normalization {
+        match self.mode.load(Ordering::Relaxed) {
+            1 => Normalization::Track,
+            2 => Normalization::Album,
+            _ => Normalization::Off,
+        }
+    }
+
+    pub(crate) fn loudness(&self) -> Loudness {
+        loudness_from_status(self.status.load(Ordering::Relaxed))
     }
 }
 
@@ -49,6 +109,7 @@ pub(crate) struct Controls {
     pub(crate) playing: AtomicBool,
     pub(crate) generation: AtomicU64,
     pub(crate) gain: AtomicU32,
+    pub(crate) sound: SoundControls,
 }
 
 impl Default for Controls {
@@ -58,7 +119,98 @@ impl Default for Controls {
             playing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             gain: AtomicU32::new(1.0_f32.to_bits()),
+            sound: SoundControls::default(),
         }
+    }
+}
+
+/// The share of the distance to a new gain covered by each frame, for a ramp with this time constant.
+fn smoothing(seconds: f64, rate: u32) -> f32 {
+    (1.0 - (-1.0 / (seconds * f64::from(rate))).exp()) as f32
+}
+
+/// The equalizer, the loudness gain and the limiter, run on every frame the listener hears.
+/// While the equalizer is flat and normalization is off, a frame passes untouched.
+struct Shaper {
+    rev: Option<u32>,
+    mode: Normalization,
+    eq: Equalizer,
+    limiter: Limiter,
+    gain: f32,
+    smoothing: f32,
+    late_smoothing: f32,
+    status: u8,
+}
+
+impl Shaper {
+    fn new(format: Format) -> Self {
+        Self {
+            rev: None,
+            mode: Normalization::Off,
+            eq: Equalizer::new(format.rate),
+            limiter: Limiter::new(format.rate),
+            gain: 1.0,
+            smoothing: smoothing(LOUDNESS_RAMP_SECONDS, format.rate),
+            late_smoothing: smoothing(LATE_LOUDNESS_RAMP_SECONDS, format.rate),
+            status: 0,
+        }
+    }
+
+    /// Reads the controls again when they changed.
+    fn sync(&mut self, controls: &SoundControls) {
+        let rev = controls.rev.load(Ordering::Acquire);
+        if self.rev == Some(rev) {
+            return;
+        }
+        self.rev = Some(rev);
+        let mut steps = [0; BANDS];
+        for (step, slot) in steps.iter_mut().zip(&controls.steps) {
+            *step = slot.load(Ordering::Relaxed);
+        }
+        self.eq.set_steps(&steps);
+        self.mode = controls.mode();
+    }
+
+    fn active(&self) -> bool {
+        self.mode != Normalization::Off || !self.eq.is_flat() || self.gain != 1.0
+    }
+
+    fn process(&mut self, samples: &mut [f32], norm: &Norm, controls: &SoundControls) {
+        let status = norm.status();
+        if status != self.status {
+            self.status = status;
+            controls.status.store(status, Ordering::Relaxed);
+        }
+        if !self.active() {
+            self.limiter.reset();
+            return;
+        }
+        for sample in samples.iter_mut() {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
+        let target = match self.mode {
+            Normalization::Off => 1.0,
+            Normalization::Track => norm.track,
+            Normalization::Album => norm.album,
+        };
+        let smoothing = if norm.late {
+            self.late_smoothing
+        } else {
+            self.smoothing
+        };
+        self.gain += (target - self.gain) * smoothing;
+        if (target - self.gain).abs() < 1e-5 {
+            self.gain = target;
+        }
+        if self.gain != 1.0 {
+            for sample in samples.iter_mut() {
+                *sample *= self.gain;
+            }
+        }
+        self.eq.process(samples);
+        self.limiter.process(samples);
     }
 }
 
@@ -89,6 +241,7 @@ struct Render {
     target_gain: f32,
     gain_step: f32,
     ramp_left: u32,
+    shaper: Shaper,
 }
 
 impl Render {
@@ -105,6 +258,7 @@ impl Render {
             target_gain: gain,
             gain_step: 0.0,
             ramp_left: 0,
+            shaper: Shaper::new(format),
         };
         (
             render,
@@ -120,6 +274,7 @@ impl Render {
         let generation = self.controls.generation.load(Ordering::Acquire);
         let playing = self.controls.playing.load(Ordering::Acquire);
         self.update_gain_target();
+        self.shaper.sync(&self.controls.sound);
 
         // Discard old writes even during pause, so a seek can refill the ring.
         while self
@@ -148,10 +303,18 @@ impl Render {
                 last = Some((frame.index, offset + 1));
             }
             let gain = self.next_gain();
+            let mut shaped = frame.as_ref().map(|frame| frame.samples);
+            if let (Some(frame), Some(samples)) = (&frame, shaped.as_mut()) {
+                self.shaper.process(
+                    &mut samples[..self.format.channels],
+                    &frame.norm,
+                    &self.controls.sound,
+                );
+            }
             for (channel, sample) in output.iter_mut().enumerate() {
-                let value = frame
+                let value = shaped
                     .as_ref()
-                    .map_or(0.0, |frame| frame.samples[channel] * gain);
+                    .map_or(0.0, |samples| samples[channel] * gain);
                 *sample = T::from_sample(if value.is_finite() {
                     value.clamp(-1.0, 1.0)
                 } else {
@@ -346,4 +509,72 @@ fn build<T: SizedSample + FromSample<f32>>(
         },
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_core::sound::LoudnessSource;
+
+    fn track_shaper() -> (Shaper, SoundControls) {
+        let controls = SoundControls::default();
+        controls.set(&SoundSettings {
+            normalization: Normalization::Track,
+            ..SoundSettings::default()
+        });
+        let mut shaper = Shaper::new(Format {
+            rate: 48_000,
+            channels: 2,
+        });
+        shaper.sync(&controls);
+        (shaper, controls)
+    }
+
+    /// Plays `frames` frames of a constant 0.05 and returns the gain after each one.
+    fn run(shaper: &mut Shaper, controls: &SoundControls, norm: &Norm, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|_| {
+                let mut frame = [0.05_f32, 0.05];
+                shaper.process(&mut frame, norm, controls);
+                shaper.gain
+            })
+            .collect()
+    }
+
+    fn measured(late: bool) -> Norm {
+        Norm {
+            track: 2.8,
+            album: 2.8,
+            source: LoudnessSource::Measured,
+            album_fallback: true,
+            late,
+        }
+    }
+
+    #[test]
+    fn a_gain_that_arrives_late_is_eased_in_and_never_jumps() {
+        let (mut shaper, controls) = track_shaper();
+        let unmeasured = Norm::with_source(LoudnessSource::Measuring);
+        run(&mut shaper, &controls, &unmeasured, 4_800);
+        assert_eq!(
+            shaper.gain, 1.0,
+            "a song being measured plays at its own level"
+        );
+        let gains = run(&mut shaper, &controls, &measured(true), 48_000 * 3);
+        let biggest_step = gains
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0_f32, f32::max);
+        assert!(biggest_step < 0.001, "{biggest_step}");
+        assert!(gains[480] < 1.1, "a tenth of a second in: {}", gains[480]);
+        assert!(gains.windows(2).all(|pair| pair[1] >= pair[0]));
+        assert!((gains.last().unwrap() - 2.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_gain_known_at_the_start_of_a_song_is_applied_at_once() {
+        let (mut shaper, controls) = track_shaper();
+        let gains = run(&mut shaper, &controls, &measured(false), 4_800);
+        assert!((gains.last().unwrap() - 2.8).abs() < 0.01);
+    }
 }

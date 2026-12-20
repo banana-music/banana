@@ -1819,7 +1819,15 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
                 "folders": [],
                 "scan": {"state": "idle", "songs": 0,
-                         "skipped": {"unsupported": 0, "unreadable": 0, "overCap": 0}}
+                         "skipped": {"unsupported": 0, "unreadable": 0, "overCap": 0}},
+                "sound": {
+                    "available": false, "lock": null, "eqOn": false, "preset": "flat",
+                    "steps": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    "custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    "normalization": "off",
+                    "loudness": {"source": "idle", "albumFallback": false},
+                    "bands": [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+                }
             }),
             "{mode:?}"
         );

@@ -1324,3 +1324,144 @@ fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_with_no_ap
     core.shutdown().unwrap();
     worker.join().unwrap();
 }
+
+// ---- The equalizer and loudness choices on the core thread ----------------
+
+use banana_core::sound::{EqPreset, Loudness, Normalization, SoundSettings};
+use banana_playback::{EngineError, EngineKind, PlaybackEngine};
+use banana_store::{PrefsBackend, load_prefs};
+
+#[derive(Clone, Default)]
+struct SoundLog(Arc<Mutex<Vec<SoundSettings>>>);
+
+/// An engine that shapes sound like the native one and writes down what it is told.
+struct ShapingEngine(SoundLog);
+
+impl PlaybackEngine for ShapingEngine {
+    fn kind(&self) -> EngineKind {
+        EngineKind::Native
+    }
+
+    fn apply(&mut self, _command: &banana_core::player::PlayerCommand) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn drain_reports(&mut self) -> Vec<banana_core::player::PlayerReport> {
+        Vec::new()
+    }
+
+    fn set_sound(&mut self, sound: &SoundSettings) {
+        self.0.0.lock().unwrap().push(*sound);
+    }
+
+    fn shapes_sound(&self) -> bool {
+        true
+    }
+
+    fn loudness(&self) -> Loudness {
+        Loudness::default()
+    }
+}
+
+/// One prefs file shared by two runs of the core, like a restart.
+#[derive(Clone, Default)]
+struct SharedPrefs(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl PrefsBackend for SharedPrefs {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn write_atomic(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        *self.0.lock().unwrap() = Some(bytes.to_vec());
+        Ok(())
+    }
+}
+
+fn start_sound_core(
+    scratch: &Scratch,
+    prefs: Preferences,
+    store: SharedPrefs,
+    log: SoundLog,
+) -> (
+    CoreHandle,
+    thread::JoinHandle<()>,
+    mpsc::Receiver<CoreEvent>,
+) {
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (mut library, _) = setup(scratch, &[&root], ScanCache::default(), scanner);
+    library.engine = Box::new(move |_| Box::new(ShapingEngine(log)));
+    let (events_tx, events) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn_with_library(
+        HostMode::Demo,
+        prefs,
+        Box::new(store),
+        Some(library),
+        move |event| events_tx.send(event).is_ok(),
+        |_| {},
+    )
+    .unwrap();
+    (core, worker, events)
+}
+
+#[test]
+fn the_sound_choices_reach_the_engine_are_saved_and_come_back_after_a_restart() {
+    let scratch = Scratch::new("sound-restart");
+    let store = SharedPrefs::default();
+    let log = SoundLog::default();
+    let (core, worker, events) =
+        start_sound_core(&scratch, Preferences::default(), store.clone(), log.clone());
+    core.send(ui_frame(
+        "setSound",
+        json!({"eqOn": true, "preset": "jazz", "normalization": "album"}),
+    ))
+    .unwrap();
+    let settings = wait_settings(&events, |s| s.sound.eq_on);
+    assert!(settings.sound.available);
+    assert_eq!(settings.sound.preset, EqPreset::Jazz);
+    assert_eq!(settings.sound.normalization, Normalization::Album);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+
+    let chosen = SoundSettings {
+        eq_on: true,
+        preset: EqPreset::Jazz,
+        custom: [0; 10],
+        normalization: Normalization::Album,
+    };
+    assert_eq!(log.0.lock().unwrap().last().copied(), Some(chosen));
+    let (saved, warning) = load_prefs(&store);
+    assert_eq!(warning, None);
+    assert_eq!(saved.sound, chosen);
+
+    // A new run loads the file, hands it to a new engine and shows it to the page.
+    let second_scratch = Scratch::new("sound-restart-2");
+    let second_log = SoundLog::default();
+    let (core, worker, events) =
+        start_sound_core(&second_scratch, saved, store.clone(), second_log.clone());
+    core.send(ui_frame("requestSettings", json!({}))).unwrap();
+    let settings = wait_settings(&events, |s| s.sound.available);
+    assert_eq!(settings.sound.preset, EqPreset::Jazz);
+    assert_eq!(settings.sound.normalization, Normalization::Album);
+    assert!(settings.sound.eq_on);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    assert_eq!(second_log.0.lock().unwrap().last().copied(), Some(chosen));
+}
+
+#[test]
+fn the_demo_refuses_the_sound_choices_and_saves_nothing() {
+    let (core, worker, events, _indexes) = {
+        let scratch = Scratch::new("sound-demo");
+        let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+        start_core(&scratch, &[], ScanCache::default(), scanner)
+    };
+    core.send(ui_frame("setSound", json!({"eqOn": true})))
+        .unwrap();
+    let settings = wait_settings(&events, |_| true);
+    assert!(!settings.sound.available);
+    assert!(!settings.sound.eq_on);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}

@@ -3,6 +3,7 @@
 //! The host is the only source of truth. The page sends `setSetting` or
 //! `setVolume` or `requestSettings` and renders the `settings` reply.
 
+use banana_core::sound::{BANDS, EqPreset, Loudness, Normalization, Steps};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +59,48 @@ pub enum ScanStatus {
     Failed,
 }
 
+/// A change to the sound choices. Only the fields that are present change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundChange {
+    pub eq_on: Option<bool>,
+    pub preset: Option<EqPreset>,
+    /// The Custom curve, in half decibels, one value per band.
+    pub custom: Option<Steps>,
+    pub normalization: Option<Normalization>,
+}
+
+/// The streaming source that keeps the sound choices from applying.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundLock {
+    /// Apple Music plays through its own player.
+    Apple,
+    /// SoundCloud plays in its own embedded player.
+    SoundCloud,
+}
+
+/// What the page needs to draw the equalizer and normalization controls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundSnapshot {
+    /// True when Banana's own engine plays the audio. In the demo nothing is played.
+    pub available: bool,
+    /// Set while a streaming source is playing, because its audio does not pass through Banana.
+    pub lock: Option<SoundLock>,
+    pub eq_on: bool,
+    pub preset: EqPreset,
+    /// The curve of the selected preset in half decibels, whether or not the equalizer is on.
+    pub steps: Steps,
+    /// The saved Custom curve.
+    pub custom: Steps,
+    pub normalization: Normalization,
+    /// Where the loudness of the song playing now comes from.
+    pub loudness: Loudness,
+    /// Band centres in hertz.
+    pub bands: [u32; BANDS],
+}
+
 /// The host's complete answer about settings. Sent for `requestSettings`,
 /// after settings or volume commands, and when a scan finishes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -77,6 +120,7 @@ pub struct SettingsSnapshot {
     /// Folder roots as display text only. Empty until local folders exist.
     pub folders: Vec<PlainText>,
     pub scan: ScanStatus,
+    pub sound: SoundSnapshot,
 }
 
 /// The settings locked off while nothing controls them: every one of them without a shell, as in tests and the demo.
