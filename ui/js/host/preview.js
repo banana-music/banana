@@ -25,7 +25,12 @@ export const Sim = {
  prev() { noteSongDirection('prev'); if (position() > 3000 || !this.hist.length) { S.posMs = 0; S.at = performance.now(); this.sync(); return; } if (S.cur) S.up.unshift(S.cur); S.cur = this.entry(this.hist.pop()); S.posMs = 0; S.at = performance.now(); S.playing = true; this.sync(); },
  seek(ms) { S.posMs = ms; S.at = performance.now(); this.sync(); },
  jump(key) { noteSongDirection('next'); const i = S.up.findIndex(e => e.key === key); if (i < 0) return; if (S.cur) this.hist.push(S.cur.song); S.cur = S.up[i]; S.up = S.up.slice(i + 1); S.posMs = 0; S.playing = true; S.at = performance.now(); this.sync(); played(S.cur.song); },
- remove(key) { S.up = S.up.filter(e => e.key !== key); this.sync(); },
+ remove(key) { this.removeMany([key]); },
+ removeMany(keys) {
+  const gone = new Set(keys);
+  S.up = S.up.filter(e => !gone.has(e.key));
+  this.sync();
+ },
  // Moves queue entry `key` to index `to` of Up next (the drag reorder); insert() puts new songs at an index.
  moveTo(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },
  insert(ids, at) { S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...ids.map(id => this.entry(id))); this.sync(); },

@@ -75,8 +75,10 @@ function pumpQueueJobs() {
   if (job.atomic && job.sent === 0 && job.tracks.length > budget && budget < QUEUE_CAP) break;
   const take = Math.min(budget, job.tracks.length - job.sent);
   for (let n = 0; n < take; n++) {
-   const track = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
-   send(job.op, job.op === 'playNextRun' ? {track, join: job.sent > 0} : {track});
+   const item = job.tracks[job.reverse ? job.tracks.length - 1 - job.sent : job.sent];
+   if (job.op === 'remove') send('remove', {entry: item});
+   else if (job.op === 'playNextRun') send('playNextRun', {track: item, join: job.sent > 0});
+   else send(job.op, {track: item});
    job.sent++;
   }
   budget -= take;
@@ -235,6 +237,12 @@ export const A = {
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
  remove(key) { if (live) send('remove', {entry: key}); else Sim.remove(key); },
+ removeMany(keys) {
+  if (!keys.length) return;
+  if (keys.length === 1) return A.remove(keys[0]);
+  if (!live) { Sim.removeMany(keys); return; }
+  queueTracks('remove', keys, quiet(keys.length, 'removed', keys.length + ' songs removed from Up next'));
+ },
  // Moves a queue entry so it sits just before entry `beforeKey` (null: at the end of its own zone), for the drag reorder and the
  // keyboard step. The core moves entries only inside a zone (Play next picks, one collection source, the Add to queue tail). A live
  // host with the moveTo op does the whole move in ONE command: one Undo step and one notice however far the song travels (a

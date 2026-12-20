@@ -360,3 +360,34 @@ test('a cancelled long list leaves no folded toast behind: a later Play next and
  assert.match(toastEl.innerHTML, /3 songs will play next/);
  reset();
 });
+
+test('removing a long selection uses queue entry ids and respects the bridge budget', async () => {
+ reset();
+ const keys = Array.from({length: 65}, (_, i) => 90 + i);
+ A.removeMany(keys);
+ assert.equal(env.calls.length, 60);
+ await waitForCalls(keys.length, ['remove']);
+ assert.deepEqual(env.take(), keys.map(entry => ['remove', {entry}]));
+ for (const key of keys) onNotice({kind: {kind: 'removed', title: 'Track ' + key}});
+ assert.match(env.el('#toast').innerHTML, /65 songs removed from Up next/);
+});
+
+test('batch playback ignores unavailable entries and keeps queue-only ids out of local playlists', async () => {
+ reset();
+ const selection = await import('../../ui/js/selection.js');
+ const batch = await import('../../ui/js/batch.js');
+ const [a, b] = ids;
+ Lib.songs.set('temp', {...song(b), id: 'temp', transient: true});
+ S.up = [
+  {song: a, key: 30, unavailable: 'fileMissing'},
+  {song: a, key: 31},
+  {song: 'temp', key: 32},
+  {song: a, key: 33}
+ ];
+ try {
+  selection.selectEvery(true);
+  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a]});
+  batch.queueSelected();
+  assert.deepEqual(env.take(), [a, b, a].map(id => ['addToEnd', {track: metaOf(id)}]));
+ } finally { selection.clearSel(); Lib.songs.delete('temp'); reset(); }
+});

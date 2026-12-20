@@ -1,3 +1,4 @@
+import {afterQueueRender} from '../selection.js';
 import {applyAccent} from '../appearance.js';
 import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
@@ -172,7 +173,7 @@ export function upFocusSpec(root) {
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  if (!(active && root && typeof root.contains === 'function' && root.contains(active) && active.dataset)) return null;
  const act = active.dataset.act;
- if (act !== 'removeQ' && act !== 'clearQ') return null;
+ if (act !== 'jump' && act !== 'removeQ' && act !== 'clearQ') return null;
  const row = typeof active.closest === 'function' ? active.closest('.uprow') : null;
  const siblings = row && row.parentNode && row.parentNode.children ? row.parentNode.children : [];
  return {act, key: active.dataset.key, row: Math.max(0, Array.prototype.indexOf.call(siblings, row))};
@@ -205,6 +206,7 @@ export function renderNP() {
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
  np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>';
+ afterQueueRender();
  restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {
   focusHideAfterClear = false;

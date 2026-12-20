@@ -1,3 +1,4 @@
+import {paintQueue} from '../selection.js';
 import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
@@ -304,6 +305,7 @@ function grow(list) {
  const more = S.up.slice(count, count + UP_NEXT_CAP);
  list.insertAdjacentHTML('beforeend', more.map((e, i) => upRowHtml(e, count + i, S.up)).join(''));
  upShown[which] = count + more.length;
+ paintQueue();
 }
 /* token -> 'visible' or 'near' (within one list height of what is on screen). */
 function onScreen() {

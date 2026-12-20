@@ -1,6 +1,6 @@
 /* ---------- Selection and reorder rules (pure) ----------
    The model behind multi-select (js/selection.js draws it) and behind every drag or keyboard reorder (js/reorder.js).
-   Rows are described by an ordered list of ids (the song ids on screen, top to bottom) and a row index. */
+   Rows are described by an ordered list of ids (one key per occurrence, top to bottom) and a row index. */
 
 /* The next selection after a click on row `at`. `sel` is {ids: Set, anchor: index | -1}.
    - plain click: only that row;
