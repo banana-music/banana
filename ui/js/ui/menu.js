@@ -47,15 +47,16 @@ export function openMenu(btn, items, opts = {}) {
  // offsetWidth/offsetHeight and the left/top we set are logical CSS pixels. Convert the anchor or pointer to the
  // same logical box as the menu's size and the logical viewport before clamping and writing left/top.
  const z = zoomFactor(store.settings.zoom) || 1;
- const raw = opts.at ? {left: opts.at.x, right: opts.at.x, top: opts.at.y, bottom: opts.at.y} : btn.getBoundingClientRect();
+ // `anchor` places the menu under another element than its opener (the search field for its source pill).
+ const raw = opts.at ? {left: opts.at.x, right: opts.at.x, top: opts.at.y, bottom: opts.at.y} : (opts.anchor || btn).getBoundingClientRect();
  const r = {left: raw.left / z, right: raw.right / z, top: raw.top / z, bottom: raw.bottom / z};
  const vw = innerWidth / z, vh = innerHeight / z;
  // The sidebar's sort and filter menu sits under the Playlists header flush with the window's left edge; its width and item size
  // are in components.css (reference 18).
- if (opts.align === 'side') m.dataset.kind = 'side'; else delete m.dataset.kind;
+ if (opts.align === 'side') m.dataset.kind = 'side'; else if (opts.kind) m.dataset.kind = opts.kind; else delete m.dataset.kind;
  m.style.maxHeight = '';
  const mw = m.offsetWidth, mh = m.offsetHeight;
- const gapBelow = opts.align === 'side' ? 7 : 6;
+ const gapBelow = opts.align === 'side' || opts.anchor ? 7 : 6;
  const gapAbove = 6;
  let x = opts.align === 'right' ? r.right - mw : r.left, y = (opts.at ? r.top : r.bottom + gapBelow);
  if (opts.align === 'side') x = 0; else x = clamp(x, 8, vw - mw - 8);

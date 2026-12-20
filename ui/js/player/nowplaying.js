@@ -200,7 +200,8 @@ export function renderNP() {
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
- $$('[data-song]').forEach(el => { const on = el.dataset.song === id; el.classList.toggle('playing', on); });
+ // A merged search row lists every version it stands for, and counts as playing when any of them plays.
+ $$('[data-song]').forEach(el => { const on = !!id && (el.dataset.song === id || (el.dataset.versions || '').split(' ').includes(id)); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
  // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
  $$('.bn-np').forEach(m => {

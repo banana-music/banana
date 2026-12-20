@@ -1,6 +1,6 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
-import {cardsPerRow, normalize, search} from '../logic/searchRanking.js';
+import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
 import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
@@ -9,7 +9,7 @@ import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
-import {openMenu} from '../ui/menu.js';
+import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
 import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
@@ -28,11 +28,23 @@ function searchText(q) {
  if (p.lyrics) return '';
  return p.freeText;
 }
-const logo = id => {
- const s = sources.find(x => x.id === id);
- return s ? `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="${s.logo}"/></svg>` : '';
+// The stacked layers mark of "All sources" in the source list (ALL_ICON in the design board).
+const ALL_ICON = 'M12 2 2 7l10 5 10-5-10-5zM2 12l10 5 10-5-2.2-1.1L12 14.8 4.2 10.9zM2 17l10 5 10-5-2.2-1.1L12 19.8 4.2 15.9z';
+const logo = (id, size = 15) => {
+ const path = id === 'all' ? ALL_ICON : sources.find(x => x.id === id)?.logo;
+ return path ? `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="${path}"/></svg>` : '';
 };
-const logos = x => (x.srcs || [x.src]).map(logo).join('');
+/* The services an item is on. A song's logos are in play order: with more than one, the first (the one it plays from) is
+   brighter than the rest. Screen readers hear the services by name. */
+const logos = (x, size = 12) => {
+ const ids = x.srcs || [x.src];
+ if (!ids.length || !ids.every(id => sources.some(s => s.id === id))) return '';
+ const merged = x.kind === 'song' && ids.length > 1;
+ const spoken = id => id === 'local' ? 'this computer' : sourceName(id);
+ const label = merged ? 'Plays from ' + spoken(ids[0]) + '. Also on ' + ids.slice(1).map(spoken).join(', ') : ids.map(sourceName).join(', ');
+ return `<span class="findLogos${merged ? ' lead' : ''}" role="img" aria-label="${esc(label)}">${ids.map(id => logo(id, size)).join('')}</span>`;
+};
+export const playFrom = () => cleanPlayFrom(store.settings.playFrom);
 export function searchCols() {
  const v = $('#view');
  return v?.clientWidth ? cardsPerRow(v.clientWidth - 2 * parseFloat(getComputedStyle(v).paddingLeft || 40)) : 1;
@@ -51,6 +63,10 @@ function recentHtml() {
  return '<section class="findRecentSec" aria-labelledby="recentHeading"><div class="findRecentHead"><h2 id="recentHeading">Recent searches</h2><button class="linkbtn" data-act="findRecentClear" data-fk="find-recent-clear" aria-label="Clear all recent searches">Clear all</button></div><div class="findRecent">' + items + '</div></section>';
 }
 
+/* A song's length in seconds, for telling the same song from two sources apart (see sameSong). Neither Apple Music search
+   results nor local files reach the page with an ISRC today, so they merge on title, artist and length. A song with no
+   known length never merges on title alone. */
+const lenOf = s => s && s.durationMs > 0 ? s.durationMs / 1000 : null;
 function catalog(q) {
  const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
  if (L.term === q) for (const id of L.results || []) ids.add(id);
@@ -69,7 +85,7 @@ function catalog(q) {
   const pop = Math.min(30, Math.max(0, Number(store.songPlays[id]) || 0));
   const al = Lib.albums.get(s.albumId);
   for (const k of ['artist:'+s.artistId,'album:'+s.albumId]) popularity.set(k, Math.max(popularity.get(k)||0,pop));
-  songs.push({id, title:s.title, artist:artistName(s), album:albumTitle(s), time:fmt(s.durationMs), src:'local', pop,
+  songs.push({id, title:s.title, artist:artistName(s), album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
    genre:al && typeof al.genre === 'string' ? al.genre.trim() : '', year:al ? yearOf(al) : ''});
  }
  for (const a of Lib.albums.values()) albums.push({...a, artist:artistName(a), year:yearOf(a), src:'local', pop:popularity.get('album:'+a.id)||0});
@@ -89,7 +105,7 @@ function catalog(q) {
   const pop = Math.max(0,30-2*index);
   if (kind === 'song') {
    const s = song(it.sid);
-   if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),src:'apple',pop});
+   if (s && it.availability === 'playable') songs.push({id:it.sid,title:s.title,artist:artistName(s),album:albumTitle(s),time:fmt(s.durationMs),len:lenOf(s),src:'apple',pop});
    return;
   }
   const base = {id:'apple:'+kind+':'+catalogId,ref:it.ref,art:it.art,src:'apple',pop,catalogId};
@@ -113,14 +129,34 @@ function cancelCatalog() {
  clearTimeout(catalogTimer);
  pendingTerm='';
 }
+export const searchSource = () => source;
+export const PLACEHOLDER = 'Search songs, artists, albums, playlists';
+/* The source pill at the start of the search field: all four logos overlapping for All sources, or the picked source's logo
+   and name. It names the filter for screen readers, and the field's placeholder follows it. */
+export function sourcePillHtml(id = source) {
+ const dots = (id === 'all' ? sources.map(s => s.id) : [id]).map(s => '<span class="srcdot">' + logo(s, 13) + '</span>').join('');
+ return '<span class="srcdots">' + dots + '</span>' + (id === 'all' ? '' : '<span class="srcname">' + esc(sourceName(id)) + '</span>') + icon('down', 2).replace('<svg', '<svg class="srcchev"');
+}
+export function renderSourcePill() {
+ const pill = $('#qSource'), q = $('#q');
+ if (pill) {
+  pill.innerHTML = sourcePillHtml();
+  pill.setAttribute('aria-label', 'Search in: ' + sourceName(source));
+  pill.dataset.source = source;
+ }
+ if (q) q.placeholder = source === 'all' ? PLACEHOLDER : 'Search ' + sourceName(source);
+}
+// The source picked in the field stays while a new query is typed; only the result type tab goes back to All.
 export function selectSource(id) {
+ if (!['all', ...sources.map(s => s.id)].includes(id)) return;
  if (id!==source) {
   source=id;
   sourceVersion++;
   cancelCatalog();
  }
- renderView({keepFocus:true});
- $('.find [data-act=findSource]')?.focus();
+ renderSourcePill();
+ if (route.name==='search') renderView({keepFocus:true});
+ $('#qSource')?.focus();
 }
 function scheduleCatalog(q) {
  const term = clipQuery(searchText(q));
@@ -183,20 +219,22 @@ function card(x, top = false) {
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"` : ''}>
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x)+meta}</span>
+ <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta}</span>
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
+// A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
+const versionsAttr = x => x.versions && x.versions.length > 1 ? ` data-versions="${esc(x.versions.map(v => v.id).join(' '))}"` : '';
 function rows(list, full) {
  const head = full ? '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>' : '';
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
   const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
-  return `<div class="findRow" data-song="${esc(x.id)}">
+  return `<div class="findRow" data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span><i aria-hidden="true">▂▆▄</i>${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
@@ -226,9 +264,16 @@ function localGenreHtml() {
  const chips = genres.map(g => '<button class="genrechip" data-act="findGenre" data-id="' + esc(g.name) + '" data-fk="genre-search-' + esc(g.key) + '" aria-label="Browse ' + esc(g.name) + ' in search">' + esc(g.name) + '<span>' + g.count + '</span></button>').join('');
  return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this PC</h2></div><div class="genrechips" role="group" aria-label="Browse on this PC genres">' + chips + '</div></section>';
 }
-export function resultsHtml(q, data, cols, filter='all', selected='all', status='') {
+/* Spotify and SoundCloud have no search in Banana yet (a SoundCloud link can still be pasted), and Apple Music search needs
+   the connected account. Picking one of them says so instead of looking like a search that found nothing. */
+function noSearchYet(id) {
+ if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
+ if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
+ return '';
+}
+export function resultsHtml(q, data, cols, filter='all', selected='all', status='', preferred=playFrom()) {
  const parsed = parseSearchQuery(q);
- const r = search(data,q,filter);
+ const r = search(data,q,filter,preferred);
  const {top,counts} = r;
  const active = counts[selected] ? selected : 'all';
  if (selected===tab && active!==selected) tab=active;
@@ -236,8 +281,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null,solo:true});
  const chips = tabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
- const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div>
- <button data-act="findSource" data-fk="findSource" aria-haspopup="menu" aria-expanded="false">${sourceName(filter)}${filter==='all'?sources.map(s=>logo(s.id)).join(''):logo(filter)}⌄</button></div>`;
+ const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
  const all = active === 'all';
  function section(t, items, title=cap(t)) {
   const list = all ? items.filter(x=>x!==top).slice(0,t==='songs'?4:cols) : items;
@@ -248,7 +292,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  }
  let body;
  if (r.lyricsUnavailable) body = '<div class="findEmpty findLyricsUnavailable"><h2>Lyrics search isn\'t available yet</h2><p>No lyrics source is connected, so Banana can\'t search lyric text. Remove the <b>lyrics:</b> filter to search titles, artists, albums and genres.</p></div>';
- else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. Try All sources.'}</div>`;
+ else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+'Try All sources.'}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + section('artists',r.artists) + section('playlists',[...r.yours,...r.others]) + section('albums',r.albums);
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);
@@ -378,7 +422,10 @@ export function searchAction(act,b) {
   }
   case 'findTab': selectTab(b.dataset.tab); break;
   case 'findSource':
-   openMenu(b,['all',...sources.map(s=>s.id)].map(id=>({id,label:sourceName(id)+(['soundcloud','spotify'].includes(id) || (id==='apple' && !viewOn('search')) ? ' (disconnected)' : ''),icon:logo(id),checked:id===source})),{align:'right',onPick:selectSource});
+   if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; }
+   // A 240px list 7px under the whole field, left aligned with it, with the plain source names of the design. A source
+   // Banana cannot search yet says so in the results when it is picked (see noSearchYet).
+   openMenu(b,['all',...sources.map(s=>s.id)].map(id=>({id,label:sourceName(id),icon:logo(id,16),checked:id===source})),{anchor:b.closest?.('.search') || b,kind:'source',onPick:selectSource});
    break;
   default: return false;
  }

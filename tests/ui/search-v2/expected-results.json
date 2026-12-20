@@ -1,0 +1,342 @@
+{
+ "cases": [
+  {
+   "query": "His World",
+   "source": "all",
+   "playFrom": "apple",
+   "top": "song:s2",
+   "songs": [
+    "s2 [apple, spotify, local]",
+    "s3 [apple, spotify]",
+    "s6 [spotify]",
+    "s1 [apple, spotify]",
+    "s8 [spotify]",
+    "s4 [apple]",
+    "s5 [spotify]",
+    "s7 [apple]",
+    "s9 [soundcloud]",
+    "s10 [apple]",
+    "s16 [local]"
+   ],
+   "artists": [
+    "crush40",
+    "nwtb",
+    "thai",
+    "littlev",
+    "ali",
+    "matty",
+    "kairi",
+    "laura",
+    "allie",
+    "dinnick"
+   ],
+   "albums": [
+    "allie",
+    "littlev",
+    "anime",
+    "sth1",
+    "bestc40",
+    "gotta",
+    "gotta2",
+    "spin3",
+    "remix",
+    "laura",
+    "d3"
+   ],
+   "yours": [
+    "y2017(2)",
+    "yrock(1)",
+    "ydemo(1)"
+   ],
+   "others": [
+    "sc1(2)",
+    "am1(2)",
+    "sp1(2)",
+    "am2(1)",
+    "sp2(2)"
+   ],
+   "counts": {
+    "songs": 11,
+    "artists": 10,
+    "albums": 11,
+    "playlists": 8
+   }
+  },
+  {
+   "query": "His World",
+   "source": "all",
+   "playFrom": "spotify",
+   "top": "song:s2b",
+   "songs": [
+    "s2b [spotify, apple, local]",
+    "s11 [spotify, apple]",
+    "s6 [spotify]",
+    "s1b [spotify, apple]",
+    "s8 [spotify]",
+    "s4 [apple]",
+    "s5 [spotify]",
+    "s7 [apple]",
+    "s9 [soundcloud]",
+    "s10 [apple]",
+    "s16 [local]"
+   ],
+   "artists": [
+    "crush40",
+    "nwtb",
+    "thai",
+    "littlev",
+    "ali",
+    "matty",
+    "kairi",
+    "laura",
+    "allie",
+    "dinnick"
+   ],
+   "albums": [
+    "allie",
+    "littlev",
+    "anime",
+    "sth1",
+    "bestc40",
+    "gotta",
+    "gotta2",
+    "spin3",
+    "remix",
+    "laura",
+    "d3"
+   ],
+   "yours": [
+    "y2017(2)",
+    "yrock(1)",
+    "ydemo(1)"
+   ],
+   "others": [
+    "sc1(2)",
+    "am1(2)",
+    "sp1(2)",
+    "am2(1)",
+    "sp2(2)"
+   ],
+   "counts": {
+    "songs": 11,
+    "artists": 10,
+    "albums": 11,
+    "playlists": 8
+   }
+  },
+  {
+   "query": "His World",
+   "source": "spotify",
+   "playFrom": "apple",
+   "top": "song:s2b",
+   "songs": [
+    "s2b [spotify]",
+    "s6 [spotify]",
+    "s11 [spotify]",
+    "s1b [spotify]",
+    "s8 [spotify]",
+    "s5 [spotify]"
+   ],
+   "artists": [
+    "crush40",
+    "nwtb",
+    "littlev",
+    "matty",
+    "kairi",
+    "allie"
+   ],
+   "albums": [
+    "allie",
+    "littlev",
+    "gotta2",
+    "spin3"
+   ],
+   "yours": [],
+   "others": [
+    "sp1(1)",
+    "sp2(2)"
+   ],
+   "counts": {
+    "songs": 6,
+    "artists": 6,
+    "albums": 4,
+    "playlists": 2
+   }
+  },
+  {
+   "query": "His World",
+   "source": "local",
+   "playFrom": "apple",
+   "top": "song:s2c",
+   "songs": [
+    "s2c [local]",
+    "s16 [local]"
+   ],
+   "artists": [],
+   "albums": [],
+   "yours": [
+    "ydemo(1)"
+   ],
+   "others": [],
+   "counts": {
+    "songs": 2,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 1
+   }
+  },
+  {
+   "query": "crush",
+   "source": "all",
+   "playFrom": "apple",
+   "top": "artist:crush40",
+   "songs": [
+    "s12 [apple, spotify]",
+    "s2 [apple, spotify, local]",
+    "s13 [apple]",
+    "s15 [apple]",
+    "s14 [spotify]"
+   ],
+   "artists": [
+    "crush40"
+   ],
+   "albums": [
+    "bestc40",
+    "unleash"
+   ],
+   "yours": [
+    "yrock(3)",
+    "y2017(2)",
+    "yfav(1)"
+   ],
+   "others": [
+    "am2(4)",
+    "am1(4)",
+    "sp1(2)"
+   ],
+   "counts": {
+    "songs": 5,
+    "artists": 1,
+    "albums": 2,
+    "playlists": 6
+   }
+  },
+  {
+   "query": "crush",
+   "source": "spotify",
+   "playFrom": "apple",
+   "top": "artist:crush40",
+   "songs": [
+    "s12b [spotify]",
+    "s2b [spotify]",
+    "s14 [spotify]"
+   ],
+   "artists": [
+    "crush40"
+   ],
+   "albums": [
+    "unleash"
+   ],
+   "yours": [
+    "yrock(1)"
+   ],
+   "others": [
+    "sp1(1)"
+   ],
+   "counts": {
+    "songs": 3,
+    "artists": 1,
+    "albums": 1,
+    "playlists": 2
+   }
+  },
+  {
+   "query": "his world",
+   "source": "soundcloud",
+   "playFrom": "apple",
+   "top": "playlist:sc1",
+   "songs": [
+    "s9 [soundcloud]"
+   ],
+   "artists": [
+    "dinnick"
+   ],
+   "albums": [
+    "d3"
+   ],
+   "yours": [],
+   "others": [
+    "sc1(1)"
+   ],
+   "counts": {
+    "songs": 1,
+    "artists": 1,
+    "albums": 1,
+    "playlists": 1
+   }
+  },
+  {
+   "query": "zzzz",
+   "source": "all",
+   "playFrom": "apple",
+   "top": null,
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 0
+   }
+  },
+  {
+   "query": "",
+   "source": "all",
+   "playFrom": "apple",
+   "top": null,
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 0
+   }
+  },
+  {
+   "query": "musicas",
+   "source": "all",
+   "playFrom": "apple",
+   "top": "playlist:yfav",
+   "songs": [],
+   "artists": [],
+   "albums": [],
+   "yours": [
+    "yfav(0)"
+   ],
+   "others": [],
+   "counts": {
+    "songs": 0,
+    "artists": 0,
+    "albums": 0,
+    "playlists": 1
+   }
+  }
+ ],
+ "cardsPerRow": [
+  [
+   1540,
+   8
+  ],
+  [
+   1180,
+   6
+  ]
+ ]
+}

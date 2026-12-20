@@ -1,4 +1,26 @@
-.topbar .search{width:480px;height:44px;border-radius:22px;min-width:0}
+/* The search field (search v2): source pill, divider, search icon, text and the clear button, left to right. Its colors are
+   tokens (tokens.css). */
+.topbar .search{width:520px;height:44px;border-radius:22px;min-width:0;padding:0 8px 0 6px}
+.topbar .search>svg{position:static;flex:none;width:16px;height:16px}
+.topbar .search input{padding:0 40px 0 8px;font-size:15px}
+.qdiv{flex:none;width:1px;height:20px;margin:0 10px 0 8px;background:var(--q-div)}
+.srcpill{display:flex;align-items:center;gap:6px;flex:none;height:32px;padding:0 8px 0 6px;border-radius:16px;background:var(--src-pill);color:var(--text);font-size:13px;font-weight:600;transition:background var(--t-fast)}
+.srcpill:hover,.srcpill[aria-expanded="true"]{background:var(--src-pill-on)}
+.srcdots{display:flex;align-items:center}
+.srcdot{display:flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;border-radius:50%;background:var(--src-dot);box-shadow:0 0 0 2px var(--src-ring);color:var(--text-soft)}
+.srcdot+.srcdot{margin-left:-7px}
+.srcdot svg{width:13px;height:13px}
+.srcname{white-space:nowrap}
+.srcpill .srcchev{flex:none;width:14px;height:14px;color:var(--faint)}
+/* The source list opens under the field: 240px wide, 40px rows, 16px logos and a yellow check on the chosen source. */
+.menu[data-kind="source"]{width:240px}
+.menu[data-kind="source"] [role^="menuitem"]{height:40px;font-weight:600}
+.menu[data-kind="source"] .mi-ic,.menu[data-kind="source"] .mi-ic svg{width:16px;height:16px;color:var(--faint)}
+.menu[data-kind="source"] .tick{color:var(--accent-text)}
+/* A song's services in play order: the one it plays from is brighter when there is more than one. */
+.findLogos{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--faint)}
+.findLogos svg{display:block;flex:none}
+.findLogos.lead svg:first-child{color:var(--text-soft)}
 #qClear{position:absolute;right:8px;width:28px;height:28px;border-radius:50%;background:var(--hover2);font-size:20px;text-align:center}
 .find{container-type:inline-size;padding-top:2px}
 .find h1{font-size:40px;line-height:1.2;overflow-wrap:anywhere}
@@ -26,7 +48,6 @@
 .findFilters button span{color:var(--faint);font-size:12px}
 .findFilters button[aria-selected=true]:enabled{background:var(--text);color:var(--bg)}
 .findFilters button[aria-selected=true] span{color:var(--circle-off)}
-.findFilters>button{margin-left:auto}
 .findPair{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px}
 .find>section+section,.findPair+section{margin-top:44px}
 .findHeading{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
@@ -47,7 +68,6 @@
 .findMeta,.findMatch{display:flex;gap:6px;align-items:center;color:var(--text2);font-size:13px}
 .findMatch{margin-top:4px;color:var(--faint)}
 .findMatch.own{color:var(--accent-text)}
-.menu:has([data-mi="soundcloud"]){width:240px}
 @media(prefers-reduced-motion:no-preference){
  .app:has(.find):not(.no-np) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
  @keyframes findPanel{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
@@ -90,9 +110,9 @@
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);overflow-wrap:anywhere}
 .findEmpty h2{font-size:26px;color:var(--text);margin-bottom:12px}
-@container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.findFilters>button{margin-left:0}.find h1{font-size:32px}}
+@container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters button{padding:0 10px}.findTop strong{font-size:24px}}
-@media(prefers-reduced-motion:reduce){.findPlay{transition:none}}
+@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}}
 .findSuggestBar,.findActiveTags,.findFieldHelp{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .findSuggestBar{margin-top:14px}
 .findActiveTags,.findFieldHelp{margin-top:12px}
