@@ -7,7 +7,7 @@ import {go, route, setRoute} from '../router.js';
 import {Lib, albumTitle, artistName, artistSongs, song, store} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
-import {icon} from '../ui/icons.js';
+import {MARK_SMALL, icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
@@ -235,7 +235,7 @@ function rows(list, full) {
   const s = song(x.id);
   const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc ? overflowBtn(x.title || s.title) : '');
   return `<div class="findRow" data-song="${esc(x.id)}"${versionsAttr(x)}>
-   <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span><i aria-hidden="true">▂▆▄</i>${icon('play')}</button>
+   <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
    <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? artistLinkHtml(s) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>

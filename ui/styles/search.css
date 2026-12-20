@@ -26,12 +26,13 @@
 .find h1{font-size:40px;line-height:1.2;overflow-wrap:anywhere}
 .find h2{font-size:24px;line-height:30px}
 .findFilters,.findRecent,.findFilters [role=tablist]{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.findFilters [role=tablist]{gap:8px}
 .findFilters{margin:22px 0 32px}
 .findRecentHead{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:22px 0 14px}
 .findRecentHead h2{min-width:0}
 .findRecentHead .linkbtn{flex:none;font-size:13px;font-weight:600}
 .findRecent{margin:0 0 32px}
-.findFilters button{display:flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;height:36px;border-radius:18px;background:var(--hover);font-weight:600;font-size:13px}
+.findFilters button{display:flex;align-items:center;justify-content:center;gap:7px;padding:0 16px;height:36px;border-radius:18px;background:var(--hover);font-weight:600;font-size:14px}
 .findRecentItem{display:inline-flex;align-items:center;max-width:100%;min-width:0;height:40px;border-radius:20px;background:var(--hover);overflow:hidden}
 .findRecentItem:hover,.findRecentItem:focus-within{background:var(--hover2)}
 .findRecent .findRecentChip,.findRecent .findRecentRemove{display:flex;align-items:center;justify-content:center;background:transparent;font-weight:600;font-size:13px;border-radius:0}
@@ -45,13 +46,13 @@
 .findRecent .findRecentRemove:focus-visible{border-radius:0 20px 20px 0;outline:2px solid var(--text);outline-offset:-2px}
 .findFilters button:hover:enabled{background:var(--hover2)}
 .findFilters button:disabled{opacity:.4}
-.findFilters button span{color:var(--faint);font-size:12px}
+.findFilters button span{color:var(--faint);font-size:13px}
 .findFilters button[aria-selected=true]:enabled{background:var(--text);color:var(--bg)}
 .findFilters button[aria-selected=true] span{color:var(--circle-off)}
 .findPair{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px}
 .find>section+section,.findPair+section{margin-top:44px}
 .findHeading{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
-.findHeading button{font-weight:600;color:var(--text2);font-size:13px}
+.findHeading button{font-weight:600;color:var(--text2);font-size:14px;padding:0 4px}
 .findHeading button:hover{text-decoration:underline}
 .findGrid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:28px 24px}
 .findCard{position:relative;min-width:0}
@@ -66,7 +67,7 @@
 .findCard.artist:not(.findTop) .findMeta{justify-content:center}
 .findOpen strong{display:block;font-size:15px;margin:14px 0 4px;font-weight:600}
 .findMeta,.findMatch{display:flex;gap:6px;align-items:center;color:var(--text2);font-size:13px}
-.findMatch{margin-top:4px;color:var(--faint)}
+.findMatch{margin-top:4px;color:var(--faint);font-size:12px;font-weight:600}
 .findMatch.own{color:var(--accent-text)}
 @media(prefers-reduced-motion:no-preference){
  .app:has(.find):not(.no-np) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
@@ -85,11 +86,13 @@
 .findTop .findOpen{height:100%;padding:24px 92px 24px 24px;text-align:left}
 .findTop .findArt{width:112px;margin:0!important}
 .findTop strong{font:700 32px/1.2 var(--display);margin:18px 0 8px}
+.findTop .findMeta{font-size:14px;gap:8px}
+.findTop .findMeta>b{font-weight:700}
 .findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}
 .findTop .findHeart{position:absolute;top:22px;right:22px;width:36px;height:36px;background:var(--hover);z-index:1}
 .findTop .findHeart svg{width:19px;height:19px}
 .findCard .findPlay:hover{transform:scale(1.06)}
-.findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:13px}
+.findRow{display:grid;grid-template-columns:40px minmax(0,1fr) 44px 68px;gap:14px;height:64px;align-items:center;padding:0 14px;border-radius:10px;color:var(--text2);font-size:14px;font-variant-numeric:tabular-nums}
 .full .findRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px 68px}
 .findRow .heart{justify-self:center}
 .findRow .findacts{display:flex;align-items:center;justify-content:flex-end;gap:2px}
@@ -103,12 +106,14 @@
 .findTrack>div{min-width:0}
 .findTrack>div>button{display:block;max-width:100%;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
 .findNum,.findHead>span:first-child{display:grid;place-items:center;height:100%}
-.findNum svg,.findNum i,.playing .findNum span,.findRow:hover .findNum span{display:none}
-.findRow:hover .findNum svg{display:block;width:16px;color:var(--text)}
-.playing:not(:hover) .findNum i{display:block;font-style:normal;font-size:10px}
+.findNum svg,.playing .findNum span,.findRow:hover .findNum span{display:none}
+.findRow:hover .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
+/* The playing song shows the brand mark in place of its number, as the other song lists do. */
+.playing:not(:hover) .findNum .bn-np{display:block}
+:root.light .findNum .bn-np g{fill:var(--accent-text)}
 .playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
-.findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0}
-.findEmpty{text-align:center;margin-top:120px;color:var(--text2);overflow-wrap:anywhere}
+.findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
+.findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}
 .findEmpty h2{font-size:26px;color:var(--text);margin-bottom:12px}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters button{padding:0 10px}.findTop strong{font-size:24px}}

@@ -88,6 +88,7 @@ test('a merged row shows every logo in play order, the first brighter, and plays
  assert.match(row('s2'), /data-versions="s2 s2b s2c"/, 'the row knows its versions, so it counts as playing when any of them plays');
  assert.match(row('s2'), /<span class="findLogos lead" role="img" aria-label="Plays from Apple Music\. Also on Spotify, this computer">(<svg[^]*?<\/svg>){3}<\/span>/);
  assert.match(row('s2'), /data-act="playTop" data-ctx="search" data-id="s2"/);
+ assert.match(row('s2'), /<span>\d+<\/span><svg class="bn-np bn-np--s"/, 'the brand mark takes the number\'s place while the song plays');
  assert.match(row('s6'), /<span class="findLogos" role="img" aria-label="Spotify">/, 'a song on one service has no bright first logo');
  assert.doesNotMatch(row('s6'), /data-versions/);
  assert.equal((html.match(/data-song="s2b"/g) || []).length, 0, 'the Spotify copy is not a second row');

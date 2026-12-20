@@ -205,7 +205,7 @@ export function markPlaying() {
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
  // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
  $$('.bn-np').forEach(m => {
-  const row = typeof m.closest === 'function' ? m.closest('tr[data-song]') : null;
+  const row = typeof m.closest === 'function' ? m.closest('tr[data-song]') || m.closest('.findRow') : null;
   m.classList.toggle('is-playing', !!(S.playing && (!row || row.classList.contains('playing'))));
  });
 }
