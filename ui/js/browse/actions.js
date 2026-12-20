@@ -105,7 +105,6 @@ export function removeApplePlaylist(item) {
  syncAppleSidebar();
  return true;
 }
-export function isApplePlaylistSaved(item) { return !!savedPlaylistFor(savedRecords(), item, savedRefs, livePlaylistCards()); }
 
 function removeSavedById(id) {
  const saved = savedRecords();

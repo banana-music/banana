@@ -93,7 +93,6 @@ export function exitMini() {
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
  return true;
 }
-export function toggleMini() { return active ? exitMini() : enterMini(); }
 export function setMiniPinned(on) {
  store.miniOnTop = !!on; save();
  cache.win = undefined;

@@ -128,8 +128,6 @@ export function openSongContextMenu(id, at, opts = {}) {
  else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;
 }
-/* Older callers keep the same song menu at a pointer position. */
-export function songMenu(id, at) { return openSongContextMenu(id, at); }
 
 /* ---------- Likes, library, playlists ---------- */
 /* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple

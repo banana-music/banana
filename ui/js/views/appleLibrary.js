@@ -3,7 +3,6 @@ import {AB, announceLoading, browseSupported, colOf, ensureLiked, ensureLibrary,
 import {SECTION_VIEWS, activeSection, cleanLibSection, favoritesState, sectionsFor, sectionLabel, sectionMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
-import {plural} from '../logic/util.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';

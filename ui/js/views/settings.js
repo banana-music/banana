@@ -1,4 +1,4 @@
-import {AP, appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
+import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';

@@ -58,9 +58,6 @@ export function joinWords(words) {
  if (list.length === 2) return list[0] + ' and ' + list[1];
  return list.slice(0, -1).join(', ') + ' and ' + list.at(-1);
 }
-export function serviceListLabel(services) {
- return joinWords(orderServices(services).map(s => SERVICE_NAMES[s]));
-}
 export function playlistFooter(p, lookup) {
  const services = playlistServices(p, lookup);
  if (playlistSource(p) === 'banana') {
@@ -157,10 +154,6 @@ export function playlistMatch(title, query) {
   off = next;
  }
  return at < 0 ? null : {at, len: Math.max(1, end - at)};
-}
-export function searchPlaylists(list, query) {
- const q = String(query || '').trim();
- return q ? list.filter(p => playlistMatch(p.title, q)) : list.slice();
 }
 
 /* Grouped by service: one section per connected service in model order, then Banana-owned local
