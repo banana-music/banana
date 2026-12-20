@@ -190,6 +190,69 @@ fn cache_round_trip_reuses_unchanged_records_and_discards_bad_files() {
     assert!(ScanCache::load(&temp.0).records.is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_file_held_locked_by_another_program_is_busy_not_cached_and_found_once_released() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    let temp = TempDir::new();
+    let music = temp.path().join("music");
+    fs::create_dir(&music).unwrap();
+    let song = music.join("01.ogg");
+    fs::write(&song, wav()).unwrap();
+    fs::write(music.join("02.ogg"), b"not music").unwrap();
+    let art = temp.path().join("art");
+    let cancel = AtomicBool::new(false);
+
+    // A writer that does not share the file: it counts as unreadable this time, and is not remembered.
+    let held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&song)
+        .unwrap();
+    let locked = scan(
+        std::slice::from_ref(&music),
+        &ScanCache::default(),
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(locked.library.songs.len(), 0);
+    assert_eq!(locked.busy, 1);
+    assert_eq!(
+        locked.skipped.unreadable, 2,
+        "the locked file and the broken one"
+    );
+    assert!(
+        !locked
+            .cache
+            .records
+            .keys()
+            .any(|path| path.ends_with("01.ogg"))
+    );
+
+    // Released without any change to its size or time: the next scan with the same cache finds it.
+    drop(held);
+    let released = scan(
+        std::slice::from_ref(&music),
+        &locked.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(released.library.songs.len(), 1);
+    assert_eq!(released.busy, 0);
+    // A file that is really broken stays remembered as broken.
+    assert_eq!(released.skipped.unreadable, 1);
+    assert!(
+        released
+            .cache
+            .records
+            .keys()
+            .any(|path| path.ends_with("02.ogg"))
+    );
+}
+
 #[test]
 fn progress_can_cancel_between_files() {
     let temp = TempDir::new();

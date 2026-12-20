@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -663,6 +663,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::PlayNext,
         OpName::PlayNextRun,
         OpName::AddToEnd,
+        OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
         OpName::ResolveKeepQueue,
@@ -700,6 +701,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleRetry,
         OpName::AppleSearch,
         OpName::AppleArtist,
+        OpName::AppleArtistPlay,
         OpName::AppleMix,
         OpName::AppleBrowse,
         OpName::AppleHiResArt,
@@ -716,7 +718,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         .filter(|&op| allowed(Sender::Ui, op))
         .map(|op| wire_name(&op))
         .collect();
-    assert_eq!(actual.len(), 45);
+    assert_eq!(actual.len(), expected.len());
     assert_eq!(
         actual
             .into_iter()
@@ -752,6 +754,21 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         IpcError::Schema
     );
     assert_eq!(run("addToEnd", json!({})).unwrap_err(), IpcError::Schema);
+    let apple_track =
+        json!({"identity": {"catalog": "123"}, "title": "Artist song", "artist": "Artist"});
+    let (_, message) = run("appendArtistTrack", json!({"track": apple_track})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::AppendArtistTrack { .. })
+    ));
+    assert_eq!(
+        run(
+            "appendArtistTrack",
+            json!({"track": apple_track, "extra": true})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
     // A page cannot choose the core origin: AddToEnd carries only a track.
     let mut with_origin = json!({"track": track, "origin": "queued"});
     assert_eq!(
@@ -826,6 +843,7 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
     for (sender, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
         for (op, payload) in [
             ("addToEnd", json!({"track": track})),
+            ("appendArtistTrack", json!({"track": apple_track})),
             ("move", json!({"entry": 7, "direction": "up"})),
             ("remove", json!({"entry": 7})),
             ("clearQueue", json!({})),
@@ -941,8 +959,10 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     for (key, wire) in [
         (SettingKey::KeepInTray, "keepInTray"),
         (SettingKey::MediaKeys, "mediaKeys"),
+        (SettingKey::Resume, "resume"),
         (SettingKey::OpenAtStartup, "openAtStartup"),
         (SettingKey::PreferEmbedded, "preferEmbedded"),
+        (SettingKey::WatchFolders, "watchFolders"),
     ] {
         for value in [true, false] {
             match decode(&set("ui", json!({"key": wire, "value": value})), Sender::Ui) {
@@ -1212,8 +1232,10 @@ fn settings_serialize_to_the_agreed_json() {
         mode: LibMode::Demo,
         keep_in_tray: true,
         media_keys: true,
+        resume: true,
         open_at_startup: false,
         prefer_embedded: true,
+        watch_folders: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1228,7 +1250,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1644,6 +1666,7 @@ fn apple_outbound_messages_have_exact_json() {
     // The artist page, its pictures, its failure and the artist references.
     let cid = |id: &str| banana_core::ids::CatalogId::new(id).unwrap();
     let page = Outbound::AppleArtistPage {
+        play_excluded: Vec::new(),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1683,6 +1706,7 @@ fn apple_outbound_messages_have_exact_json() {
                 {"id": "2002", "name": "Second", "reference": {"provider": "appleMusic", "namespace": "catalog", "kind": "album", "id": "d7"}}]}})
     );
     let full = Outbound::AppleArtistPage {
+        play_excluded: Vec::new(),
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),

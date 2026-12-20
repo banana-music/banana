@@ -139,6 +139,7 @@ const BROWSE_SPECS = {
   libraryAlbumTracks: { required: ['id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   libraryArtistAlbums: { required: ['id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   catalogAlbumTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
+  catalogArtistAlbums: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   catalogPlaylistTracks: { required: ['storefront', 'id'], optional: [], maxLimit: 100, defaultLimit: 25 },
   genres: { required: ['storefront'], optional: [], maxLimit: 20, defaultLimit: 20 },
   charts: { required: ['storefront'], optional: ['genre'], maxLimit: 200, defaultLimit: 10 },

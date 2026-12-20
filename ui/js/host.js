@@ -19,7 +19,7 @@ import {onAppleArtistArt, onAppleArtistFailed, onAppleArtistPage, onAppleTrackAr
 import {cancelAutoplay, onAppleMix, onAppleMixFailed, onQueueSnapshot, onRadioConnection, wantRelated, cancelRelated} from './radio.js';
 import {onAppleBrowseArt, onAppleBrowseFailed, onAppleBrowseMeta, onAppleBrowsePage, onAppleBrowseState} from './appleBrowse.js';
 import {onAppleHiResArt} from './appleHiRes.js';
-import {WIRE} from './logic/appleWire.js';
+import {WIRE, cleanMix} from './logic/appleWire.js';
 
 // The only module that talks to the desktop host (window.banana), plus the silent demo engine.
 /* ---------- Player model: preview engine or the Rust host ---------- */
@@ -54,6 +54,24 @@ export function quiet(n, kind, text) {
      songs are queued first and Next plays them in order while the rest of the list is still loading. */
 const queueJobs = [];
 let queueTimer = 0;
+let artistPlay = null;
+export const addingArtistSongs = id => artistPlay?.artist === id;
+function onArtistPlay(payload) {
+ const page = cleanMix(payload);
+ if (!page || page.request !== artistPlay?.request) return;
+ const tracks = page.tracks.filter(track => {
+  const id = track.identity.catalog;
+  if (artistPlay.ids.has(id)) return false;
+  artistPlay.ids.add(id);
+  return true;
+ });
+ if (tracks.length) queueTracks('appendArtistTrack', tracks);
+ if (payload.done === true) {
+  const {artist} = artistPlay;
+  artistPlay = null;
+  if (route.name === 'appleArtist' && route.id === artist) renderView({keepFocus: true});
+ }
+}
 function queueTracks(op, tracks, group = null) {
  if (!tracks.length) return;
  const job = {op, tracks, group, sent: 0, reverse: false, atomic: false};
@@ -85,6 +103,11 @@ function pumpQueueJobs() {
    never sent, says nothing, and only waits briefly for the notices of the songs that did go out, so a later action's notices
    and Undo are never swallowed by it. */
 function cancelQueueJobs() {
+ if (artistPlay) {
+  const {artist} = artistPlay;
+  artistPlay = null;
+  if (route.name === 'appleArtist' && route.id === artist) renderView({keepFocus: true});
+ }
  const now = performance.now();
  for (const job of queueJobs) {
   const g = job.group;
@@ -203,6 +226,14 @@ export const A = {
   const group = quiet(tracks.length, 'added', src ? 'Playing ' + src.title : '');
   const m = metaOf(ids[at]); if (m) send('playNow', {track: m, origin: 'pick'});
   queueTracks('playNext', tracks, group);
+  if (m && src?.kind === 'appleArtist' && !shuffle && !pick) {
+   const request = send(WIRE.in.artistPlay, {artist: src.id});
+   if (Number.isSafeInteger(request)) {
+    const queued = S.up.map(entry => metaOf(entry.song)?.identity?.catalog);
+    artistPlay = {request, artist: src.id, ids: new Set([...queued, ...ids.map(id => metaOf(id)?.identity?.catalog)])};
+    if (route.name === 'appleArtist' && route.id === src.id) renderView({keepFocus: true});
+   }
+  }
  },
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
@@ -296,7 +327,7 @@ export const A = {
   Sim.insert(ids, at);
   toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue');
  },
- clear() { cancelAutoplay(); if (!S.up.length) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ clear() { cancelAutoplay(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -567,6 +598,7 @@ export function onBridge(m) {
    case WIRE.out.artistPage: onAppleArtistPage(m.payload); break;
    case WIRE.out.artistArt: onAppleArtistArt(m.payload); break;
    case WIRE.out.artistFailed: onAppleArtistFailed(m.payload); break;
+   case WIRE.out.artistPlay: onArtistPlay(m.payload); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;
    case WIRE.out.trackArtists: onAppleTrackArtists(m.payload); break;

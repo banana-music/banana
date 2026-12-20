@@ -151,7 +151,7 @@ function liveQueue() {
  return np;
 }
 
-test('Up next rows end with the duration, Remove under it and a drag grip, and have no arrows', () => {
+test('Up next rows place the grip before the cover and share one slot for duration and Remove', () => {
  const np = liveQueue();
  assert.ok(!/moveUp|moveDown|upacts/.test(np), 'the arrow buttons are gone');
  const controls = [...np.matchAll(/<button class="upact" data-act="(removeQ)"([^>]*)>/g)].map(m => m[2]);
@@ -159,11 +159,12 @@ test('Up next rows end with the duration, Remove under it and a drag grip, and h
  for (const [i, key] of [[0, '101'], [1, '102'], [2, '103'], [3, '104'], [4, '105']]) {
   assert.match(controls[i], new RegExp('data-key="' + key + '" aria-label="Remove Song \\d+ from Up next" title="Remove from queue"'));
  }
- // Each row: the song, the more button, then one end block: [duration over Remove] and the grip to its right.
+  // Each row starts with the drag hint, and ends with one slot for duration and Remove.
  const rows = np.split('class="uprow').slice(1);
  assert.equal(rows.length, 5);
  for (const r of rows) {
-  assert.match(r, /<\/button><span class="upend"><span class="upside"><span class="tm">[^<]*<\/span><button class="upact" data-act="removeQ"[^>]*>[^]*?<\/button><\/span><span class="upgrip" aria-hidden="true" title="Drag to reorder"><\/span><\/span><\/div>/);
+   assert.match(r, /<button class="upbtn"[^>]*><span class="upgrip" aria-hidden="true"><\/span><span class="art/);
+   assert.match(r, /<\/button><span class="upend"><span class="upside"><span class="tm">[^<]*<\/span><button class="upact" data-act="removeQ"[^>]*>[^]*?<\/button><\/span><\/span><\/div>/);
   assert.equal((r.match(/class="upgrip"/g) || []).length, 1, 'one grip a row');
  }
  assert.match(np, /<button class="linkbtn" data-act="clearQ">Clear<\/button>/);

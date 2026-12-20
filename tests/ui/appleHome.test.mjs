@@ -1153,7 +1153,7 @@ test('a late browse cover for the song already playing redraws the player at onc
     assert.match(bar(), new RegExp('<img alt="" src="' + escRe(ART1) + '"'));
     // A song in Up next gets its cover in the list beside it.
     bart(rec, 'b9-1', 'w1-1-952', ART2);
-    assert.match(np(), new RegExp('<div class="uprow" role="listitem" data-song="' + escRe(queued) + '"><button class="upbtn"[^>]*><span class="art "><img alt="" src="' + escRe(ART2) + '"'));
+    assert.match(np(), new RegExp('<div class="uprow" role="listitem" data-song="' + escRe(queued) + '"><button class="upbtn"[^>]*><span class="upgrip" aria-hidden="true"></span><span class="art "><img alt="" src="' + escRe(ART2) + '"'));
     // A song the player does not show changes nothing there.
     const before = np();
     bart(rec, 'b9-2', 'w1-1-953', ART2);

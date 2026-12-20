@@ -28,6 +28,8 @@ pub struct Preferences {
     /// Media keys control playback. Files written before this field existed
     /// load as `true`.
     pub media_keys: bool,
+    /// Bring back the last local song, its position and Up next, paused, when Banana opens again. On until the user turns it off.
+    pub resume: bool,
     /// The equalizer and loudness normalization for local playback. Files written before
     /// these existed load with the equalizer off and normalization off.
     pub sound: SoundSettings,
@@ -36,6 +38,8 @@ pub struct Preferences {
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
+    /// Scan the library again when files change in a saved music folder. Off until the user turns it on.
+    pub watch_folders: bool,
 }
 
 impl Default for Preferences {
@@ -48,9 +52,11 @@ impl Default for Preferences {
             tour_dismissed: false,
             close_to_tray: true,
             media_keys: true,
+            resume: true,
             sound: SoundSettings::default(),
             output_device: None,
             prefer_embedded_art: true,
+            watch_folders: false,
         }
     }
 }

@@ -13,8 +13,6 @@ import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu} from '../ui/menu.js';
 
-export const APP_VERSION = '0.0.0';
-
 /* ---------- Settings ---------- */
 export const SECTIONS = [
  ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
@@ -27,12 +25,11 @@ export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, 
 export const LOCK_NOTE = 'Not adjustable in the demo yet.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-// The scanner does not do these yet, so each shows what it really does and cannot be changed.
-export const FIXED = {watchFolders: {value: false, note: LATER_NOTE}};
+// Banana does not do this yet, so it shows what it really does and cannot be changed.
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
-// Only the demo restores the last song; a desktop host does not, so there the switch is locked off.
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. They are locked
    while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
    which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
@@ -62,9 +59,10 @@ export const lockOf = k => {
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
  if (k === 'preferEmbedded') return artworkLock();
+ if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
- if (k === 'resume' && live) return {value: false, note: LATER_NOTE};
+ if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
  if (!own(LOCKED, k)) return null;
  if (H.settings) {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
@@ -125,6 +123,11 @@ function crossfadeLengthRow() {
  const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
  return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
 }
+function appVersionLabel() {
+ const version = document.documentElement.getAttribute?.('data-app-version');
+ return version ? 'Banana ' + version : 'Browser preview';
+}
+
 const NORMALIZATION_NOTE = 'Evens out loudness between songs with the ReplayGain or Sound Check tags in your files, and by measuring files that have none. Track puts every song at the same level. Album keeps the differences inside an album.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply.
@@ -142,7 +145,7 @@ export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
   case 'accounts': return group('Music services', [accountRowsHtml()]) + group('Playlists', [
-   seg('syncPlaylists', 'Sync playlists', 'Edits you make in Banana will go back to the service they came from. Syncing arrives in a later update.', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
+   seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
   ]);
   case 'playback': return group('Between songs', [
    sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
@@ -151,7 +154,7 @@ export function sectionHtml(id) {
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
-   sw('resume', 'Resume where you left off', 'Opens with the last song paused at the same second.')
+   sw('resume', 'Resume where you left off', 'Reopen Banana with your local queue and last local song paused where you left it.')
   ]);
   case 'audio': return group('Output', [
    pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Switches devices while you listen. If paused, it switches when you resume.' : '', outputDevices()),
@@ -177,7 +180,7 @@ export function sectionHtml(id) {
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'Use Rescan now to find new files.'),
+     sw('watchFolders', 'Watch folders for changes', 'Adds, updates and removes songs when files in your music folders change.'),
      sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg. Changing it reads your folders again.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
@@ -206,7 +209,7 @@ export function sectionHtml(id) {
    sw('discord', 'Show what I am playing on Discord', '')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
-   row('version', 'Version', '', '<span class="val">Banana ' + esc(APP_VERSION) + '</span>'),
+   row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
@@ -269,7 +272,9 @@ export function setSetting(k, v) {
   return store.settings;
  }
  if (k === 'zoom') v = cleanZoom(v);
- store.settings[k] = v; save(); flushSave();
+ store.settings[k] = v;
+ if (k === 'resume' && !v) store.resume = null;
+ save(); flushSave();
  const st = store.settings;
  applySettings();
  return st;

@@ -11,6 +11,7 @@
 /* ---------- Full screen ---------- */
 .fs{--fs-art:clamp(160px,calc(var(--ui-view-h) - 400px),520px);position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:var(--bg);color:var(--text);overflow:hidden;opacity:0;transform:translateY(24px);transition:opacity .26s var(--ease),transform .26s var(--ease)}
 .fs[hidden]{display:none}
+.fs:not(.in){pointer-events:none}
 .fs.in{opacity:1;transform:none}
 /* The cover's colour glows from the top left, as the page's own tint does (views/shared.js setTint). */
 .fs::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 60% at 28% 0%,var(--fs-tint,transparent),transparent 100%);pointer-events:none}

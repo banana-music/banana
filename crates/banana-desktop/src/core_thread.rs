@@ -1,5 +1,6 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_core::{ids::EntryId, session::ResumeState};
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, StartupRegistration,
     resolve_link,
@@ -8,7 +9,10 @@ use banana_ipc::{
     IpcError, Outbound, Sender, TrayActionWire, encode_shell_activate, encode_shell_quit,
     encode_shell_tray_action, encode_shell_window_closed,
 };
-use banana_store::{MemoryPrefsBackend, Preferences, PrefsBackend, save_prefs};
+use banana_store::{
+    FileBackend, MemoryPrefsBackend, Preferences, PrefsBackend, load_resume, resume_backend,
+    save_prefs, save_resume,
+};
 use std::{
     io::{self, Write},
     sync::{
@@ -353,6 +357,125 @@ impl RequestGate {
     }
 }
 
+/// The fastest the saved queue is written or deleted, so a burst of changes is one write.
+const RESUME_WRITE_INTERVAL: Duration = Duration::from_millis(500);
+/// How often the position alone is saved while a song plays.
+const RESUME_POSITION_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The saved queue and position of the last run (`playback.json` in the data folder), kept up to date from the core thread:
+/// on a song or queue change, on pause, on quit, and now and then while a song plays. Nothing from it is logged.
+pub(crate) struct PlaybackFile {
+    backend: FileBackend,
+    saved: Option<ResumeState>,
+    cleared_current: Option<Option<EntryId>>,
+    delete_pending: bool,
+    last_attempt: Option<Instant>,
+    observed: Option<u64>,
+    was_playing: bool,
+    dirty: bool,
+}
+
+impl PlaybackFile {
+    pub(crate) fn new(backend: FileBackend, saved: Option<ResumeState>, enabled: bool) -> Self {
+        Self {
+            backend,
+            saved,
+            cleared_current: None,
+            delete_pending: !enabled,
+            last_attempt: None,
+            observed: None,
+            was_playing: false,
+            dirty: false,
+        }
+    }
+
+    pub(crate) fn flush(&mut self, router: &mut Router, now: Instant, quitting: bool) {
+        if router.take_clear_resume() {
+            self.cleared_current = router.resume_state().map(|(entry, _, _)| entry);
+            self.delete_pending = true;
+            self.last_attempt = None;
+        }
+        let elapsed = self
+            .last_attempt
+            .map_or(Duration::MAX, |last| now.saturating_duration_since(last));
+        if self.delete_pending {
+            if quitting || elapsed >= RESUME_WRITE_INTERVAL {
+                self.last_attempt = Some(now);
+                match self.backend.remove() {
+                    Ok(()) => {
+                        self.delete_pending = false;
+                        self.saved = None;
+                    }
+                    Err(_) => log_line("playback checkpoint delete failed"),
+                }
+            }
+            return;
+        }
+
+        // Nothing to save: switched off, or the saved queue has not come back yet, or it has and nothing happened since.
+        let Some(revision) = router.resume_revision() else {
+            self.observed = None;
+            if !router.preferences().resume {
+                // Switched off: whatever was cleared stays out of the way of the next time it is switched on.
+                self.cleared_current = None;
+            }
+            return;
+        };
+        if !quitting && self.observed == Some(revision) && !self.dirty {
+            return;
+        }
+        self.observed = Some(revision);
+        let Some((entry, playing, state)) = router.resume_state() else {
+            return;
+        };
+
+        // Clear Queue keeps the live current song. A position tick, pause, seek
+        // or quit on that same occurrence must not bring back the deleted file.
+        if self.cleared_current == Some(entry) && state.up_next.is_empty() {
+            return;
+        }
+        self.cleared_current = None;
+        let paused = self.was_playing && !playing;
+        self.was_playing = playing;
+        let changed = self.saved.as_ref() != Some(&state);
+        let empty = state.current.is_none()
+            && state.up_next.is_empty()
+            && !state.shuffle
+            && state.repeat == banana_core::queue::RepeatMode::Off;
+        if !changed || (empty && self.saved.is_none()) {
+            self.dirty = false;
+            return;
+        }
+        let queue_changed = self.saved.as_ref().is_none_or(|saved| {
+            saved.current != state.current
+                || saved.up_next != state.up_next
+                || saved.shuffle != state.shuffle
+                || saved.repeat != state.repeat
+        });
+        let interval = if self.dirty || queue_changed || paused || !playing {
+            RESUME_WRITE_INTERVAL
+        } else {
+            RESUME_POSITION_INTERVAL
+        };
+        if !quitting && elapsed < interval {
+            self.dirty |= queue_changed || paused;
+            return;
+        }
+        self.last_attempt = Some(now);
+        let result = if empty {
+            self.backend.remove()
+        } else {
+            save_resume(&mut self.backend, &state)
+        };
+        self.dirty = result.is_err();
+        if self.dirty {
+            log_line("playback checkpoint save failed");
+        } else {
+            self.saved = (!empty).then_some(state);
+        }
+    }
+}
+
 struct Startup {
     mode: HostMode,
     prefs: Preferences,
@@ -446,6 +569,9 @@ fn on_scan_event(
     library: &mut LibraryRuntime,
     sink: &mut impl FnMut(CoreEvent) -> bool,
 ) -> bool {
+    if !library.accept_scan_event(&event) {
+        return true;
+    }
     match event {
         WorkerEvent::Progress { found, .. } => {
             deliver(sink, library_host::scan_progress(router, found))
@@ -495,6 +621,9 @@ fn run(
         soundcloud,
         apple,
     } = start;
+    let resume_store = library
+        .as_ref()
+        .map(|setup| resume_backend(&setup.data_dir));
     // live slice: take_wiped
     let mut library = match (library, scan_tx) {
         (Some(setup), Some(tx)) => {
@@ -533,6 +662,12 @@ fn run(
         // The saved level was applied before the route existed; seed Apple now that it can receive it.
         router.sync_apple_volume();
     }
+    let mut playback_file = resume_store.map(|backend| {
+        let enabled = router.preferences().resume;
+        let saved = enabled.then(|| load_resume(&backend)).flatten();
+        router.stage_resume(saved.clone());
+        PlaybackFile::new(backend, saved, enabled)
+    });
     let mut gate = RequestGate::default();
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
@@ -567,8 +702,11 @@ fn run(
                     break;
                 }
                 if router.quit_requested() {
+                    if let Some(file) = &mut playback_file {
+                        file.flush(&mut router, Instant::now(), true);
+                    }
                     let _ = sink(CoreEvent::Quit);
-                    break;
+                    return;
                 }
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
@@ -624,6 +762,13 @@ fn run(
 
         let now = Instant::now();
         if now >= next_tick {
+            #[cfg(windows)]
+            if let Some(runtime) = library.as_mut()
+                && runtime.watch_for_changes(router.preferences().watch_folders, now)
+                && !deliver(&mut sink, library_host::scan_progress(&mut router, 0))
+            {
+                break;
+            }
             let now_ms = now
                 .duration_since(clock)
                 .as_millis()
@@ -637,9 +782,15 @@ fn run(
                 break;
             }
             if router.quit_requested() {
+                if let Some(file) = &mut playback_file {
+                    file.flush(&mut router, Instant::now(), true);
+                }
                 let _ = sink(CoreEvent::Quit);
-                break;
+                return;
             }
+        }
+        if let Some(file) = &mut playback_file {
+            file.flush(&mut router, now, false);
         }
         let commands = router.take_soundcloud_commands();
         if !commands.is_empty() && !sink(CoreEvent::SoundCloud(commands)) {
@@ -651,5 +802,8 @@ fn run(
         {
             side.send(requests);
         }
+    }
+    if let Some(file) = &mut playback_file {
+        file.flush(&mut router, Instant::now(), true);
     }
 }

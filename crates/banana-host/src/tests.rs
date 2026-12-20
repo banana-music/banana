@@ -773,6 +773,245 @@ mod wave5_local {
         );
         assert!(!router.take_prefs_to_save().unwrap().media_keys);
     }
+
+    fn saved(
+        current: Option<usize>,
+        position_ms: u32,
+        up_next: &[usize],
+    ) -> banana_core::session::ResumeState {
+        banana_core::session::ResumeState {
+            current: current.map(song_id),
+            position_ms,
+            up_next: up_next.iter().copied().map(song_id).collect(),
+            shuffle: true,
+            repeat: banana_core::queue::RepeatMode::All,
+        }
+    }
+
+    /// The current song, whether it plays, where it is, and the ids waiting in Up next.
+    fn queue_of(router: &Router) -> (Option<TrackIdentity>, bool, u32, Vec<TrackIdentity>) {
+        let QueueSnapshot::Open {
+            current,
+            picks,
+            lane,
+            tail,
+            playing,
+            position_ms,
+            ..
+        } = router.snapshot()
+        else {
+            panic!("open snapshot");
+        };
+        (
+            current.map(|view| view.entry.track.identity),
+            playing,
+            position_ms,
+            picks
+                .iter()
+                .chain(&lane)
+                .chain(&tail)
+                .map(|view| view.entry.track.identity.clone())
+                .collect(),
+        )
+    }
+
+    fn local(indexes: &[usize]) -> Vec<TrackIdentity> {
+        indexes
+            .iter()
+            .map(|index| TrackIdentity::Local(song_id(*index)))
+            .collect()
+    }
+
+    fn resuming_router() -> Router {
+        let mut router = Router::with_local(fake(), catalog(8, "Tide"));
+        router.set_preferences(banana_store::Preferences::default());
+        router
+    }
+
+    #[test]
+    fn the_saved_queue_comes_back_paused_and_skips_songs_that_are_gone() {
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(1), 30_000, &[3, 99, 4])));
+        assert_eq!(
+            router.resume_revision(),
+            None,
+            "nothing is saved while it waits"
+        );
+        assert_eq!(queue_of(&router).0, None);
+
+        let out = router.restore_paused();
+        let (current, playing, position_ms, up_next) = queue_of(&router);
+        assert_eq!(current, Some(TrackIdentity::Local(song_id(1))));
+        assert!(!playing, "a restored song never starts by itself");
+        assert_eq!(position_ms, 30_000);
+        assert_eq!(
+            up_next,
+            local(&[3, 4]),
+            "the missing song is skipped, the order kept"
+        );
+        // The page, the tray, the taskbar and the media keys all take the snapshot: it says paused at that second.
+        let shown = out
+            .iter()
+            .find_map(|message| match message {
+                Outbound::Snapshot(snapshot) => Some(snapshot),
+                _ => None,
+            })
+            .expect("the restore is announced with a snapshot");
+        assert!(matches!(
+            shown,
+            QueueSnapshot::Open {
+                playing: false,
+                position_ms: 30_000,
+                current: Some(_),
+                ..
+            }
+        ));
+        assert!(
+            !out.iter()
+                .any(|message| matches!(message, Outbound::Player(_)))
+        );
+        let settings = ui(&mut router, "requestSettings", json!({}));
+        assert!(matches!(&settings[..], [Outbound::Settings(s)] if s.resume));
+
+        // Until the listener does something, there is nothing new to save, so the saved file is left as it was.
+        assert_eq!(router.resume_revision(), None);
+        assert!(router.restore_paused().is_empty(), "it comes back once");
+        ui(&mut router, "togglePlay", json!({}));
+        assert!(router.resume_revision().is_some());
+        let state = router.resume_state().unwrap().2;
+        assert_eq!(state.current, Some(song_id(1)));
+        assert_eq!(state.up_next, [song_id(3), song_id(4)]);
+        assert!(state.shuffle);
+    }
+
+    #[test]
+    fn a_missing_current_song_starts_the_next_one_that_exists_at_the_start() {
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(99), 40_000, &[98, 2, 3])));
+        router.restore_paused();
+        let (current, playing, position_ms, up_next) = queue_of(&router);
+        assert_eq!(current, Some(TrackIdentity::Local(song_id(2))));
+        assert!(!playing);
+        assert_eq!(position_ms, 0);
+        assert_eq!(up_next, local(&[3]));
+
+        // Nothing of it exists any more: nothing comes back, nothing plays.
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(99), 40_000, &[98])));
+        router.restore_paused();
+        assert_eq!(queue_of(&router), (None, false, 0, Vec::new()));
+    }
+
+    #[test]
+    fn with_no_local_song_current_the_local_queue_comes_back_with_nothing_playing() {
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(None, 0, &[2, 3])));
+        router.restore_paused();
+        assert_eq!(queue_of(&router), (None, false, 0, local(&[2, 3])));
+        // Play starts the first of them.
+        ui(&mut router, "togglePlay", json!({}));
+        assert_eq!(queue_of(&router).0, Some(TrackIdentity::Local(song_id(2))));
+    }
+
+    #[test]
+    fn what_the_listener_starts_first_wins_and_the_saved_queue_is_dropped() {
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(1), 30_000, &[3, 4])));
+        // Playing nothing yet: Play and volume change nothing about the wait.
+        ui(&mut router, "setVolume", json!({"percent": 30}));
+        assert_eq!(router.resume_revision(), None);
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(5), "origin": "pick"}),
+        );
+        assert!(
+            router.resume_revision().is_some(),
+            "from here the new queue is saved"
+        );
+        assert!(router.restore_paused().is_empty());
+        let (current, _, _, up_next) = queue_of(&router);
+        assert_eq!(current, Some(TrackIdentity::Local(song_id(5))));
+        assert!(up_next.is_empty(), "none of the old queue came back");
+    }
+
+    #[test]
+    fn clearing_the_queue_or_switching_off_deletes_the_saved_queue_and_stops_saving() {
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(1), 30_000, &[3, 4])));
+        router.restore_paused();
+        assert!(!router.take_clear_resume());
+        ui(&mut router, "clearQueue", json!({}));
+        assert!(
+            router.take_clear_resume(),
+            "Clear queue clears what was saved"
+        );
+        assert!(!router.take_clear_resume(), "once");
+
+        // A queue still waiting to come back is cleared too.
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(1), 30_000, &[3, 4])));
+        ui(&mut router, "clearQueue", json!({}));
+        assert!(router.take_clear_resume());
+        assert!(router.restore_paused().is_empty());
+
+        // The switch: off drops the waiting queue, deletes the file and stops saving; on starts saving again.
+        let mut router = resuming_router();
+        router.stage_resume(Some(saved(Some(1), 30_000, &[3, 4])));
+        let off = ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "resume", "value": false}),
+        );
+        assert!(matches!(&off[..], [Outbound::Settings(s)] if !s.resume));
+        assert!(!router.take_prefs_to_save().unwrap().resume);
+        assert!(router.take_clear_resume());
+        assert!(router.restore_paused().is_empty());
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(2), "origin": "pick"}),
+        );
+        assert_eq!(
+            router.resume_revision(),
+            None,
+            "switched off: nothing is saved"
+        );
+        let on = ui(
+            &mut router,
+            "setSetting",
+            json!({"key": "resume", "value": true}),
+        );
+        assert!(matches!(&on[..], [Outbound::Settings(s)] if s.resume));
+        assert!(router.take_prefs_to_save().unwrap().resume);
+        assert!(!router.take_clear_resume());
+        assert!(router.resume_revision().is_some());
+        // Only the listener's page can flip it.
+        for (sender, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
+            let reply = router.handle(
+                sender,
+                &wire(name, 64, "setSetting", r#"{"key":"resume","value":false}"#),
+            );
+            assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
+        }
+    }
+
+    #[test]
+    fn a_saved_queue_is_only_kept_for_a_local_library_with_the_switch_on() {
+        let mut demo = Router::new(HostMode::Demo);
+        demo.stage_resume(Some(saved(Some(1), 0, &[2])));
+        assert!(demo.restore_paused().is_empty());
+        assert_eq!(demo.resume_revision(), None);
+
+        let mut off = Router::with_local(fake(), catalog(8, "Tide"));
+        off.set_preferences(banana_store::Preferences {
+            resume: false,
+            ..banana_store::Preferences::default()
+        });
+        off.stage_resume(Some(saved(Some(1), 0, &[2])));
+        assert!(off.restore_paused().is_empty());
+        assert_eq!(queue_of(&off), (None, false, 0, Vec::new()));
+    }
 }
 
 const TOGGLE: &[u8] = br#"{"v":1,"id":7,"sender":"ui","op":"togglePlay","payload":{}}"#;
@@ -1812,8 +2051,10 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "mode": "demo",
                 "keepInTray": true,
                 "mediaKeys": true,
+                "resume": true,
                 "openAtStartup": false,
                 "preferEmbedded": true,
+                "watchFolders": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],

@@ -373,7 +373,7 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(env.el('#menu').style.left, '0px');
  assert.equal(env.el('#menu').style.top, '7px');
  assert.equal(env.el('#menu').dataset.kind, 'side');
- assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0\}/);
+ assert.match(read('ui/styles/components.css'), /\.menu\[data-kind="side"\]\{width:223px;max-width:100vw;border-left:0;background:var\(--s5\)\}/);
  const menu = env.el('#menu').innerHTML;
  assert.match(menu, /<div role="group" aria-labelledby="menu-g-sort"><div class="mh mh-sub" id="menu-g-sort">Sort by<\/div>/);
  assert.match(menu, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="sort:custom">/);
@@ -387,6 +387,25 @@ test('sort, filter and group menu items, active sort state, filter pill and clea
  assert.equal(env.el('#menu').style.left, '8px');
  assert.equal('kind' in env.el('#menu').dataset, false);
  closeMenu();
+ // In a 720x560 window, a tall side menu stays on the roomier side of its button and caps its height so it never covers the opener.
+ globalThis.innerWidth = 720; globalThis.innerHeight = 560;
+ env.el('#menu').offsetWidth = 223; env.el('#menu').offsetHeight = 380;
+ const midBtn = {getBoundingClientRect: () => ({left: 162, right: 188, top: 180, bottom: 208}), setAttribute() {}, focus() {}};
+ openMenu(midBtn, items, {align: 'side', onPick() {}});
+ assert.equal(env.el('#menu').style.top, '215px', 'opens below the button when below has more room');
+ assert.equal(env.el('#menu').style.maxHeight, '337px', 'caps height to the remaining viewport space');
+ assert.equal(env.el('#menu').style.transformOrigin, '175px 0px');
+ closeMenu();
+ const lowBtn = {getBoundingClientRect: () => ({left: 162, right: 188, top: 440, bottom: 468}), setAttribute() {}, focus() {}};
+ openMenu(lowBtn, items, {align: 'side', onPick() {}});
+ assert.equal(env.el('#menu').style.top, '54px', 'flips above the button when above has more room');
+ assert.equal(env.el('#menu').style.maxHeight, '', 'no height cap needed when it fits above');
+ assert.equal(env.el('#menu').style.transformOrigin, '175px 100%');
+ closeMenu();
+ // Clear the side menu's closing state so later keydown tests see a closed menu immediately.
+ env.el('#menu').hidden = true;
+ delete env.el('#menu').dataset.kind;
+ globalThis.innerWidth = 1920; globalThis.innerHeight = 1080;
  assert.equal(playlistSortIsActive(), false);
  // Choosing a sort marks the control active.
  assert.equal(applyPlaylistMenuChoice('sort:name'), true);
@@ -672,7 +691,7 @@ test('service liked songs feed Banana\'s Liked songs page and are not playlists'
  assert.ok(![...Lib.playlists.values()].some(p => /liked/i.test(p.title)));
 });
 
-test('Settings Accounts shows each service state and saves playlist controls as you go', () => {
+test('Settings Accounts shows service states and keeps playlist sync unavailable', () => {
  assert.ok(SECTIONS.some(([id, label]) => id === 'accounts' && label === 'Accounts'));
  assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'showService'), false, 'provider rows always show their mark, so there is no toggle');
  assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
@@ -691,9 +710,9 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.ok(html.includes('<div class="lt">SoundCloud</div><div class="ld">Connected as sam ' + DOT + ' 3 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect</button>'));
  assert.equal((html.match(/data-act="accountDisconnect"/g) || []).length, 3);
  assert.match(html, /<section class="sgroup" aria-label="Playlists"><h3>Playlists<\/h3>/);
- assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Edits you make in Banana will go back to the service they came from\. Syncing arrives in a later update\.<\/div>/);
+ assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Coming in a later update\.<\/div>/);
  for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
- assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="true"/);
+ assert.equal((html.match(/data-set="syncPlaylists"[^>]+aria-checked="false"[^>]+disabled data-locked="true"/g) || []).length, 3);
  assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
  // Failed sync and disconnected rows use the other two states.
  fixture('spotify-failed');
@@ -706,14 +725,10 @@ test('Settings Accounts shows each service state and saves playlist controls as 
  assert.equal((html.match(/Not connected/g) || []).length, 3);
  assert.equal((html.match(/data-act="accountConnect"/g) || []).length, 3);
  for (const id of ['apple', 'spotify', 'soundcloud']) assert.match(html, new RegExp('data-act="accountConnect" data-service="' + id + '">Connect'));
- // Changes save at once and the controls reflect them.
+ // An unavailable choice cannot change the saved value.
  fixture('all');
  setSetting('syncPlaylists', 'hourly');
- const stored = JSON.parse(localStorage.getItem(KEY));
- assert.equal(stored.settings.syncPlaylists, 'hourly');
- html = section('accounts');
- assert.match(html, /data-set="syncPlaylists" data-val="hourly" aria-checked="true"/);
- assert.match(html, /data-set="syncPlaylists" data-val="launch" aria-checked="false"/);
+ assert.equal(store.settings.syncPlaylists, 'launch');
  // Provider rows always keep their logo mark and accessible service name, whatever was saved earlier.
  const current = listHtml();
  assert.ok(rowIds(current).length === 15);

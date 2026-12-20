@@ -274,6 +274,7 @@ fn browse_kind(request: &BrowseRequest) -> (&'static str, u8, u32) {
         BrowseRequest::LibraryPlaylistTracks { page, .. } => ("libraryPlaylistTracks", page),
         BrowseRequest::LibraryAlbumTracks { page, .. } => ("libraryAlbumTracks", page),
         BrowseRequest::LibraryArtistAlbums { page, .. } => ("libraryArtistAlbums", page),
+        BrowseRequest::CatalogArtistAlbums { page, .. } => ("catalogArtistAlbums", page),
         BrowseRequest::CatalogAlbumTracks { page, .. } => ("catalogAlbumTracks", page),
         BrowseRequest::CatalogPlaylistTracks { page, .. } => ("catalogPlaylistTracks", page),
         BrowseRequest::Genres { page, .. } => ("genres", page),
@@ -446,6 +447,7 @@ fn browse_data(request: &BrowseRequest, art: Art, artist_art: Art, shelves: usiz
         BrowseRequest::LibraryPlaylistTracks { id, .. } => json!({
             "data": [lib_song(&format!("i.{id}"), "Other playlist track", Some("203"))]
         }),
+        BrowseRequest::CatalogArtistAlbums { .. } => json!({"data": []}),
         BrowseRequest::CatalogPlaylistTracks { .. } | BrowseRequest::CatalogAlbumTracks { .. } => {
             json!({
                 "data": [
@@ -1373,6 +1375,7 @@ fn covers(out: &[WorkerOut]) -> Vec<(u32, String, String)> {
 fn songs_with_art(ids: &[String], art: Art) -> Vec<AppleSong> {
     ids.iter()
         .map(|id| AppleSong {
+            isrc: None,
             track: slot(1, id).track,
             artwork: template(id, art).and_then(|url| ArtworkTemplate::parse(&url)),
             artist: None,
@@ -9245,4 +9248,199 @@ fn reading_the_same_artist_again_replaces_its_references_and_pushes_no_other_art
         opens(&mut rig, 300, &oldest),
         "the oldest artist keeps its references"
     );
+}
+
+fn artist_play_test_song(id: &str, title: &str, isrc: &str, artist: &str) -> AppleSong {
+    apple_json::parse_songs(&json!({"data": [{
+        "type": "songs", "id": id,
+        "attributes": {"name": title, "artistName": "Artist", "isrc": isrc,
+            "durationInMillis": 180000, "playParams": {"id": id, "kind": "song"}},
+        "relationships": {"artists": {"data": [{"id": artist, "type": "artists"}]}}
+    }]}))
+    .unwrap()
+    .songs
+    .remove(0)
+}
+
+fn start_artist_play_for_test(rig: &mut Rig) {
+    let artist = CatalogId::new("51").unwrap();
+    rig.worker.storefront = Some(StorefrontId::new(FAKE_STOREFRONT).unwrap());
+    let mut seed = ArtistRecordings::default();
+    assert!(seed.insert(&artist_play_test_song("1", "Top", "USABC2500001", "51")));
+    rig.worker
+        .artist_play_seeds
+        .push_back((artist.clone(), seed, 1));
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::ArtistPlay {
+        request: 77,
+        artist,
+    }]));
+}
+
+#[test]
+fn artist_play_caps_large_discographies_and_appends_only_new_credited_songs() {
+    let mut rig = new_rig(&[]);
+    start_artist_play_for_test(&mut rig);
+    let mut job = rig.worker.artist_play.take().unwrap();
+    let mut out = Vec::new();
+    for offset in 1..=ARTIST_PLAY_MAX_ALBUM_PAGES {
+        rig.worker.settle_artist_play(
+            &mut job,
+            Ok(ArtistPlayPage::Albums(apple_json::ArtistAlbumsPage {
+                albums: vec![apple_json::ArtistRelease {
+                    id: SourceId::new(offset.to_string()).unwrap(),
+                    released: None,
+                    single: offset == 1,
+                }],
+                next_offset: Some(offset as u32 * 100),
+            })),
+            &mut out,
+        );
+    }
+    assert!(job.album_offset.is_none());
+    assert_eq!(job.albums.front().unwrap().id.as_str(), "2");
+    assert_eq!(job.albums.back().unwrap().id.as_str(), "1");
+    let page = TrackPage {
+        tracks: [
+            artist_play_test_song("2", "Remaster", "USABC2500001", "51"),
+            artist_play_test_song("3", " TOP ", "USABC2500003", "51"),
+            artist_play_test_song("4", "Someone else", "USABC2500004", "52"),
+            artist_play_test_song("5", "Own song", "USABC2500005", "51"),
+            artist_play_test_song("6", "Another", "USABC2500006", "51"),
+        ]
+        .into_iter()
+        .map(BrowseTrack::Catalog)
+        .collect(),
+        next_offset: Some(20),
+        malformed: 0,
+        unsupported: 0,
+        unplayable: 0,
+    };
+    rig.worker
+        .settle_artist_play(&mut job, Ok(ArtistPlayPage::Tracks(page)), &mut out);
+    assert_eq!(job.track_offset, 20);
+    assert_eq!(job.count, 3);
+    assert!(
+        matches!(&out[..], [WorkerOut::Event(AppleEvent::ArtistPlay { request: 77, tracks, done: false })]
+        if tracks.iter().map(|track| track.title.as_str()).collect::<Vec<_>>() == ["Own song", "Another"])
+    );
+    out.clear();
+    job.track_pages = ARTIST_PLAY_MAX_TRACK_PAGES;
+    rig.worker.artist_play = Some(job);
+    rig.worker.drive_artist_play(&mut out);
+    assert!(matches!(
+        &out[..],
+        [WorkerOut::Event(AppleEvent::ArtistPlay {
+            request: 77,
+            done: true,
+            ..
+        })]
+    ));
+}
+
+#[test]
+fn artist_play_backs_off_for_429_and_never_follows_a_cancelled_read() {
+    let mut rig = new_rig(&[]);
+    start_artist_play_for_test(&mut rig);
+    rig.hold_browse();
+    rig.script_browse([BrowseReply::Status(429)]);
+    rig.worker.poll(&mut Vec::new());
+    assert_eq!(rig.browse_sent().len(), 1);
+    assert!(rig.release_one_browse());
+    let mut out = Vec::new();
+    let until = Instant::now() + Duration::from_secs(3);
+    while rig.worker.artist_play_read.is_some() {
+        assert!(Instant::now() < until);
+        rig.worker.poll(&mut out);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rig.worker.artist_play.as_ref().unwrap().retries, 1);
+    assert!(rig.worker.artist_play_ready > rig.worker.now());
+    rig.worker.poll(&mut out);
+    assert_eq!(rig.browse_sent().len(), 1);
+    rig.worker.artist_play_ready = Duration::ZERO;
+    rig.worker.poll(&mut out);
+    assert_eq!(rig.browse_sent().len(), 2);
+    rig.send(WorkerMsg::Requests(vec![AppleRequest::CancelArtistPlay]));
+    assert!(rig.release_one_browse());
+    assert!(
+        rig.drain(Duration::from_millis(300))
+            .iter()
+            .all(|event| !matches!(event, WorkerOut::Event(AppleEvent::ArtistPlay { .. })))
+    );
+    assert_eq!(rig.browse_sent().len(), 2);
+}
+
+#[test]
+fn artist_play_checks_missing_album_credits_and_keeps_confirmed_tracks_on_lookup_failure() {
+    for status in [None, Some(403), Some(429)] {
+        let mut rig = new_rig(&[]);
+        start_artist_play_for_test(&mut rig);
+        let mut job = rig.worker.artist_play.take().unwrap();
+        job.artist = CatalogId::new("a71").unwrap();
+        job.album_offset = None;
+        let mut matching = artist_play_test_song("71", "Matching", "USABC2500071", "a71");
+        matching.artists.clear();
+        matching.artist = None;
+        let mut foreign = artist_play_test_song("72", "Foreign", "USABC2500072", "a72");
+        foreign.artists.clear();
+        foreign.artist = None;
+        let credited = artist_play_test_song("73", "Credited", "USABC2500073", "a71");
+        let page = TrackPage {
+            tracks: [matching, credited, foreign]
+                .into_iter()
+                .map(BrowseTrack::Catalog)
+                .collect(),
+            next_offset: None,
+            unplayable: 0,
+            unsupported: 0,
+            malformed: 0,
+        };
+        let mut out = Vec::new();
+        rig.worker
+            .settle_artist_play(&mut job, Ok(ArtistPlayPage::Tracks(page)), &mut out);
+        assert!(
+            out.is_empty(),
+            "wait for the credit lookup before appending"
+        );
+        rig.worker.artist_play = Some(job);
+        rig.link.0.lock().unwrap().refs_status = status;
+        if status == Some(429) {
+            let until = Instant::now() + Duration::from_secs(3);
+            while rig.worker.artist_play.as_ref().unwrap().retries == 0 {
+                assert!(Instant::now() < until);
+                rig.worker.poll(&mut out);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(out.is_empty());
+            assert!(rig.worker.artist_play_ready > rig.worker.now());
+            rig.link.0.lock().unwrap().refs_status = None;
+            rig.worker.artist_play_ready = Duration::ZERO;
+        }
+        let out = rig.until(|events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    WorkerOut::Event(AppleEvent::ArtistPlay {
+                        request: 77,
+                        done: true,
+                        ..
+                    })
+                )
+            })
+        });
+        let appended: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                WorkerOut::Event(AppleEvent::ArtistPlay { tracks, .. }) => Some(tracks),
+                _ => None,
+            })
+            .flatten()
+            .map(|track| track.title.as_str())
+            .collect();
+        if status == Some(403) {
+            assert_eq!(appended, ["Credited"]);
+        } else {
+            assert_eq!(appended, ["Matching", "Credited"]);
+        }
+    }
 }
