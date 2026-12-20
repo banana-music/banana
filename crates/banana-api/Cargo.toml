@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 banana-core.workspace = true
-banana-auth.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

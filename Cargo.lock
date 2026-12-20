@@ -139,7 +139,6 @@ dependencies = [
 name = "banana-api"
 version = "0.0.0"
 dependencies = [
- "banana-auth",
  "banana-core",
  "serde",
  "serde_json",
@@ -185,7 +184,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "zeroize",
 ]
 
 [[package]]
@@ -272,7 +270,6 @@ name = "banana-os"
 version = "0.0.0"
 dependencies = [
  "banana-core",
- "serde",
  "thiserror 2.0.21",
 ]
 
@@ -292,7 +289,6 @@ dependencies = [
  "banana-core",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
