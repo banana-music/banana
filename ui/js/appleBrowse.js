@@ -1,11 +1,11 @@
-import {AP, appleConnected, appleTrackId, setThumb} from './apple.js';
+import {AP, appleConnected, appleTrackId} from './apple.js';
 import {AA, forgetArtistLinks} from './appleArtist.js';
 import {dropHiRes} from './appleHiRes.js';
 import {A, hasOp, live, send} from './host.js';
 import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, SECTION_VIEWS, activeSection, appleRowId, appleTwins, cleanLibSection, cleanSavedApplePlaylists, isSavedAppleId, libState, resolveSavedCard, savedAppleRows, savedCatalogId, savedMetaMatches, savedPlaylistFor, sectionsFor, sidebarAppleRows} from './logic/appleLibrary.js';
 import {BROWSE_LINES} from './logic/appleText.js';
-import {WIRE, browsePayload, cleanBrowseArt, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
-import {artArrived, artBroken, artKey} from './ui/art.js';
+import {WIRE, browsePayload, cleanBrowseFailed, cleanBrowseMeta, cleanBrowsePage, cleanBrowseState, cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
+import {artKey} from './ui/art.js';
 import {identKey} from './logic/clean.js';
 import {appleItemFields, appleItemText, arrangeList} from './logic/listTools.js';
 import {setSidebarApple} from './providers.js';
@@ -55,10 +55,10 @@ export const HOME_FOLLOW_MAX_PAGES = 5;
 /* origins remembers which feed card opened a detail (keyed by the detail entry's key) so a dead host reference can
    refresh that feed once and open the card again with the fresh handle. Entries without a retained route drop their
    origin as soon as they leave the collection set. */
-export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), artTimer: 0, artDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, artRec: new Map(), cardArt: new Map()};
+export const AB = {gen: null, seen: null, enabled: null, cols: new Map(), pending: new Map(), songs: new Set(), reg: new Map(), regN: 0, announced: new Set(), onSidebar: null, origins: new Map(), countTimer: 0, countDirty: new Set(), played: new Map(), playedAt: 0, sideLast: [], sideRetry: 0, sideRetries: 0, sideBest: 0, cardArt: new Map(), cardToken: new Map()};
 const CARD_ART_LIMIT = 256;
 /* Covers that arrive close together are drawn in one redraw. */
-export const BROWSE_ART_REPAINT_MS = 150;
+export const BROWSE_COUNT_REPAINT_MS = 150;
 /* Failure codes that mean a host reference or cursor is no longer held: the host evicted its collection or the account
    changed underneath a page. A detail read recovers from these once. Host command errors carry no correlation id, so
    playback commands are never replayed here. */
@@ -100,7 +100,7 @@ function clearSideRetry() { clearTimeout(AB.sideRetry); AB.sideRetry = 0; }
 function ensureSidebarPlaylists() {
  if (!viewOn(SIDEBAR_VIEW)) return null;
  const had = colOf(SIDEBAR_VIEW);
- if (had) { recoverMissingArt(had); return had; }
+ if (had) return had;
  const e = newEntry(SIDEBAR_VIEW, null);
  request(e, 'first');
  return e;
@@ -407,7 +407,7 @@ function dropSidebar() {
  const e = colOf(SIDEBAR_VIEW);
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = []; AB.played.clear();
  if (!e) return;
- retire(e); AB.cols.delete(e.key); AB.artDirty.delete(e);
+ retire(e); AB.cols.delete(e.key); AB.countDirty.delete(e);
  const after = e.after; e.after = [];
  for (const fn of after) if (typeof fn.fail === 'function') fn.fail('unavailable');
 }
@@ -427,18 +427,16 @@ export function announceLoading(region) {
 }
 
 /* ---------- Action registry: drawn controls name a short token; a click looks the item up at that moment ---------- */
-function rememberCardArt(ref, art) {
- if (!ref || typeof art !== 'string' || !art) return;
+function rememberCard(map, ref, value) {
+ if (!ref || typeof value !== 'string' || !value) return;
  const k = refKey(ref);
- if (AB.cardArt.has(k)) AB.cardArt.delete(k);
- else if (AB.cardArt.size >= CARD_ART_LIMIT) AB.cardArt.delete(AB.cardArt.keys().next().value);
- AB.cardArt.set(k, art);
+ if (map.has(k)) map.delete(k);
+ else if (map.size >= CARD_ART_LIMIT) map.delete(map.keys().next().value);
+ map.set(k, value);
 }
 export function clearReg() { AB.reg.clear(); AB.regN = 0; }
 export function reg(x) {
- if (x && x.item && x.item.kind === 'card' && x.item.ref && typeof x.item.art === 'string' && x.item.art) {
-  rememberCardArt(x.item.ref, x.item.art);
- }
+ if (x && x.item && x.item.kind === 'card') { rememberCard(AB.cardArt, x.item.ref, x.item.art); rememberCard(AB.cardToken, x.item.ref, x.item.artToken); }
  const t = 'a' + (++AB.regN); AB.reg.set(t, x); return t;
 }
 const regOf = el => { const t = el && el.dataset ? el.dataset.ai : undefined; return t ? AB.reg.get(t) || null : null; };
@@ -708,8 +706,6 @@ function recoverStale(entry, mode) {
 }
 function fail(entry, mode, code) {
  retire(entry);
- // A cover recovery that failed changes nothing: the list and its rows stay as they are, and the next try waits its turn.
- if (mode === 'art') return;
  if (entry.view === 'search') {
   entry.state = 'failed';
   entry.error = code;
@@ -744,8 +740,7 @@ function fail(entry, mode, code) {
 export function ensureCol(view, detail = null) {
  if (!viewOn(view)) return null;
  let entry = colOf(view, detail);
- // Shown again: a list that still misses covers asks for them once more (bounded in recoverArt).
- if (entry) { touch(entry); recoverMissingArt(entry); return entry; }
+ if (entry) { touch(entry); return entry; }
  entry = newEntry(view, detail);
  request(entry, 'first');
  return entry;
@@ -824,18 +819,9 @@ export function onAppleBrowsePage(p) {
  const page = cleanBrowsePage(p);
  const pend = page && pendingOf(page.id);
  if (!pend) return;
- const {entry, quiet} = pend;
- let {mode} = pend;
+ const {entry, quiet, mode} = pend;
  // A page from another account or storefront is never shown: its rows are dropped and the list can be asked again.
  if (!appleConnected() || page.generation !== AB.gen || pend.gen !== AB.gen) { fail(entry, mode, 'stale'); return; }
- if (mode === 'art') {
-  // The cached first page again: the rows are the ones on screen, and their covers follow as appleBrowseArt for the same
-  // collection and revision. Only a list the host had to read anew (another revision) replaces the rows, as a first page.
-  const c = entry.collection;
-  if (page.view !== entry.view || !sameRef(page.detail, entry.detail)) { fail(entry, mode, 'unavailable'); return; }
-  if (c && c.key === page.collection.key && c.revision === page.collection.revision) { retire(entry); return; }
-  mode = 'first';
- }
  if (page.view !== entry.view || !sameRef(page.detail, entry.detail)) { fail(entry, mode, 'unavailable'); return; }
  if (mode === 'more' && entry.collection && (entry.collection.key !== page.collection.key || entry.collection.revision !== page.collection.revision)) { fail(entry, mode, 'stale'); return; }
  retire(entry);
@@ -898,94 +884,17 @@ export function onAppleBrowseFailed(p) {
 }
 
 /* ---------- Covers ----------
-   A row or card that carried artKey may get its cover later, as a local art path. The cover is taken only for the account
-   generation on screen, for a loaded collection with the same key and revision (a refresh or another page of the account
-   voids older covers), and for the one item that carried that key with that occurrence key (song) or reference id (card).
-   A card keeps its path on the item; a song row gives it to its page song as a thumbnail, so the row, its card, the player
-   bar and Now playing draw it, while the art of the live queue entry still wins for that entry. Everything is in memory and
-   goes with its list, account or sign-out. */
+   A row or card that carried artKey has a cover the host names by token (ui/artRegistry.js). It belongs to the one item that
+   carried that key with that occurrence key (song) or reference id (card). A card keeps its path on the item; a song row gives
+   it to its page song as a thumbnail, so the row, its card, the player bar and Now playing draw it, while the art of the live
+   queue entry still wins for that entry. Everything is in memory and goes with its list, account or sign-out. */
 const ownsArt = (it, a) => it.artKey === a.artKey && (it.kind === 'song' ? it.key === a.resourceId : it.kind === 'card' && it.ref.id === a.resourceId);
-function artItem(entry, a) {
+export function artItem(entry, a) {
  for (const it of entry.items) {
   if (it.kind === 'shelf') { for (const x of it.items) if (ownsArt(x, a)) return x; } else if (ownsArt(it, a)) return it;
  }
  return null;
 }
-export function onAppleBrowseArt(p) {
- const a = cleanBrowseArt(p);
- if (!a || !appleConnected() || AB.gen === null || a.generation !== AB.gen) return;
- let changed = false;
- for (const entry of AB.cols.values()) {
-  const c = entry.collection;
-  if (!c || c.key !== a.collection.key || c.revision !== a.collection.revision) continue;
-  const it = artItem(entry, a);
-  if (!it) continue;
-  if (it.kind === 'card') {
-   // The same path sent again after it failed to load is held again: the card draws the picture instead of the placeholder.
-   const revived = artBroken(a.art);
-   artArrived(a.art);
-   if (it.art !== a.art || revived) { it.art = a.art; changed = true; AB.artDirty.add(entry); }
-   continue;
-  }
-  const s = Lib.songs.get(it.sid);
-  if (s && s.apple && setThumb(s, a.art)) { changed = true; AB.artDirty.add(entry); }
- }
- if (changed && !AB.artTimer) AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
-}
-/* ---------- Covers that went missing ----------
-   The host holds covers in a bounded memory list. A cover it dropped answers 404 and draws the placeholder (ui/art.js), and a
-   cover whose download was dropped from a full queue never arrives at all. Asking for the list's first page again is
-   answered from the host's cache, without reading Apple, and brings back the covers of every page the host still holds for
-   that list, under the rows' own keys. So a list recovers its covers when one fails to load on screen, or when the listener
-   comes back to a list that still misses some, without a restart. Bounded per list: one ask at a time, none sooner than
-   ART_RECOVER_MS after the last, and at most ART_RECOVER_TRIES in ART_RECOVER_WINDOW_MS, so nothing can turn into a storm. */
-export const ART_RECOVER_MS = 5000;
-export const ART_RECOVER_TRIES = 3;
-export const ART_RECOVER_WINDOW_MS = 60000;
-/* A list's covers are judged missing only this long after its last page arrived: downloads are still on their way before. */
-export const ART_MISSING_AFTER_MS = 10000;
-const songThumb = it => { const s = it.kind === 'song' ? Lib.songs.get(it.sid) : null; return s ? s.thumb : undefined; };
-const artOf = it => it.kind === 'card' ? it.art : songThumb(it);
-function eachArtItem(entry, fn) {
- for (const it of entry.items) {
-  if (it.kind === 'shelf') { for (const x of it.items) if (fn(x)) return true; } else if (fn(it)) return true;
- }
- return false;
-}
-export function recoverArt(entry, now = Date.now()) {
- if (!entry || AB.cols.get(entry.key) !== entry || !viewOn(entry.view) || entry.state !== 'done' || !entry.collection) return false;
- if (entry.reqId !== null || entry.follow) return false;
- const rec = AB.artRec.get(entry.key);
- if (rec && now - rec.first >= ART_RECOVER_WINDOW_MS) AB.artRec.delete(entry.key);
- const cur = AB.artRec.get(entry.key);
- if (cur && (now - cur.at < ART_RECOVER_MS || cur.tries >= ART_RECOVER_TRIES)) return false;
- const payload = browsePayload(entry.view, entry.detail, null, false, entry.query);
- if (!payload) return false;
- const id = send(WIRE.in.browse, payload);
- if (!Number.isSafeInteger(id)) return false;
- AB.artRec.set(entry.key, {first: cur ? cur.first : now, at: now, tries: (cur ? cur.tries : 0) + 1});
- entry.reqId = id;
- AB.pending.set(id, {entry, gen: AB.gen, mode: 'art', quiet: true});
- entry.timer = setTimeout(() => { if (AB.pending.has(id) && AB.pending.get(id).entry === entry) fail(entry, 'art', 'timeout'); }, BROWSE_TIMEOUT_MS);
- return true;
-}
-/* A cover path failed to load on screen: every list that shows it asks for its covers again. */
-export function recoverBrokenArt(path) {
- if (typeof path !== 'string' || !path || !browseOn()) return 0;
- let asked = 0;
- for (const entry of [...AB.cols.values()]) {
-  if (eachArtItem(entry, it => artOf(it) === path) && recoverArt(entry)) asked++;
- }
- return asked;
-}
-/* A list being shown again that still misses covers it was promised: rows with a cover key and no picture, or a picture
-   that failed to load and is drawn as the placeholder (no image is on screen to fail again, so only this brings it back). */
-export function recoverMissingArt(entry, now = Date.now()) {
- if (!entry || entry.state !== 'done' || !entry.doneAt || now - entry.doneAt < ART_MISSING_AFTER_MS) return false;
- if (!eachArtItem(entry, it => { if (!it.artKey) return false; const a = artOf(it); return !a || artBroken(a); })) return false;
- return recoverArt(entry, now);
-}
-
 /* A real count from the host for one playlist card of a live page: update every matching cached entry, its sidebar rows
    and the visible page. Never makes up a count; a page outside the current collection or revision is ignored. */
 export function onAppleBrowseMeta(p) {
@@ -997,24 +906,22 @@ export function onAppleBrowseMeta(p) {
   if (!c || c.key !== m.collection.key || c.revision !== m.collection.revision) continue;
   for (const it of entry.items) {
    if (it.kind === 'card' && it.ref.id === m.resourceId && it.trackCount !== m.trackCount) {
-    it.trackCount = m.trackCount; changed = true; AB.artDirty.add(entry);
+    it.trackCount = m.trackCount; changed = true; AB.countDirty.add(entry);
    }
   }
  }
  if (!changed) return;
  syncAppleSidebar(true);
- if (AB.artTimer) return;
- AB.artTimer = setTimeout(repaintArt, BROWSE_ART_REPAINT_MS);
+ if (AB.countTimer) return;
+ AB.countTimer = setTimeout(repaintCounts, BROWSE_COUNT_REPAINT_MS);
 }
 
-/* Draws the page again when it shows a collection that got covers: Home, an Apple list, a Library section or Liked. An
-   album or playlist page is drawn again for any cover, since its header shows the cover of the card that opened it. */
-function repaintArt() {
- AB.artTimer = 0;
- const dirty = [...AB.artDirty];
- AB.artDirty.clear();
- // The sidebar rows draw the covers of the playlists read: they take them first, without a page redraw. Saved rows
- // also take a cover that arrives on their matched card in any loaded list.
+/* Draws the page again when it shows a collection that got counts: Home, an Apple list, a Library section or Liked. */
+function repaintCounts() {
+ AB.countTimer = 0;
+ const dirty = [...AB.countDirty];
+ AB.countDirty.clear();
+ // The sidebar rows take them first, without a page redraw, and so do saved rows matched to a card in any loaded list.
  if (dirty.some(isSidebar) || (dirty.length && savedRecords().length)) syncAppleSidebar(true);
  if (route.name === 'appleList' || dirty.some(e => pageRegion(e) !== null)) renderView({keepFocus: true});
 }
@@ -1027,6 +934,17 @@ export function cardArt(ref) {
   }
  }
  return AB.cardArt.get(k);
+}
+
+/* The name of that cover, so the header can ask for it once the list of the card is gone. */
+export function cardToken(ref) {
+ const k = refKey(ref);
+ for (const entry of AB.cols.values()) {
+  for (const it of entry.items) {
+   for (const x of it.kind === 'shelf' ? it.items : [it]) if (x.kind === 'card' && x.artToken && refKey(x.ref) === k) return x.artToken;
+  }
+ }
+ return AB.cardToken.get(k);
 }
 
 /* A new generation voids every page, cursor, handle and pending request of the old one. It also voids the artist links of
@@ -1055,13 +973,13 @@ export function onAppleBrowseState(p) {
 /* Clears every Apple Music page, pending request, list and row the account gave, and its large covers. */
 export function dropBrowse(accountEnded = true) {
  for (const entry of AB.cols.values()) retire(entry);
- clearTimeout(AB.artTimer); AB.artTimer = 0; AB.artDirty.clear();
+ clearTimeout(AB.countTimer); AB.countTimer = 0; AB.countDirty.clear();
  // The sidebar's Apple rows, their last good read and quiet retry go with the generation; their play order with the account.
  clearSideRetry(); AB.sideRetries = 0; AB.sideBest = 0; AB.sideLast = [];
  // Large covers go with the account generation too: the host forgot them and their requests.
  if (accountEnded) { dropHiRes(); AB.played.clear(); savedRefs.clear(); clearSavedSession(); }
  AB.cols.clear(); AB.pending.clear(); AB.announced.clear();
- AB.origins.clear(); AB.artRec.clear(); AB.cardArt.clear();
+ AB.origins.clear(); AB.cardArt.clear(); AB.cardToken.clear();
  clearReg();
  purgeSongs();
 }

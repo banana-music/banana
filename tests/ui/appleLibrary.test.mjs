@@ -561,79 +561,6 @@ test('a failed Apple library section says why for a busy, slow or unreadable ans
  assert.ok(browse.BROWSE_TIMEOUT_MS >= 35000);
 });
 
-test('Library covers that went missing or failed to load come back from the host\'s cache, bounded, without a restart', async () => {
- const realNow = Date.now;
- let clock = realNow.call(Date);
- Date.now = () => clock;
- try {
-  connectApple();
-  openLibrary('songs', 'apple');
-  const id = lastId('librarySongs');
-  const rows = [{ ...songRow(1, { pos: 0, key: 'cv1' }), artKey: 'sa1' }, { ...songRow(2, { pos: 1, key: 'cv2' }), artKey: 'sa2' }];
-  page(id, 'librarySongs', rows);
-  art(id, 'sa1', 'cv1');
-  const entry = browse.colOf('librarySongs');
-  const items = entry.items;
-  env.take(); sentLog.length = 0;
-  // Right after its page a cover may still be on its way: shown again, the list asks for nothing yet.
-  assert.equal(browse.recoverMissingArt(entry), false);
-  renderView({ keepFocus: true });
-  assert.deepEqual(browses(), [], 'a redraw right after the page never asks');
-  // Later, shown again with the second cover still missing: one quiet ask for the cached first page, no Retry, no refresh.
-  clock += browse.ART_MISSING_AFTER_MS;
-  renderView({ keepFocus: true });
-  assert.deepEqual(browses(), [{ view: 'librarySongs', refresh: false }], 'one ask for the list the host still holds');
-  assert.equal(entry.state, 'done', 'the rows stay on screen while it is asked');
-  renderView({ keepFocus: true });
-  assert.equal(browses().length, 1, 'one ask at a time');
-  // The host answers from its cache (same collection and revision): the rows stay as they are, then the covers follow.
-  page(lastId('librarySongs'), 'librarySongs', rows, { more: true });
-  assert.equal(entry.items, items, 'the same rows, not a new list');
-  assert.equal(entry.reqId, null);
-  art(id, 'sa2', 'cv2', '/art/fedcba9876543210fedcba9876543210.png');
-  assert.equal(Lib.songs.get(entry.items[1].sid).thumb, '/art/fedcba9876543210fedcba9876543210.png', 'the missing cover arrived');
-  // A cover that fails to load on screen (the host dropped it) asks again for every list that shows it, after the pause.
-  const { markArtBroken, artBroken } = await import('../../ui/js/ui/art.js');
-  markArtBroken(ARTP);
-  assert.equal(browse.recoverBrokenArt(ARTP), 0, 'not sooner than ART_RECOVER_MS after the last ask');
-  clock += browse.ART_RECOVER_MS;
-  assert.equal(browse.recoverBrokenArt(ARTP), 1);
-  assert.equal(browses().length, 2);
-  // The ask fails (the helper is busy): nothing changes, the rows and Load more state stay, no failure line appears.
-  failed(lastId('librarySongs'), 'librarySongs', 'busy');
-  assert.equal(entry.state, 'done');
-  assert.equal(entry.items, items);
-  assert.doesNotMatch(view(), /browseRetry/);
-  // The resent path is held again and drawn.
-  art(id, 'sa1', 'cv1');
-  assert.equal(artBroken(ARTP), false);
-  // Bounded: three asks per list in a minute, however often covers fail or the list is shown.
-  markArtBroken(ARTP);
-  clock += browse.ART_RECOVER_MS;
-  assert.equal(browse.recoverBrokenArt(ARTP), 1, 'the third ask in the window');
-  failed(lastId('librarySongs'), 'librarySongs', 'busy');
-  clock += browse.ART_RECOVER_MS;
-  assert.equal(browse.recoverBrokenArt(ARTP), 0, 'a fourth in the same minute is refused');
-  renderView({ keepFocus: true });
-  assert.equal(browses().length, 3, 'a broken cover on a list shown again does not ask past the bound either');
-  // After the window the list shown again may ask once more: a placeholder for a broken cover counts as missing.
-  clock += browse.ART_RECOVER_WINDOW_MS;
-  renderView({ keepFocus: true });
-  assert.equal(browses().length, 4);
-  // A host answer with another revision (the host had to read the list anew) replaces the rows as a first page.
-  onBridge({ op: 'appleBrowsePage', payload: { id: lastId('librarySongs'), provider: 'appleMusic', generation: GEN, view: 'librarySongs', collection: { provider: 'appleMusic', key: 'k' + id, revision: 1 }, items: [songRow(3, { pos: 0, key: 'cv3' })] } });
-  assert.deepEqual(browse.colOf('librarySongs').items.map(it => it.key), ['cv3']);
-  // Another account's answer never draws: the asks go with the account.
-  assert.equal(AB.artRec.size > 0, true);
-  connectApple();
-  assert.equal(AB.artRec.size, 0, 'recovery bookkeeping goes with the account');
- } finally {
-  Date.now = realNow;
- }
-});
-
-// ---------- Apple Music Library: playlists, albums, artists ----------
-
 test('Library Apple Music playlists use plcard tiles with Play and More, open their detail and share the sidebar read', () => {
  connectApple();
  openLibrary('playlists', 'apple');
@@ -701,7 +628,10 @@ const appleRowIds = html => [...html.matchAll(/data-act="appleSidebarOpen" data-
 // The titles of the rows that show: a row a search folds away keeps its element (class plr gone) and is left out here. A
 // matching title wraps its matched letters in <mark>, which the text of the title ignores.
 const sideTitles = html => [...html.replace(/<div class="plr gone"[^]*?<\/button><\/div><\/div>/g, '').matchAll(/<span class="t ellipsis db">([^]*?)<\/span><span class="s plsub">/g)].map(m => m[1].replace(/<\/?mark>/g, ''));
-const art = (pageId, artKey, resourceId, url = ARTP) => onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 }, art_key: artKey, resource_id: resourceId, art_url: url } });
+/* One token per item, the same each time it is named. */
+const tokens = new Map();
+const tokenOf = item => { if (!tokens.has(item)) tokens.set(item, (tokens.size + 1).toString(16).padStart(32, '0')); return tokens.get(item); };
+const art = (pageId, artKey, resourceId, url = ARTP) => onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'browse', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + pageId, revision: 0 } }, items: [{ slot: { kind: 'item', key: artKey, id: resourceId }, art: { token: tokenOf([pageId, artKey, resourceId].join(' ')), revision: 1, state: 'ready', artUrl: url } }] } });
 const NATE = () => ['Alternate Electronic', 'Eletrônica', 'Músicas favoritas', 'indie', 'JoJo\'s Bizarre Adventure: essenciais', 'kpop', 'pagode', 'rock', '2017']
  .map((t, i) => ({ ...card('playlist', 'n' + i, t, i === 4 ? 'Apple Music' : null, { ns: 'library', trackCount: i === 0 ? 9 : i === 1 ? 1 : undefined }), artKey: 'b1-' + i }));
 /* Apple Music alone: no local playlists, so the sidebar looks like a one-service app. */
@@ -1258,19 +1188,19 @@ test('Apple rows: covers arrive without a page redraw, a failed cover falls back
  const id = appleOnly();
  art(id, 'b1-0', 'n0');
  art(id, 'b1-5', 'n5', '/art/fedcba9876543210fedcba9876543210.png');
- await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
+ await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 50));
  let html = sideHtml();
- assert.match(html, /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "><img alt="" src="\/art\/0123456789abcdef0123456789abcdef\.jpg" data-tint-src><\/span>/, 'the real cover is drawn');
- assert.match(html, /data-id="apple:library\.playlist\.n5"[^>]*><span class="art "><img alt="" src="\/art\/fedcba9876543210fedcba9876543210\.png" data-tint-src><\/span>/);
+ assert.match(html, /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/0123456789abcdef0123456789abcdef\.jpg" data-tint-src><\/span>/, 'the real cover is drawn');
+ assert.match(html, /data-id="apple:library\.playlist\.n5"[^>]*><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/fedcba9876543210fedcba9876543210\.png" data-tint-src><\/span>/);
  assert.match(html, /data-id="apple:library\.playlist\.n1"[^>]*><span class="art "><svg/, 'one without a cover keeps its placeholder');
  // A cover the host no longer holds is drawn as the placeholder, never as a broken image, and comes back when resent.
  const { markArtBroken } = await import('../../ui/js/ui/art.js');
  markArtBroken(ARTP);
  renderPlaylists();
- assert.match(sideHtml(), /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "><svg/);
+ assert.match(sideHtml(), /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "(?: data-art="[0-9a-f]{32}")?><svg/);
  art(id, 'b1-0', 'n0');
- await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 50));
- assert.match(sideHtml(), /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "><img alt="" src="\/art\/0123/, 'the resent path is drawn again');
+ await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 50));
+ assert.match(sideHtml(), /data-id="apple:library\.playlist\.n0"[^>]*><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/0123/, 'the resent path is drawn again');
  // Search covers Apple rows by title.
  PLS.filter = 'pag';
  renderPlaylists();
@@ -2525,15 +2455,14 @@ test('library artist cards draw Apple\'s real avatar when supplied and keep the 
  connectApple({ ...ALL, libraryArtists: true });
  openLibrary('artists', 'apple');
  const id = lastId('libraryArtists');
- const art = '/art/' + 'a'.repeat(32) + '.jpg';
  page(id, 'libraryArtists', [
   { kind: 'card', reference: ref('artist', 'r1', 'library'), title: 'Mitski', subtitle: null, trackCount: null, artKey: 'k1' },
   { kind: 'card', reference: ref('artist', 'r2', 'library'), title: 'Fallback', subtitle: null, trackCount: null }
  ]);
- onBridge({ op: 'appleBrowseArt', payload: { provider: 'appleMusic', generation: GEN, collection: { provider: 'appleMusic', key: 'k' + id, revision: 0 }, art_key: 'k1', resource_id: 'r1', art_url: art } });
- await new Promise(r => setTimeout(r, browse.BROWSE_ART_REPAINT_MS + 60));
+ art(id, 'k1', 'r1', '/art/' + 'a'.repeat(32) + '.jpg');
+ await new Promise(r => setTimeout(r, browse.BROWSE_COUNT_REPAINT_MS + 60));
  const html = view();
- assert.match(html, /<span class="open"><span class="art "><img alt="" src="\/art\/a{32}\.jpg" data-tint-src><\/span><\/span><span class="t ellipsis">Mitski<\/span>/, 'the real avatar is an image inside the artist circle');
+ assert.match(html, /<span class="open"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg" data-tint-src><\/span><\/span><span class="t ellipsis">Mitski<\/span>/, 'the real avatar is an image inside the artist circle');
  assert.match(html, /<span class="open"><span class="art "><svg viewBox="0 0 100 100".*<\/svg><\/span><\/span><span class="t ellipsis">Fallback<\/span>/, 'an artist without artwork keeps the deterministic placeholder');
 });
 

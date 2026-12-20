@@ -9,16 +9,14 @@
 //!   fingerprint is unknown, and the router treats every later sign-in as a possible account switch (it fails closed).
 //! * The current Apple item gets art: one fetch per image at a time, off this thread, into the desktop's in-memory
 //!   store, reported as an `/art/` path.
-//! * Search results go out at once, without art. Then a small thumbnail of each of the first [`MAX_THUMBS`] results is
-//!   fetched, at most [`MAX_BACKGROUND_ART_DOWNLOADS`] at a time and never more than [`MAX_BACKGROUND_ART_QUEUE`]
-//!   waiting, and each one is reported on its own as a `SearchArt` event that names the query and the track. Search,
-//!   artist and browse covers share this background scheduler. A cover has the size of the now
-//!   playing art, so the song that plays from a result reuses it without a second download.
+//! * Covers of search results, artist pages and browse pages are only named when the page goes out (`PageArt`): each item
+//!   gets the token of its record in the [`ArtRegistry`]. A cover is downloaded once a page says it shows it, at most
+//!   [`MAX_BACKGROUND_ART_DOWNLOADS`] at a time and never more than [`MAX_BACKGROUND_ART_QUEUE`] waiting, and its state
+//!   goes out as `ArtState`. A cover has the size of the now playing art, so the song that plays from a result reuses it
+//!   without a second download.
 //! * An artist page (`Artist` request) is one catalog read of the artist with its top songs and full albums. The page goes
-//!   out at once, without pictures; then the artist's picture, each album's cover and each song's cover are fetched with the
-//!   same bounded thumbnail downloads and reported one by one as `ArtistArt` events that name the request, the kind and the
-//!   id. After a search, one or two songs lookups that ask Apple for the artists give each result its artist, reported as
-//!   `TrackArtists`.
+//!   out at once, without pictures. After a search, one or two songs lookups that ask Apple for the artists give each
+//!   result its artist, reported as `TrackArtists`.
 //! * W9: after `Recovering` or `Unavailable` the supervisor's new diagnostics lines go to the local log, never to an event.
 //! * Logs carry names and codes only. A notice, a helper message or a response is never formatted into a log line.
 
@@ -30,7 +28,7 @@ use super::catalog::{
     Catalog, CatalogError, MAX_IN_FLIGHT, MAX_LOOKUP_IDS, MAX_SEARCH_LIMIT, Pending,
 };
 use super::engine::{AppleEngine, EngineOut, HelperPort};
-use crate::art::{ArtKind, Held, MemoryArt, SMALL_COVER_SUFFIX};
+use crate::art::{ArtKind, MemoryArt, SMALL_COVER_SUFFIX};
 use banana_api::apple_json::{
     self, AppleArtist, AppleSong, ArtworkTemplate, BrowseItem, BrowsePage, BrowseTrack, GenresPage,
     LibraryAlbumsPage, LibraryArtistsPage, LibraryPlaylistsPage, LibrarySong, LibrarySongsPage,
@@ -52,10 +50,11 @@ use banana_ipc::{
     AppleAlbum, AppleArtistCredit, AppleArtistFailure, AppleBrowseArtKey, AppleBrowseCard,
     AppleBrowseEnabled, AppleBrowseFailure, AppleBrowseItem, AppleBrowseRequest, AppleBrowseShelf,
     AppleBrowseSongRow, AppleBrowseView, AppleMixFailure, AppleRowAvailability, AppleSimilarArtist,
-    AppleSongYear, ArtRecord, ArtStatus, ArtTokenText, ArtVisibility, ArtistArtKind,
-    CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES, MAX_APPLE_MIX_SIMILAR,
-    MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS, MAX_APPLE_SHELF_ITEMS, QueueArtBinding,
-    ResourceKind, ResourceNamespace, ResourceProvider, ResourceRef,
+    AppleSongYear, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtTokenText, ArtVisibility,
+    ArtistArtKind, CollectionScope, MAX_APPLE_BROWSE_ROWS, MAX_APPLE_CARD_TEXT_BYTES,
+    MAX_APPLE_MIX_SIMILAR, MAX_APPLE_MIX_TRACKS, MAX_APPLE_SEARCH_SHELF_ITEMS,
+    MAX_APPLE_SHELF_ITEMS, PageArtBinding, QueueArtBinding, ResourceKind, ResourceNamespace,
+    ResourceProvider, ResourceRef,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -65,27 +64,13 @@ use std::time::{Duration, Instant};
 /// How often the worker looks at its waiting catalog requests and the engine's scrub timer.
 const POLL: Duration = Duration::from_millis(50);
 
-/// How many results of one search get a thumbnail: the first ones, which are the ones in view.
-pub(crate) const MAX_THUMBS: usize = 25;
-/// How many background cover downloads run at once: search, artist and browse covers share these slots.
+/// How many background cover downloads run at once, whichever page or queue entry needs them.
 pub(crate) const MAX_BACKGROUND_ART_DOWNLOADS: usize = 4;
-/// How many background cover sources may wait for a free thread. Sized to hold a Home feed plus several followed library
-/// pages so a normal Home load is never evicted by sidebar playlist covers; still bounded. When search or artist covers
-/// are waiting, oldest browse covers drop before them.
+/// How many background cover sources may wait for a free thread. What finds no room stays demanded in the registry and is
+/// taken up once the queue is half empty.
 pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
-/// How many cover sources that found the queue full are set aside with whoever waits for them, until it is half empty.
-pub(crate) const MAX_DEFERRED_ART: usize = 640;
 /// Every this many downloads the one that has waited longest goes first, however urgent the others are.
 const ART_FAIR_TURN: u32 = 4;
-/// How many items of one browse page may carry an art key and cover source, flattened in display order. A Home page
-/// has up to five visible shelves of six preview cards each, so 36 covers fit every preview card without spending
-/// slots on the hidden tail of a shelf.
-pub(crate) const MAX_BROWSE_ART_REFS: usize = 36;
-/// Covers recorded for one search page: four kinds of up to 15 results each, in display order.
-pub(crate) const MAX_SEARCH_ART_REFS: usize = 60;
-/// How many preview cards one shelf shows at most (matching the UI's `SHELF_MAX`): only these first items of a shelf
-/// get a cover ref, so a shelf's hidden tail cannot starve later shelves.
-pub(crate) const BROWSE_SHELF_ART_COLS: usize = 6;
 /// The side of a cover, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
 /// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a wide JPEG banner for the
@@ -225,68 +210,12 @@ impl ArtPipe {
 /// them again. Cleared with the account.
 pub(crate) const MAX_HIRES_FAILED: usize = 64;
 
-/// Who is waiting for a downloaded cover: a search result row, an item of an artist page or a browse row or card.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ArtWaiter {
-    /// The cover of one result of the search with this id.
-    Search { query_id: u32, id: CatalogId },
-    /// The picture of the artist, one album or one song on the page of this request.
-    Artist {
-        request: u32,
-        kind: ArtistArtKind,
-        id: CatalogId,
-    },
-    /// The cover of one browse row or card, scoped to its account generation, collection and page scope.
-    Browse {
-        generation: u64,
-        collection: CollectionScope,
-        scope: u64,
-        art_key: AppleBrowseArtKey,
-        resource_id: String,
-    },
-}
-
-impl ArtWaiter {
-    fn event(self, path: String) -> AppleEvent {
-        match self {
-            Self::Search { query_id, id } => AppleEvent::SearchArt { query_id, id, path },
-            Self::Artist { request, kind, id } => AppleEvent::ArtistArt {
-                request,
-                kind,
-                id,
-                path,
-            },
-            Self::Browse {
-                generation,
-                collection,
-                scope,
-                art_key,
-                resource_id,
-            } => AppleEvent::BrowseArt {
-                generation,
-                collection,
-                scope,
-                art_key,
-                resource_id,
-                path,
-            },
-        }
-    }
-}
-
-/// A waiter together with the account/store epoch that asked for it and the URL it asked for. An obsolete completion
-/// may only consume waiters of its own epoch; current waiters survive and are scheduled with their own requested URL.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PendingArt {
-    epoch: u64,
-    url: ArtworkUrl,
-    waiter: ArtWaiter,
-}
-
 /// Catalog slots that the optional artist lookups after a search leave free.
 const ARTIST_REF_RESERVE: usize = 2;
 /// Bounded queue of artist pages whose optional extras could not start because the catalog was busy.
 const MAX_QUEUED_ARTIST_EXTRAS: usize = 8;
+/// The search answers and artist pages whose pictures stay named: as many as the host holds, eight of each.
+const MAX_PICTURE_PAGES: usize = 16;
 
 /// One playback lookup waiting for a shared catalog slot: account generation, window revision and entry/queries.
 type DeferredLookup = (u32, WindowRev, Vec<(EntryId, String)>);
@@ -637,10 +566,27 @@ struct CursorRecord {
 /// One cover source of a cached browse page: the opaque key the page carried, the scoped resource id it covers and the
 /// resolved 300 px source. Keeping the ordered records lets a cached page be served again with the same keys and its
 /// store-missing covers re-queued.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct BrowseArtRef {
     art_key: AppleBrowseArtKey,
     resource_id: String,
+    source: ArtworkUrl,
+    /// Whose picture it is. A record pushed out of the registry is made again from this and the source.
+    item: ArtItem,
+}
+
+/// Neither the address nor the Apple id of a cover is ever formatted.
+impl std::fmt::Debug for BrowseArtRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BrowseArtRef(..)")
+    }
+}
+
+/// One picture of a search answer or an artist page: its place there, whose it is and its address.
+#[derive(Clone)]
+struct PictureRef {
+    slot: ArtSlot,
+    item: ArtItem,
     source: ArtworkUrl,
 }
 
@@ -656,31 +602,24 @@ fn browse_art_refs_bytes(refs: &[BrowseArtRef]) -> usize {
             .saturating_add(art_ref.art_key.as_str().len())
             .saturating_add(art_ref.resource_id.len())
             .saturating_add(art_ref.source.as_str().len())
+            .saturating_add(art_ref.item.id.len())
     })
 }
 
-/// Builds one page's art keys and records in display order: list rows and cards get the next index, and on Home each
-/// shelf only lends its first [`BROWSE_SHELF_ART_COLS`] preview items, up to [`MAX_BROWSE_ART_REFS`] in the page. Items
-/// without a usable artwork template still take their display position but carry no key.
+/// Builds one page's art keys and records in display order: every list row and card, also those in a shelf, gets the next
+/// index. Items without a usable artwork template still take their display position but carry no key.
 struct BrowseArtCollector {
     scope: u64,
     next_index: usize,
     refs: Vec<BrowseArtRef>,
-    /// The most covers this page may record: [`MAX_BROWSE_ART_REFS`], or [`MAX_SEARCH_ART_REFS`] for a search page.
-    cap: usize,
 }
 
 impl BrowseArtCollector {
     fn new(scope: u64) -> Self {
-        Self::with_cap(scope, MAX_BROWSE_ART_REFS)
-    }
-
-    fn with_cap(scope: u64, cap: usize) -> Self {
         Self {
             scope,
             next_index: 0,
             refs: Vec::new(),
-            cap,
         }
     }
 
@@ -688,18 +627,17 @@ impl BrowseArtCollector {
         &mut self,
         template: Option<&ArtworkTemplate>,
         resource_id: &str,
+        item: Option<ArtItem>,
     ) -> Option<AppleBrowseArtKey> {
         let index = self.next_index;
         self.next_index += 1;
-        if index >= self.cap {
-            return None;
-        }
         let source = thumb_source(template)?;
         let art_key = AppleBrowseArtKey::new(format!("b{:x}-{}", self.scope, index))?;
         self.refs.push(BrowseArtRef {
             art_key: art_key.clone(),
             resource_id: resource_id.to_owned(),
             source,
+            item: item?,
         });
         Some(art_key)
     }
@@ -1097,13 +1035,6 @@ pub(crate) struct Worker<P: HelperPort> {
     art_in_flight: HashSet<String>,
     /// Background cover sources waiting for a free thread, oldest first.
     art_queue: VecDeque<ArtworkUrl>,
-    /// Who wants each background cover source that is queued, downloading, or being downloaded for the playing song: a
-    /// source is downloaded once, however many search rows, artist page items, browse items or the playing song name it.
-    /// Each waiter remembers the store epoch that asked for it, so obsolete completions cannot consume current waiters.
-    art_waiters: HashMap<String, Vec<PendingArt>>,
-    /// Cover sources the full queue had no room for, with their addresses and whoever waits for them, oldest first. They go
-    /// back to the queue when it is half empty.
-    art_deferred: VecDeque<(String, ArtworkUrl, Vec<PendingArt>)>,
     /// Which cover belongs to which Apple item, and who needs it now.
     art_registry: ArtRegistry,
     /// The playing song and the ones after it, as last pinned. Pinned again when a lookup brings a cover for one of them.
@@ -1120,6 +1051,10 @@ pub(crate) struct Worker<P: HelperPort> {
     art_lookup: Option<(Vec<CatalogId>, Pending<SongList>)>,
     /// How often the lookup of a song failed, and when it may be asked for again.
     art_lookup_failed: HashMap<CatalogId, (u8, Duration)>,
+    /// The pictures of the latest search answers and artist pages, oldest first. Browse pages keep their own.
+    picture_pages: VecDeque<(ArtPage, Vec<PictureRef>)>,
+    /// Every page still held has to be told again: the host's account number is new, or a record was pushed out.
+    page_art_due: bool,
     /// Counts download starts, for [`ART_FAIR_TURN`].
     art_turn: u32,
     /// The background cover sources downloading now.
@@ -1208,7 +1143,8 @@ fn is_busy(error: &CatalogError) -> bool {
     )
 }
 
-/// How often the picture of a queued song is looked up before it rests for [`ART_COOLDOWN`] after every try.
+/// How often the picture of a queued song is looked up quickly. After that it rests for [`ART_COOLDOWN`] between further
+/// tries.
 const ART_LOOKUP_TRIES: u8 = 3;
 /// The wait after a failed lookup, twice as long after the second.
 const ART_LOOKUP_BACKOFF: Duration = Duration::from_secs(2);
@@ -1399,7 +1335,6 @@ impl<P: HelperPort> Worker<P> {
             logged_diagnostics: Vec::new(),
             art_registry: ArtRegistry::new(Arc::clone(&art.store), COVER_MAX_BYTES as usize),
             art: Arc::new(art),
-            art_deferred: VecDeque::new(),
             art_queue_tracks: Vec::new(),
             art_account: None,
             art_rows: Vec::new(),
@@ -1407,10 +1342,11 @@ impl<P: HelperPort> Worker<P> {
             art_subscription: None,
             art_lookup: None,
             art_lookup_failed: HashMap::new(),
+            picture_pages: VecDeque::new(),
+            page_art_due: false,
             art_turn: 0,
             art_in_flight: HashSet::new(),
             art_queue: VecDeque::new(),
-            art_waiters: HashMap::new(),
             art_running: HashSet::new(),
             play_after_thumb: HashMap::new(),
             tx,
@@ -1481,18 +1417,8 @@ impl<P: HelperPort> Worker<P> {
                 let current_epoch = self.art.store.epoch();
                 let current = self.engine.current_item().map(|(current, _)| current);
                 if epoch == current_epoch {
-                    // Search, artist and browse waiters of this epoch that asked for this image while the playing song
-                    // was fetching it get it too, under the one cover byte rule.
-                    let fetched = match &path {
-                        Some(path) => {
-                            self.deliver_art_waiters(&source, out);
-                            ArtFetched::Stored(path.clone())
-                        }
-                        None => {
-                            self.art_waiters.remove(&source);
-                            ArtFetched::Failed
-                        }
-                    };
+                    // A page that shows the same image gets it too, when it is small enough for a cover.
+                    let fetched = path.clone().map_or(ArtFetched::Failed, ArtFetched::Stored);
                     let now = self.now();
                     self.art_registry.settle(&source, &fetched, now);
                     self.drive_art_demand(out);
@@ -1500,16 +1426,11 @@ impl<P: HelperPort> Worker<P> {
                         out.push(WorkerOut::Event(AppleEvent::Art { entry, path }));
                     }
                 } else {
-                    // Obsolete foreground fetch: its bytes were rejected by the store epoch. Requeue the URL current
-                    // waiters asked for through the bounded scheduler so the shared source cap and priority eviction hold.
-                    // A cover still demanded is wanted again too.
-                    let requeued = self.requeue_current_art_waiters(&source, current_epoch);
+                    // Obsolete foreground fetch: its bytes were rejected by the store epoch. A cover still demanded is
+                    // wanted again.
                     let now = self.now();
                     self.art_registry.settle(&source, &ArtFetched::Stale, now);
                     self.drive_art_demand(out);
-                    if requeued {
-                        self.finish_art_queue(out);
-                    }
                 }
             }
             WorkerMsg::Thumb {
@@ -1519,35 +1440,16 @@ impl<P: HelperPort> Worker<P> {
             } => {
                 let stored = matches!(fetched, ArtFetched::Stored(_));
                 self.art_running.remove(&source);
-                let current_epoch = self.art.store.epoch();
-                let stale = epoch != current_epoch;
-                let mut requeued = false;
-                if !stale {
-                    if stored {
-                        self.deliver_art_waiters(&source, out);
-                    }
-                    let now = self.now();
-                    let smaller_next = self.art_registry.settle(&source, &fetched, now);
-                    if !stored && !smaller_next {
-                        self.art_waiters.remove(&source);
-                    }
-                } else {
-                    // Obsolete background fetch: do not consume waiters that arrived for the current epoch; queue a
-                    // fresh fetch using the URL those waiters asked for once this running slot is freed. A cover still
-                    // demanded is wanted again too.
-                    requeued = self.requeue_current_art_waiters(&source, current_epoch);
-                    let now = self.now();
-                    self.art_registry.settle(&source, &ArtFetched::Stale, now);
-                }
+                let stale = epoch != self.art.store.epoch();
+                let now = self.now();
+                // The bytes of an obsolete fetch were refused: a cover still demanded is wanted again.
+                let ended = if stale { &ArtFetched::Stale } else { &fetched };
+                self.art_registry.settle(&source, ended, now);
                 if let Some((entry, retry_url)) = self.play_after_thumb.remove(&source) {
                     self.play_art_after_thumb(entry, &source, &retry_url, !stale && stored, out);
                 }
                 self.drive_art_demand(out);
-                if requeued {
-                    self.finish_art_queue(out);
-                } else {
-                    self.start_background_art(out);
-                }
+                self.start_background_art(out);
             }
             WorkerMsg::HiRes(done) => self.hires_done(done, out),
             WorkerMsg::Stop => {}
@@ -1659,6 +1561,7 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::HiResArt { request, path } => self.hires_art(request, path, out),
             AppleRequest::QueueArt { account, rows } => {
                 let now = self.now();
+                self.page_art_due |= self.art_account != Some(account);
                 self.art_account = Some(account);
                 self.art_rows = rows.into_iter().map(|row| (row, None)).collect();
                 self.art_rows_due = true;
@@ -2045,10 +1948,9 @@ impl<P: HelperPort> Worker<P> {
     fn forget_account_work(&mut self) {
         self.storefront = None;
         self.drop_old_account_work();
-        // Nothing of the signed out account's searches, artist pages or browse pages is waiting for an image any more;
-        // downloads already running fail the new store epoch when they finish, so they neither insert nor report.
+        // Nothing of the signed out account is waiting for an image any more; downloads already running fail the new store
+        // epoch when they finish, so they neither insert nor report.
         self.art_queue.clear();
-        self.art_waiters.clear();
         self.play_after_thumb.clear();
     }
 
@@ -2069,7 +1971,6 @@ impl<P: HelperPort> Worker<P> {
         self.art.store.clear_thumbs();
         self.art_registry.reset();
         self.art_queue_tracks.clear();
-        self.art_deferred.clear();
         // The host sends its queue again once the sign-in is confirmed.
         self.art_account = None;
         self.art_rows.clear();
@@ -2077,6 +1978,8 @@ impl<P: HelperPort> Worker<P> {
         self.art_subscription = None;
         self.art_lookup = None;
         self.art_lookup_failed.clear();
+        self.picture_pages.clear();
+        self.page_art_due = false;
         self.waiting.retain(|waiting| {
             !matches!(
                 waiting,
@@ -2189,154 +2092,6 @@ impl<P: HelperPort> Worker<P> {
             .is_ok()
     }
 
-    /// Whether a browse art waiter still belongs to a live page scope of the current account generation.
-    fn art_waiter_live(&self, waiter: &ArtWaiter) -> bool {
-        match waiter {
-            ArtWaiter::Browse {
-                generation,
-                collection,
-                scope,
-                ..
-            } => {
-                *generation == self.browse.generation
-                    && self.browse.collections.values().any(|record| {
-                        record.scope() == *collection
-                            && record.pages.iter().any(|page| page.scope == *scope)
-                    })
-            }
-            ArtWaiter::Search { .. } | ArtWaiter::Artist { .. } => true,
-        }
-    }
-
-    /// Reports the image held for `source` to every current-epoch waiter that still names it, when it is small enough to
-    /// be a cover. The same size rule applies whichever download brought the image: a bigger one, valid for the playing
-    /// song, gives search rows, artist pages and browse pages nothing.
-    fn deliver_art_waiters(&mut self, source: &str, out: &mut Vec<WorkerOut>) {
-        let current_epoch = self.art.store.epoch();
-        let waiters = self.art_waiters.remove(source).unwrap_or_default();
-        if waiters.is_empty() {
-            return;
-        }
-        let Held::Path(path) = self.art_registry.held(source) else {
-            return;
-        };
-        for pending in waiters {
-            if pending.epoch != current_epoch {
-                continue;
-            }
-            if self.art_waiter_live(&pending.waiter) {
-                out.push(WorkerOut::Event(pending.waiter.event(path.clone())));
-            }
-        }
-    }
-
-    /// Drops waiters of obsolete epochs for `source`; returns whether any waiter of `epoch` is still waiting.
-    /// After an obsolete fetch frees its running slot, keeps only current-epoch waiters for `source` and queues the URL
-    /// the first current waiter actually requested again (one queue entry per canonical source), so those waiters get
-    /// a fresh download instead of being consumed by the stale completion or retrying the retiring fetch's URL.
-    fn requeue_current_art_waiters(&mut self, source: &str, epoch: u64) -> bool {
-        let requested = match self.art_waiters.get_mut(source) {
-            Some(waiters) => {
-                waiters.retain(|pending| pending.epoch == epoch);
-                waiters.first().map(|pending| pending.url.clone())
-            }
-            None => None,
-        };
-        let Some(requested) = requested else {
-            self.art_waiters.remove(source);
-            return false;
-        };
-        if !self
-            .art_queue
-            .iter()
-            .any(|queued| art_source_key(queued) == source)
-        {
-            self.art_queue.push_back(requested);
-        }
-        true
-    }
-
-    /// Drops every browse art waiter of `scope`, and removes queued sources that no waiter names any more. Sources
-    /// already downloading finish into the bounded store without emitting to the dead scope.
-    fn drop_browse_art_scope(&mut self, scope: u64) {
-        let mut emptied = Vec::new();
-        for (source, waiters) in self.art_waiters.iter_mut() {
-            waiters.retain(|pending| {
-                !matches!(
-                    pending.waiter,
-                    ArtWaiter::Browse { scope: waiter_scope, .. } if waiter_scope == scope
-                )
-            });
-            if waiters.is_empty() {
-                emptied.push(source.clone());
-            }
-        }
-        for source in emptied {
-            self.forget_art_source(&source);
-        }
-        self.retain_deferred_waiters(|waiter| {
-            !matches!(waiter, ArtWaiter::Browse { scope: waiter_scope, .. } if *waiter_scope == scope)
-        });
-    }
-
-    /// Nobody waits for `source` any more: its queued download goes too, unless the registry still demands it.
-    fn forget_art_source(&mut self, source: &str) {
-        self.art_waiters.remove(source);
-        if !self.art_running.contains(source) && self.art_registry.priority(source).is_none() {
-            self.art_queue
-                .retain(|queued| art_source_key(queued) != source);
-        }
-    }
-
-    /// Keeps only the set aside waiters `keep` accepts, and drops sources left without one.
-    fn retain_deferred_waiters(&mut self, keep: impl Fn(&ArtWaiter) -> bool) {
-        self.art_deferred.retain_mut(|(_, _, waiters)| {
-            waiters.retain(|pending| keep(&pending.waiter));
-            !waiters.is_empty()
-        });
-    }
-
-    /// Drops every browse art waiter of an older account generation, leaving search and artist waiters untouched.
-    fn drop_all_browse_art_waiters(&mut self) {
-        let mut emptied = Vec::new();
-        for (source, waiters) in self.art_waiters.iter_mut() {
-            waiters.retain(|pending| !matches!(pending.waiter, ArtWaiter::Browse { .. }));
-            if waiters.is_empty() {
-                emptied.push(source.clone());
-            }
-        }
-        for source in emptied {
-            self.forget_art_source(&source);
-        }
-        self.retain_deferred_waiters(|waiter| !matches!(waiter, ArtWaiter::Browse { .. }));
-    }
-
-    /// Asks for the covers of one live browse page's rows and cards in display order. Held covers are reported at once;
-    /// missing ones are queued through the shared scheduler, deduplicated by canonical source key.
-    fn queue_browse_art(
-        &mut self,
-        generation: u64,
-        collection: CollectionScope,
-        scope: u64,
-        refs: &[BrowseArtRef],
-        out: &mut Vec<WorkerOut>,
-    ) {
-        for art_ref in refs {
-            self.want_art(
-                art_ref.source.clone(),
-                ArtWaiter::Browse {
-                    generation,
-                    collection: collection.clone(),
-                    scope,
-                    art_key: art_ref.art_key.clone(),
-                    resource_id: art_ref.resource_id.clone(),
-                },
-                out,
-            );
-        }
-        self.finish_art_queue(out);
-    }
-
     /// The playing item `entry` was waiting for a thumbnail download of `source`. With the thumbnail it takes a copy of
     /// it; without one (too big for a thumbnail, or a failed download) it fetches the image itself, as it always did.
     fn play_art_after_thumb(
@@ -2355,27 +2110,6 @@ impl<P: HelperPort> Worker<P> {
         } else {
             self.fetch_art(entry, url.clone(), out);
         }
-    }
-
-    /// Asks for the covers of the first results of one search. Each one that is already held is reported now; the rest
-    /// wait for a download thread. A source wanted by several items is downloaded once through the shared scheduler.
-    fn queue_thumbs(&mut self, query_id: u32, songs: &[AppleSong], out: &mut Vec<WorkerOut>) {
-        for song in songs.iter().take(MAX_THUMBS) {
-            let TrackIdentity::Catalog(id) = &song.track.identity else {
-                continue;
-            };
-            if let Some(url) = thumb_source(song.artwork.as_ref()) {
-                self.want_art(
-                    url,
-                    ArtWaiter::Search {
-                        query_id,
-                        id: id.clone(),
-                    },
-                    out,
-                );
-            }
-        }
-        self.finish_art_queue(out);
     }
 
     /// The core of an artist page has arrived: its optional views are read next, when a catalog slot and the time
@@ -2603,194 +2337,29 @@ impl<P: HelperPort> Worker<P> {
         if !pairs.is_empty() {
             out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
         }
-        self.queue_artist_thumbs(request, &page, out);
+        let pictures = self.artist_pictures(&page);
+        self.tell_pictures(ArtPage::Artist { request }, pictures, out);
     }
 
-    /// Asks for the pictures of an artist page: the artist's, the latest release's, each song's, each album's and each similar
-    /// artist's, in the order the page shows them. At most one per item, and the page itself is capped, so the request stays
-    /// inside the thumbnail queue cap.
-    fn queue_artist_thumbs(&mut self, request: u32, page: &AppleArtist, out: &mut Vec<WorkerOut>) {
-        if let Some(url) = thumb_source(page.artwork.as_ref()) {
-            self.want_art(
-                url,
-                ArtWaiter::Artist {
-                    request,
-                    kind: ArtistArtKind::Artist,
-                    id: page.id.clone(),
-                },
-                out,
-            );
-        }
-        if let Some(url) = editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false) {
-            self.want_art(
-                url,
-                ArtWaiter::Artist {
-                    request,
-                    kind: ArtistArtKind::Banner,
-                    id: page.id.clone(),
-                },
-                out,
-            );
-        }
-        if let Some(url) = editorial_source(page.logo.as_ref(), EDITORIAL_LOGO_BOX, true) {
-            self.want_art(
-                url,
-                ArtWaiter::Artist {
-                    request,
-                    kind: ArtistArtKind::Logo,
-                    id: page.id.clone(),
-                },
-                out,
-            );
-        }
-        // The latest release is mostly one of the albums too: its picture is asked for once, here, ahead of the songs.
-        if let Some(latest) = &page.latest
-            && let Some(url) = thumb_source(latest.artwork.as_ref())
-        {
-            self.want_art(
-                url,
-                ArtWaiter::Artist {
-                    request,
-                    kind: ArtistArtKind::Album,
-                    id: latest.id.clone(),
-                },
-                out,
-            );
-        }
-        for song in &page.songs {
-            let TrackIdentity::Catalog(id) = &song.track.identity else {
-                continue;
-            };
-            if let Some(url) = thumb_source(song.artwork.as_ref()) {
-                self.want_art(
-                    url,
-                    ArtWaiter::Artist {
-                        request,
-                        kind: ArtistArtKind::Song,
-                        id: id.clone(),
-                    },
-                    out,
-                );
-            }
-        }
-        for album in &page.albums {
-            if page
-                .latest
-                .as_ref()
-                .is_some_and(|latest| latest.id == album.id)
-            {
-                continue;
-            }
-            if let Some(url) = thumb_source(album.artwork.as_ref()) {
-                self.want_art(
-                    url,
-                    ArtWaiter::Artist {
-                        request,
-                        kind: ArtistArtKind::Album,
-                        id: album.id.clone(),
-                    },
-                    out,
-                );
-            }
-        }
-        for other in &page.similar {
-            if let Some(url) = thumb_source(other.artwork.as_ref()) {
-                self.want_art(
-                    url,
-                    ArtWaiter::Artist {
-                        request,
-                        kind: ArtistArtKind::Similar,
-                        id: other.id.clone(),
-                    },
-                    out,
-                );
-            }
-        }
-        self.finish_art_queue(out);
-    }
-
-    /// One cover source for one waiter: reported now when it is held within the cover rule, nothing when it is held but
-    /// too big for a cover, else queued (once, whoever else wants it) with the waiter noted.
-    fn want_art(&mut self, url: ArtworkUrl, waiter: ArtWaiter, out: &mut Vec<WorkerOut>) {
-        let source = art_source_key(&url);
-        match self.art_registry.held(&source) {
-            Held::Path(path) => {
-                if self.art_waiter_live(&waiter) {
-                    out.push(WorkerOut::Event(waiter.event(path)));
-                }
-                return;
-            }
-            // Held, but too big for a cover: not downloaded again either.
-            Held::TooBig => return,
-            Held::Missing => {}
-        }
-        // The source is queued only when nothing else is getting it: not a queued or running background cover (a
-        // download can outlive its waiters, after a sign out) and not the playing song's active foreground fetch. The
-        // one that is getting it serves these waiters when it finishes.
-        let wanted = self.art_waiters.contains_key(&source)
-            || self.art_running.contains(&source)
-            || self.art_in_flight.contains(&source);
-        let pending = PendingArt {
-            epoch: self.art.store.epoch(),
-            url: url.clone(),
-            waiter,
-        };
-        if !wanted {
-            self.art_queue.push_back(url);
-        }
-        // Asked for again after the queue had no room: whoever waited before waits along.
-        let set_aside = self
-            .art_deferred
-            .iter()
-            .position(|(deferred, ..)| *deferred == source)
-            .and_then(|index| self.art_deferred.remove(index))
-            .map(|(_, _, waiters)| waiters)
-            .unwrap_or_default();
-        let waiters = self.art_waiters.entry(source).or_default();
-        waiters.extend(set_aside);
-        if !waiters
-            .iter()
-            .any(|existing| existing.epoch == pending.epoch && existing.waiter == pending.waiter)
-        {
-            waiters.push(pending);
-        }
-    }
-
-    /// Which queued source leaves a full queue: the oldest one only prefetch wants, then the oldest only browse pages (or
-    /// nobody) wait for, so a Home or Library load cannot push out queued search or artist work, then the oldest one no
-    /// lease demands, and at last the newest of the least urgent demanded ones.
+    /// Which queued source leaves a full queue: the oldest one nothing on screen needs, else the newest of the least urgent
+    /// ones.
     fn art_queue_victim(&self) -> Option<usize> {
-        let mut browse = None;
-        let mut undemanded = None;
-        let mut demanded: Option<(ArtPriority, usize)> = None;
+        let mut last: Option<(ArtPriority, usize)> = None;
         for (index, url) in self.art_queue.iter().enumerate() {
-            let key = art_source_key(url);
-            let waiters = self.art_waiters.get(&key).map(Vec::as_slice);
-            let browse_only = waiters.is_none_or(|waiters| {
-                waiters
-                    .iter()
-                    .all(|pending| matches!(pending.waiter, ArtWaiter::Browse { .. }))
-            });
-            match self.art_registry.priority(&key) {
-                Some(ArtPriority::Prefetch) if browse_only => return Some(index),
-                None | Some(ArtPriority::Prefetch) => {
-                    if browse_only {
-                        browse = browse.or(Some(index));
-                    }
-                    undemanded = undemanded.or(Some(index));
-                }
+            match self.art_registry.priority(&art_source_key(url)) {
+                None | Some(ArtPriority::Prefetch) => return Some(index),
                 Some(priority) => {
-                    if demanded.is_none_or(|(worst, _)| priority >= worst) {
-                        demanded = Some((priority, index));
+                    if last.is_none_or(|(worst, _)| priority >= worst) {
+                        last = Some((priority, index));
                     }
                 }
             }
         }
-        browse.or(undemanded).or(demanded.map(|(_, index)| index))
+        last.map(|(_, index)| index)
     }
 
-    /// Keeps the shared queue inside its cap. What finds no room is set aside with its waiters instead of being lost, and
-    /// comes back when the queue is half empty ([`Worker::refill_art_queue`]). Then starts what can start.
+    /// Keeps the shared queue inside its cap. What finds no room stays demanded and comes back when the queue is half empty
+    /// ([`Worker::refill_art_queue`]). Then starts what can start.
     fn finish_art_queue(&mut self, out: &mut Vec<WorkerOut>) {
         while self.art_queue.len() > MAX_BACKGROUND_ART_QUEUE {
             let Some(url) = self
@@ -2800,23 +2369,15 @@ impl<P: HelperPort> Worker<P> {
                 break;
             };
             let source = art_source_key(&url);
-            let waiters = self.art_waiters.remove(&source).unwrap_or_default();
             if self.art_registry.priority(&source).is_some() {
                 self.art_registry.defer(&source);
-            }
-            if !waiters.is_empty() {
-                self.art_deferred.push_back((source, url, waiters));
-                if self.art_deferred.len() > MAX_DEFERRED_ART {
-                    self.art_deferred.pop_front();
-                }
             }
         }
         self.start_background_art(out);
     }
 
-    /// Takes deferred covers up again once the queue is half empty: the demanded ones by urgency, then what pages still
-    /// wait for, the latest asked first.
-    fn refill_art_queue(&mut self, out: &mut Vec<WorkerOut>) {
+    /// Takes deferred covers up again once the queue is half empty, the most urgent first.
+    fn refill_art_queue(&mut self) {
         if self.art_queue.len() > MAX_BACKGROUND_ART_QUEUE / 2 {
             return;
         }
@@ -2825,24 +2386,6 @@ impl<P: HelperPort> Worker<P> {
                 break;
             };
             self.enqueue_art(url);
-        }
-        while self.art_queue.len() < MAX_BACKGROUND_ART_QUEUE {
-            let Some((source, url, mut waiters)) = self.art_deferred.pop_back() else {
-                break;
-            };
-            waiters.retain(|pending| self.art_waiter_live(&pending.waiter));
-            if waiters.is_empty() {
-                continue;
-            }
-            self.art_waiters
-                .entry(source.clone())
-                .or_default()
-                .extend(waiters);
-            if matches!(self.art_registry.held(&source), Held::Missing) {
-                self.enqueue_art(url);
-            } else {
-                self.deliver_art_waiters(&source, out);
-            }
         }
     }
 
@@ -2863,24 +2406,18 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// The next background download: the most urgent first, and every [`ART_FAIR_TURN`]th time the one that has waited
-    /// longest, so visible covers come through while songs are skipped. Prefetch runs only when nothing else waits.
+    /// longest, so visible covers come through while songs are skipped. Prefetch runs only when nothing else waits. A cover
+    /// nobody needs any more leaves the queue; whoever asks for it again has it queued again.
     fn next_art(&mut self) -> Option<ArtworkUrl> {
-        if !self.art_registry.has_demand() {
-            return self.art_queue.pop_front();
-        }
+        let registry = &self.art_registry;
+        self.art_queue
+            .retain(|url| registry.priority(&art_source_key(url)).is_some());
         self.art_turn = self.art_turn.wrapping_add(1);
         let fair = self.art_turn.is_multiple_of(ART_FAIR_TURN);
         let mut best: Option<(ArtPriority, usize)> = None;
         for (index, url) in self.art_queue.iter().enumerate() {
-            let source = art_source_key(url);
-            let waiting = self
-                .art_waiters
-                .contains_key(&source)
-                .then_some(ArtPriority::Visible);
-            let priority = match (self.art_registry.priority(&source), waiting) {
-                (Some(demand), Some(waiting)) => demand.min(waiting),
-                // Nobody needs it any more: after everything else, as it was asked for once.
-                (demand, waiting) => demand.or(waiting).unwrap_or(ArtPriority::Prefetch),
+            let Some(priority) = self.art_registry.priority(&art_source_key(url)) else {
+                continue;
             };
             if fair && priority <= ArtPriority::Visible {
                 best = Some((priority, index));
@@ -2908,6 +2445,9 @@ impl<P: HelperPort> Worker<P> {
             }
             self.tell_queue_art(false, out);
         }
+        if std::mem::take(&mut self.page_art_due) {
+            self.tell_all_page_art(out);
+        }
         self.art_registry.rearm(now);
         let mut queued = false;
         while let Some((_, url)) = self.art_registry.next_wanted() {
@@ -2918,7 +2458,7 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    // ---------- artwork identity (the page protocol that uses it comes with the host and the page) ----------
+    // ---------- artwork identity ----------
 
     fn art_item(
         &self,
@@ -2956,16 +2496,21 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// A library row is bound under its library id, also when Apple maps it to a catalog song: its picture can differ.
-    fn register_track_art(&mut self, track: &TrackMeta, artwork: Option<&ArtworkTemplate>) {
+    fn register_track_art(
+        &mut self,
+        track: &TrackMeta,
+        artwork: Option<&ArtworkTemplate>,
+    ) -> Option<ArtItem> {
         let (namespace, id) = match (&track.library_id, &track.identity) {
             (Some(id), _) | (None, TrackIdentity::LibraryUpload(id)) => {
                 (ArtNamespace::Library, id.as_str())
             }
             (None, TrackIdentity::Catalog(id)) => (ArtNamespace::Catalog, id.as_str()),
-            _ => return,
+            _ => return None,
         };
         let item = self.art_item(namespace, ArtResource::Song, id, ArtRole::Cover);
-        self.register_art(item, artwork, thumb_source(artwork));
+        self.register_art(item.clone(), artwork, thumb_source(artwork));
+        Some(item)
     }
 
     /// Keeps the picture of every song of an answer before the answer is cut down to tracks.
@@ -3028,7 +2573,11 @@ impl<P: HelperPort> Worker<P> {
     }
 
     /// The picture of a browse card, for the targets that are an item of their own.
-    fn register_card_art(&mut self, target: &DetailTarget, artwork: Option<&ArtworkTemplate>) {
+    fn register_card_art(
+        &mut self,
+        target: &DetailTarget,
+        artwork: Option<&ArtworkTemplate>,
+    ) -> Option<ArtItem> {
         use ArtNamespace::{Catalog, Library};
         let (namespace, resource, id, role) = match target {
             DetailTarget::LibraryPlaylist(id) => {
@@ -3047,10 +2596,11 @@ impl<P: HelperPort> Worker<P> {
             }
             DetailTarget::RecommendationGroup(_)
             | DetailTarget::SearchShelf(_)
-            | DetailTarget::Genre(_) => return,
+            | DetailTarget::Genre(_) => return None,
         };
         let item = self.art_item(namespace, resource, id, role);
-        self.register_art(item, artwork, thumb_source(artwork));
+        self.register_art(item.clone(), artwork, thumb_source(artwork));
+        Some(item)
     }
 
     /// The record of a track: its catalog id, or its library id when that is the one with a picture. A track carries both
@@ -3191,6 +2741,196 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Names the cover of each item of one page the host holds. Nothing is downloaded for it: the page asks for the ones it
+    /// shows.
+    fn tell_page_art(
+        &mut self,
+        scope: Option<u64>,
+        page: ArtPage,
+        refs: impl IntoIterator<Item = (ArtSlot, ArtItem, ArtworkUrl)>,
+        out: &mut Vec<WorkerOut>,
+    ) {
+        // Without the host's account number yet, every page is told once it comes.
+        let Some(account) = self.art_account else {
+            return;
+        };
+        let now = self.now();
+        let mut items = Vec::new();
+        for (slot, item, source) in refs {
+            let known = self
+                .art_registry
+                .token_of(&item)
+                .filter(|token| self.art_registry.has_image(*token));
+            let token = known.or_else(|| {
+                self.art_registry
+                    .register(item, Ok((art_source_key(&source), source)))
+            });
+            if let Some(token) = token {
+                items.push(PageArtBinding {
+                    slot,
+                    art: art_record(self.art_registry.binding(token, now)),
+                });
+            }
+        }
+        if !items.is_empty() {
+            out.push(WorkerOut::Event(AppleEvent::PageArt {
+                account,
+                scope,
+                page,
+                items,
+            }));
+        }
+    }
+
+    fn tell_browse_art(
+        &mut self,
+        generation: u64,
+        collection: CollectionScope,
+        scope: u64,
+        refs: &[BrowseArtRef],
+        out: &mut Vec<WorkerOut>,
+    ) {
+        let items = refs.iter().map(|art_ref| {
+            let slot = ArtSlot::Item {
+                key: art_ref.art_key.clone(),
+                id: art_ref.resource_id.clone(),
+            };
+            (slot, art_ref.item.clone(), art_ref.source.clone())
+        });
+        let page = ArtPage::Browse {
+            generation,
+            collection,
+        };
+        self.tell_page_art(Some(scope), page, items, out);
+    }
+
+    /// Keeps and names the pictures of a search answer or an artist page.
+    fn tell_pictures(&mut self, page: ArtPage, refs: Vec<PictureRef>, out: &mut Vec<WorkerOut>) {
+        self.picture_pages.retain(|(known, _)| *known != page);
+        self.picture_pages.push_back((page.clone(), refs.clone()));
+        while self.picture_pages.len() > MAX_PICTURE_PAGES {
+            self.picture_pages.pop_front();
+        }
+        let items = refs
+            .into_iter()
+            .map(|picture| (picture.slot, picture.item, picture.source));
+        self.tell_page_art(None, page, items, out);
+    }
+
+    fn tell_all_page_art(&mut self, out: &mut Vec<WorkerOut>) {
+        let generation = self.browse.generation;
+        let pages: Vec<(CollectionScope, u64, Vec<BrowseArtRef>)> = self
+            .browse
+            .collections
+            .values()
+            .flat_map(|record| {
+                let collection = record.scope();
+                record
+                    .pages
+                    .iter()
+                    .map(move |page| (collection.clone(), page.scope, page.art_refs.clone()))
+            })
+            .collect();
+        for (collection, scope, refs) in pages {
+            self.tell_browse_art(generation, collection, scope, &refs, out);
+        }
+        for (page, refs) in self.picture_pages.clone() {
+            let items = refs
+                .into_iter()
+                .map(|picture| (picture.slot, picture.item, picture.source));
+            self.tell_page_art(None, page, items, out);
+        }
+    }
+
+    /// The pictures of an artist page, each with its place there.
+    fn artist_pictures(&self, page: &AppleArtist) -> Vec<PictureRef> {
+        let mut pictures = Vec::new();
+        let mut add = |role, resource, art_role, id: &CatalogId, source: Option<ArtworkUrl>| {
+            if let Some(source) = source {
+                pictures.push(PictureRef {
+                    slot: ArtSlot::Picture {
+                        role,
+                        id: id.clone(),
+                    },
+                    item: self.art_item(ArtNamespace::Catalog, resource, id.as_str(), art_role),
+                    source,
+                });
+            }
+        };
+        use ArtistArtKind as Kind;
+        let artist = ArtResource::Artist;
+        add(
+            Kind::Artist,
+            artist,
+            ArtRole::Portrait,
+            &page.id,
+            thumb_source(page.artwork.as_ref()),
+        );
+        add(
+            Kind::Banner,
+            artist,
+            ArtRole::Banner,
+            &page.id,
+            editorial_source(page.banner.as_ref(), EDITORIAL_BANNER_BOX, false),
+        );
+        add(
+            Kind::Logo,
+            artist,
+            ArtRole::Logo,
+            &page.id,
+            editorial_source(page.logo.as_ref(), EDITORIAL_LOGO_BOX, true),
+        );
+        let mut albums = HashSet::new();
+        for album in page.latest.iter().chain(&page.albums) {
+            // The latest release is mostly one of the albums too: one picture serves both, whichever names it.
+            let source = thumb_source(album.artwork.as_ref());
+            if source.is_some() && albums.insert(album.id.clone()) {
+                add(
+                    Kind::Album,
+                    ArtResource::Album,
+                    ArtRole::Cover,
+                    &album.id,
+                    source,
+                );
+            }
+        }
+        for other in &page.similar {
+            add(
+                Kind::Similar,
+                artist,
+                ArtRole::Portrait,
+                &other.id,
+                thumb_source(other.artwork.as_ref()),
+            );
+        }
+        pictures.extend(self.song_pictures(&page.songs));
+        pictures
+    }
+
+    fn song_pictures(&self, songs: &[AppleSong]) -> Vec<PictureRef> {
+        songs
+            .iter()
+            .filter_map(|song| {
+                let TrackIdentity::Catalog(id) = &song.track.identity else {
+                    return None;
+                };
+                Some(PictureRef {
+                    slot: ArtSlot::Picture {
+                        role: ArtistArtKind::Song,
+                        id: id.clone(),
+                    },
+                    item: self.art_item(
+                        ArtNamespace::Catalog,
+                        ArtResource::Song,
+                        id.as_str(),
+                        ArtRole::Cover,
+                    ),
+                    source: thumb_source(song.artwork.as_ref())?,
+                })
+            })
+            .collect()
+    }
+
     /// Sends on the states that changed for covers somebody needs, a bounded number per turn.
     fn tell_art_states(&mut self, out: &mut Vec<WorkerOut>) {
         let Some(account) = self.art_account else {
@@ -3264,6 +3004,7 @@ impl<P: HelperPort> Worker<P> {
         // A row far down the queue whose record was pushed out gets a new token, and the page asks with that one.
         if forgotten {
             self.art_rows_due = true;
+            self.page_art_due = true;
             self.drive_art_demand(out);
         }
     }
@@ -3277,10 +3018,17 @@ impl<P: HelperPort> Worker<P> {
         // A report that is out of date, or about a cover nobody needs, is answered with how things stand.
         if !taken || !self.art_registry.is_wanted(token) {
             let record = art_record(self.art_registry.binding(token, self.now()));
+            let forgotten = record.state == ArtStatus::Stale;
             out.push(WorkerOut::Event(AppleEvent::ArtState {
                 account,
                 records: vec![record],
             }));
+            // The record was pushed out: whatever still shows the item gets a new token for it.
+            if forgotten {
+                self.art_rows_due = true;
+                self.page_art_due = true;
+                self.drive_art_demand(out);
+            }
         }
     }
 
@@ -3421,7 +3169,7 @@ impl<P: HelperPort> Worker<P> {
     /// Starts queued background cover downloads while there are free shared slots.
     fn start_background_art(&mut self, out: &mut Vec<WorkerOut>) {
         while self.art_running.len() < MAX_BACKGROUND_ART_DOWNLOADS {
-            self.refill_art_queue(out);
+            self.refill_art_queue();
             let Some(url) = self.next_art() else {
                 return;
             };
@@ -3440,7 +3188,6 @@ impl<P: HelperPort> Worker<P> {
                 });
             });
             if !started {
-                self.art_waiters.remove(&source);
                 let now = self.now();
                 self.art_registry.settle(&source, &ArtFetched::Failed, now);
                 out.push(WorkerOut::Log("apple thumbnail fetch not started".into()));
@@ -3470,7 +3217,7 @@ impl<P: HelperPort> Worker<P> {
             return;
         }
         // The same image is waiting for a free background slot: the playing item is more urgent, so it takes the image
-        // over, and the waiting search, artist or browse waiters get it from this fetch.
+        // over, and the pages that show it get it from this fetch.
         self.art_queue
             .retain(|queued| art_source_key(queued) != source);
         self.art_in_flight.insert(source.clone());
@@ -3491,9 +3238,9 @@ impl<P: HelperPort> Worker<P> {
         if !started {
             self.art_in_flight.remove(&key);
             out.push(WorkerOut::Log("apple art fetch not started".into()));
-            // Waiters of this source (a queued cover the song took over) go back in the queue, so their record is not
-            // left behind with nobody downloading for it.
-            if self.art_waiters.contains_key(&key) {
+            // A queued cover the song took over goes back in the queue, so it is not left behind with nobody downloading
+            // it.
+            if self.art_registry.priority(&key).is_some() {
                 self.art_queue.push_front(retry);
                 self.start_background_art(out);
             }
@@ -3903,10 +3650,9 @@ impl<P: HelperPort> Worker<P> {
         self.art.store.clear_thumbs();
         // After an account change the registry is empty already. When a sign-in is only confirmed, what the queue and the
         // pages asked for since it began belongs to this same account: they keep their tokens, and their covers are
-        // fetched again. Waiters set aside were of the old store epoch and are never answered.
+        // fetched again.
         let now = self.now();
         self.art_registry.store_cleared(now);
-        self.art_deferred.clear();
         self.browse.collections.clear();
         self.browse.cursors.clear();
         self.browse.detail_refs.clear();
@@ -3914,7 +3660,6 @@ impl<P: HelperPort> Worker<P> {
         self.browse.targets.clear();
         self.browse.active_ids.clear();
         self.browse.total_bytes = 0;
-        self.drop_all_browse_art_waiters();
         jobs
     }
 
@@ -4305,7 +4050,6 @@ impl<P: HelperPort> Worker<P> {
             };
             let old_scopes = self.browse.clear_collection(&key);
             for scope in old_scopes {
-                self.drop_browse_art_scope(scope);
                 out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
                     generation,
                     scope,
@@ -4413,18 +4157,16 @@ impl<P: HelperPort> Worker<P> {
             next_cursor,
         }));
         out.extend(links);
-        // The page goes out first; its keys are unchanged and covers the store no longer holds are queued again, or
-        // reported at once when still held.
-        self.queue_browse_art(
+        // The page goes out first. Its keys are unchanged, and its covers are named again as they stand now.
+        self.tell_browse_art(
             generation,
             collection_scope.clone(),
             page.scope,
             &page.art_refs,
             out,
         );
-        // The first page asked for again also brings back the covers of the collection's other cached pages, in page
-        // order: the page still shows their rows, and a cover the shared cover list dropped since (its path now answers
-        // 404) is downloaded again under its own row key. Held covers are reported at once without a download.
+        // The first page asked for again also names the covers of the collection's other cached pages, in page order: the
+        // page still shows their rows, and a path it knew may be gone from the shared cover list since.
         if offset == 0 {
             let rest: Vec<(u64, Vec<BrowseArtRef>)> = self
                 .browse
@@ -4440,7 +4182,7 @@ impl<P: HelperPort> Worker<P> {
                 })
                 .unwrap_or_default();
             for (scope, refs) in rest {
-                self.queue_browse_art(generation, collection_scope.clone(), scope, &refs, out);
+                self.tell_browse_art(generation, collection_scope.clone(), scope, &refs, out);
             }
         }
         if view == AppleBrowseView::LibraryPlaylists {
@@ -4961,12 +4703,7 @@ impl<P: HelperPort> Worker<P> {
             .unwrap_or(1);
         let next_offset = outcome_next_offset(&outcome);
         let total = outcome_total(&outcome);
-        let mut art = match job.key {
-            BrowseCollectionKey::Search(_) => {
-                BrowseArtCollector::with_cap(job.scope, MAX_SEARCH_ART_REFS)
-            }
-            _ => BrowseArtCollector::new(job.scope),
-        };
+        let mut art = BrowseArtCollector::new(job.scope);
         let items = self.browse_items(&job, outcome, &mut art);
         let art_refs = art.refs;
         let mut items = items;
@@ -5127,10 +4864,10 @@ impl<P: HelperPort> Worker<P> {
         if delivered {
             self.browse_artist_links(&items, out);
         }
-        // Emit the page first, then enqueue its covers in display order. A page that was not kept in the cache has no
-        // live scope to bind its art to, so it gets placeholder covers.
+        // Emit the page first, then name its covers. A page that was not kept in the cache has no live scope to bind its
+        // art to, so it gets placeholder covers.
         if still_cached {
-            self.queue_browse_art(
+            self.tell_browse_art(
                 job.generation,
                 collection_scope.clone(),
                 job.scope,
@@ -5400,7 +5137,6 @@ impl<P: HelperPort> Worker<P> {
         }
         self.browse.drop_count_jobs_for_scopes(&[page.scope]);
         self.browse.drop_detail_refs(key, page.scope);
-        self.drop_browse_art_scope(page.scope);
         out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
             generation: self.browse.generation,
             scope: page.scope,
@@ -5412,7 +5148,6 @@ impl<P: HelperPort> Worker<P> {
     fn remove_collection(&mut self, key: &BrowseCollectionKey, out: &mut Vec<WorkerOut>) {
         let scopes = self.browse.clear_collection(key);
         for scope in scopes {
-            self.drop_browse_art_scope(scope);
             out.push(WorkerOut::Event(AppleEvent::BrowseScopeRetired {
                 generation: self.browse.generation,
                 scope,
@@ -5490,10 +5225,9 @@ impl<P: HelperPort> Worker<P> {
         track: TrackMeta,
         availability: AppleRowAvailability,
         artwork: Option<&ArtworkTemplate>,
-        with_art: bool,
     ) -> AppleBrowseItem {
         use banana_ipc::MAX_APPLE_ROW_TEXT_BYTES;
-        self.register_track_art(&track, artwork);
+        let item = self.register_track_art(&track, artwork);
         let n = *index;
         *index += 1;
         // Rows carry only bounded display text so a full page always fits one desktop frame.
@@ -5507,11 +5241,7 @@ impl<P: HelperPort> Worker<P> {
             ..track
         };
         let occurrence_key = format!("w{}-{}-{n}", job.generation, job.scope);
-        let art_key = if with_art {
-            art.record(artwork, &occurrence_key)
-        } else {
-            None
-        };
+        let art_key = art.record(artwork, &occurrence_key, item);
         AppleBrowseItem::Song(AppleBrowseSongRow {
             occurrence_key,
             position: job.offset.saturating_add(n as u32),
@@ -5535,15 +5265,10 @@ impl<P: HelperPort> Worker<P> {
         track_count: Option<u32>,
         catalog_id: Option<&str>,
         artwork: Option<&ArtworkTemplate>,
-        with_art: bool,
     ) -> AppleBrowseItem {
-        self.register_card_art(&target, artwork);
+        let item = self.register_card_art(&target, artwork);
         let handle = self.browse_detail_ref(job, target.clone());
-        let art_key = if with_art {
-            art.record(artwork, &handle)
-        } else {
-            None
-        };
+        let art_key = art.record(artwork, &handle, item);
         AppleBrowseItem::Card(AppleBrowseCard {
             reference: target.reference(&handle),
             title: bounded_text(title, MAX_APPLE_CARD_TEXT_BYTES),
@@ -5573,7 +5298,6 @@ impl<P: HelperPort> Worker<P> {
         art: &mut BrowseArtCollector,
         item: BrowseItem,
         row_index: &mut usize,
-        with_art: bool,
     ) -> Option<AppleBrowseItem> {
         Some(match item {
             BrowseItem::Song(song) => {
@@ -5585,21 +5309,12 @@ impl<P: HelperPort> Worker<P> {
                     track,
                     AppleRowAvailability::Playable,
                     artwork.as_ref(),
-                    with_art,
                 )
             }
             BrowseItem::LibrarySong(song) => {
                 let availability = Self::library_song_availability(&song);
                 let LibrarySong { track, artwork, .. } = song;
-                self.browse_song_row(
-                    job,
-                    art,
-                    row_index,
-                    track,
-                    availability,
-                    artwork.as_ref(),
-                    with_art,
-                )
+                self.browse_song_row(job, art, row_index, track, availability, artwork.as_ref())
             }
             BrowseItem::Album(album) => self.browse_card(
                 job,
@@ -5610,7 +5325,6 @@ impl<P: HelperPort> Worker<P> {
                 album.track_count,
                 None,
                 album.artwork.as_ref(),
-                with_art,
             ),
             BrowseItem::LibraryAlbum(album) => self.browse_card(
                 job,
@@ -5621,7 +5335,6 @@ impl<P: HelperPort> Worker<P> {
                 album.track_count,
                 None,
                 album.artwork.as_ref(),
-                with_art,
             ),
             BrowseItem::Playlist(playlist) => self.browse_card(
                 job,
@@ -5632,7 +5345,6 @@ impl<P: HelperPort> Worker<P> {
                 playlist.track_count,
                 Some(playlist.id.as_str()),
                 playlist.artwork.as_ref(),
-                with_art,
             ),
             BrowseItem::LibraryPlaylist(playlist) => self.browse_card(
                 job,
@@ -5643,14 +5355,13 @@ impl<P: HelperPort> Worker<P> {
                 playlist.track_count,
                 None,
                 playlist.artwork.as_ref(),
-                with_art,
             ),
         })
     }
 
     /// Converts one typed read result into bounded IPC rows, cards and shelves. Row keys are scoped to this account
-    /// generation and page record; detail references stay opaque. Covers are recorded in display order up to
-    /// [`MAX_BROWSE_ART_REFS`]; an item with no usable artwork template carries no key.
+    /// generation and page record; detail references stay opaque. Covers are recorded in display order; an item with no
+    /// usable artwork template carries no key.
     fn browse_items(
         &mut self,
         job: &BrowseJob,
@@ -5665,18 +5376,8 @@ impl<P: HelperPort> Worker<P> {
                     let target = DetailTarget::RecommendationGroup(group.id.as_str().to_owned());
                     let handle = self.browse_detail_ref(job, target.clone());
                     let mut nested = Vec::new();
-                    for (index, item) in group
-                        .items
-                        .into_iter()
-                        .take(MAX_APPLE_SHELF_ITEMS)
-                        .enumerate()
-                    {
-                        // Only the preview cards a shelf shows get covers; the hidden tail needs no download and does
-                        // not spend page art slots that later shelves need.
-                        let with_art = index < BROWSE_SHELF_ART_COLS;
-                        if let Some(item) =
-                            self.browse_mixed_item(job, art, item, &mut row_index, with_art)
-                        {
+                    for item in group.items.into_iter().take(MAX_APPLE_SHELF_ITEMS) {
+                        if let Some(item) = self.browse_mixed_item(job, art, item, &mut row_index) {
                             nested.push(item);
                         }
                     }
@@ -5695,8 +5396,7 @@ impl<P: HelperPort> Worker<P> {
                     if items.len() >= MAX_APPLE_BROWSE_ROWS {
                         break;
                     }
-                    if let Some(item) = self.browse_mixed_item(job, art, item, &mut row_index, true)
-                    {
+                    if let Some(item) = self.browse_mixed_item(job, art, item, &mut row_index) {
                         items.push(item);
                     }
                 }
@@ -5712,7 +5412,6 @@ impl<P: HelperPort> Worker<P> {
                         track,
                         availability,
                         artwork.as_ref(),
-                        true,
                     ));
                 }
             }
@@ -5727,7 +5426,6 @@ impl<P: HelperPort> Worker<P> {
                         album.track_count,
                         None,
                         album.artwork.as_ref(),
-                        true,
                     ));
                 }
             }
@@ -5743,7 +5441,6 @@ impl<P: HelperPort> Worker<P> {
                         None,
                         None,
                         artist.artwork.as_ref(),
-                        true,
                     ));
                 }
             }
@@ -5758,7 +5455,6 @@ impl<P: HelperPort> Worker<P> {
                         playlist.track_count,
                         None,
                         playlist.artwork.as_ref(),
-                        true,
                     ));
                 }
             }
@@ -5773,7 +5469,6 @@ impl<P: HelperPort> Worker<P> {
                         None,
                         None,
                         None,
-                        false,
                     ));
                 }
             }
@@ -5797,7 +5492,6 @@ impl<P: HelperPort> Worker<P> {
                         track,
                         AppleRowAvailability::Playable,
                         artwork.as_ref(),
-                        true,
                     ));
                 }
                 let mut artist_cards = Vec::new();
@@ -5811,7 +5505,6 @@ impl<P: HelperPort> Worker<P> {
                         None,
                         Some(artist.id.as_str()),
                         artist.artwork.as_ref(),
-                        true,
                     ));
                 }
                 let mut album_cards = Vec::new();
@@ -5825,7 +5518,6 @@ impl<P: HelperPort> Worker<P> {
                         album.track_count,
                         Some(album.id.as_str()),
                         album.artwork.as_ref(),
-                        true,
                     );
                     if let AppleBrowseItem::Card(card) = &mut card {
                         card.year = album.year.filter(|year| (1000..=2999).contains(year));
@@ -5843,7 +5535,6 @@ impl<P: HelperPort> Worker<P> {
                         playlist.track_count,
                         Some(playlist.id.as_str()),
                         playlist.artwork.as_ref(),
-                        true,
                     ));
                 }
                 for (kind, title, nested) in [
@@ -5876,7 +5567,6 @@ impl<P: HelperPort> Worker<P> {
                                 track,
                                 AppleRowAvailability::Playable,
                                 artwork.as_ref(),
-                                true,
                             ));
                         }
                         BrowseTrack::Library(song) => {
@@ -5889,7 +5579,6 @@ impl<P: HelperPort> Worker<P> {
                                 track,
                                 availability,
                                 artwork.as_ref(),
-                                true,
                             ));
                         }
                     }
@@ -6100,12 +5789,13 @@ impl<P: HelperPort> Worker<P> {
                 None => self.waiting.push(Waiting::Search(query_id, pending)),
                 Some(Ok(list)) => {
                     self.register_songs(&list.songs);
-                    // The tracks go out first, without art; the thumbnails follow one by one.
+                    // The tracks go out first, without art; the page then asks for the covers it shows.
                     out.push(WorkerOut::Event(AppleEvent::SearchResults {
                         query_id,
                         tracks: list.songs.iter().map(|song| song.track.clone()).collect(),
                     }));
-                    self.queue_thumbs(query_id, &list.songs, out);
+                    let pictures = self.song_pictures(&list.songs);
+                    self.tell_pictures(ArtPage::Search { query: query_id }, pictures, out);
                     // The artists the results came with, and the ones learned before, go out now; the rest are asked.
                     self.remember_artists(&artist_pairs(&list.songs));
                     let pairs: Vec<(CatalogId, Vec<AppleArtistCredit>)> = list

@@ -1,10 +1,11 @@
 import {ensureAppleSearch} from '../apple.js';
-import {clearReg, ensureHome, recoverBrokenArt, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
+import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {markArtBroken, sampleImage} from '../ui/art.js';
+import {sampleImage} from '../ui/art.js';
+import {onArtError, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
 import {viewAlbum} from './album.js';
@@ -82,26 +83,27 @@ export function renderView(opts = {}) {
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  restoreShelves(v);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
- // A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,
- // and an Apple album or playlist page its tint from the header cover that replaced the placeholder.
- const sampled = img => {
-  sampleImage(img);
-  if (route.name === 'appleArtist') tintAppleArtist(route.id);
-  else if (route.name === 'appleList') tintAppleList(route);
-  else if (route.name === 'search') applySearchTopGlow(v);
- };
- // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image,
- // and the Apple Music lists that show it ask the host for their covers again.
- const failed = img => { const src = img.getAttribute('src'); if (markArtBroken(src)) { artFailed(); recoverBrokenArt(src); } };
- $$('img[data-tint-src]', v).forEach(img => {
-  if (img.complete) { if (img.naturalWidth === 0) failed(img); else sampled(img); return; }
-  img.addEventListener('load', () => { sampled(img); }, {once: true});
-  img.addEventListener('error', () => { failed(img); }, {once: true});
- });
+ $$('img[data-tint-src]', v).forEach(watchCover);
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;
  if (focused && !kept) restoreFocus(v, focused, text);
  renderNav(); renderPlaylists(); markPlaying();
+ scheduleDemand();
  selectionAfterRender(route);
+}
+
+/* A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,
+   and an Apple album or playlist page its tint from the header cover that replaced the placeholder. One that failed before
+   anything listened is reported like any other (ui/artRegistry.js). */
+function sampled(img) {
+ sampleImage(img);
+ if (route.name === 'appleArtist') tintAppleArtist(route.id);
+ else if (route.name === 'appleList') tintAppleList(route);
+ else if (route.name === 'search') applySearchTopGlow($('#view'));
+}
+export function watchCover(img) {
+ if (!img) return;
+ if (img.complete) { if (img.naturalWidth === 0) onArtError({target: img}); else sampled(img); return; }
+ img.addEventListener('load', () => { sampled(img); }, {once: true});
 }
 
 /* Pictures that fail together are redrawn once. */

@@ -72,10 +72,8 @@ pub(super) fn write_message(
         | Outbound::SettingsSaveFailed
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
-        | Outbound::AppleSearchArt { .. }
         | Outbound::AppleSearchFailed { .. }
         | Outbound::AppleArtistPage { .. }
-        | Outbound::AppleArtistArt { .. }
         | Outbound::AppleArtistFailed { .. }
         | Outbound::AppleArtistPlay { .. }
         | Outbound::AppleMix { .. }
@@ -84,10 +82,10 @@ pub(super) fn write_message(
         | Outbound::AppleBrowseState { .. }
         | Outbound::AppleBrowsePage { .. }
         | Outbound::AppleBrowseFailed { .. }
-        | Outbound::AppleBrowseArt { .. }
         | Outbound::AppleBrowseMeta { .. }
         | Outbound::AppleHiResArt { .. }
         | Outbound::AppleArtBindings { .. }
+        | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
         | Outbound::Error { .. } => UI,
     };

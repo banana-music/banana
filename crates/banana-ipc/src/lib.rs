@@ -445,17 +445,9 @@ pub enum Outbound {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
     },
-    /// The cover of one result of an earlier `appleSearchResults`, sent after it, one message per cover. `query_id` is the
-    /// id of the `appleSearch` message, `id` the catalog id of the track, and `art_url` its local art route path
-    /// (`/art/<32 hex>.jpg|png`, never a remote URL). A result with no cover gets no message.
-    AppleSearchArt {
-        query_id: u32,
-        id: String,
-        art_url: String,
-    },
     /// The page of one Apple Music artist, the answer to `appleArtist`. `request` is the id of the `appleArtist` message.
     /// At most [`MAX_APPLE_ARTIST_SONGS`] songs (top songs, each a catalog track the page may queue) and
-    /// [`MAX_APPLE_ARTIST_ALBUMS`] albums. Pictures follow in `appleArtistArt` messages. The three fields after `albums`
+    /// [`MAX_APPLE_ARTIST_ALBUMS`] albums. Its pictures are named in `appleArtPage` messages. The three fields after `albums`
     /// are additive and each may be absent: `latest` is the artist's latest release, `similar` at most
     /// [`MAX_APPLE_ARTIST_SIMILAR`] other artists the page may open, and `years` the release year of some of the songs.
     AppleArtistPage {
@@ -489,14 +481,6 @@ pub enum Outbound {
     AppleMixFailed {
         request: u32,
         code: AppleMixFailure,
-    },
-    /// A picture on an artist page, sent after it, one message each: the artist's, one album's or one song's. `id` is the
-    /// catalog id of that artist, album or song; `art_url` is a local art route path, never a remote URL.
-    AppleArtistArt {
-        request: u32,
-        kind: ArtistArtKind,
-        id: banana_core::ids::CatalogId,
-        art_url: String,
     },
     /// An `appleArtist` that gave no page: `request` is always the id of that message.
     AppleArtistFailed {
@@ -548,17 +532,6 @@ pub enum Outbound {
         detail: Option<ResourceRef>,
         code: AppleBrowseFailure,
     },
-    /// The cover of one browse row or card, sent after its page. `art_key` is the typed handle the page carried on that
-    /// item, `resource_id` is its scoped occurrence key or opaque card reference id, and `art_url` is a local art route
-    /// path (`/art/<32 hex>.jpg|png`, never a remote URL).
-    AppleBrowseArt {
-        provider: ResourceProvider,
-        generation: u64,
-        collection: CollectionScope,
-        art_key: AppleBrowseArtKey,
-        resource_id: String,
-        art_url: String,
-    },
     /// A real song count Apple supplied (or Banana counted completely within its bound) for one library playlist card.
     /// `resource_id` names the card reference the page carried; the host sends it only while that page scope is live.
     AppleBrowseMeta {
@@ -582,6 +555,14 @@ pub enum Outbound {
         generation: u32,
         reset: bool,
         items: Vec<QueueArtBinding>,
+    },
+    /// The covers of the items of one page the host sent before, at most [`MAX_ART_RECORDS`] in one message. An item is
+    /// named by its place on that page; the cover is the same record a queue entry of the same song has. The page asks
+    /// with `appleArtDemand` for the ones it shows. `generation` is the one of `appleArtBindings`.
+    AppleArtPage {
+        generation: u32,
+        page: ArtPage,
+        items: Vec<PageArtBinding>,
     },
     /// Covers the page knows whose state changed, at most [`MAX_ART_RECORDS`] in one message.
     AppleArtState {

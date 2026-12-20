@@ -11,7 +11,8 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::queue::Entry;
 use banana_core::track::TrackMeta;
 use banana_ipc::{
-    AppleArtDemand, AppleArtMiss, ArtRecord, ArtStatus, MAX_ART_RECORDS, Outbound, QueueArtBinding,
+    AppleArtDemand, AppleArtMiss, ArtPage, ArtRecord, ArtSlot, ArtStatus, ArtistArtKind,
+    MAX_ART_RECORDS, Outbound, PageArtBinding, QueueArtBinding,
 };
 use std::collections::HashMap;
 
@@ -62,14 +63,6 @@ impl Default for QueueArt {
     }
 }
 
-fn row(entry: &Entry, place: QueueArtPlace) -> Option<QueueArtRow> {
-    matches!(entry.track.identity, TrackIdentity::Catalog(_)).then(|| QueueArtRow {
-        entry: entry.id,
-        track: entry.track.clone(),
-        place,
-    })
-}
-
 /// Only a held picture has a path, and only a path of the host's own form.
 fn checked(mut record: ArtRecord) -> ArtRecord {
     if record.state == ArtStatus::Ready && !record.art_url.as_deref().is_some_and(is_art_path) {
@@ -93,28 +86,42 @@ impl Router {
             return;
         }
         let (current, upcoming) = self.session.queue_entries();
-        let rows: Vec<QueueArtRow> = current
-            .and_then(|entry| row(entry, QueueArtPlace::Current))
+        let entries: Vec<(&Entry, QueueArtPlace)> = current
+            .map(|entry| (entry, QueueArtPlace::Current))
             .into_iter()
             .chain(
                 upcoming
                     .take(QUEUE_ART_ROWS)
                     .enumerate()
-                    .filter_map(|(index, entry)| {
+                    .map(|(index, entry)| {
                         let place = if index < QUEUE_ART_NEXT {
                             QueueArtPlace::Next
                         } else {
                             QueueArtPlace::Later
                         };
-                        row(entry, place)
+                        (entry, place)
                     }),
             )
+            .filter(|(entry, _)| matches!(entry.track.identity, TrackIdentity::Catalog(_)))
             .collect();
         let art = &mut self.apple.queue_art;
         art.seen = Some(revision);
-        if !std::mem::take(&mut art.due) && art.rows == rows {
+        // The revision also moves with the playing position, so the songs are copied only when they changed.
+        let same = art.rows.len() == entries.len()
+            && art.rows.iter().zip(&entries).all(|(row, (entry, place))| {
+                row.entry == entry.id && row.place == *place && row.track == entry.track
+            });
+        if !std::mem::take(&mut art.due) && same {
             return;
         }
+        let rows: Vec<QueueArtRow> = entries
+            .into_iter()
+            .map(|(entry, place)| QueueArtRow {
+                entry: entry.id,
+                track: entry.track.clone(),
+                place,
+            })
+            .collect();
         art.told
             .retain(|entry, _| rows.iter().any(|row| row.entry == *entry));
         art.rows.clone_from(&rows);
@@ -194,6 +201,71 @@ impl Router {
             })
             .collect();
         self.binding_messages(items, false)
+    }
+
+    /// Whether `page` is one the host sent and still holds, and `slot` an item it named there.
+    fn names_slot(&self, scope: Option<u64>, page: &ArtPage, slot: &ArtSlot) -> bool {
+        match (page, slot) {
+            (
+                ArtPage::Browse {
+                    generation,
+                    collection,
+                },
+                ArtSlot::Item { key, id },
+            ) => scope
+                .and_then(|scope| self.apple.browse_art.get(&scope))
+                .is_some_and(|held| {
+                    held.generation == *generation
+                        && held.collection == *collection
+                        && held.keys.get(key) == Some(id)
+                }),
+            (
+                ArtPage::Search { query },
+                ArtSlot::Picture {
+                    role: ArtistArtKind::Song,
+                    id,
+                },
+            ) => self
+                .apple
+                .search_art
+                .iter()
+                .any(|(known, ids)| known == query && ids.contains(id.as_str())),
+            (ArtPage::Artist { request }, ArtSlot::Picture { role, id }) => {
+                self.apple.artist_art.iter().any(|(known, pictures)| {
+                    known == request && pictures.contains(&(*role, id.as_str().to_owned()))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Passes on the covers of one page's items, in messages of at most [`MAX_ART_RECORDS`].
+    pub(super) fn page_art(
+        &mut self,
+        account: u32,
+        scope: Option<u64>,
+        page: &ArtPage,
+        items: Vec<PageArtBinding>,
+    ) -> Vec<Outbound> {
+        if account != self.apple.queue_art.account {
+            return Vec::new();
+        }
+        let items: Vec<PageArtBinding> = items
+            .into_iter()
+            .filter(|item| self.names_slot(scope, page, &item.slot))
+            .map(|item| PageArtBinding {
+                art: checked(item.art),
+                ..item
+            })
+            .collect();
+        items
+            .chunks(MAX_ART_RECORDS)
+            .map(|items| Outbound::AppleArtPage {
+                generation: account,
+                page: page.clone(),
+                items: items.to_vec(),
+            })
+            .collect()
     }
 
     pub(super) fn art_state(&mut self, account: u32, records: Vec<ArtRecord>) -> Vec<Outbound> {

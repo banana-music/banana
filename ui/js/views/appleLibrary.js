@@ -52,7 +52,7 @@ function loadingHtml(section) {
 }
 
 const artistSeed = it => (it.title || '') + '\u0000' + (it.subtitle || '');
-const artistCoverOf = it => ({cover: ['avatar', ...fallbackCover(artistSeed(it)).slice(1)], art: it.art});
+const artistCoverOf = it => ({cover: ['avatar', ...fallbackCover(artistSeed(it)).slice(1)], art: it.art, token: it.artToken});
 /* Library artists are circles, never square album cards; Apple's real avatar is used when supplied and the deterministic
    placeholder stays as fallback. A library artist opens its albums list when the host advertises artistAlbums; without
    that verified read it stays plain artwork with no button that would do nothing. */

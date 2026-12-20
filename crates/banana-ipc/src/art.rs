@@ -4,7 +4,7 @@
 //! with a state and, while it holds the picture, a local `/art/` path. Nothing here formats a token or a path in `Debug`.
 
 use crate::{IpcError, is_art_route};
-use banana_core::ids::EntryId;
+use banana_core::ids::{CatalogId, EntryId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -101,6 +101,44 @@ impl fmt::Debug for ArtRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct QueueArtBinding {
     pub entry: EntryId,
+    pub art: ArtRecord,
+}
+
+/// The page whose items a cover message names. Each one is a page the host sent and still holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ArtPage {
+    /// A Home, Library, list or catalog search page, by the collection it belongs to.
+    Browse {
+        generation: u64,
+        collection: crate::CollectionScope,
+    },
+    /// The answer to the `appleSearch` message with this id.
+    Search { query: u32 },
+    /// The answer to the `appleArtist` message with this id.
+    Artist { request: u32 },
+}
+
+/// Which item of an [`ArtPage`] a cover is for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ArtSlot {
+    /// A browse row or card: the key it carried, and its occurrence key or reference id.
+    Item {
+        key: crate::AppleBrowseArtKey,
+        id: String,
+    },
+    /// A picture of an artist page, or (as a song) a search result.
+    Picture {
+        role: crate::ArtistArtKind,
+        id: CatalogId,
+    },
+}
+
+/// The cover of one item of a page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PageArtBinding {
+    pub slot: ArtSlot,
     pub art: ArtRecord,
 }
 

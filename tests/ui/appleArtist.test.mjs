@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installEnv, localLibrary } from './env.mjs';
 
+globalThis.innerHeight = 1080;
 const env = installEnv();
 const { onBridge, A } = await import('../../ui/js/host.js');
 const stateModule = await import('../../ui/js/state.js');
@@ -56,7 +57,11 @@ const artistCalls = () => env.calls.filter(c => c[0] === 'appleArtist');
 const results = (queryId, tracks) => onBridge({ op: 'appleSearchResults', payload: { query_id: queryId, tracks } });
 const trackArtists = tracks => onBridge({ op: 'appleTrackArtists', payload: { tracks } });
 const page = (request, extra = {}) => onBridge({ op: 'appleArtistPage', payload: { request, artist: '5765', name: 'The Band', songs: [track('a1', 'Top one'), track('a2', 'Top two'), track('a3', 'Top three')], albums: [{ id: '900', name: 'First', year: 2019, trackCount: 12 }, { id: '901', name: 'Second' }], ...extra } });
-const art = (request, kind, id, url) => onBridge({ op: 'appleArtistArt', payload: { request, kind, id, art_url: url } });
+/* One token per item, the same each time it is named. */
+const tokens = new Map();
+const tokenOf = item => { if (!tokens.has(item)) tokens.set(item, (tokens.size + 1).toString(16).padStart(32, '0')); return tokens.get(item); };
+const picture = (request, role, id, url) => ({ generation: 7, page: { kind: 'artist', request }, items: [{ slot: { kind: 'picture', role, id }, art: { token: tokenOf([request, role, id].join(' ')), revision: 1, state: 'ready', artUrl: url } }] });
+const art = (request, role, id, url) => onBridge({ op: 'appleArtPage', payload: picture(request, role, id, url) });
 const failed = (request, code) => onBridge({ op: 'appleArtistFailed', payload: { request, code } });
 const snapshot = (current, picks = []) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, current, picks, lane: [], playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: picks.length > 0, hasHistory: false } });
 const entry = (id, catalog) => ({ entry: { id, track: { identity: { catalog }, title: 'Apple Song', artist: 'The Band', album: 'Apple Album', durationMs: 200000 } }, availability: { state: 'confirmed' } });
@@ -93,12 +98,11 @@ test('the page keeps only well formed artist messages and cuts them to the host\
     assert.equal(wire.cleanArtistPage(bad), null, JSON.stringify(bad));
   }
 
-  assert.deepEqual(wire.cleanArtistArt({ request: 1, kind: 'album', id: '9', art_url: ART_A }), { request: 1, kind: 'album', id: '9', art: ART_A });
-  for (const bad of [{ request: 1, kind: 'album', id: '9', art_url: 'https://is1-ssl.mzstatic.com/a.jpg' }, { request: 1, kind: 'album', id: '9', art_url: '//x/art/' + 'a'.repeat(32) + '.jpg' }, { request: 1, kind: 'album', id: '9', art_url: ART_A + '?x=1' },
-    { request: 1, kind: 'album', id: '9', art_url: '/art/' + 'A'.repeat(32) + '.jpg' }, { request: 1, kind: 'album', id: '9' }, { request: 1, kind: 'playlist', id: '9', art_url: ART_A }, { request: 1, kind: 'toString', id: '9', art_url: ART_A },
-    { request: 1, kind: 'album', id: BAD, art_url: ART_A }, { request: -1, kind: 'album', id: '9', art_url: ART_A }, { request: 1, kind: 'album', id: '9', artUrl: ART_A }, null, [], 'x']) {
-    assert.equal(wire.cleanArtistArt(bad), null, JSON.stringify(bad));
-  }
+  const told = wire.cleanArtPage(picture(1, 'album', '9', ART_A));
+  assert.deepEqual([told.page, told.items[0].slot, told.items[0].art.path], [{ kind: 'artist', request: 1 }, { role: 'album', id: '9' }, ART_A]);
+  for (const [role, id, url] of [['album', '9', 'https://is1-ssl.mzstatic.com/a.jpg'], ['album', '9', '//x/art/' + 'a'.repeat(32) + '.jpg'], ['album', '9', ART_A + '?x=1'], ['album', '9', '/art/' + 'A'.repeat(32) + '.jpg'],
+    ['album', '9', undefined], ['playlist', '9', ART_A], ['toString', '9', ART_A], ['album', BAD, ART_A]]) assert.deepEqual(wire.cleanArtPage(picture(1, role, id, url)).items, [], [role, id, url].join(' '));
+  assert.equal(wire.cleanArtPage(picture(-1, 'album', '9', ART_A)), null);
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'notFound' }), { request: 3, code: 'notFound' });
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'appleBusy' }), { request: 3, code: 'appleBusy' });
   assert.deepEqual(wire.cleanArtistFailed({ request: 3, code: 'somethingNew' }), { request: 3, code: 'appleUnavailable' }, 'an unknown code still ends the request');
@@ -204,7 +208,7 @@ test('a song with two artists opens each artist from its own name in rows, Now p
   trackArtists([{ id: 'rv1', artist: '5765', artists: [{ id: '6001', name: 'NOWHERE2RUN' }, { id: '5765', name: 'Loathe' }] }]);
   assert.match(env.el('#np').innerHTML, both, 'the earlier, consistent credits stay');
   // When the host forgets the second artist, only its name turns to text.
-  withTimers(t => { failed(request, 'notListed'); assert.equal(t.length, 0); });
+  withTimers(t => { failed(request, 'notListed'); assert.ok(!t.some(([, ms]) => ms >= artistData.ARTIST_TIMEOUT_MS)); });
   assert.match(nowHtml(song(S.cur.song)), /data-id="5765">Loathe<\/button> &amp; NOWHERE2RUN/);
   assert.doesNotMatch(nowHtml(song(S.cur.song)), /data-id="6001"/);
   status('unavailable');
@@ -322,15 +326,11 @@ test('pictures follow the page: the artist, an album and a song, each from the l
   const { request } = open('5765');
   withTimers(() => page(request));
   assert.deepEqual(imgs(view()), [], 'placeholders until pictures arrive');
-  let timers = 0;
-  withTimers(t => { art(request, 'artist', '5765', ART_A); art(request, 'album', '900', ART_B); art(request, 'song', 'a2', ART_C); timers = t.length; fire(t); });
-  assert.equal(timers, 1, 'a burst of pictures draws the page once');
+  withTimers(t => { art(request, 'artist', '5765', ART_A); art(request, 'album', '900', ART_B); art(request, 'song', 'a2', ART_C); fire(t); });
   const html = view();
   assert.deepEqual(imgs(html).sort(), [ART_A, ART_B, ART_C].sort());
   assert.equal(songOf('a2').art, ART_C);
   assert.equal(artistData.appleArtistOf('5765').art, ART_A);
-  // The same picture again draws nothing.
-  withTimers(t => { art(request, 'artist', '5765', ART_A); assert.equal(t.length, 0); });
   // Nothing remote, and nothing about another page or item.
   withTimers(t => {
     art(request, 'album', '900', 'https://is1-ssl.mzstatic.com/image/a.jpg');
@@ -338,7 +338,7 @@ test('pictures follow the page: the artist, an album and a song, each from the l
     art(request, 'song', 'a9', ART_A);
     art(request + 1000, 'album', '901', ART_A);
     art(request, 'playlist', '901', ART_A);
-    assert.equal(t.length, 0);
+    fire(t);
   });
   assert.equal(artistData.appleArtistOf('5765').albums.find(a => a.id === '901').art, undefined);
   assert.doesNotMatch(view(), /https?:|mzstatic/);
@@ -358,13 +358,13 @@ test('editorial banner and wordmark replace the header visuals, keep the heading
   fire(t);
  });
  html = view();
- assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner"><img alt="" src="\/art\/a{32}\.jpg"/);
- assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true"><span class="art "><img alt="" src="\/art\/b{32}\.png"/);
+ assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/a{32}\.jpg"/);
+ assert.match(html, /<h1><span class="sr">The Band<\/span><span class="wordmark" aria-hidden="true"><span class="art "(?: data-art="[0-9a-f]{32}")?><img alt="" src="\/art\/b{32}\.png"/);
  // Foreign ids, remote or malformed urls never replace the fallback.
  withTimers(t => {
   art(request, 'banner', '9999', ART_C);
   art(request, 'logo', '5765', 'https://is1-ssl.mzstatic.com/x.jpg');
-  assert.equal(t.length, 0);
+  fire(t);
  });
  assert.equal(artistData.appleArtistOf('5765').banner, ART_A);
  assert.equal(artistData.appleArtistOf('5765').logo, ART_B);
@@ -391,9 +391,9 @@ test('a broken wordmark or banner falls back to the visible artist name and the 
  artArrived(ART_A);
  renderView({keepFocus: true});
  html = view();
- assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner">/);
+ assert.match(html, /<div class="arthead hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?>/);
  assert.match(html, /<h1>The Band<\/h1>/);
- assert.doesNotMatch(html, /wordmark|hasbanner"><span class="art artistbanner">[^]*?<span class="sr">The Band/);
+ assert.doesNotMatch(html, /wordmark|hasbanner"><span class="art artistbanner"(?: data-art="[0-9a-f]{32}")?>[^]*?<span class="sr">The Band/);
  // Only the banner is broken: the wordmark keeps its screen-reader name and the header drops hasbanner.
  markArtBroken(ART_A);
  artArrived(ART_B);
@@ -408,14 +408,14 @@ test('a late picture for a replaced, pushed out or unfinished page never lands o
   reset();
   const first = open('5765').request;
   // The page has not answered: no picture can belong to it yet.
-  withTimers(t => { art(first, 'artist', '5765', ART_A); assert.equal(t.length, 0); });
+  withTimers(t => { art(first, 'artist', '5765', ART_A); fire(t); });
   assert.equal(artistData.appleArtistOf('5765').art, undefined);
   withTimers(() => page(first));
   // The same artist asked again (Try again) is a new request, and the old id is dead.
   withTimers(() => artistData.retryAppleArtist('5765'));
   const second = nextArtist;
   assert.notEqual(first, second);
-  withTimers(t => { art(first, 'artist', '5765', ART_A); assert.equal(t.length, 0); });
+  withTimers(t => { art(first, 'artist', '5765', ART_A); fire(t); });
   withTimers(() => page(first, { name: 'Replayed' }));
   assert.equal(artistData.appleArtistOf('5765').state, 'loading', 'the old request cannot settle the new one');
   withTimers(() => page(second));
@@ -426,11 +426,10 @@ test('a late picture for a replaced, pushed out or unfinished page never lands o
   assert.equal(artistData.appleArtistOf('5765'), null);
   assert.ok(artistData.AA.cache.size <= artistData.ARTIST_CACHE_LIMIT);
   assert.ok(artistData.AA.pending.size <= artistData.ARTIST_CACHE_LIMIT, 'a pushed out page leaves no waiting request');
-  withTimers(t => { art(second, 'artist', '5765', ART_C); assert.equal(t.length, 0); });
+  withTimers(t => { art(second, 'artist', '5765', ART_C); fire(t); });
   // Leaving the connected state drops everything.
   status('unavailable');
   assert.equal(artistData.AA.cache.size + artistData.AA.pending.size, 0);
-  assert.equal(artistData.AA.artTimer, 0);
 });
 
 test('a page, a failure or a picture from a host that is not connected changes nothing', () => {
@@ -555,9 +554,9 @@ test('a page for another artist than the route\'s never renders under it, and ne
   const second = nextArtist;
   withTimers(() => page(second));
   assert.match(view(), /<h1>The Band<\/h1>/);
-  withTimers(t => { art(second, 'artist', '9999', ART_A); assert.equal(t.length, 0); });
+  withTimers(t => { art(second, 'artist', '9999', ART_A); fire(t); });
   assert.equal(artistData.appleArtistOf('5765').art, undefined, 'a picture of a third artist is refused');
-  withTimers(t => { art(second, 'artist', '5765', ART_B); assert.equal(t.length, 1); fire(t); });
+  withTimers(t => { art(second, 'artist', '5765', ART_B); fire(t); });
   assert.equal(artistData.appleArtistOf('5765').art, ART_B);
   assert.ok(imgs(view()).includes(ART_B) && !imgs(view()).includes(ART_A));
 });
@@ -571,7 +570,7 @@ test('an artist the host no longer holds ends at once with a clear state, drops 
   const { request } = open('4242');
   assert.equal(artistData.AA.pending.size, 1);
   // The host answers the request with its own code, not with an error that names nothing.
-  withTimers(t => { failed(request, 'notListed'); assert.equal(t.length, 0); });
+  withTimers(t => { failed(request, 'notListed'); assert.ok(!t.some(([, ms]) => ms >= artistData.ARTIST_TIMEOUT_MS)); });
   assert.equal(artistData.AA.pending.size, 0, 'no request is left waiting for the timeout');
   assert.equal(artistData.appleArtistOf('4242').state, 'failed');
   assert.match(view(), /This artist link is out of date/);
@@ -790,7 +789,7 @@ test('pictures follow the designed page: the latest release cover, the similar a
   assert.deepEqual(imgs(fans), [ART_C]);
   assert.equal(artistData.appleArtistOf('5765').similar.find(a => a.id === '8002').art, ART_C);
   // A picture of the wrong kind or for an artist the page did not name changes nothing.
-  withTimers(t => { art(request, 'similar', '5765', ART_A); art(request, 'similar', '9999', ART_A); art(request, 'artist', '8001', ART_A); art(request, 'similar', '8001', 'https://x.test/a.jpg'); assert.equal(t.length, 0); });
+  withTimers(t => { art(request, 'similar', '5765', ART_A); art(request, 'similar', '9999', ART_A); art(request, 'artist', '8001', ART_A); art(request, 'similar', '8001', 'https://x.test/a.jpg'); fire(t); });
   assert.equal(artistData.appleArtistOf('5765').similar.find(a => a.id === '8001').art, undefined);
   assert.doesNotMatch(view(), /https?:|mzstatic/);
 });
@@ -941,7 +940,6 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
   status('notInstalled');
   assert.equal(artistData.AA.pending.size, 0);
   assert.equal(artistData.AA.cache.size, 0);
-  assert.equal(artistData.AA.artTimer, 0);
   assert.equal(apple.AP.cache.size, 0);
 });
 

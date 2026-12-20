@@ -1,7 +1,7 @@
 import {dropAppleArtists, forgetArtistLinks} from './appleArtist.js';
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
-import {artUrl, cleanSearchArt, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
+import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
 import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
 import {parseSearchQuery} from './logic/searchDiscovery.js';
@@ -26,13 +26,12 @@ import {looksLikeSoundCloud} from './soundcloud.js';
 export const SEARCH_TIMEOUT_MS = 15000;
 export const WAIT_MS = 8000;
 /* Covers arrive one by one; the search page is drawn again once for a burst of them. */
-export const ART_REPAINT_MS = 150;
 
 /* status: the last appleStatus, or null while the page has never received one.
    sent: the sign-in click token last sent, so a token is used at most once and an older one never again.
    waiting: a Retry or Sign out is on its way; its button stays off until the next status, an error or WAIT_MS. */
 export const AP = {
- status: null, sent: null, waiting: null, waitTimer: 0, artTimer: 0,
+ status: null, sent: null, waiting: null, waitTimer: 0,
  cache: new Map(), pending: new Map()
 };
 export const appleOn = () => AP.status !== null;
@@ -119,7 +118,6 @@ function retire(entry) {
 function dropSearches() {
  for (const entry of AP.cache.values()) retire(entry);
  AP.cache.clear(); AP.pending.clear();
- clearTimeout(AP.artTimer); AP.artTimer = 0;
 }
 function settle(entry, state, error = null) {
  retire(entry);
@@ -189,16 +187,11 @@ export function onAppleResults(p) {
  entry.ids = cleanTracks(p[WIRE.field.tracks]).map(appleTrackId);
  settle(entry, 'done');
 }
-/* The cover of one result, sent after the results. It belongs to the search that has this id in the cache and to a track that
-   search returned: anything else is dropped, so a late cover for a replaced or pushed out search never lands on other rows.
-   The song keeps it as `thumb`, apart from `queueArt`, the art of its queue entry. What rows draw, `art`, is the queue art when
-   the song has one, else the newest thumbnail: a repeat search can bring a new path for the same song (the host issues a
-   new one when it had to download an evicted cover again), and the old path must not stay on screen. A result with no cover
-   keeps the page's own placeholder. */
-/* The song keeps a new thumbnail apart from its queue art; true when the thumbnail changed. A cover that arrives late for a
-   song the player already drew (the current song or one in Up next) is drawn there too at once, not only on the page that
-   asked: the player bar, Now playing and the sidebar cover would otherwise keep the placeholder until the next song change.
-   Search, artist and browse covers all come through here. */
+/* The song keeps the cover a page was sent for it as `thumb`, apart from `queueArt`, the art of its queue entry; true when the
+   thumbnail changed. What rows draw, `art`, is the queue art when the song has one, else the newest thumbnail. A cover that
+   arrives late for a song the player already drew (the current song or one in Up next) is drawn there too at once, not only on
+   the page that asked: the player bar, Now playing and the sidebar cover would otherwise keep the placeholder until the next
+   song change. Search, artist and browse covers all come through here (ui/artRegistry.js). */
 export function setThumb(s, art) {
  // A path the host sends again is held again, even when it once failed to load: that counts as a change, so the row that
  // drew the placeholder draws the picture again.
@@ -214,16 +207,6 @@ export function setThumb(s, art) {
    like a new one. Only a repaint: a pending Previous or Next hint stays for its playback change. */
 function refreshPlayerFor(s) {
  if (inPlayer(s.id)) onPlayerChange({repaintOnly: true});
-}
-export function onAppleSearchArt(p) {
- const a = cleanSearchArt(p);
- if (!a || !appleConnected()) return;
- let entry = null;
- for (const e of AP.cache.values()) if (e.id === a.queryId) { entry = e; break; }
- if (!entry || entry.state !== 'done') return;
- const s = entry.ids.map(id => Lib.songs.get(id)).find(x => x && x.apple && x.identity && x.identity.catalog === a.id);
- if (!s || !setThumb(s, a.art)) return;
- if (!AP.artTimer) AP.artTimer = setTimeout(() => { AP.artTimer = 0; repaintSearch(); }, ART_REPAINT_MS);
 }
 /* The host says one search failed. Only that search changes; a code it does not know still ends it, as unavailable. */
 export function onAppleSearchFailed(p) {

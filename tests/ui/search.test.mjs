@@ -252,10 +252,10 @@ test('expanded Apple search scopes covers and actions to a generation and keeps 
  emit('appleBrowsePage',page);
  assert.equal(colOf(view).items[2].items.length,25);
  const art_url='/art/'+'a'.repeat(32)+'.jpg';
- const art={generation,provider,collection,resource_id:'d2',art_key:'d2',art_url};
- emit('appleBrowseArt',{...art,generation:4});
+ const told=generation=>({generation:7,page:{kind:'browse',generation,collection},items:[{slot:{kind:'item',key:'d2',id:'d2'},art:{token:'b'.repeat(32),revision:1,state:'ready',artUrl:art_url}}]});
+ emit('appleArtPage',told(4));
  assert.ok(!viewSearch('Example').includes(art_url));
- emit('appleBrowseArt',art);
+ emit('appleArtPage',told(generation));
  const html=viewSearch('Example');
  assert.ok(html.includes(art_url));
  assert.match(html,/data-route="appleArtist" data-id="1"/);
