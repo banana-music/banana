@@ -346,6 +346,7 @@ impl Router {
             media_keys: self.prefs.media_keys,
             open_at_startup: startup.unwrap_or(false),
             prefer_embedded: self.prefs.prefer_embedded_art,
+            watch_folders: self.prefs.watch_folders,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -443,6 +444,7 @@ impl Router {
             SettingKey::MediaKeys => &mut self.prefs.media_keys,
             SettingKey::OpenAtStartup => return self.set_open_at_startup(value),
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
+            SettingKey::WatchFolders => &mut self.prefs.watch_folders,
         };
         if *slot != value {
             *slot = value;

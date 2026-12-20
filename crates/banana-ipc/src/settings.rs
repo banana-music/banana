@@ -17,6 +17,8 @@ pub enum SettingKey {
     OpenAtStartup,
     /// Use the cover inside a music file before the picture in its folder.
     PreferEmbedded,
+    /// Scan the library again when files change in a saved music folder.
+    WatchFolders,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -114,6 +116,8 @@ pub struct SettingsSnapshot {
     pub open_at_startup: bool,
     /// Local artwork: the cover inside a file before the picture in its folder (true), or the other way round.
     pub prefer_embedded: bool,
+    /// Scan the library again when files change in a saved music folder.
+    pub watch_folders: bool,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,

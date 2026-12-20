@@ -162,7 +162,7 @@ export function isLikedSong(id) {
 export const DEFAULT_SETTINGS = {
  gapless: true, autoplay: false, crossfade: false, crossfadeSec: 6, normalization: 'track', resume: true,
  outputDevice: 'default', exclusive: false, sampleRate: 'source', bitDepth: '24', resampler: 'best', eq: false, eqPreset: 'flat',
- watchFolders: true, preferEmbedded: true, folders: [],
+ preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
  syncPlaylists: 'launch'
@@ -227,6 +227,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

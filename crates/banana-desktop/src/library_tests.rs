@@ -918,6 +918,47 @@ fn changing_the_artwork_choice_in_the_page_scans_again_with_the_new_choice_even_
     worker.join().unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn the_page_switch_starts_and_stops_watching_the_saved_folders_while_the_app_runs() {
+    let scratch = Scratch::new("watchcore");
+    let music = Scratch::new("watchcore-music");
+    let root = music.0.to_str().unwrap().to_owned();
+    let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) =
+        start_core(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    started.recv_timeout(WAIT).unwrap(); // the start-up scan
+    let settings = wait_settings(&events, |_| true);
+    assert!(!settings.watch_folders, "off until the page turns it on");
+    let switch =
+        |value: bool| ui_frame("setSetting", json!({"key": "watchFolders", "value": value}));
+    let song = fs::read_dir(fixtures_good())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "flac"))
+        .unwrap();
+
+    // Off: a file added to the folder starts nothing.
+    fs::copy(&song, music.0.join("quiet.flac")).unwrap();
+    assert!(started.recv_timeout(Duration::from_millis(3500)).is_err());
+
+    // On: the folder is looked at again, and a later change scans without Rescan now.
+    core.send(switch(true)).unwrap();
+    wait_settings(&events, |settings| settings.watch_folders);
+    started.recv_timeout(WAIT).unwrap();
+    fs::copy(&song, music.0.join("loud.flac")).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+
+    // Off again, live: nothing more starts.
+    core.send(switch(false)).unwrap();
+    wait_settings(&events, |settings| !settings.watch_folders);
+    fs::copy(&song, music.0.join("silent.flac")).unwrap();
+    assert!(started.recv_timeout(Duration::from_millis(3500)).is_err());
+
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 // ---- The request gate -----------------------------------------------------
 
 #[test]
@@ -1464,4 +1505,369 @@ fn the_demo_refuses_the_sound_choices_and_saves_nothing() {
     assert!(!settings.sound.eq_on);
     core.shutdown().unwrap();
     worker.join().unwrap();
+}
+
+#[cfg(windows)]
+mod folder_watch_tests {
+    use super::*;
+    use crate::folder_watch::{ChangeWindow, FolderWatch, FolderWatcher};
+
+    /// A few real music files to copy around.
+    fn sources() -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(fixtures_good())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "flac"))
+            .collect();
+        found.sort();
+        assert!(!found.is_empty(), "the fixtures hold music files");
+        found
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn wait_ready(watch: &mut FolderWatch, what: &str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let now = Instant::now();
+            watch.poll(now);
+            if watch.take_ready(now) {
+                return;
+            }
+            assert!(now < deadline, "no scan was asked for after: {what}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn stays_quiet(watch: &mut FolderWatch, what: &str) {
+        let end = Instant::now() + Duration::from_millis(3000);
+        while Instant::now() < end {
+            let now = Instant::now();
+            watch.poll(now);
+            assert!(!watch.take_ready(now), "a scan was asked for after: {what}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn folder_watch_waits_for_quiet_but_a_steady_stream_still_gets_through() {
+        let start = Instant::now();
+        let mut window = ChangeWindow::default();
+        assert!(!window.take_ready(start), "nothing changed");
+
+        window.note(start);
+        assert!(!window.take_ready(start + Duration::from_millis(1999)));
+        assert!(window.take_ready(start + Duration::from_secs(2)));
+        assert!(
+            !window.take_ready(start + Duration::from_secs(60)),
+            "one batch, one scan"
+        );
+
+        window.note(start);
+        for seconds in 1..15 {
+            let now = start + Duration::from_secs(seconds);
+            window.note(now);
+            assert!(!window.take_ready(now), "still changing at {seconds} s");
+        }
+        let now = start + Duration::from_secs(15);
+        window.note(now);
+        assert!(
+            window.take_ready(now),
+            "a change that never stops is scanned after 15 s"
+        );
+        assert!(!window.take_ready(now));
+    }
+
+    #[test]
+    fn folder_watch_sees_real_copies_renames_and_deletes_and_ignores_banana_files() {
+        let scratch = Scratch::new("folder-watch");
+        let root = scratch.0.join("music");
+        let other = scratch.0.join("other-music");
+        // Banana's own folder inside the music folder: the worst case for noise.
+        let data = root.join("BananaData");
+        fs::create_dir_all(data.join(ART_DIR_NAME)).unwrap();
+        fs::create_dir(&other).unwrap();
+        let sources = sources();
+        let mut watch = FolderWatch::new(&[text(&root)], &data, Instant::now());
+
+        // A folder that was not watched before may have changed: the first look asks for a scan.
+        wait_ready(&mut watch, "the first look at the folder");
+
+        fs::write(data.join("library.json"), b"{}").unwrap();
+        fs::write(data.join(ART_DIR_NAME).join("cover.jpg"), b"cover").unwrap();
+        stays_quiet(&mut watch, "writing Banana's cache and artwork files");
+
+        // An album copied in goes by as one batch.
+        let album = root.join("Album");
+        fs::create_dir(&album).unwrap();
+        let one = album.join("one.flac");
+        let two = album.join("two.flac");
+        fs::copy(&sources[0], &one).unwrap();
+        fs::copy(&sources[0], &two).unwrap();
+        let now = Instant::now();
+        watch.poll(now);
+        assert!(!watch.take_ready(now), "the copy has not settled yet");
+        wait_ready(&mut watch, "copying an album");
+        stays_quiet(&mut watch, "the same album once it settled");
+
+        fs::write(&one, b"updated").unwrap();
+        wait_ready(&mut watch, "changing a file");
+        let renamed = album.join("renamed.flac");
+        fs::rename(&one, &renamed).unwrap();
+        wait_ready(&mut watch, "renaming a file");
+        fs::remove_file(&renamed).unwrap();
+        wait_ready(&mut watch, "deleting a file");
+
+        // The drive goes away and comes back: no crash, and a scan when it is back.
+        let away = scratch.0.join("unplugged");
+        fs::rename(&root, &away).unwrap();
+        wait_ready(&mut watch, "the folder going away");
+        stays_quiet(&mut watch, "waiting for the folder to return");
+        fs::rename(&away, &root).unwrap();
+        wait_ready(&mut watch, "the folder coming back");
+
+        // Following the saved list: the removed folder is no longer watched, the added one is.
+        watch.set_roots(&[text(&other)], Instant::now());
+        fs::remove_file(&two).unwrap();
+        stays_quiet(
+            &mut watch,
+            "a change in a folder that was removed from the list",
+        );
+        fs::copy(&sources[0], other.join("new.flac")).unwrap();
+        wait_ready(&mut watch, "a file in the added folder");
+    }
+
+    #[test]
+    fn a_folder_that_never_existed_is_tried_again_and_picked_up_when_it_appears() {
+        let scratch = Scratch::new("folder-watch-late");
+        let data = scratch.0.join("data");
+        let late = scratch.0.join("late");
+        fs::create_dir(&data).unwrap();
+        let mut watch = FolderWatch::new(&[text(&late)], &data, Instant::now());
+        stays_quiet(&mut watch, "a folder that is not there");
+        fs::create_dir(&late).unwrap();
+        wait_ready(&mut watch, "the folder appearing");
+    }
+
+    #[test]
+    fn a_folder_added_while_it_cannot_be_opened_asks_for_a_scan_once_it_opens() {
+        let scratch = Scratch::new("folder-watch-added-late");
+        let data = scratch.0.join("data");
+        let late = scratch.0.join("late");
+        fs::create_dir(&data).unwrap();
+        let mut watch = FolderWatch::new(&[], &data, Instant::now());
+        watch.set_roots(&[text(&late)], Instant::now());
+        stays_quiet(&mut watch, "a folder that is not there");
+        fs::create_dir(&late).unwrap();
+        wait_ready(&mut watch, "the added folder opening");
+    }
+
+    #[test]
+    fn a_folder_swapped_for_another_at_the_same_path_is_noticed_and_watched_again() {
+        let scratch = Scratch::new("folder-watch-swap");
+        let root = scratch.0.join("music");
+        let data = scratch.0.join("data");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&data).unwrap();
+        let mut watch = FolderWatch::new(&[text(&root)], &data, Instant::now());
+        wait_ready(&mut watch, "the first look at the folder");
+
+        // The folder is renamed away and a new one takes its path between two checks.
+        fs::rename(&root, scratch.0.join("old-music")).unwrap();
+        fs::create_dir(&root).unwrap();
+        wait_ready(&mut watch, "the folder being swapped");
+        // Give it time to open the new folder, and take what that asks for.
+        let end = Instant::now() + Duration::from_millis(4500);
+        while Instant::now() < end {
+            let now = Instant::now();
+            watch.poll(now);
+            watch.take_ready(now);
+            thread::sleep(Duration::from_millis(25));
+        }
+        fs::copy(&sources()[0], root.join("new.flac")).unwrap();
+        wait_ready(&mut watch, "a file in the new folder");
+    }
+
+    #[test]
+    fn the_watcher_thread_raises_one_flag_per_batch_and_ends_when_dropped() {
+        let scratch = Scratch::new("folder-watcher");
+        let root = scratch.0.join("music");
+        let data = scratch.0.join("data");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&data).unwrap();
+        let watcher = FolderWatcher::start(&[text(&root)], &data).unwrap();
+        let wait_changed = |what: &str| {
+            let deadline = Instant::now() + WAIT;
+            while !watcher.take_changed() {
+                assert!(Instant::now() < deadline, "no flag after: {what}");
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        wait_changed("the first look");
+        assert!(!watcher.take_changed(), "the flag is taken once");
+
+        fs::copy(&sources()[0], root.join("song.flac")).unwrap();
+        wait_changed("a new file");
+
+        // The list follows the saved folders while the thread runs.
+        let added = scratch.0.join("added");
+        fs::create_dir(&added).unwrap();
+        watcher.set_roots(&[text(&added)]);
+        thread::sleep(Duration::from_millis(500));
+        let _ = watcher.take_changed();
+        fs::copy(&sources()[0], added.join("song.flac")).unwrap();
+        wait_changed("a file in an added folder");
+
+        watcher
+            .stop()
+            .join()
+            .expect("the watcher thread ends and closes its watches");
+        // Nothing holds the folders any more.
+        fs::remove_dir_all(&added).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn locked_files_are_looked_at_again_with_a_growing_wait_and_a_limit() {
+        let scratch = Scratch::new("watch-busy");
+        let music = Scratch::new("watch-busy-music");
+        let root = text(&music.0);
+        let output = ScanOutput {
+            busy: 1,
+            ..ScanOutput::default()
+        };
+        let (scanner, _started) = FakeScanner::new(vec![], output);
+        let (setup, _indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+        let (tx, events) = mpsc::channel();
+        let mut runtime =
+            LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
+        let finish = |runtime: &mut LibraryRuntime| {
+            let event = events.recv_timeout(WAIT).unwrap();
+            assert!(runtime.accept_scan_event(&event));
+            let WorkerEvent::Done { output, .. } = event else {
+                panic!("a finished scan");
+            };
+            runtime.finish_scan(*output);
+        };
+
+        // The first look at the folders raises a flag while the start-up scan runs; both scans meet a locked file.
+        let end = Instant::now() + Duration::from_millis(3500);
+        while Instant::now() < end {
+            assert!(!runtime.watch_for_changes(true, Instant::now()));
+            thread::sleep(Duration::from_millis(25));
+        }
+        finish(&mut runtime);
+        assert!(
+            runtime.watch_for_changes(true, Instant::now()),
+            "the flag starts a scan"
+        );
+        finish(&mut runtime);
+
+        // Every wait is twice the one before, up to a minute, for eight tries.
+        for wait in [3, 6, 12, 24, 48, 60, 60, 60] {
+            let now = Instant::now();
+            assert!(
+                !runtime.watch_for_changes(true, now + Duration::from_secs(wait - 1)),
+                "too early after a {wait} s wait"
+            );
+            assert!(
+                runtime.watch_for_changes(true, now + Duration::from_secs(wait + 1)),
+                "no new look after a {wait} s wait"
+            );
+            finish(&mut runtime);
+        }
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert!(
+            !runtime.watch_for_changes(true, later),
+            "a file that stays locked stops being retried"
+        );
+
+        // New activity in the folders gives it a fresh set of tries.
+        fs::write(music.0.join("new.txt"), b"x").unwrap();
+        let end = Instant::now() + WAIT;
+        while !runtime.watch_for_changes(true, Instant::now()) {
+            assert!(Instant::now() < end, "a change still starts a scan");
+            thread::sleep(Duration::from_millis(25));
+        }
+        finish(&mut runtime);
+        assert!(runtime.watch_for_changes(true, Instant::now() + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn the_runtime_scans_after_changes_waits_for_a_running_scan_and_stops_when_switched_off() {
+        let scratch = Scratch::new("watch-runtime");
+        let music = Scratch::new("watch-runtime-music");
+        let root = text(&music.0);
+        let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+        let (setup, _indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+        let (tx, events) = mpsc::channel();
+        let mut runtime =
+            LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
+        let source = sources()[0].clone();
+        let finish = |runtime: &mut LibraryRuntime| {
+            let event = events.recv_timeout(WAIT).unwrap();
+            assert!(
+                runtime.accept_scan_event(&event),
+                "the current scan reports"
+            );
+        };
+        // The scan runs on the worker thread, so its start shows up a moment after the request.
+        let calls = |count: usize| {
+            let deadline = Instant::now() + WAIT;
+            while scanner.calls().len() < count {
+                assert!(Instant::now() < deadline, "scan {count} never started");
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(scanner.calls().len(), count);
+        };
+        let poll_until = |runtime: &mut LibraryRuntime, want: bool, millis: u64| {
+            let end = Instant::now() + Duration::from_millis(millis);
+            while Instant::now() < end {
+                if runtime.watch_for_changes(true, Instant::now()) == want {
+                    return want;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            !want
+        };
+
+        // The start-up scan is still running: turning the switch on does not start another one over it.
+        assert!(!runtime.watch_for_changes(true, Instant::now()));
+        calls(1);
+        assert!(
+            !poll_until(&mut runtime, true, 3000),
+            "no scan over a running one"
+        );
+        finish(&mut runtime);
+        // Then the first look at the folders asks for one scan.
+        assert!(poll_until(&mut runtime, true, 5000));
+        calls(2);
+
+        // A change made while that scan runs is kept until it has finished.
+        fs::copy(&source, music.0.join("a.flac")).unwrap();
+        assert!(
+            !poll_until(&mut runtime, true, 3500),
+            "no scan over a running one"
+        );
+        calls(2);
+        finish(&mut runtime);
+        assert!(poll_until(&mut runtime, true, 5000));
+        calls(3);
+        finish(&mut runtime);
+
+        // A report of a scan that a newer one replaced is dropped.
+        assert!(!runtime.accept_scan_event(&WorkerEvent::Failed { generation: 1 }));
+
+        // Switched off: changes start nothing, and the next switch-on looks again.
+        assert!(!runtime.watch_for_changes(false, Instant::now()));
+        fs::copy(&source, music.0.join("b.flac")).unwrap();
+        thread::sleep(Duration::from_millis(3500));
+        assert!(!runtime.watch_for_changes(false, Instant::now()));
+        calls(3);
+        assert!(!runtime.watch_for_changes(true, Instant::now()));
+        assert!(poll_until(&mut runtime, true, 5000));
+        calls(4);
+    }
 }
