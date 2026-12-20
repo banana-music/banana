@@ -144,7 +144,8 @@ function settleSpots(token) {
 // A refresh replaces card objects. Another cached page may still show the same cover.
 // Build this index only when a token has an earlier, different target in this batch.
 function cachedPictures() {
- const pictures = new Set();
+ // The sidebar still draws its last successful read when a refresh clears entry.items.
+ const pictures = new Set(AB.sideLast);
  for (const entry of AB.cols.values()) {
   for (const item of entry.items) {
    if (item.kind === 'shelf') for (const child of item.items) pictures.add(child);
