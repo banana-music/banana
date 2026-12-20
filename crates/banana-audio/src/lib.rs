@@ -14,6 +14,7 @@ use banana_playback::{EngineError, EngineKind, PlaybackEngine};
 
 mod decode;
 mod dsp;
+mod fade;
 mod loudness;
 mod output;
 mod worker;

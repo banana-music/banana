@@ -18,7 +18,7 @@ const FLAT = new Array(10).fill(0);
 const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const ROCK = [9, 7, 5, 2, -1, -2, 1, 5, 7, 8];
 const hostSound = (extra = {}) => ({
-  available: true, lock: null, eqOn: false, preset: 'flat', steps: FLAT.slice(), custom: FLAT.slice(), normalization: 'off',
+  available: true, lock: null, eqOn: false, preset: 'flat', steps: FLAT.slice(), custom: FLAT.slice(), normalization: 'off', crossfade: false, crossfadeSecs: 6,
   loudness: { source: 'idle', albumFallback: false }, bands: BANDS.slice(), ...extra
 });
 const send = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, sound: hostSound(extra) } });
@@ -366,4 +366,85 @@ test('the page wires the sliders, the let go and the lock for a SoundCloud song'
   assert.match(read('ui/js/host.js'), /eqDragging\(\)\) holdRefresh\(\); else refreshSettings\(\)/);
   assert.match(read('ui/js/player/nowplaying.js'), /s\.apple \|\| s\.sc/);
   assert.match(read('ui/styles/settings.css'), /input\.eqrange\{writing-mode:vertical-lr/);
+});
+
+const range = (value) => ({ dataset: { set: 'crossfadeSec' }, value: String(value), min: '1', max: '12', disabled: false, style: { setProperty() {} } });
+
+test('crossfade is the host\'s choice: off until turned on, one to twelve seconds, sent to the host and shown from its answer', () => {
+  send();
+  assert.equal(lockOf('crossfade'), null);
+  assert.equal(lockOf('crossfadeSec'), null, 'the length is never locked while the host can fade');
+  assert.equal(valueOf('crossfade'), false);
+  assert.equal(valueOf('crossfadeSec'), 6);
+  let text = html();
+  assert.match(control(text, 'crossfade')[0], /aria-checked="false"/);
+  assert.doesNotMatch(control(text, 'crossfade')[0], / disabled|data-locked/);
+  assert.match(control(text, 'crossfadeSec')[0], / disabled/, 'the length waits for the switch');
+  assert.doesNotMatch(control(text, 'crossfadeSec')[0], /data-locked/);
+
+  env.take();
+  settingControl(button('crossfade'));
+  assert.deepEqual(sent(), [{ crossfade: true }]);
+  assert.equal(valueOf('crossfade'), false, 'the page waits for the host');
+  send({ crossfade: true, crossfadeSecs: 9 });
+  assert.equal(valueOf('crossfade'), true);
+  assert.equal(valueOf('crossfadeSec'), 9);
+  text = html();
+  assert.match(control(text, 'crossfade')[0], /aria-checked="true"/);
+  assert.doesNotMatch(control(text, 'crossfadeSec')[0], / disabled/);
+  assert.match(text, /<output id="xfOut">9 s<\/output>/);
+
+  settings.rangeSetting(range(4));
+  assert.deepEqual(sent(), [{ crossfadeSecs: 4 }]);
+  settings.rangeSetting(range(13));
+  settings.rangeSetting(range(0));
+  assert.deepEqual(sent(), [], 'nothing outside one to twelve seconds is sent');
+  settingControl(button('crossfade'));
+  assert.deepEqual(sent(), [{ crossfade: false }]);
+});
+
+test('crossfade stays locked off for a host that does not send it, and for streaming songs and the demo', () => {
+  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, sound: (({ crossfade, crossfadeSecs, ...rest }) => rest)(hostSound()) } });
+  assert.equal(sound.cleanSound(H.settings.sound).crossfade, null);
+  assert.equal(lockOf('crossfade').note, LATER_NOTE);
+  assert.equal(lockOf('crossfade').value, false);
+  assert.ok(lockOf('crossfadeSec'));
+  env.take();
+  settingControl(button('crossfade'));
+  assert.deepEqual(sent(), []);
+
+  send({ crossfade: true, crossfadeSecs: 6 });
+  assert.equal(lockOf('crossfade'), null);
+  asSong('a.9', { apple: { id: '9' } });
+  try {
+    assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.apple);
+    assert.equal(lockOf('crossfade').value, true, 'the saved choice stays visible');
+    assert.ok(lockOf('crossfadeSec'));
+    assert.ok(html().includes(esc(sound.CROSSFADE_NOTES.apple)));
+    env.take();
+    settingControl(button('crossfade'));
+    settings.rangeSetting(range(3));
+    assert.deepEqual(sent(), []);
+  } finally { clearSong(); }
+  asSong('sc.9', { sc: { link: 'https://soundcloud.com/a/b' } });
+  try { assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.soundCloud); } finally { clearSong(); }
+  send({ available: false });
+  assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
+  send({});
+  for (const text of Object.values(sound.CROSSFADE_NOTES)) assert.doesNotMatch(text, /[\u2013\u2014]/);
+});
+
+test('the host sound state needs a whole crossfade choice or none', () => {
+  assert.equal(sound.cleanSound(hostSound()).crossfade, false);
+  assert.equal(sound.cleanSound(hostSound({ crossfadeSecs: 12 })).crossfadeSecs, 12);
+  for (const bad of [{ crossfadeSecs: 0 }, { crossfadeSecs: 13 }, { crossfadeSecs: 2.5 }, { crossfade: 'yes' }]) {
+    const clean = sound.cleanSound(hostSound(bad));
+    assert.ok(clean, 'the equalizer still works');
+    assert.equal(clean.crossfade, null, JSON.stringify(bad));
+    assert.equal(clean.crossfadeSecs, null);
+  }
+  assert.deepEqual(sound.soundMessage('crossfade', true), { crossfade: true });
+  assert.equal(sound.soundMessage('crossfade', 'on'), null);
+  assert.deepEqual(sound.soundMessage('crossfadeSec', 7), { crossfadeSecs: 7 });
+  assert.equal(sound.soundMessage('crossfadeSec', 7.5), null);
 });

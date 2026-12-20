@@ -1076,6 +1076,8 @@ fn quiet_sound() -> SoundSnapshot {
         steps: [0; 10],
         custom: [0; 10],
         normalization: banana_core::sound::Normalization::Off,
+        crossfade: false,
+        crossfade_secs: 6,
         loudness: banana_core::sound::Loudness::default(),
         bands: banana_core::sound::BAND_HZ,
     }
@@ -1103,6 +1105,8 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
     assert_eq!(value["normalization"], "album");
+    assert_eq!(value["crossfade"], false);
+    assert_eq!(value["crossfadeSecs"], 6);
     assert_eq!(
         value["loudness"],
         json!({"source": "soundCheck", "albumFallback": true})
@@ -1136,6 +1140,17 @@ fn set_sound_decodes_from_the_page_only_and_each_field_is_optional() {
     assert_eq!(change.custom, Some([1, 2, 3, 4, 5, 6, 7, 8, 9, -24]));
     assert_eq!(change.normalization, Some(Normalization::Track));
 
+    let (_, message) = send(
+        json!({"crossfade": true, "crossfadeSecs": 12}),
+        "ui",
+        Sender::Ui,
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::SetSound(c) if c.crossfade == Some(true) && c.crossfade_secs == Some(12) && c.eq_on.is_none()
+    ));
+
     let (_, message) = send(json!({"preset": "trebleBoost"}), "ui", Sender::Ui).unwrap();
     assert!(
         matches!(message, Inbound::SetSound(c) if c.preset == Some(EqPreset::TrebleBoost) && c.eq_on.is_none())
@@ -1157,6 +1172,9 @@ fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
         json!({"preset": "surround"}),
         json!({"normalization": "loud"}),
         json!({"normalization": 1}),
+        json!({"crossfade": "on"}),
+        json!({"crossfadeSecs": "six"}),
+        json!({"crossfadeSecs": -1}),
         json!({"custom": [0, 0, 0]}),
         json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
         json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, "x"]}),
@@ -1171,6 +1189,9 @@ fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
         );
     }
     for payload in [
+        json!({"crossfadeSecs": 0}),
+        json!({"crossfadeSecs": 13}),
+        json!({"crossfadeSecs": 255}),
         json!({"custom": [25, 0, 0, 0, 0, 0, 0, 0, 0, 0]}),
         json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, -25]}),
         json!({"custom": [0, 0, 0, 0, 0, 0, 0, 0, 0, 127]}),
@@ -1207,7 +1228,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"openAtStartup":false,"preferEmbedded":true,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

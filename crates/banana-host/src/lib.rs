@@ -7,7 +7,7 @@ use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
-use banana_core::sound::{BAND_HZ, Loudness, clamp_steps};
+use banana_core::sound::{BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
@@ -391,6 +391,8 @@ impl Router {
             steps: sound.curve(),
             custom: sound.custom,
             normalization: sound.normalization,
+            crossfade: sound.crossfade,
+            crossfade_secs: sound.crossfade_secs,
             loudness: if available {
                 self.local_engine
                     .as_deref()
@@ -435,6 +437,12 @@ impl Router {
         }
         if let Some(mode) = change.normalization {
             sound.normalization = mode;
+        }
+        if let Some(on) = change.crossfade {
+            sound.crossfade = on;
+        }
+        if let Some(secs) = change.crossfade_secs {
+            sound.crossfade_secs = secs.clamp(CROSSFADE_MIN_SECS, CROSSFADE_MAX_SECS);
         }
         if self.prefs.sound != before {
             self.prefs_dirty = true;

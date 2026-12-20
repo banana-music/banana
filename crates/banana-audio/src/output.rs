@@ -62,6 +62,8 @@ pub(crate) struct SoundControls {
     rev: AtomicU32,
     steps: [AtomicI8; BANDS],
     mode: AtomicU8,
+    /// The crossfade between two songs in milliseconds, zero while it is off. Read by the decoder thread.
+    crossfade_ms: AtomicU32,
     /// What the output thread last played: the loudness source and fallback flag.
     status: AtomicU8,
 }
@@ -72,6 +74,7 @@ impl Default for SoundControls {
             rev: AtomicU32::new(0),
             steps: std::array::from_fn(|_| AtomicI8::new(0)),
             mode: AtomicU8::new(0),
+            crossfade_ms: AtomicU32::new(0),
             status: AtomicU8::new(0),
         }
     }
@@ -88,7 +91,13 @@ impl SoundControls {
             Normalization::Album => 2,
         };
         self.mode.store(mode, Ordering::Relaxed);
+        self.crossfade_ms
+            .store(sound.crossfade_ms(), Ordering::Relaxed);
         self.rev.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn crossfade_ms(&self) -> u32 {
+        self.crossfade_ms.load(Ordering::Relaxed)
     }
 
     pub(crate) fn mode(&self) -> Normalization {

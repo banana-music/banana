@@ -110,6 +110,8 @@ fn the_equalizer_curve_and_normalization_survive_a_restart() {
             preset: EqPreset::Custom,
             custom: [4, 3, 2, 1, 0, -1, -2, -3, -4, 12],
             normalization: Normalization::Album,
+            crossfade: true,
+            crossfade_secs: 9,
         },
         ..Preferences::default()
     };
@@ -118,6 +120,8 @@ fn the_equalizer_curve_and_normalization_survive_a_restart() {
     assert!(raw.contains("\"eqOn\":true"), "{raw}");
     assert!(raw.contains("\"preset\":\"custom\""), "{raw}");
     assert!(raw.contains("\"normalization\":\"album\""), "{raw}");
+    assert!(raw.contains("\"crossfade\":true"), "{raw}");
+    assert!(raw.contains("\"crossfadeSecs\":9"), "{raw}");
 
     // A new process reads the same file.
     let reopened = FileBackend::new(scratch.file("prefs.json"));
@@ -136,6 +140,7 @@ fn a_named_preset_is_remembered_with_the_custom_curve_kept_beside_it() {
             preset: EqPreset::BassBoost,
             custom: [1; 10],
             normalization: Normalization::Track,
+            ..SoundSettings::default()
         },
         ..Preferences::default()
     };

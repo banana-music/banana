@@ -68,6 +68,10 @@ pub struct SoundChange {
     /// The Custom curve, in half decibels, one value per band.
     pub custom: Option<Steps>,
     pub normalization: Option<Normalization>,
+    /// Fade the end of a local song into the next one.
+    pub crossfade: Option<bool>,
+    /// The length of that fade in seconds, from 1 to 12.
+    pub crossfade_secs: Option<u8>,
 }
 
 /// The streaming source that keeps the sound choices from applying.
@@ -95,6 +99,9 @@ pub struct SoundSnapshot {
     /// The saved Custom curve.
     pub custom: Steps,
     pub normalization: Normalization,
+    pub crossfade: bool,
+    /// The saved fade length in seconds, whether or not crossfade is on.
+    pub crossfade_secs: u8,
     /// Where the loudness of the song playing now comes from.
     pub loudness: Loudness,
     /// Band centres in hertz.

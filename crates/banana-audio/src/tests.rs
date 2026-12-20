@@ -719,6 +719,7 @@ fn custom(band: usize, steps: i8) -> SoundSettings {
         preset: EqPreset::Custom,
         custom: curve,
         normalization: Normalization::Off,
+        ..SoundSettings::default()
     }
 }
 
@@ -1189,4 +1190,294 @@ fn selecting_an_output_while_playing_moves_the_current_song() {
     release.send(()).unwrap();
     let (device, _) = opened.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(device.as_deref(), Some("slow"));
+}
+
+// ---- Crossfade ------------------------------------------------------------
+
+fn timed(entry: u64, ms: u32) -> WindowSlot {
+    let mut slot = slot(entry);
+    slot.track.duration_ms = Some(ms);
+    slot
+}
+
+fn crossfade(secs: u8) -> SoundSettings {
+    SoundSettings {
+        crossfade: true,
+        crossfade_secs: secs,
+        ..SoundSettings::default()
+    }
+}
+
+/// Two songs of three seconds, one level and then another, so the output shows exactly where each one plays.
+fn two_levels(files: &Fixtures) -> (PathBuf, PathBuf) {
+    (
+        files.write("loud.wav", &wav(RATE, RATE * 3, |_| 16_384)),
+        files.write("soft.wav", &wav(RATE, RATE * 3, |_| 8_192)),
+    )
+}
+
+fn count(reports: &[PlayerReport], wanted: &PlayerReport) -> usize {
+    reports.iter().filter(|report| *report == wanted).count()
+}
+
+#[test]
+fn crossfade_overlaps_the_end_of_one_song_with_the_start_of_the_next() {
+    let files = Fixtures::new();
+    let (first, second) = two_levels(&files);
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(1));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    harness.advance(1_900);
+    let started = PlayerReport::Started {
+        entry: slot(2).entry,
+    };
+    assert_eq!(
+        count(&harness.reports, &started),
+        0,
+        "the fade has not begun"
+    );
+    harness.advance(300);
+    harness.until(|reports| reports.contains(&started));
+    harness.advance(3_000);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+
+    // The first song plays alone at its own level until the last second.
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
+    assert!(
+        (95_500..=96_600).contains(&begins),
+        "the fade begins at {begins}"
+    );
+    assert!(out[..begins].iter().all(|s| (s - 0.5).abs() <= 1e-4));
+    // The fade ends on the next song alone, which plays to its end: 3 + 3 - 1 seconds in all.
+    let ends = out[..150_000]
+        .iter()
+        .rposition(|s| (s - 0.25).abs() > 1e-3)
+        .unwrap()
+        + 1;
+    assert!(
+        (143_000..=144_100).contains(&ends),
+        "the fade ends at {ends}"
+    );
+    // The next song starts where the fade does and plays its full three seconds.
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    assert!(
+        (143_900..=144_000).contains(&(last + 1 - begins)),
+        "the next song plays whole"
+    );
+    assert!(
+        out[ends..last - 600]
+            .iter()
+            .all(|s| (s - 0.25).abs() <= 1e-3)
+    );
+    assert!(
+        out[last + 1..].iter().all(|s| s.abs() < 1e-6),
+        "and then it is silent"
+    );
+    // Equal power: the mix is the first song times cos plus the next times sin, with no dip and no step.
+    let middle = (begins + ends) / 2;
+    assert!(
+        (out[middle] - 0.5303).abs() < 0.01,
+        "middle {}",
+        out[middle]
+    );
+    assert!(out[begins..ends].iter().all(|s| (0.24..=0.56).contains(s)));
+    let step = out[begins - 1..=ends]
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.001, "the largest step between samples is {step}");
+
+    // Each song is announced once and the first one ends where the next one begins.
+    harness.advance(100);
+    let ended_first = PlayerReport::Ended {
+        entry: slot(1).entry,
+    };
+    let ended_second = PlayerReport::Ended {
+        entry: slot(2).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1);
+    assert_eq!(count(&harness.reports, &ended_first), 1);
+    assert_eq!(count(&harness.reports, &ended_second), 1);
+    let at = |wanted: &PlayerReport| harness.reports.iter().position(|r| r == wanted).unwrap();
+    assert!(at(&ended_first) < at(&started));
+    assert!(at(&started) < at(&ended_second));
+    assert!(
+        !harness
+            .reports
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    );
+}
+
+#[test]
+fn with_crossfade_off_or_no_known_length_the_songs_still_follow_each_other_without_a_gap() {
+    for (sound, first, second, label) in [
+        (
+            SoundSettings::default(),
+            timed(1, 3_000),
+            timed(2, 3_000),
+            "off",
+        ),
+        (crossfade(1), slot(1), slot(2), "no length known"),
+    ] {
+        let files = Fixtures::new();
+        let (loud, soft) = two_levels(&files);
+        let mut harness = Harness::new([(1, loud), (2, soft)]);
+        harness.engine.set_sound(&sound);
+        harness.load(1, first, [Some(second), None], true);
+        harness.primed();
+        harness.advance(6_100);
+        let out = harness.clock.capture.lock().unwrap().0.clone();
+        let boundary = out.iter().position(|s| (s - 0.25).abs() < 1e-4).unwrap();
+        assert!(
+            (143_500..=144_500).contains(&boundary),
+            "{label}: boundary {boundary}"
+        );
+        assert!(
+            out[..boundary].iter().all(|s| (s - 0.5).abs() <= 1e-4),
+            "{label}"
+        );
+        assert!(
+            out[boundary..288_000 - 500]
+                .iter()
+                .all(|s| (s - 0.25).abs() <= 1e-4),
+            "{label}: no mixing, no gap"
+        );
+    }
+}
+
+#[test]
+fn a_crossfade_longer_than_half_a_song_is_cut_to_half_of_it() {
+    let files = Fixtures::new();
+    let first = files.write("a.wav", &wav(RATE, RATE, |_| 16_384));
+    let second = files.write("b.wav", &wav(RATE, RATE, |_| 8_192));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(12));
+    harness.load(1, timed(1, 1_000), [Some(timed(2, 1_000)), None], true);
+    harness.primed();
+    harness.advance(2_100);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
+    // Half a one second song is half a second: the fade starts at 0.5 s and the whole thing lasts 1.5 s.
+    assert!((23_500..=25_000).contains(&begins), "begins at {begins}");
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    assert!((71_000..=72_100).contains(&last), "ends at {last}");
+}
+
+#[test]
+fn seeking_inside_a_crossfade_keeps_playing_the_next_song_from_there() {
+    let files = Fixtures::new();
+    let (first, second) = two_levels(&files);
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(2));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    harness.advance(2_500);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
+    harness.send(PlayerCommand::Seek { position_ms: 1_000 });
+    harness.advance(1_500);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    assert!(
+        out[out.len() - 2_000..]
+            .iter()
+            .all(|s| (s - 0.25).abs() <= 1e-4),
+        "the next song plays alone after the seek"
+    );
+    assert!(
+        !harness
+            .reports
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    );
+}
+
+#[test]
+fn the_engine_takes_the_crossfade_length_from_the_sound_choices() {
+    let files = Fixtures::new();
+    let (first, _) = two_levels(&files);
+    let harness = Harness::new([(1, first)]);
+    let mut engine = harness.engine;
+    assert_eq!(engine.controls.sound.crossfade_ms(), 0, "off until chosen");
+    engine.set_sound(&crossfade(7));
+    assert_eq!(engine.controls.sound.crossfade_ms(), 7_000);
+    engine.set_sound(&SoundSettings {
+        crossfade: false,
+        ..crossfade(7)
+    });
+    assert_eq!(engine.controls.sound.crossfade_ms(), 0);
+}
+
+#[test]
+fn the_host_confirming_the_next_song_in_the_middle_of_a_crossfade_does_not_cut_it() {
+    let files = Fixtures::new();
+    let (first, second) = two_levels(&files);
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&crossfade(2));
+    harness.load(1, timed(1, 3_000), [Some(timed(2, 3_000)), None], true);
+    harness.primed();
+    harness.advance(2_100);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(2).entry,
+        })
+    });
+    // The host answers the start of the next song with a window whose current song is that one.
+    harness.load(2, timed(2, 3_000), [None, None], true);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Accepted {
+            rev: WindowRev(2),
+            entry: slot(2).entry,
+        })
+    });
+    harness.advance(5_000);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let begins = out.iter().position(|s| (s - 0.5).abs() > 1e-4).unwrap();
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    assert!(
+        out[begins..last].iter().all(|s| *s > 0.24),
+        "no gap, no restart"
+    );
+    assert!((143_900..=144_000).contains(&(last + 1 - begins)));
+    let step = out[begins..last]
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.001, "no click: {step}");
+    let started = PlayerReport::Started {
+        entry: slot(2).entry,
+    };
+    assert_eq!(count(&harness.reports, &started), 1, "no second start");
+}
+
+#[test]
+fn crossfade_and_loudness_normalization_work_together_without_a_gap() {
+    let files = Fixtures::new();
+    let first = files.write("one.wav", &wav(RATE, RATE * 2, tone(440.0, 0.3)));
+    let second = files.write("two.wav", &wav(RATE, RATE * 2, tone(660.0, 0.3)));
+    let mut harness = Harness::new([(1, first), (2, second)]);
+    harness.engine.set_sound(&SoundSettings {
+        normalization: Normalization::Track,
+        ..crossfade(1)
+    });
+    harness.load(1, timed(1, 2_000), [Some(timed(2, 2_000)), None], true);
+    harness.primed();
+    harness.advance(3_100);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
+    let last = out.iter().rposition(|s| s.abs() > 1e-3).unwrap();
+    assert!(
+        (3 * RATE as usize - 1_000..=3 * RATE as usize + 600).contains(&last),
+        "two songs of two seconds with a one second fade last three: {last}"
+    );
+    let (mut quiet, mut longest) = (0, 0);
+    for sample in &out[..last] {
+        quiet = if sample.abs() < 1e-6 { quiet + 1 } else { 0 };
+        longest = longest.max(quiet);
+    }
+    assert!(longest < 20, "{longest} quiet samples in a row");
+    assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
 }
