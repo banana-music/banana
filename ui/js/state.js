@@ -165,8 +165,10 @@ export const DEFAULT_SETTINGS = {
  preferEmbedded: true, folders: [],
  theme: 'dark', accent: 'banana', showNowPlaying: true, reduceMotion: false, zoom: 100,
  mediaKeys: true, openAtStartup: false, keepInTray: true, discord: false, autoUpdate: true,
- syncPlaylists: 'launch'
+ syncPlaylists: 'launch', playFrom: 'apple'
 };
+// Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.
+export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];
 export const store = (() => {
  let s = null;
  try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { s = null; }
@@ -174,6 +176,7 @@ export const store = (() => {
  s = s && typeof s === 'object' ? s : {};
  const settings = {...DEFAULT_SETTINGS, ...(s.settings || {})};
  settings.zoom = cleanZoom(settings.zoom);
+ if (!PLAY_FROM.includes(settings.playFrom)) settings.playFrom = DEFAULT_SETTINGS.playFrom;
  const savedWidth = (v, lim) => typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(lim.max, Math.max(lim.min, v))) : null;
  return {
   settings,

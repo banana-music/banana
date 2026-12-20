@@ -14,7 +14,7 @@ import {viewArtist} from './artist.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
-import {allowsApple, searchCols, viewSearch} from './search.js';
+import {allowsApple, applySearchTopGlow, searchCols, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
@@ -77,8 +77,7 @@ export function renderView(opts = {}) {
  const focused = opts.keepFocus ? focusKey(v, document.activeElement) : null;
  saveShelves(v);
  v.innerHTML = html;
- const hero = route.name === 'search' && v.querySelector?.('.findTop');
- if (hero?.dataset?.accent && /^#[0-9a-f]{6}$/i.test(hero.dataset.accent)) hero.style.setProperty('--glow', hero.dataset.accent + '57');
+ if (route.name === 'search') applySearchTopGlow(v);
  const kept = fk && restoreFocus(v, '[data-fk="' + CSS.escape(fk) + '"]', text);
  $$('[data-cols]', v).forEach(el => el.style.setProperty('--cols', el.dataset.cols));
  restoreShelves(v);
@@ -89,6 +88,7 @@ export function renderView(opts = {}) {
   sampleImage(img);
   if (route.name === 'appleArtist') tintAppleArtist(route.id);
   else if (route.name === 'appleList') tintAppleList(route);
+  else if (route.name === 'search') applySearchTopGlow(v);
  };
  // A picture that fails to load (the host no longer holds it) is drawn again as the placeholder, never as a broken image,
  // and the Apple Music lists that show it ask the host for their covers again.
