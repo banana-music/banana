@@ -1231,6 +1231,62 @@ test('covers of a page the page no longer holds, or of another account, change n
 
 const sidOf = n => [...Lib.byIdent.entries()].find(([k]) => k.includes('c' + n))[1];
 
+test('refreshing one page drops replaced cards but keeps other pages sharing the cover', () => {
+  const { rec, recent } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('a1', 'First', { artKey: 'b1-0' })])]);
+  page(recent, 'recent', [card('a2', 'Second', { artKey: 'b2-0' })]);
+  const entry = AB.cols.get('recommendations');
+  const retired = entry.items[0].items[0];
+  const bind = () => artPage(rec, [['b1-0', 'a1', named(42)]]);
+  bind();
+  artPage(recent, [['b2-0', 'a2', named(42)]]);
+  for (let i = 0; i < 10; i++) {
+    entry.items = structuredClone(entry.items);
+    bind();
+  }
+  assert.equal(ART.spots.get(TOK(42)).length, 2);
+  artStates(named(42, 'ready'));
+  assert.equal(retired.art, undefined);
+  assert.equal(entry.items[0].items[0].art, PATH(42));
+  assert.equal(AB.cols.get('recent').items[0].art, PATH(42));
+});
+
+test('a shared Recent cover updates the last good sidebar playlist after an offline refresh', () => {
+  const { recent } = connect();
+  const playlists = lastId('libraryPlaylists'), id = 'apple:library.playlist.g0';
+  const playlist = plCard('g0');
+  try {
+    page(playlists, 'libraryPlaylists', [{ ...playlist, artKey: 'b1-0' }]);
+    artPage(playlists, [['b1-0', 'g0', named(44, 'ready')]]);
+    assert.equal(browse.sidebarCard(id).card.art, PATH(44));
+
+    browseAct('appleSidebarOpen', { dataset: { id } });
+    failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail: playlist.reference });
+    const refresh = lastId('libraryPlaylists');
+    assert.notEqual(refresh, playlists);
+    failed(refresh, 'libraryPlaylists', 'offline');
+    assert.equal(AB.cols.get('libraryPlaylists').items.length, 0);
+    assert.equal(browse.sidebarCard(id).card.art, PATH(44));
+
+    page(recent, 'recent', [{ ...playlist, artKey: 'b2-0' }]);
+    artPage(recent, [['b2-0', 'g0', { ...named(44, 'ready', PATH(45)), revision: 2 }]]);
+    assert.equal(AB.cols.get('recent').items[0].art, PATH(45));
+    assert.equal(browse.sidebarCard(id).card.art, PATH(45));
+  } finally { status('signedOut'); }
+});
+
+test('a page card can supply a cover that the queue also holds by token', () => {
+  const { rec } = connect();
+  page(rec, 'recommendations', [shelf('g1', 'Mix', [card('a1', 'First', { artKey: 'b1-0' }), row(954)])]);
+  const playing = sidOf(954);
+  S.cur = { song: playing, key: 954 };
+  try {
+    onBridge({ op: 'appleArtBindings', payload: { generation: 7, reset: true, items: [{ entry: 954, art: named(43) }] } });
+    artPage(rec, [['b1-0', 'a1', named(43, 'ready')]]);
+    assert.equal(song(playing).boundArt, PATH(43));
+  } finally { S.cur = null; status('signedOut'); }
+});
+
 test('a late browse cover for the song already playing redraws the player at once, and only for songs it shows', async () => {
   const { onPlayerChange } = await import('../../ui/js/player/nowplaying.js');
   const { rec } = connect();
