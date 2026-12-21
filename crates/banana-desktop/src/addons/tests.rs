@@ -1008,6 +1008,104 @@ fn a_refused_sign_in_says_so() {
     );
 }
 
+fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    let mut harness = Harness::new(tag, &[(SPOTIFY_ADDON, "spotify", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch(SPOTIFY_ADDON, true);
+    let out = harness.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SignedOut)
+    });
+    (harness, out)
+}
+
+fn ask_spotify(harness: &mut Harness, sign_in: bool) -> Vec<Outbound> {
+    harness.request(AddonRequest::Account {
+        id: SPOTIFY_ADDON.into(),
+        sign_in,
+    })
+}
+
+#[test]
+fn the_spotify_sign_in_window_opens_for_the_official_addon_only_and_its_close_cancels() {
+    let (mut harness, _) = spotify_signed_out("spotify-window", never_finishes);
+    assert_eq!(harness.addons.sign_in_window(), None);
+    ask_spotify(&mut harness, true);
+    harness.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert_eq!(
+        harness.addons.sign_in_window(),
+        Some((PAIR_URL.to_owned(), Some("ABCD-1234".to_owned())))
+    );
+    // Closing Banana's sign-in window cancels the waiting sign-in and drops its address and code.
+    let out = harness.addons.cancel_sign_in_window(harness.now);
+    let account = account_of(&out, SPOTIFY_ADDON).unwrap();
+    assert_eq!(
+        (
+            account.state,
+            account.url.as_ref(),
+            account.code.as_ref(),
+            account.problem
+        ),
+        (AccountState::SignedOut, None, None, None)
+    );
+    assert_eq!(harness.addons.sign_in_window(), None);
+
+    // Any other add-on keeps the browser link flow and never asks Banana for its own window.
+    let (mut other, _) = signed_out("not-spotify-window", never_finishes);
+    ask(&mut other, true);
+    other.until(has_account(AccountState::SigningIn));
+    assert_eq!(other.addons.sign_in_window(), None);
+    assert!(other.addons.cancel_sign_in_window(other.now).is_empty());
+    let out = other.request(AddonRequest::Refresh);
+    assert_eq!(
+        account_of(&out, "soundcloud-web").unwrap().state,
+        AccountState::SigningIn,
+        "the other add-on's waiting sign-in is untouched"
+    );
+}
+
+#[test]
+fn the_spotify_sign_in_window_closes_when_the_addon_reports_signed_in_or_times_out() {
+    let (mut done, _) = spotify_signed_out("spotify-window-done", signs_in);
+    ask_spotify(&mut done, true);
+    done.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert!(done.addons.sign_in_window().is_some());
+    done.addons.tick(done.now + SIGN_IN_POLL);
+    let out = done.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SignedIn)
+    });
+    assert_eq!(
+        account_of(&out, SPOTIFY_ADDON)
+            .unwrap()
+            .display
+            .as_ref()
+            .map(PlainText::as_str),
+        Some("Nate")
+    );
+    assert_eq!(done.addons.sign_in_window(), None);
+
+    let (mut timed_out, _) = spotify_signed_out("spotify-window-timeout", never_finishes);
+    ask_spotify(&mut timed_out, true);
+    timed_out.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    let out = timed_out.addons.tick(timed_out.now + SIGN_IN_TIMEOUT);
+    let account = account_of(&out, SPOTIFY_ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedOut, Some("signInFailed"))
+    );
+    assert_eq!(timed_out.addons.sign_in_window(), None);
+}
+
 #[test]
 fn an_answer_of_the_wrong_kind_stops_the_add_on() {
     let mut harness = Harness::new("crossed", &[("soundcloud-web", "soundcloud", crossed)]);

@@ -29,6 +29,8 @@ pub mod soundcloud;
 #[cfg(windows)]
 pub mod soundcloud_signin;
 #[cfg(windows)]
+pub mod spotify_signin;
+#[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]
 pub mod taskbar;

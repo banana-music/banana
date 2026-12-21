@@ -114,6 +114,8 @@ pub enum CoreMsg {
         id: String,
         failed: bool,
     },
+    /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
+    SignInWindowClosed,
     Stop,
 }
 
@@ -136,7 +138,16 @@ pub enum CoreEvent {
     OpenSignIn(String),
     /// Open, bring forward or close the SoundCloud sign-in window on the main thread.
     SoundCloudSignIn(SignInWindowCommand),
+    /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
+    SignInWindow(Option<SignInWindowInfo>),
     Quit,
+}
+
+/// What the Spotify sign-in window needs to open: the add-on's waiting address and its optional user code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInWindowInfo {
+    pub url: String,
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -578,6 +589,27 @@ fn sync_soundcloud_sign_in(
         .is_none_or(|command| sink(CoreEvent::SoundCloudSignIn(command)))
 }
 
+/// Tells the main thread when the Spotify sign-in window should open or close, once per change. False when the sink
+/// is gone.
+pub(crate) fn sync_sign_in_window(
+    next: Option<SignInWindowInfo>,
+    shown: &mut Option<SignInWindowInfo>,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    if next == *shown {
+        return true;
+    }
+    *shown = next.clone();
+    sink(CoreEvent::SignInWindow(next))
+}
+
+/// The window state the supervisor reports for the official Spotify add-on, if its sign-in is waiting for the user.
+fn sign_in_window_info(supervisor: &Addons) -> Option<SignInWindowInfo> {
+    supervisor
+        .sign_in_window()
+        .map(|(url, code)| SignInWindowInfo { url, code })
+}
+
 /// Tells the host the saved folders changed. A failed write also tells the page, once.
 fn roots_changed(
     router: &mut Router,
@@ -747,6 +779,8 @@ fn run(
     let mut last_discord_on = false;
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
+    // What the main thread was last told about the Spotify sign-in window.
+    let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -834,6 +868,15 @@ fn run(
                 if !deliver(&mut sink, messages) {
                     break;
                 }
+                if let Some(supervisor) = addons.as_deref()
+                    && !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    )
+                {
+                    break;
+                }
             }
             Ok(CoreMsg::Addon(event)) => {
                 if let Some(supervisor) = addons.as_mut() {
@@ -842,6 +885,13 @@ fn run(
                     if !deliver(&mut sink, messages)
                         || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
+                        break;
+                    }
+                    if !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    ) {
                         break;
                     }
                 }
@@ -862,6 +912,21 @@ fn run(
                     if !deliver(&mut sink, messages)
                         || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SignInWindowClosed) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.cancel_sign_in_window(Instant::now());
+                    if !deliver(&mut sink, messages) {
+                        break;
+                    }
+                    if !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    ) {
                         break;
                     }
                 }
@@ -917,6 +982,15 @@ fn run(
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                 break;
             }
+            if let Some(supervisor) = addons.as_deref()
+                && !sync_sign_in_window(
+                    sign_in_window_info(supervisor),
+                    &mut sign_in_window,
+                    &mut sink,
+                )
+            {
+                break;
+            }
             if router.quit_requested() {
                 if let Some(file) = &mut playback_file {
                     file.flush(&mut router, Instant::now(), true);
@@ -952,6 +1026,15 @@ fn run(
             if !sync_soundcloud_sign_in(supervisor, &mut sink) {
                 break;
             }
+        }
+        if let Some(supervisor) = addons.as_deref()
+            && !sync_sign_in_window(
+                sign_in_window_info(supervisor),
+                &mut sign_in_window,
+                &mut sink,
+            )
+        {
+            break;
         }
         if let Some(supervisor) = addons.as_mut()
             && !pump_addons(&mut router, supervisor, &mut sink, now)

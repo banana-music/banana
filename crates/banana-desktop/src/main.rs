@@ -38,7 +38,7 @@ mod desktop {
             guard_delivery_script, is_delivery_url,
         },
         config,
-        core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
@@ -48,6 +48,7 @@ mod desktop {
             close_action, route_tray,
         },
         soundcloud_signin::{self, CredentialSessions, SignInPoll, WindowOutcome},
+        spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
         tray::Tray,
@@ -136,6 +137,8 @@ mod desktop {
         OpenSignIn(String),
         /// Open, bring forward or close the SoundCloud sign-in window.
         SoundCloudSignIn(SignInWindowCommand),
+        /// Open the Spotify add-on's own sign-in window on the waiting address, or close it when that sign-in ended.
+        SignInWindow(Option<SignInWindowInfo>),
     }
 
     /// The open SoundCloud sign-in window and the add-on it signs in to.
@@ -685,6 +688,7 @@ mod desktop {
                         CoreEvent::SoundCloudSignIn(command) => {
                             UserEvent::SoundCloudSignIn(command)
                         }
+                        CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -773,6 +777,8 @@ mod desktop {
         let mut last_link: Option<Instant> = None;
         // The SoundCloud sign-in window while it is open.
         let mut sc_sign_in: Option<SoundCloudSignIn> = None;
+        // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
+        let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(
             Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
@@ -1040,6 +1046,42 @@ mod desktop {
                             .send(CoreMsg::SoundCloudSignInClosed { id, failed: false });
                     }
                 }
+                Event::UserEvent(UserEvent::SignInWindow(window)) => {
+                    match window {
+                        Some(info) if sign_in_window.is_none() => {
+                            match spotify_signin::SignInWindow::open(
+                                target,
+                                &app_dir,
+                                &info.url,
+                                info.code.as_deref(),
+                            ) {
+                                Ok(opened) => sign_in_window = Some(opened),
+                                Err(error) => {
+                                    // The window could not open: fall back to the system browser with the same waiting
+                                    // address, the same path Open link used. A refused address is never auto-opened.
+                                    let _ = spotify_signin::clear_profile_dir(&app_dir);
+                                    log(&format!(
+                                        "spotify sign-in window unavailable reason={error:?}"
+                                    ));
+                                    if spotify_signin::opens_in_browser_on_failure(error) {
+                                        open_sign_in(&info.url, &mut last_link);
+                                    }
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(opened) = sign_in_window.take()
+                                && let Err(error) = opened.close_and_clear_profile()
+                            {
+                                log(&format!(
+                                    "spotify sign-in profile cleanup failed kind={:?}",
+                                    error.kind()
+                                ));
+                            }
+                        }
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -1051,21 +1093,51 @@ mod desktop {
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Resized(size),
-                    ..
-                } => view.resize(size),
-                Event::WindowEvent {
-                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
                     ..
                 } => {
-                    view.resize(*new_inner_size);
+                    if window_id == view.window.id() {
+                        view.resize(size);
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
+                    ..
+                } => {
+                    if window_id == view.window.id() {
+                        view.resize(*new_inner_size);
+                    }
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Focused(true),
+                    window_id,
                     ..
                 } => {
-                    if let Some(webview) = &view.webview {
+                    if window_id == view.window.id()
+                        && let Some(webview) = &view.webview
+                    {
                         let _ = webview.focus();
                     }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.window_id() == window_id) =>
+                {
+                    // Closing the window by hand cancels the waiting sign-in; the add-on drops its side on sign-out.
+                    if let Some(opened) = sign_in_window.take()
+                        && let Err(error) = opened.close_and_clear_profile()
+                    {
+                        log(&format!(
+                            "spotify sign-in profile cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                    let _ = view.core.send(CoreMsg::SignInWindowClosed);
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -1088,9 +1160,12 @@ mod desktop {
             }
         });
 
-        // A sign-in window still open at exit goes, with its profile folder.
+        // A sign-in window still open at exit closes and takes its own profile folder with it.
         if let Some(open) = sc_sign_in.take() {
             close_sign_in(open);
+        }
+        if let Some(opened) = sign_in_window.take() {
+            let _ = opened.close_and_clear_profile();
         }
         let _ = view.core.shutdown();
         let _ = worker.join();
