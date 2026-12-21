@@ -107,6 +107,9 @@ pub fn external_link(uri: &str) -> Option<&str> {
     if uri == SOUNDCLOUD_HOME || is_song_page(uri) {
         return Some(uri);
     }
+    if banana_addon::canonical_soundcloud_user(uri).as_deref() == Some(uri) {
+        return Some(uri);
+    }
     let link = banana_api::soundcloud::Permalink::parse(uri).ok()?;
     (link.as_str() == uri).then_some(uri)
 }

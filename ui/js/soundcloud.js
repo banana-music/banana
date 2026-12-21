@@ -16,6 +16,41 @@ export {SC_LINK, scLink};
 export const SC_HOME = 'https://soundcloud.com/';
 const RESERVED_OWNERS = new Set(['discover', 'search', 'you', 'pages', 'settings', 'upload', 'stream', 'charts', 'stations']);
 const RESERVED_TRACKS = new Set(['albums', 'tracks', 'sets', 'reposts', 'likes', 'followers', 'following', 'popular-tracks', 'comments']);
+const SC_SLUG = /^[A-Za-z0-9_-]+$/;
+
+/* Canonical SoundCloud user permalink (`https://soundcloud.com/<owner>`), or null. */
+export function scUserLink(raw) {
+ const s = String(raw || '').trim();
+ if (!s || s.length > 512) return null;
+ let url;
+ try { url = new URL(s); } catch { return null; }
+ if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return null;
+ if (!['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname.toLowerCase())) return null;
+ const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+ if (parts.length !== 1 || !SC_SLUG.test(parts[0]) || RESERVED_OWNERS.has(parts[0])) return null;
+ return 'https://soundcloud.com/' + parts[0];
+}
+
+/* Canonical SoundCloud set (album/playlist) permalink (`https://soundcloud.com/<owner>/sets/<slug>`), or null. */
+export function scSetLink(raw) {
+ const s = String(raw || '').trim();
+ if (!s || s.length > 512) return null;
+ let url;
+ try { url = new URL(s); } catch { return null; }
+ if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return null;
+ if (!['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname.toLowerCase())) return null;
+ const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+ if (parts.length !== 3 || parts[1] !== 'sets' || !SC_SLUG.test(parts[0]) || !SC_SLUG.test(parts[2]) || RESERVED_OWNERS.has(parts[0])) return null;
+ return 'https://soundcloud.com/' + parts[0] + '/sets/' + parts[2];
+}
+
+/* Derives the canonical SoundCloud user permalink from a canonical track permalink, or null. */
+export function scArtistFromTrack(link) {
+ const canonical = scLink(link);
+ if (!canonical) return null;
+ const parts = canonical.slice('https://soundcloud.com/'.length).split('/');
+ return parts.length === 2 ? scUserLink('https://soundcloud.com/' + parts[0]) : null;
+}
 
 /* Text that is meant as a SoundCloud address, so the search box offers to add it instead of searching. */
 export const looksLikeSoundCloud = text => /^(?:https?:\/\/)?(?:www\.|m\.|on\.)?soundcloud\.com(?:[/?#]|$)/i.test(String(text || '').trim());
@@ -68,7 +103,7 @@ const DONE = new Set(Object.values(PLACEMENTS));
 /* One link at a time: the host also refuses a second while one resolves. A request that arrives while one resolves waits
    its turn (the newest one wins), so a second click on a song is not lost. `state` is idle, adding, failed, or what
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null};
+export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null, batch: []};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 /* What a song row says when its song could not be had. The other words fit a row as they are. */
 const ROW_MESSAGES = {...MESSAGES, lookup: 'Couldn\'t get that song from SoundCloud. It may be private or removed.'};
@@ -80,11 +115,14 @@ const panelShows = link => {
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  const later = SC.later; SC.later = null;
+ if (state === 'failed' && (error === 'desktop' || error === 'unavailable')) SC.batch.length = 0;
+ const nextBatch = !later && SC.batch.length ? SC.batch.shift() : null;
  // A song row or menu asked: no panel shows the failure, so it is said once in a toast.
- if (state === 'failed' && error && !later && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
+ if (state === 'failed' && error && !later && !nextBatch && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
  rerender();
  // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
  if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
+ else if (nextBatch) addLink(nextBatch, 'end');
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
@@ -116,8 +154,22 @@ export function addLink(text, placement = 'next') {
 export const playLink = text => addLink(text, 'now');
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
+/* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
+export function queueLinks(links) {
+ const valid = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean).slice(0, 50);
+ if (!valid.length) return false;
+ if (SC.state === 'adding') {
+  const room = Math.max(0, 50 - SC.batch.length);
+  if (room > 0) SC.batch.push(...valid.slice(0, room));
+  return true;
+ }
+ const room = Math.max(0, 50 - SC.batch.length);
+ if (room > 0) SC.batch.push(...valid.slice(1, 1 + room));
+ addLink(valid[0], 'end');
+ return true;
+}
 /* A new query starts over. */
-export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; } }
+export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; SC.batch.length = 0; } }
 
 /* The host's answer to a pending link. True when the error was ours, so no generic toast shows. */
 export function onLinkError(code) {

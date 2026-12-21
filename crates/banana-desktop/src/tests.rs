@@ -49,6 +49,7 @@ fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
 fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
     for uri in [
         "https://soundcloud.com/",
+        "https://soundcloud.com/artist",
         "https://soundcloud.com/artist/track",
         "https://soundcloud.com/artist/sets/mix",
         "https://music.apple.com/us/song/1440857781",
@@ -81,7 +82,7 @@ fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
         "https://soundcloud.com",
         "https://www.soundcloud.com/artist/track",
         "https://soundcloud.com/artist/track/",
-        "https://soundcloud.com/artist",
+        "https://soundcloud.com/discover",
         "https://soundcloud.com/artist/track?si=1",
         "https://soundcloud.com/artist/track#t=1",
         "https://soundcloud.com/artist/track/s-secret",
