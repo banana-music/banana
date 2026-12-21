@@ -20,6 +20,11 @@ const MAX_QUERY_BYTES = 120;
 const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
 const SAFE_HTTPS = /^https:\/\/[^\s<>"]{1,192}$/;
+const ACCOUNT_STATES = new Set(['checking', 'signedOut', 'signingIn', 'signedIn']);
+const ACCOUNT_ACTS = ['addonOpenSignIn', 'addonSignIn', 'addonSignOut'];
+// The same rule as the host's: HTTPS, a plain host name and URL characters only, at most 500 long.
+const SIGN_IN_URL = /^https:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+([/?#][A-Za-z0-9\-._~:/?#=&%+]*)?$/;
+const USER_CODE = /^[A-Za-z0-9 -]{1,32}$/;
 
 const PROBLEM_TEXT = {
  manifest: 'This add-on has an invalid manifest file.',
@@ -39,6 +44,11 @@ const NOTICE_TEXT = {
  upToDate: 'Already up to date.'
 };
 
+const ACCOUNT_PROBLEM_TEXT = {
+ signInFailed: 'Sign-in did not work. Try again.',
+ signOutFailed: 'Sign-out did not work. Try again.'
+};
+
 export const ADDONS = {list: []};
 const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
 let pendingUninstall = null;
@@ -54,6 +64,21 @@ function cleanHomepage(value) {
  if (typeof value !== 'string') return '';
  const url = value.trim();
  return url.length <= 200 && SAFE_HTTPS.test(url) ? url : '';
+}
+
+function cleanAccount(raw) {
+ if (!raw || typeof raw !== 'object' || !ACCOUNT_STATES.has(raw.state)) return null;
+ const signingIn = raw.state === 'signingIn';
+ const url = signingIn && typeof raw.url === 'string' && raw.url.length <= 500 && SIGN_IN_URL.test(raw.url) ? raw.url : '';
+ const code = url && typeof raw.code === 'string' && USER_CODE.test(raw.code) ? raw.code : '';
+ return {
+  state: raw.state,
+  display: cleanText(raw.display, 80),
+  needsPremium: raw.needs === 'premium',
+  url,
+  code,
+  problem: Object.hasOwn(ACCOUNT_PROBLEM_TEXT, raw.problem) ? raw.problem : null
+ };
 }
 
 function cleanAddon(raw) {
@@ -75,7 +100,8 @@ function cleanAddon(raw) {
  const notice = NOTICES.has(raw.notice) ? raw.notice : null;
  const official = typeof raw.official === 'boolean' ? raw.official : null;
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled};
+ const account = state === 'on' ? cleanAccount(raw.account) : null;
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, account};
 }
 
 export function resetAddons() {
@@ -162,6 +188,7 @@ export function onAddons(payload) {
  const activeAddon = active && typeof active.closest === 'function' && active.closest('#settings .sbody') && active.dataset?.addon
   ? active.dataset.addon
   : null;
+ const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset.act) ? active.dataset.act : null;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  pendingUninstall = null;
  postUninstallFocusId = null;
@@ -197,6 +224,11 @@ export function onAddons(payload) {
   }
  } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
   focusAddonAction('uninstallAddon', clearedId);
+ } else if (activeAccountAct && !eqDragging()) {
+  // A sign-in step replaces its buttons, so focus moves to the one that took their place.
+  if (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon))) {
+   focusAddonRow(activeAddon);
+  }
  }
  if (route.name === 'search') renderView({keepFocus: true});
 }
@@ -237,6 +269,33 @@ export function toggleAddon(id, enabled) {
  postUninstallFocusId = null;
  addonNotices.clear();
  send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
+ return true;
+}
+
+// Signing in and opening the link happen only for a click the user made, never for a script-made event.
+export function addonSignIn(id, trusted) {
+ if (trusted !== true || !hasOp('addonAccount')) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (addon?.account?.state !== 'signedOut') return false;
+ send('addonAccount', {id: addon.id, action: 'signIn'});
+ return true;
+}
+
+// Also cancels a sign-in that is waiting for the user.
+export function addonSignOut(id) {
+ if (!hasOp('addonAccount')) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ const state = addon?.account?.state;
+ if (state !== 'signingIn' && state !== 'signedIn') return false;
+ send('addonAccount', {id: addon.id, action: 'signOut'});
+ return true;
+}
+
+export function openAddonSignIn(id, trusted) {
+ if (trusted !== true || !hasOp('openAddonSignIn')) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon?.account?.url) return false;
+ send('openAddonSignIn', {id: addon.id});
  return true;
 }
 
@@ -299,6 +358,32 @@ function sourceInfo(sourceId) {
  return {label: sourceId, html: '<span class="addonsrc"><span>' + esc(sourceId) + '</span></span>'};
 }
 
+function accountHtml(addon) {
+ const account = addon.account;
+ if (!account) return '';
+ const canAct = hasOp('addonAccount');
+ const button = (act, label) => '<button class="btn ghost" data-act="' + act + '" data-addon="' + esc(addon.id) + '">' + label + '</button>';
+ const problem = account.problem ? '<div role="status">' + esc(ACCOUNT_PROBLEM_TEXT[account.problem]) + '</div>' : '';
+ let text;
+ let buttons = '';
+ if (account.state === 'checking') {
+  text = '<div>Checking your account...</div>';
+ } else if (account.state === 'signedIn') {
+  text = '<div>' + (account.display ? 'Signed in as ' + esc(account.display) : 'Signed in') + '</div>';
+  if (canAct) buttons = button('addonSignOut', 'Sign out');
+ } else if (account.state === 'signingIn') {
+  text = '<div role="status">Finish signing in in your browser.</div>'
+   + (account.url ? '<div class="addonurl">' + esc(account.url) + '</div>' : '')
+   + (account.code ? '<div>Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>' : '');
+  if (account.url && hasOp('openAddonSignIn')) buttons = button('addonOpenSignIn', 'Open link');
+  if (canAct) buttons += button('addonSignOut', 'Cancel');
+ } else {
+  text = '<div>Not signed in.' + (account.needsPremium ? ' A Premium account is needed.' : '') + '</div>';
+  if (canAct) buttons = button('addonSignIn', 'Sign in');
+ }
+ return '<div class="ld addonacct">' + text + problem + (buttons ? '<div class="addonacctacts">' + buttons + '</div>' : '') + '</div>';
+}
+
 export function addonsGroupHtml() {
  if (!hasAddons()) return '';
  const canToggle = hasOp('setAddonEnabled');
@@ -339,7 +424,7 @@ export function addonsGroupHtml() {
      : '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>';
    controls = '<div class="addonacts">' + updateBtn + uninstallBtn + switchBtn + '</div>';
   }
-  return '<div class="srow addonrow" data-addon-row="' + esc(addon.id) + '" tabindex="-1"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + noticeLine + disclaimer + homepage + '</div>' + controls + '</div>';
+  return '<div class="srow addonrow" data-addon-row="' + esc(addon.id) + '" tabindex="-1"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + accountHtml(addon) + noticeLine + disclaimer + homepage + '</div>' + controls + '</div>';
  });
  return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
 }

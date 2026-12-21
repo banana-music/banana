@@ -795,6 +795,16 @@ impl Router {
                 self.addons.requests.push(AddonRequest::Uninstall { id });
                 return Vec::new();
             }
+            Inbound::AddonAccount { id, sign_in } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::Account { id, sign_in });
+                return Vec::new();
+            }
+            Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::OpenSignIn { id });
+                return Vec::new();
+            }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
@@ -871,7 +881,9 @@ impl Router {
             | Inbound::ProviderSearch { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
-            | Inbound::UninstallAddon { .. } => {
+            | Inbound::UninstallAddon { .. }
+            | Inbound::AddonAccount { .. }
+            | Inbound::OpenAddonSignIn { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

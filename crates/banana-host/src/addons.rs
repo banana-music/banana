@@ -17,6 +17,10 @@ pub enum AddonRequest {
     Install { id: String },
     /// Remove an installed add-on and its data.
     Uninstall { id: String },
+    /// Sign in to, or out of, a running add-on's account. Signing out also cancels a waiting sign-in.
+    Account { id: String, sign_in: bool },
+    /// Open the sign-in link a running add-on gave.
+    OpenSignIn { id: String },
     /// Settings opened: look for added or removed add-ons and send the list.
     Refresh,
 }

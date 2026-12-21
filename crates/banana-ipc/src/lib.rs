@@ -91,6 +91,8 @@ pub enum OpName {
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
+    AddonAccount,
+    OpenAddonSignIn,
     // Player
     PlayerReport,
     Authorized,
@@ -217,6 +219,15 @@ pub enum Inbound {
     UninstallAddon {
         id: String,
     },
+    /// Sign in to, or out of, a running add-on's account.
+    AddonAccount {
+        id: String,
+        sign_in: bool,
+    },
+    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link.
+    OpenAddonSignIn {
+        id: String,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -317,6 +328,14 @@ impl fmt::Debug for Inbound {
             Self::InstallAddon { id } => f.debug_struct("InstallAddon").field("id", id).finish(),
             Self::UninstallAddon { id } => {
                 f.debug_struct("UninstallAddon").field("id", id).finish()
+            }
+            Self::AddonAccount { id, sign_in } => f
+                .debug_struct("AddonAccount")
+                .field("id", id)
+                .field("sign_in", sign_in)
+                .finish(),
+            Self::OpenAddonSignIn { id } => {
+                f.debug_struct("OpenAddonSignIn").field("id", id).finish()
             }
         }
     }
@@ -1263,6 +1282,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
+                | AddonAccount
+                | OpenAddonSignIn
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1420,6 +1441,20 @@ struct AddonIdPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AddonAccountPayload {
+    id: String,
+    action: AddonAccountAction,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum AddonAccountAction {
+    SignIn,
+    SignOut,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonEnabledPayload {
     id: String,
     enabled: bool,
@@ -1541,6 +1576,23 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 return Err(IpcError::Bounds);
             }
             Inbound::UninstallAddon { id }
+        }
+        AddonAccount => {
+            let AddonAccountPayload { id, action } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::AddonAccount {
+                id,
+                sign_in: matches!(action, AddonAccountAction::SignIn),
+            }
+        }
+        OpenAddonSignIn => {
+            let AddonIdPayload { id } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::OpenAddonSignIn { id }
         }
         AppleSignOut | AppleRetry => {
             match payload {
