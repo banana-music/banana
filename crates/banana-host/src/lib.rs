@@ -404,6 +404,13 @@ impl Router {
         self.session.snapshot()
     }
 
+    /// [`Router::snapshot`] with the current song's cover, as the page gets it.
+    pub fn snapshot_with_art(&self) -> QueueSnapshot {
+        let mut snapshot = self.session.snapshot();
+        self.apple_art(&mut snapshot);
+        snapshot
+    }
+
     /// True once a tray Quit or a Shell `quit` arrived. The core loop exits on it.
     pub fn quit_requested(&self) -> bool {
         self.quit
