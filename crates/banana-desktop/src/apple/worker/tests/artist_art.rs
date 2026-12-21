@@ -68,6 +68,31 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
 }
 
 #[test]
+fn a_wordmark_too_big_for_a_cover_comes_smaller_in_its_own_shape() {
+    let mut rig = new_rig(&[]).showing();
+    rig.link.0.lock().unwrap().artist_art = Art::Own;
+    rig.link.0.lock().unwrap().artist_editorial = true;
+    *rig.fetcher.big_contains.lock().unwrap() = vec!["/800x240bb.png"];
+    rig.send(artist_request(203, "5765"));
+    rig.until(|seen| {
+        pictures(seen)
+            .iter()
+            .any(|(_, kind, id, _)| *kind == ArtistArtKind::Logo && id == "5765")
+    });
+    let logos: Vec<String> = fetched(&rig)
+        .into_iter()
+        .filter(|url| url.contains("artist-logo"))
+        .collect();
+    assert_eq!(
+        logos,
+        [
+            editorial_url("artist-logo", 533, 160, true),
+            editorial_url("artist-logo", 800, 240, true)
+        ]
+    );
+}
+
+#[test]
 fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
     refused_editorial_retry(Some(403));
 }
