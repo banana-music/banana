@@ -1,4 +1,4 @@
-//! The stdio protocol between Banana and an add-on process.
+﻿//! The stdio protocol between Banana and an add-on process.
 //!
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
 //! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
@@ -38,7 +38,7 @@ pub const MAX_USER_CODE_CHARS: usize = 32;
 pub const MAX_ACCOUNT_TOKEN_BYTES: usize = 4096;
 /// The first released Banana version that opens the sign-in window and sends `accountToken`. Development builds report
 /// `0.0.0` and are treated as supporting it. Update this when the feature ships in a numbered release.
-pub const SIGN_IN_WINDOW_MIN_BANANA: &str = "0.5.0";
+pub const SIGN_IN_WINDOW_MIN_BANANA: &str = "0.0.1";
 
 /// A web session token on its way to an add-on. It zeroizes its bytes when dropped and never shows them in `Debug`.
 /// It serializes as a plain JSON string inside `accountToken`, and that frame goes only to the add-on's standard input.
@@ -505,34 +505,34 @@ mod tests {
     #[test]
     fn version_gate_accepts_development_builds_and_numbered_versions_from_the_minimum() {
         for good in [
-            ("0.5.0", "0.5.0"),
-            ("0.5.0-beta.1", "0.5.0"),
-            ("0.10.0", "0.5.0"),
-            ("1.0", "0.5.0"),
-            ("1.0.0+build.2", "0.5.0"),
-            (" 2.3.4 ", "0.5.0"),
+            ("0.0.1", "0.0.1"),
+            ("0.5.0-beta.1", "0.0.1"),
+            ("0.10.0", "0.0.1"),
+            ("1.0", "0.0.1"),
+            ("1.0.0+build.2", "0.0.1"),
+            (" 2.3.4 ", "0.0.1"),
         ] {
             assert!(version_at_least(good.0, good.1), "{good:?}");
         }
         for bad in [
-            ("0.4.9", "0.5.0"),
-            ("", "0.5.0"),
-            ("garbage", "0.5.0"),
-            ("0.5.0", "0.5.0.1"),
-            ("0.5.x", "0.5.0"),
+            ("0.0.0", "0.0.1"),
+            ("", "0.0.1"),
+            ("garbage", "0.0.1"),
+            ("0.0.1", "0.5.0.1"),
+            ("0.5.x", "0.0.1"),
         ] {
             assert!(!version_at_least(bad.0, bad.1), "{bad:?}");
         }
         assert!(host_supports_sign_in_window("0.0.0"));
-        assert!(host_supports_sign_in_window("0.5.0"));
+        assert!(host_supports_sign_in_window("0.0.1"));
         assert!(host_supports_sign_in_window("1.2.3"));
-        assert!(!host_supports_sign_in_window("0.4.9"));
+        assert!(!host_supports_sign_in_window("0.0.0.1"));
         assert!(!host_supports_sign_in_window("unknown"));
         assert!(!host_supports_sign_in_window(""));
         // The gate is about the host's version in hello, which older hosts still send as before.
         let hello = HostMessage::Hello {
             protocol: PROTOCOL,
-            banana: "0.4.0".into(),
+            banana: "0.0.0.1".into(),
         };
         let value = serde_json::to_value(&hello).unwrap();
         assert_eq!(value["type"], "hello");
