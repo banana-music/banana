@@ -556,3 +556,45 @@ test('Installed official add-ons show Check for update, render upToDate notice, 
  });
  resetAddons();
 });
+
+test('Keyboard focus moves to the add-on row while installing and returns to Check for update / Keep when idle', async () => {
+ resetAddons();
+ const prevDocQs = globalThis.document.querySelector;
+ const focused = [];
+ try {
+  await withBridge({
+   installAddon: () => 1,
+   uninstallAddon: () => 2,
+   setAddonEnabled: () => 3
+  }, () => {
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]
+   });
+   assert.match(sectionHtml('accounts'), /data-addon-row="soundcloud-web" tabindex="-1"/);
+
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
+    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
+    if (sel.includes('data-act="cancelUninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('keep')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+
+   // Trigger Check for update -> host reports installing -> focus lands on row.
+   assert.equal(installAddon('soundcloud-web'), true);
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]
+   });
+   // Host returns to idle with upToDate -> focus returns to Check for update button.
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]
+   });
+   // Arming uninstall right after moves focus to Keep.
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+
+   assert.deepEqual(focused, ['row', 'install', 'keep']);
+  });
+ } finally {
+  globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});
