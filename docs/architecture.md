@@ -82,6 +82,8 @@ Three kinds of thread do the work:
 - **The core thread** (`crates/banana-desktop/src/core_thread.rs`) owns the `Router`. Only this thread changes the queue, so the router needs no locks.
 - **Worker threads** do the slow parts: the library scanner, the folder watcher, the audio decoder and output, and the Apple worker. They report back to the core thread through channels.
 
+The window thread also checks every two seconds that the page still answers (`Probe` in `crates/banana-desktop/src/bridge.rs`). WebView2 slows a page down while its window is covered or minimized, so the check is patient. It rebuilds the web view only when the page has not answered for 30 seconds, when a load has not finished in time, or when WebView2 reports that the page's process ended. After three rebuilds in ten minutes the next one waits, and the music keeps playing meanwhile. Banana quits only if no new web view can be built at all. Each slow answer, rebuild and process failure is written to `%LOCALAPPDATA%\Banana\logs\webview.log`, which starts over at 256 KB and keeps the older part in `webview.old.log`.
+
 The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
 
 Messages between the page and the app are JSON envelopes with a version, an id, a sender and an operation name. Both directions are checked against fixed lists and size limits. See [ipc.md](ipc.md).

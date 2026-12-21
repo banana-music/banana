@@ -224,6 +224,7 @@ document.addEventListener('click', e => {
  if (setEl.dataset.set === 'playFrom' && route.name === 'search') renderView({keepFocus: true});
 });
 document.addEventListener('dblclick', e => {
+ if (e.ctrlKey || e.metaKey || e.shiftKey) return;
  const tr = e.target.closest('.tt tbody tr'); if (!tr || tr.dataset.unavailable === 'true' || e.target.closest('button')) return;
  if (browseRowPlay(tr)) return;
  A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
@@ -332,7 +333,7 @@ document.addEventListener('keydown', e => {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
   if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
   // A modal dialog (Song info, Settings, a prompt) owns Esc: it closes itself, the view behind it stays.
-  if (!document.querySelector('dialog[open]') && (fullscreenKeys(e) || miniKeys(e))) return;
+  if (!document.querySelector('dialog[open]') && (batchKeys(e) || fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
   if (t.id === 'plq') { e.preventDefault(); PLS.open = false; PLS.filter = ''; renderPlSearch(); renderPlaylists(); $('#plSearchBtn').focus(); return; }
   if (t.id === 'plTitle') {
@@ -384,7 +385,7 @@ document.addEventListener('keydown', e => {
  }
  const upRow = t.closest && t.closest('.uprow');
  if (upRow && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-  const rows = $$('#np .uprow');
+  const rows = $$('.uprow', upRow.parentElement);
   if (moveRowFocus(rows, upRow, e.key)) { e.preventDefault(); return; }
  }
  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {

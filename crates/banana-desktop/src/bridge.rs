@@ -247,30 +247,87 @@ impl Default for ShellIds {
     }
 }
 
+/// What the window thread does on a probe tick.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProbeAction {
+    /// Ask the page of this generation to answer.
     Send(u64),
-    Rebuild { generation: u64, count: u64 },
-    Fatal { count: u64 },
+    /// Build a new web view for this generation.
+    Rebuild {
+        generation: u64,
+        count: u64,
+        reason: RebuildReason,
+    },
+    /// A rebuild is due, but three came close together. The page is still asked to answer, and the next rebuild waits
+    /// until `until_ms`. Banana never quits over this: the music plays on without the page.
+    Held {
+        generation: u64,
+        until_ms: u64,
+        reason: RebuildReason,
+    },
 }
 
+/// Why a web view is rebuilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildReason {
+    /// The page did not answer for `waited_ms`.
+    Unanswered { waited_ms: u64 },
+    /// The page did not finish loading in `waited_ms`.
+    LoadTimeout { waited_ms: u64 },
+    /// WebView2 said the page's process or its browser process ended.
+    ProcessExited,
+}
+
+impl RebuildReason {
+    /// The reason as it is written to the log.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Unanswered { waited_ms } => format!("reason=unanswered waited_ms={waited_ms}"),
+            Self::LoadTimeout { waited_ms } => format!("reason=load_timeout waited_ms={waited_ms}"),
+            Self::ProcessExited => "reason=process_exited".to_owned(),
+        }
+    }
+}
+
+/// Watches that the page still runs. The window thread calls [`Probe::deadline`] every two seconds and sends the page
+/// a tiny script; the answer comes back through [`Probe::callback`].
+///
+/// WebView2 slows a page down a lot when its window is covered by other windows or minimized, and Windows gives it
+/// less CPU while another app (a game) is busy. A healthy page can then take several seconds to answer. So a page is
+/// rebuilt only after it has not answered for [`UNANSWERED_LIMIT_MS`], after a load that never finishes, or after
+/// WebView2 reports that its process ended. Rebuilds are limited to [`REBUILDS_PER_WINDOW`] in
+/// [`REBUILD_WINDOW_MS`]; past that the next one waits. Nothing here ever ends the app.
 #[derive(Debug, Default)]
 pub struct Probe {
     generation: u64,
-    pending: bool,
-    misses: u8,
+    /// When the oldest probe that has not been answered yet was sent.
+    unanswered_since: Option<u64>,
+    /// When `deadline` last ran, to notice time the window thread or the whole PC stood still.
+    last_tick: Option<u64>,
     rebuilds: u64,
     recent_rebuilds: VecDeque<u64>,
     /// Start of the current generation's page load. `None` means no load is awaited.
     load_started: Option<u64>,
+    /// WebView2 reported that the current page's process ended.
+    exited: bool,
 }
 
+/// A loaded page that has not answered for this long is rebuilt. A page that is only slowed down answers well within
+/// it; one that is really stuck is recovered.
+pub const UNANSWERED_LIMIT_MS: u64 = 30_000;
 /// A page that has not finished loading after this long is rebuilt.
-pub const PAGE_LOAD_DEADLINE_MS: u64 = 15_000;
+pub const PAGE_LOAD_DEADLINE_MS: u64 = 30_000;
 /// The first load of the process gets a longer budget: a cold WebView2 profile
-/// on a slow disk can take well over 15 s, and three short rebuilds inside a
-/// minute would end in a fatal exit before the page ever appears.
+/// on a slow disk can take well over 15 s.
 pub const FIRST_LOAD_DEADLINE_MS: u64 = 60_000;
+/// A gap this long between two ticks (they come every two seconds) means the window thread or the whole PC stood
+/// still, as in sleep. That time says nothing about the page, so the waits start again.
+pub const CLOCK_JUMP_MS: u64 = 10_000;
+/// At most this many rebuilds in [`REBUILD_WINDOW_MS`]; the next one waits until the oldest is that old.
+pub const REBUILDS_PER_WINDOW: usize = 3;
+pub const REBUILD_WINDOW_MS: u64 = 10 * 60_000;
+/// An answer that took at least this long is written to the log. Before, a page that took this long was rebuilt.
+pub const SLOW_ANSWER_MS: u64 = 4_000;
 
 impl Probe {
     pub fn generation(&self) -> u64 {
@@ -283,59 +340,99 @@ impl Probe {
         self.load_started = Some(now_ms);
     }
 
-    /// Marks the page of `generation` as loaded. Older generations are ignored.
-    pub fn page_loaded(&mut self, generation: u64) {
-        if generation == self.generation {
-            self.load_started = None;
+    /// Marks the page of `generation` as loaded and returns how long the load took. Older generations are ignored.
+    /// The page is given a fresh wait from here: what it did not answer while loading belongs to the load.
+    pub fn page_loaded(&mut self, generation: u64, now_ms: u64) -> Option<u64> {
+        if generation != self.generation {
+            return None;
         }
+        self.unanswered_since = None;
+        self.load_started.take().map(|at| now_ms.saturating_sub(at))
     }
 
-    pub fn callback(&mut self, generation: u64) {
+    /// The page of `generation` answered. Returns how long the oldest unanswered probe waited. Older generations are
+    /// ignored.
+    pub fn callback(&mut self, generation: u64, now_ms: u64) -> Option<u64> {
+        if generation != self.generation {
+            return None;
+        }
+        self.unanswered_since
+            .take()
+            .map(|at| now_ms.saturating_sub(at))
+    }
+
+    /// WebView2 reported that the page of `generation` lost its process. The next tick rebuilds it.
+    pub fn process_exited(&mut self, generation: u64) {
         if generation == self.generation {
-            self.pending = false;
-            self.misses = 0;
+            self.exited = true;
         }
     }
 
     pub fn deadline(&mut self, now_ms: u64) -> ProbeAction {
+        if self
+            .last_tick
+            .is_some_and(|last| now_ms.saturating_sub(last) >= CLOCK_JUMP_MS)
+        {
+            if self.unanswered_since.is_some() {
+                self.unanswered_since = Some(now_ms);
+            }
+            if self.load_started.is_some() {
+                self.load_started = Some(now_ms);
+            }
+        }
+        self.last_tick = Some(now_ms);
+
         let budget = if self.rebuilds == 0 {
             FIRST_LOAD_DEADLINE_MS
         } else {
             PAGE_LOAD_DEADLINE_MS
         };
-        let load_expired = self
-            .load_started
-            .is_some_and(|at| now_ms.saturating_sub(at) >= budget);
-        if self.pending {
-            self.misses += 1;
-        }
-        if !load_expired && self.misses < 2 {
-            self.pending = true;
+        let waited = |since: Option<u64>| since.map(|at| now_ms.saturating_sub(at));
+        let reason = if self.exited {
+            Some(RebuildReason::ProcessExited)
+        } else if let Some(waited_ms) = waited(self.load_started) {
+            // While the page loads, only the load deadline counts.
+            (waited_ms >= budget).then_some(RebuildReason::LoadTimeout { waited_ms })
+        } else {
+            waited(self.unanswered_since)
+                .filter(|&waited_ms| waited_ms >= UNANSWERED_LIMIT_MS)
+                .map(|waited_ms| RebuildReason::Unanswered { waited_ms })
+        };
+        let Some(reason) = reason else {
+            self.unanswered_since.get_or_insert(now_ms);
             return ProbeAction::Send(self.generation);
-        }
+        };
 
-        self.pending = false;
-        self.misses = 0;
-        self.load_started = None;
-        self.rebuilds += 1;
         while self
             .recent_rebuilds
             .front()
-            .is_some_and(|&at| now_ms.saturating_sub(at) >= 60_000)
+            .is_some_and(|&at| now_ms.saturating_sub(at) >= REBUILD_WINDOW_MS)
         {
             self.recent_rebuilds.pop_front();
         }
-        self.recent_rebuilds.push_back(now_ms);
-        if self.recent_rebuilds.len() >= 3 {
-            return ProbeAction::Fatal {
-                count: self.rebuilds,
+        if self.recent_rebuilds.len() >= REBUILDS_PER_WINDOW {
+            let until_ms = self
+                .recent_rebuilds
+                .front()
+                .map_or(now_ms, |&at| at + REBUILD_WINDOW_MS);
+            self.unanswered_since.get_or_insert(now_ms);
+            return ProbeAction::Held {
+                generation: self.generation,
+                until_ms,
+                reason,
             };
         }
 
+        self.exited = false;
+        self.unanswered_since = None;
+        self.load_started = None;
+        self.rebuilds += 1;
+        self.recent_rebuilds.push_back(now_ms);
         self.generation += 1;
         ProbeAction::Rebuild {
             generation: self.generation,
             count: self.rebuilds,
+            reason,
         }
     }
 }

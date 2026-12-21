@@ -10,6 +10,7 @@ zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
+webview2-com.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

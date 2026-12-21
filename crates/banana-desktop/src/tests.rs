@@ -328,69 +328,267 @@ fn bridge_shell_ids_start_at_one_and_skip_zero_on_wrap() {
 }
 
 #[test]
-fn bridge_probe_resets_on_callback_and_ignores_old_generations() {
+fn bridge_probe_waits_out_a_slow_page_and_an_answer_starts_the_wait_again() {
+    use crate::bridge::{Probe, ProbeAction, RebuildReason, UNANSWERED_LIMIT_MS};
+
+    assert_eq!(UNANSWERED_LIMIT_MS, 30_000);
+    let mut probe = Probe::default();
+    // Unanswered for 28 s: still only asked again.
+    for now in (2000..=30_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
+    // The answer says how long the oldest probe waited, and starts the wait again.
+    assert_eq!(probe.callback(0, 30_500), Some(28_500));
+    assert_eq!(probe.callback(0, 30_600), None, "nothing was waiting");
+    for now in (32_000..62_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
+    // An answer from an older page proves nothing about this one.
+    assert_eq!(probe.callback(7, 61_000), None);
+    assert_eq!(
+        probe.deadline(62_000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1,
+            reason: RebuildReason::Unanswered { waited_ms: 30_000 }
+        }
+    );
+    assert_eq!(probe.deadline(64_000), ProbeAction::Send(1));
+    assert_eq!(
+        probe.callback(0, 64_500),
+        None,
+        "the old page's late answer is ignored"
+    );
+}
+
+/// Nate's case: the window sat behind other windows while songs played, the page answered seconds late, and after
+/// three quick rebuilds Banana quit. A page that answers late, however often, is never rebuilt now.
+#[test]
+fn bridge_probe_never_rebuilds_a_page_that_answers_late_while_covered() {
     use crate::bridge::{Probe, ProbeAction};
 
     let mut probe = Probe::default();
-    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
-    assert_eq!(probe.deadline(4000), ProbeAction::Send(0));
-    probe.callback(0);
-    assert_eq!(probe.deadline(6000), ProbeAction::Send(0));
-    assert_eq!(probe.deadline(8000), ProbeAction::Send(0));
-    assert_eq!(
-        probe.deadline(10000),
-        ProbeAction::Rebuild {
-            generation: 1,
-            count: 1
+    let mut now = 0;
+    while now < 30 * 60_000 {
+        now += 2000;
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        // Every answer comes about ten seconds after it was asked for.
+        if now % 10_000 == 0 {
+            probe.callback(0, now + 500);
         }
-    );
-    assert_eq!(probe.deadline(12000), ProbeAction::Send(1));
-    probe.callback(0);
-    assert_eq!(probe.deadline(14000), ProbeAction::Send(1));
-    assert_eq!(
-        probe.deadline(16000),
-        ProbeAction::Rebuild {
-            generation: 2,
-            count: 2
-        }
-    );
-    assert_eq!(probe.deadline(18000), ProbeAction::Send(2));
-    assert_eq!(probe.deadline(20000), ProbeAction::Send(2));
-    assert_eq!(probe.deadline(22000), ProbeAction::Fatal { count: 3 });
+    }
 }
 
 #[test]
-fn bridge_probe_expires_rebuilds_outside_the_rolling_window() {
+fn bridge_probe_counts_only_the_load_deadline_while_a_page_loads() {
+    use crate::bridge::{
+        FIRST_LOAD_DEADLINE_MS, PAGE_LOAD_DEADLINE_MS, Probe, ProbeAction, RebuildReason,
+    };
+
+    assert_eq!(FIRST_LOAD_DEADLINE_MS, 60_000);
+    assert_eq!(PAGE_LOAD_DEADLINE_MS, 30_000);
+    let mut probe = Probe::default();
+    probe.expect_load(0);
+    // The first load has the long budget, and probes that go unanswered while it loads do not count.
+    for now in (2000..FIRST_LOAD_DEADLINE_MS).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
+    assert_eq!(
+        probe.deadline(60_000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1,
+            reason: RebuildReason::LoadTimeout { waited_ms: 60_000 }
+        }
+    );
+
+    // A stale load marker never ends the new generation's load.
+    probe.expect_load(60_000);
+    assert_eq!(probe.page_loaded(0, 61_000), None);
+    assert_eq!(probe.deadline(62_000), ProbeAction::Send(1));
+    assert_eq!(probe.page_loaded(1, 70_000), Some(10_000));
+    // The wait for answers starts after the load.
+    for now in (72_000..102_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(1), "at {now} ms");
+    }
+    assert_eq!(
+        probe.deadline(102_000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2,
+            reason: RebuildReason::Unanswered { waited_ms: 30_000 }
+        }
+    );
+
+    // Later loads have the shorter budget.
+    probe.expect_load(102_000);
+    for now in (104_000..132_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(2), "at {now} ms");
+    }
+    assert_eq!(
+        probe.deadline(132_000),
+        ProbeAction::Rebuild {
+            generation: 3,
+            count: 3,
+            reason: RebuildReason::LoadTimeout { waited_ms: 30_000 }
+        }
+    );
+}
+
+#[test]
+fn bridge_probe_holds_rebuilds_past_three_in_ten_minutes_and_never_quits() {
+    use crate::bridge::{Probe, ProbeAction, REBUILD_WINDOW_MS, RebuildReason};
+
+    let mut probe = Probe::default();
+    let rebuilt = |generation, count| ProbeAction::Rebuild {
+        generation,
+        count,
+        reason: RebuildReason::ProcessExited,
+    };
+    // A page whose process ended is rebuilt on the next tick, without waiting for answers.
+    probe.process_exited(0);
+    assert_eq!(probe.deadline(2000), rebuilt(1, 1));
+    // A report about the page that is gone changes nothing.
+    probe.process_exited(0);
+    assert_eq!(probe.deadline(4000), ProbeAction::Send(1));
+    probe.process_exited(1);
+    assert_eq!(probe.deadline(6000), rebuilt(2, 2));
+    probe.process_exited(2);
+    assert_eq!(probe.deadline(8000), rebuilt(3, 3));
+
+    // A fourth within ten minutes waits until the first of them is ten minutes old. The app keeps running and the
+    // page keeps being asked.
+    probe.process_exited(3);
+    let until_ms = 2000 + REBUILD_WINDOW_MS;
+    for now in (10_000..until_ms).step_by(2000) {
+        assert_eq!(
+            probe.deadline(now),
+            ProbeAction::Held {
+                generation: 3,
+                until_ms,
+                reason: RebuildReason::ProcessExited
+            },
+            "at {now} ms"
+        );
+    }
+    assert_eq!(probe.deadline(until_ms), rebuilt(4, 4));
+}
+
+#[test]
+fn bridge_probe_a_held_page_that_answers_again_needs_no_rebuild() {
     use crate::bridge::{Probe, ProbeAction};
 
     let mut probe = Probe::default();
-    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
-    assert_eq!(probe.deadline(4000), ProbeAction::Send(0));
+    for generation in 0..3 {
+        probe.process_exited(generation);
+        assert!(matches!(
+            probe.deadline(2000 * (generation + 1)),
+            ProbeAction::Rebuild { .. }
+        ));
+    }
+    let mut now = 8000;
+    while !matches!(probe.deadline(now), ProbeAction::Held { .. }) {
+        assert!(now < 60_000, "a rebuild is held once the page stays silent");
+        now += 2000;
+    }
+    probe.callback(3, now + 100);
+    assert_eq!(probe.deadline(now + 2000), ProbeAction::Send(3));
+}
+
+#[test]
+fn bridge_probe_time_the_pc_stood_still_does_not_count() {
+    use crate::bridge::{Probe, ProbeAction, RebuildReason};
+
+    let mut probe = Probe::default();
+    for now in (2000..=20_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0));
+    }
+    // Five minutes of sleep: the wait starts again from the wake.
+    assert_eq!(probe.deadline(320_000), ProbeAction::Send(0));
+    for now in (322_000..350_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
     assert_eq!(
-        probe.deadline(6000),
+        probe.deadline(350_000),
         ProbeAction::Rebuild {
             generation: 1,
-            count: 1
+            count: 1,
+            reason: RebuildReason::Unanswered { waited_ms: 30_000 }
         }
     );
-    assert_eq!(probe.deadline(8000), ProbeAction::Send(1));
-    assert_eq!(probe.deadline(10000), ProbeAction::Send(1));
+
+    // The same for a load.
+    probe.expect_load(350_000);
+    assert_eq!(probe.deadline(352_000), ProbeAction::Send(1));
+    assert_eq!(probe.deadline(900_000), ProbeAction::Send(1));
+    for now in (902_000..930_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(1), "at {now} ms");
+    }
     assert_eq!(
-        probe.deadline(12000),
+        probe.deadline(930_000),
         ProbeAction::Rebuild {
             generation: 2,
-            count: 2
+            count: 2,
+            reason: RebuildReason::LoadTimeout { waited_ms: 30_000 }
         }
     );
-    assert_eq!(probe.deadline(62000), ProbeAction::Send(2));
-    assert_eq!(probe.deadline(64000), ProbeAction::Send(2));
+}
+
+#[test]
+fn bridge_rebuild_reasons_read_plainly_in_the_log() {
+    use crate::bridge::RebuildReason;
+
     assert_eq!(
-        probe.deadline(66000),
-        ProbeAction::Rebuild {
-            generation: 3,
-            count: 3
-        }
+        RebuildReason::Unanswered { waited_ms: 30_000 }.describe(),
+        "reason=unanswered waited_ms=30000"
     );
+    assert_eq!(
+        RebuildReason::LoadTimeout { waited_ms: 60_000 }.describe(),
+        "reason=load_timeout waited_ms=60000"
+    );
+    assert_eq!(
+        RebuildReason::ProcessExited.describe(),
+        "reason=process_exited"
+    );
+}
+
+#[test]
+fn diag_log_stamps_lines_in_utc_and_starts_over_past_its_limit() {
+    use crate::diag_log::{DiagLog, LOG_DIR, LOG_FILE, OLD_LOG_FILE, utc_stamp};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    assert_eq!(utc_stamp(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+    assert_eq!(
+        utc_stamp(UNIX_EPOCH + Duration::from_secs(951_782_400)),
+        "2000-02-29T00:00:00Z"
+    );
+    assert_eq!(
+        utc_stamp(UNIX_EPOCH + Duration::from_secs(1_000_000_000)),
+        "2001-09-09T01:46:40Z"
+    );
+
+    let data = std::env::temp_dir().join(format!("banana-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let log = DiagLog::with_limit(&data, 120);
+    assert_eq!(log.path(), data.join(LOG_DIR).join(LOG_FILE));
+    let at = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    log.write(at, "webview rebuild\ncount=1");
+    let first = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(first, "2001-09-09T01:46:40Z webview rebuild count=1\n");
+    log.write(at, "webview slow answer waited_ms=5000");
+    log.write(at, "webview page loaded generation=1 load_ms=900");
+    // The third line did not fit: the first two moved to the old file, which is replaced each time.
+    let old = std::fs::read_to_string(data.join(LOG_DIR).join(OLD_LOG_FILE)).unwrap();
+    assert!(
+        old.starts_with(&first) && old.contains("slow answer"),
+        "{old}"
+    );
+    let now = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        now,
+        "2001-09-09T01:46:40Z webview page loaded generation=1 load_ms=900\n"
+    );
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 #[test]
@@ -435,109 +633,6 @@ fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
         Ok(CoreEvent::Quit)
     ));
     worker.join().unwrap();
-}
-
-#[test]
-fn bridge_probe_rebuilds_when_the_page_does_not_load_within_the_deadline() {
-    use crate::bridge::{Probe, ProbeAction};
-
-    let mut probe = Probe::default();
-    // The first load has the long budget, so the short one does not fire.
-    probe.expect_load(1000);
-    assert_eq!(probe.deadline(2000), ProbeAction::Send(0));
-    probe.callback(0);
-    assert_eq!(probe.deadline(16000), ProbeAction::Send(0));
-    probe.callback(0);
-    assert_eq!(probe.deadline(60000), ProbeAction::Send(0));
-    probe.callback(0);
-    assert_eq!(
-        probe.deadline(61000),
-        ProbeAction::Rebuild {
-            generation: 1,
-            count: 1
-        }
-    );
-
-    // Later loads keep the 15 s budget. A stale load marker never satisfies
-    // the new generation.
-    probe.expect_load(61000);
-    probe.page_loaded(0);
-    assert_eq!(probe.deadline(63000), ProbeAction::Send(1));
-    probe.callback(1);
-    assert_eq!(probe.deadline(75000), ProbeAction::Send(1));
-    probe.callback(1);
-    assert_eq!(
-        probe.deadline(76000),
-        ProbeAction::Rebuild {
-            generation: 2,
-            count: 2
-        }
-    );
-
-    // A loaded page stops the load clock for good.
-    probe.expect_load(76000);
-    probe.page_loaded(2);
-    assert_eq!(probe.deadline(78000), ProbeAction::Send(2));
-    probe.callback(2);
-    assert_eq!(probe.deadline(105000), ProbeAction::Send(2));
-    probe.callback(2);
-
-    // Load timeouts count toward the rolling rebuild limit.
-    probe.expect_load(105000);
-    assert_eq!(probe.deadline(120000), ProbeAction::Fatal { count: 3 });
-}
-
-#[test]
-fn bridge_probe_first_load_finishing_at_40_seconds_never_rebuilds() {
-    use crate::bridge::{Probe, ProbeAction};
-
-    let mut probe = Probe::default();
-    probe.expect_load(0);
-    // A healthy but slow cold start: the probe answers, the page loads at 40 s.
-    for now in (2000..40_000).step_by(2000) {
-        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
-        probe.callback(0);
-    }
-    probe.page_loaded(0);
-    for now in (40_000..300_000).step_by(2000) {
-        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
-        probe.callback(0);
-    }
-}
-
-#[test]
-fn bridge_probe_first_load_that_never_finishes_rebuilds_after_the_long_budget() {
-    use crate::bridge::{FIRST_LOAD_DEADLINE_MS, PAGE_LOAD_DEADLINE_MS, Probe, ProbeAction};
-
-    assert_eq!(FIRST_LOAD_DEADLINE_MS, 60_000);
-    assert_eq!(PAGE_LOAD_DEADLINE_MS, 15_000);
-    let mut probe = Probe::default();
-    probe.expect_load(0);
-    for now in (2000..FIRST_LOAD_DEADLINE_MS).step_by(2000) {
-        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
-        probe.callback(0);
-    }
-    assert_eq!(
-        probe.deadline(FIRST_LOAD_DEADLINE_MS),
-        ProbeAction::Rebuild {
-            generation: 1,
-            count: 1
-        }
-    );
-    // The rebuilt page is back on the short budget.
-    probe.expect_load(FIRST_LOAD_DEADLINE_MS);
-    assert_eq!(
-        probe.deadline(FIRST_LOAD_DEADLINE_MS + PAGE_LOAD_DEADLINE_MS - 1),
-        ProbeAction::Send(1)
-    );
-    probe.callback(1);
-    assert_eq!(
-        probe.deadline(FIRST_LOAD_DEADLINE_MS + PAGE_LOAD_DEADLINE_MS),
-        ProbeAction::Rebuild {
-            generation: 2,
-            count: 2
-        }
-    );
 }
 
 #[test]

@@ -85,7 +85,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.deepEqual(hrefs(bar), [TRACK], 'the bar links the logo to the work');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover">(?:<span class="art[^"]*">.*?<\/span>|<button class="open"[^>]*><span class="art[^"]*">.*?<\/span><\/button>)<button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
 });
 
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first

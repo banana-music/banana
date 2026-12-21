@@ -3,7 +3,7 @@ import {sortStateOf} from './logic/listTools.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {fsOpen} from './player/fullscreen.js';
 import {route} from './router.js';
-import {ROW, isSelected} from './selection.js';
+import {ROW, isSelected, moveSelection} from './selection.js';
 import {Lib, S, loadLibrary, save, song, store} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {renderView} from './views/index.js';
@@ -74,13 +74,14 @@ const slotOf = r => r.dataset.playlistIndex !== undefined ? +r.dataset.playlistI
 const slotsOf = box => rowsOf(box).map(slotOf);
 const groupOf = (box, base) => {
  const g = new Set();
- for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r.dataset.song)) g.add(base.indexOf(slotOf(r)));
+ for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r)) g.add(base.indexOf(slotOf(r)));
  return g;
 };
 /* Writes the new order of the tracks that are drawn (`order` lists their old indices in the new order) back into the playlist. */
 function applyOrder(p, base, order) {
  const old = p.songIds, out = old.slice();
  base.forEach((slot, k) => { out[slot] = old[order[k]]; });
+ moveSelection(old, base, order);
  p.songIds = out;
  save(); loadLibrary(Lib.data);
  renderView({keepFocus: true});
@@ -90,7 +91,7 @@ export function dropTrack(box, info) {
  const base = slotsOf(box);
  if (!base.length) return;
  const row = rowsOf(box)[info.from];
- const group = row && isSelected(row.dataset.song) ? groupOf(box, base) : null;
+ const group = row && isSelected(row) ? groupOf(box, base) : null;
  // Dropped where it was: nothing moves, unless it is one of several selected tracks, which still gather there.
  if (info.from === info.to && !(group && group.size > 1)) return;
  const r = moveItems(base, info.from, info.to, group);
@@ -102,7 +103,7 @@ function stepTrack(row, delta) {
  const p = localPlaylist(), box = row.parentElement; if (!p || !box || listSorted()) return false;
  const base = slotsOf(box), from = base.indexOf(slotOf(row));
  if (from < 0) return false;
- const group = isSelected(row.dataset.song) ? groupOf(box, base) : null;
+ const group = isSelected(row) ? groupOf(box, base) : null;
  const r = stepItems(base, from, delta, group);
  if (!r) return false;
  applyOrder(p, base, r.list);
@@ -115,7 +116,7 @@ function stepTrack(row, delta) {
 
 /* While a selected track is dragged, a count badge rides on it and the other selected tracks dim. */
 function markGroup(row, rows) {
- const group = isSelected(row.dataset.song) ? rows.filter(r => isSelected(r.dataset.song)) : [];
+ const group = isSelected(row) ? rows.filter(r => isSelected(r)) : [];
  if (group.length < 2) return;
  for (const r of group) if (r !== row) r.classList.add('dd-with');
  const host = row.querySelector('.ti') || row.cells[0];

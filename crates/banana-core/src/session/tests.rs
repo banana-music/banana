@@ -1345,6 +1345,78 @@ fn add_to_end_appends_after_picks_and_lane_in_order_and_undo_removes_it() {
 }
 
 #[test]
+fn one_notice_restores_a_large_selection_by_occurrence_across_all_groups() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "B", "C", "D", "B", "E", "F"], 0);
+    pick(&mut s, "P");
+    pick(&mut s, "P");
+    for name in ["Z", "B", "Z"] {
+        command(&mut s, Command::AddToEnd { track: track(name) });
+    }
+    let current = s.queue.current.clone();
+    let before: Vec<_> = s.queue.upcoming().cloned().collect();
+    let entries = [11, 10, 8, 7, 5, 3, 2, 0].map(|i| before[i].id).to_vec();
+    let effects = command(&mut s, Command::RemoveMany { entries });
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(notice(&effects).kind, NoticeKind::RemovedMany { count: 8 });
+    assert_eq!(
+        s.queue.upcoming().collect::<Vec<_>>(),
+        [1, 4, 6, 9].map(|i| &before[i])
+    );
+    assert_eq!(s.queue.current, current);
+    let restored = undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+    assert_undo_preserves_playback(&restored);
+    assert_eq!(s.queue.upcoming().cloned().collect::<Vec<_>>(), before);
+    assert_eq!(s.queue.current, current);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(
+        titles(&s.queue.tail),
+        ["Z", "B"],
+        "the previous edit is still undoable"
+    );
+}
+
+#[test]
+fn remove_many_rejects_the_whole_edit_if_any_occurrence_is_invalid() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let first = s.queue.lane[0].id;
+    for entries in [
+        vec![],
+        vec![first],
+        vec![first, first],
+        vec![first, current],
+        vec![first, EntryId::from_raw(999)],
+    ] {
+        assert!(command(&mut s, Command::RemoveMany { entries }).is_empty());
+        assert_eq!(titles(&s.queue.lane), ["B", "C"]);
+        assert!(s.undo.is_empty());
+    }
+}
+
+#[test]
+fn undo_selection_after_a_song_advances_keeps_playback_and_later_appends() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C", "D", "E"], 0);
+    let entries = vec![s.queue.lane[1].id, s.queue.lane[3].id];
+    command(&mut s, Command::RemoveMany { entries });
+    command(&mut s, Command::Next);
+    command(&mut s, Command::AppendArtistTrack { track: track("F") });
+    let current = s.queue.current.clone();
+    let effects = undo(&mut s, UndoScope::Global);
+    assert_undo_preserves_playback(&effects);
+    assert_eq!(s.queue.current, current);
+    assert_eq!(
+        s.queue
+            .upcoming()
+            .map(|e| e.track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["C", "D", "E", "F"]
+    );
+}
+
+#[test]
 fn clear_queue_keeps_current_and_one_undo_restores_picks_lane_and_tail() {
     let mut s = session();
     start(&mut s, "list", &["A", "B", "C"], 0);

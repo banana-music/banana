@@ -33,11 +33,12 @@ mod desktop {
     use banana_desktop::{
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, WindowMode, guard_delivery_script,
-            is_delivery_url,
+            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
+            guard_delivery_script, is_delivery_url,
         },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
+        diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
         roots::validate_new_root,
@@ -57,6 +58,7 @@ mod desktop {
     use banana_store::{FileBackend, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
+    use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use banana_win32::window_chrome;
     use std::{
         borrow::Cow,
@@ -67,7 +69,7 @@ mod desktop {
         path::{Path, PathBuf},
         rc::Rc,
         sync::Arc,
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime},
     };
     use tao::{
         dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -81,7 +83,7 @@ mod desktop {
     };
     use wry::{
         NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-        WebViewBuilderExtWindows,
+        WebViewBuilderExtWindows, WebViewExtWindows,
     };
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
@@ -99,7 +101,18 @@ mod desktop {
             generation: u64,
             finished: bool,
         },
-        ProbeCallback(u64),
+        /// The page answered a probe. `page` is what it says of itself: `visible`, `hidden` (covered, minimized or
+        /// in the tray) or `unknown`.
+        ProbeCallback {
+            generation: u64,
+            page: &'static str,
+        },
+        /// WebView2 reported a failed process for the page of `generation`.
+        ProcessFailed {
+            generation: u64,
+            failure: WebViewFailure,
+            exit_code: Option<i32>,
+        },
         Activate,
         Tray(TrayAction),
         TaskbarCreated,
@@ -284,6 +297,20 @@ mod desktop {
                 // Wry destroys the container HWND on drop in child mode. The Tao window can stay.
                 .build_as_child(&self.window)?;
 
+            let failed_proxy = self.proxy.clone();
+            if on_process_failed(&webview.webview(), move |failure, exit_code| {
+                let _ = failed_proxy.send_event(UserEvent::ProcessFailed {
+                    generation,
+                    failure,
+                    exit_code,
+                });
+            })
+            .is_err()
+            {
+                // The probe still notices a page that stops answering, only later.
+                log("webview process failure hook unavailable");
+            }
+
             self.webview = Some(webview);
             Ok(())
         }
@@ -333,9 +360,18 @@ mod desktop {
         fn probe(&self, generation: u64) {
             if let Some(webview) = &self.webview {
                 let proxy = self.proxy.clone();
-                let _ = webview.evaluate_script_with_callback("1", move |_| {
-                    let _ = proxy.send_event(UserEvent::ProbeCallback(generation));
-                });
+                // The answer is the page's own view of whether it is shown, mapped to a fixed word for the log.
+                let _ = webview.evaluate_script_with_callback(
+                    "document.visibilityState",
+                    move |answer| {
+                        let page = match answer.trim_matches('"') {
+                            "visible" => "visible",
+                            "hidden" => "hidden",
+                            _ => "unknown",
+                        };
+                        let _ = proxy.send_event(UserEvent::ProbeCallback { generation, page });
+                    },
+                );
             }
         }
 
@@ -431,6 +467,21 @@ mod desktop {
         let _ = writeln!(io::stderr().lock(), "{line}");
     }
 
+    /// Writes a web view line to stderr and to the log file (diag_log.rs), with how the window stands.
+    fn note(diag: &DiagLog, window: &Window, hidden: bool, line: &str) {
+        let shown = if hidden {
+            "tray"
+        } else if window.is_minimized() {
+            "minimized"
+        } else {
+            "shown"
+        };
+        let focused = if window.is_focused() { "yes" } else { "no" };
+        let line = format!("{line} window={shown} focused={focused}");
+        log(&line);
+        diag.write(SystemTime::now(), &line);
+    }
+
     pub(super) fn run() -> Result<u8, StartupError> {
         for (name, _) in std::env::vars_os() {
             // Match the name even when the value contains invalid Unicode.
@@ -467,6 +518,8 @@ mod desktop {
             std::env::var_os("BANANA_DATA_DIR").as_deref(),
             cfg!(feature = "cdp-test"),
         );
+        let diag = DiagLog::new(&app_dir);
+        diag.write(SystemTime::now(), "banana started");
         let prefs_store = FileBackend::new(app_dir.join(config::PREFS_FILE));
         let (prefs, prefs_warning) = load_prefs(&prefs_store);
         if prefs_warning.is_some() {
@@ -662,6 +715,8 @@ mod desktop {
         probe.expect_load(elapsed_ms(clock));
 
         let mut next_probe = clock + PROBE_INTERVAL;
+        // True while a due rebuild waits (ProbeAction::Held), so the log says so once.
+        let mut held = false;
         let mut ready = false;
         // True while the user has the window hidden in the tray.
         let mut hidden = false;
@@ -682,20 +737,57 @@ mod desktop {
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
                     match probe.deadline(now_ms) {
-                        ProbeAction::Send(generation) => view.probe(generation),
-                        ProbeAction::Rebuild { generation, count } => {
+                        ProbeAction::Send(generation) => {
+                            held = false;
+                            view.probe(generation);
+                        }
+                        ProbeAction::Rebuild {
+                            generation,
+                            count,
+                            reason,
+                        } => {
+                            held = false;
                             ready = false;
-                            log(&format!("webview rebuild count={count}"));
+                            note(
+                                &diag,
+                                &view.window,
+                                hidden,
+                                &format!("webview rebuild count={count} {}", reason.describe()),
+                            );
                             if view.rebuild(generation).is_err() {
-                                log(&format!("webview rebuild failed count={count}"));
+                                // No web view can be made at all: that is the one failure Banana stops for.
+                                note(
+                                    &diag,
+                                    &view.window,
+                                    hidden,
+                                    &format!("webview rebuild failed count={count}, exiting"),
+                                );
                                 *control_flow = ControlFlow::ExitWithCode(EXIT_FATAL.into());
                             } else {
                                 probe.expect_load(now_ms);
                             }
                         }
-                        ProbeAction::Fatal { count } => {
-                            log(&format!("webview rebuild limit reached count={count}"));
-                            *control_flow = ControlFlow::ExitWithCode(EXIT_FATAL.into());
+                        ProbeAction::Held {
+                            generation,
+                            until_ms,
+                            reason,
+                        } => {
+                            // Three rebuilds came close together. The music plays on; the page is asked again
+                            // and the next rebuild waits.
+                            if !held {
+                                held = true;
+                                note(
+                                    &diag,
+                                    &view.window,
+                                    hidden,
+                                    &format!(
+                                        "webview rebuild held wait_ms={} {}",
+                                        until_ms.saturating_sub(now_ms),
+                                        reason.describe()
+                                    ),
+                                );
+                            }
+                            view.probe(generation);
                         }
                     }
                 }
@@ -746,8 +838,37 @@ mod desktop {
                     }
                 }
                 Event::UserEvent(UserEvent::Quit) => *control_flow = ControlFlow::Exit,
-                Event::UserEvent(UserEvent::ProbeCallback(generation)) => {
-                    probe.callback(generation)
+                Event::UserEvent(UserEvent::ProbeCallback { generation, page }) => {
+                    if let Some(waited_ms) = probe.callback(generation, elapsed_ms(clock))
+                        && waited_ms >= SLOW_ANSWER_MS
+                    {
+                        note(
+                            &diag,
+                            &view.window,
+                            hidden,
+                            &format!("webview slow answer waited_ms={waited_ms} page={page}"),
+                        );
+                    }
+                }
+                Event::UserEvent(UserEvent::ProcessFailed {
+                    generation,
+                    failure,
+                    exit_code,
+                }) => {
+                    let current = generation == probe.generation();
+                    let code = exit_code.map_or_else(|| "none".to_owned(), |code| code.to_string());
+                    note(
+                        &diag,
+                        &view.window,
+                        hidden,
+                        &format!(
+                            "webview process failed kind={} exit_code={code} current={current}",
+                            failure.name()
+                        ),
+                    );
+                    if failure.page_lost() {
+                        probe.process_exited(generation);
+                    }
                 }
                 Event::UserEvent(UserEvent::PageLoad {
                     generation,
@@ -755,7 +876,16 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
-                        probe.page_loaded(generation);
+                        if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
+                            note(
+                                &diag,
+                                &view.window,
+                                hidden,
+                                &format!(
+                                    "webview page loaded generation={generation} load_ms={load_ms}"
+                                ),
+                            );
+                        }
                         // A page that loads again (a rebuilt web view) starts in the normal window, so a window left
                         // small by the old page's mini player is put back.
                         view.apply_window_mode(WindowMode {

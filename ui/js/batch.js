@@ -1,9 +1,10 @@
+import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addedText, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
-import {A} from './host.js';
+import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
 import {route} from './router.js';
-import {ROW, clearSel, count, extendFrom, initSelection, watchSelection, rows, selectEvery, selectRow, selectedIds, sel} from './selection.js';
-import {Lib, isLikedSong, isLocal, loadLibrary, save, song, store} from './state.js';
+import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
+import {Lib, isLikedSong, isLocal, loadLibrary, metaOf, save, song, store} from './state.js';
 import {$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
@@ -11,34 +12,34 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
-/* ---------- Batch actions on the selected songs (backlog item 37) ----------
-   The contextual bar under the page (#selbar) shows the count and acts on the selected songs: Play, Add to queue, Like or
-   Unlike, Add to playlist, and Remove where the page is a place songs can be removed from. Songs a button cannot act on
-   (a SoundCloud item has no like, an Apple Music song cannot join a local playlist, a song that cannot play cannot be queued)
-   are left out of that button, and the button is disabled when none is left. Provider playlists are never written: Remove
-   is offered on local playlists only, Liked songs and the PC library. Every removal has Undo. */
+// Batch actions use the same like, playlist and playback commands as the row menus.
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 /* The selected songs in screen order, and which of them each button can act on. */
 export function selectionInfo() {
- const ids = selectedIds(), off = new Set();
- for (const r of rows()) if (r.dataset.unavailable === 'true') off.add(r.dataset.song);
- return {
-  ids,
-  play: ids.filter(id => song(id) && !off.has(id)),
-  like: ids.filter(likeableSong),
-  pl: ids.filter(playlistableSong)
- };
+ const picked = sel.queue ? selectedEntries() : selectedRows().map(row => ({
+  song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || row.classList.contains('off'),
+  favorite: route.name === 'liked' && row.dataset.ai !== undefined
+ }));
+ const ids = picked.map(e => e.song);
+ const playlist = !sel.queue && route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
+ const play = picked.filter(e => !e.unavailable && isSongPlayable(playlist, song(e.song)) && (!live || metaOf(e.song))).map(e => e.song);
+ // A queue-only local id expires with this session. Apple likes use a persistent catalog id.
+ // Apple Favorites shares the Liked songs page with local likes. Only the local rows are editable.
+ const unique = new Set(picked.filter(e => !e.favorite).map(e => e.song));
+ const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple);
+ return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong)};
 }
 /* What Remove means on this page, or null when it is not offered. */
 export function removeKind() {
+ if (sel.queue) return 'queue';
  if (route.name === 'playlist') { const p = Lib.playlists.get(route.id); return p && p.local ? 'playlist' : null; }
- if (route.name === 'liked') return 'liked';
+ if (route.name === 'liked') return selectedRows().some(row => row.dataset.ai === undefined) ? 'liked' : null;
  if (route.name === 'library' && route.source !== 'apple' && !isLocal()) return 'library';
  return null;
 }
 // The button says "Remove"; its title says from where.
-const REMOVE_TITLE = {playlist: 'Remove from playlist', liked: 'Remove from Liked songs', library: 'Remove from library'};
+const REMOVE_TITLE = {queue: 'Remove from Up next', playlist: 'Remove from playlist', liked: 'Remove from Liked songs', library: 'Remove from library'};
 
 /* ---------- The bar ---------- */
 const btn = (key, label, ic, opts = {}) => '<button class="selbtn' + (opts.primary ? ' primary' : '') + '" data-sel="' + key + '" aria-label="' + (opts.title || label) + '" title="' + (opts.title || label) + '"' + (opts.off ? ' disabled' : '') + (opts.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + '>' + (ic ? icon(ic, 2) : '') + '<span>' + label + '</span></button>';
@@ -46,7 +47,9 @@ let shown = 0;
 export function drawBar() {
  const bar = $('#selbar'); if (!bar) return;
  const n = count();
+ if (sel.queue && n) bar.removeAttribute('inert');
  if (!n) {
+  if (shown) announce('Selection cleared');
   bar.hidden = true;
   if (shown) { bar.innerHTML = ''; shown = 0; }
   return;
@@ -54,10 +57,13 @@ export function drawBar() {
  const k = selectionInfo(), rm = removeKind();
  const allLiked = k.like.length > 0 && k.like.every(isLikedSong);
  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sel : null;
- const text = countLabel(n);
+ const text = countLabel(n) + (sel.queue ? ' in Up next' : '');
+ const actionTitle = (label, eligible) => eligible && eligible < n ? label + ' (' + plural(eligible, 'song', 'songs') + ')' : label;
+ const like = allLiked ? 'Unlike' : 'Like';
+ const likeTitle = k.like.some(id => song(id)?.apple) ? like + ' in Banana' : like;
  bar.innerHTML = '<div class="selpill"><span class="selcount" id="selcount">' + n + ' selected</span><div class="selacts" role="group" aria-labelledby="selcount">' +
-  btn('play', 'Play', 'play', {primary: true, off: !k.play.length}) + btn('queue', 'Add to queue', 'queue', {off: !k.play.length}) +
-  btn('like', allLiked ? 'Unlike' : 'Like', 'heart', {off: !k.like.length}) + btn('playlist', 'Add to playlist', 'plus', {off: !k.pl.length, menu: true}) +
+  btn('play', 'Play', 'play', {primary: true, off: !k.play.length, title: actionTitle('Play', k.play.length)}) + btn('queue', 'Add to queue', 'queue', {off: !k.play.length, title: actionTitle('Add to queue', k.play.length)}) +
+  btn('like', like, 'heart', {off: !k.like.length, title: actionTitle(likeTitle, k.like.length)}) + btn('playlist', 'Add to playlist', 'plus', {off: !k.pl.length, menu: true, title: actionTitle('Add to playlist', k.pl.length)}) +
   (rm ? btn('remove', 'Remove', 'x', {title: REMOVE_TITLE[rm]}) : '') +
   '<button class="iconbtn selx" data-sel="clear" aria-label="Clear selection" title="Clear selection (Esc)">' + icon('x', 2) + '</button></div></div>';
  bar.hidden = false;
@@ -103,11 +109,26 @@ export function addSelectedToPlaylist(plId) {
 export function removeSelected() {
  const kind = removeKind(), ids = selectedIds();
  if (!kind || !ids.length) return false;
- const gone = new Set(ids);
+ if (kind === 'queue') {
+  const keys = selectedEntries().map(e => e.key);
+  // Put keyboard focus back in the active queue before the bar disappears.
+  const list = $('#fs:not([hidden]) .fs-uplist, #np:not([inert]) .uplist');
+  const next = list?.querySelector('.uprow:not(.selected) .upbtn[data-key]');
+  (next || list?.closest?.('#fsQueue, #np')?.querySelector('[data-act="fsQueue"], [data-act="hideNP"]'))?.focus();
+  if (A.removeMany(keys) === false) return false;
+  clearSel();
+  return true;
+ }
  if (kind === 'playlist') {
   const p = store.playlists.find(x => x.id === route.id);
   if (!p) return false;
-  const before = p.songIds.slice(), after = before.filter(id => !gone.has(id)), n = before.length - after.length;
+  const slots = new Set();
+  for (const {dataset} of selectedRows()) {
+   const slot = Number(dataset.playlistIndex);
+   if (p.songIds[slot] !== dataset.song) return false;
+   slots.add(slot);
+  }
+  const before = p.songIds.slice(), after = before.filter((_, i) => !slots.has(i)), n = before.length - after.length;
   if (!n) return false;
   p.songIds = after; save(); loadLibrary(Lib.data);
   finishRemove();
@@ -115,7 +136,8 @@ export function removeSelected() {
   return true;
  }
  if (kind === 'liked') {
-  const was = ids.filter(isLikedSong);
+  const was = selectionInfo().like.filter(isLikedSong);
+  if (!was.length) return false;
   for (const id of was) setLiked(id, false, {render: false});
   finishRemove();
   toast('Removed ' + plural(was.length, 'song', 'songs') + ' from Liked songs', () => { for (const id of was) setLiked(id, true, {render: false}); renderView({keepFocus: true}); });
@@ -132,7 +154,7 @@ export function removeSelected() {
  return false;
 }
 function finishRemove() {
- sel.ids = new Set(); sel.anchor = -1;
+ clearSel();
  renderPlaylists();
  renderView({keepFocus: true});
 }
@@ -154,20 +176,36 @@ const typingIn = t => !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/
 export function batchKeys(e) {
  const t = e.target;
  if (typingIn(t) || e.altKey) return false;
- const row = t && t.closest ? t.closest(ROW) : null;
+ const queueRow = t?.closest?.(QUEUE_ROW);
+ const row = queueRow || t?.closest?.(ROW);
+ const inBar = t?.closest?.('#selbar');
  const mod = e.ctrlKey || e.metaKey;
  if (mod && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
-  if (t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
-  if (selectEvery()) { e.preventDefault(); return true; }
+  const queue = !!(queueRow || t?.closest?.('#np .uplist, #fsQueue') || (inBar && sel.queue));
+  if (!queue && t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
+  if (selectEvery(queue)) { e.preventDefault(); return true; }
   return false;
  }
- if (e.key === 'Escape' && count()) { e.preventDefault(); clearSel(); return true; }
+ if (e.key === 'Escape' && count()) { e.preventDefault(); dismiss(); return true; }
+ if (e.key === 'Tab' && !e.shiftKey && row && count() && !!queueRow === sel.queue) {
+  const button = $('#selbar button:not(:disabled)');
+  if (button) { e.preventDefault(); button.focus(); return true; }
+ }
+ if (e.key === 'Delete' && !inBar && (!!queueRow !== sel.queue || (!row && t?.closest?.('#np, #fs, #mini, #bar')))) return false;
  if (e.key === 'Delete' && count() && removeKind() && !mod) { if (removeSelected()) { e.preventDefault(); return true; } return false; }
- if (row && e.key === ' ' && !mod) { e.preventDefault(); selectRow(row, {ctrl: true}); return true; }
+ // Keep plain Space on a button for its native action.
+ if (row && e.key === ' ' && (mod || !t.closest?.('button, a'))) { e.preventDefault(); selectRow(row, {ctrl: true}); return true; }
  if (row && e.shiftKey && !mod && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); extendFrom(row, e.key === 'ArrowDown' ? 1 : -1); return true; }
  return false;
 }
 
+function dismiss() {
+ if (document.activeElement?.closest?.('#selbar')) {
+  const row = sel.queue ? $('#fs:not([hidden]) .uprow.selected .upbtn, #np:not([inert]) .uprow.selected .upbtn') : selectedRows()[0];
+  (row?.querySelector?.('.findNum') || row)?.focus();
+ }
+ clearSel();
+}
 export function initBatch() {
  initSelection();
  watchSelection(drawBar);
@@ -180,7 +218,7 @@ export function initBatch() {
    case 'like': likeSelected(); break;
    case 'playlist': if (b.getAttribute('aria-expanded') === 'true') break; playlistMenu(b); break;
    case 'remove': removeSelected(); break;
-   case 'clear': clearSel(); break;
+   case 'clear': dismiss(); break;
   }
  });
 }

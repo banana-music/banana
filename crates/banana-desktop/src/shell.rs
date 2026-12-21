@@ -13,7 +13,8 @@ pub const INSTANCE_APP_ID: &str = "Banana.Main";
 pub const APP_ICON_ORDINAL: u16 = 1;
 pub const TRAY_ICON_ORDINAL: u16 = 2;
 
-/// The webview kept failing (rebuild limit or a load that never finished).
+/// No new web view could be built after the old one failed. A page that stops answering or keeps failing never ends
+/// the app by itself: rebuilds wait instead (bridge.rs `Probe`).
 pub const EXIT_FATAL: u8 = 7;
 
 /// A failure before the event loop runs. Each kind maps to one exit code and
