@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "soundcloud-web",
+  "version": "0.1.0",
+  "files": [
+    {
+      "asset": "banana-soundcloud.exe",
+      "path": "bin/banana-soundcloud.exe",
+      "size": 3609600,
+      "sha256": "a75cefc75896fb7224a5b075192525b7049fab8fee89e225cff36e6a35705c7d"
+    },
+    {
+      "asset": "addon.json",
+      "path": "addon.json",
+      "size": 524,
+      "sha256": "9112c7b391117b3f577c32da6f24a1d2cddabd6eac1bc501ad22d6858773328d"
+    }
+  ]
+}

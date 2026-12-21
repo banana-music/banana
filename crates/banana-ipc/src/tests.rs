@@ -710,6 +710,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
         OpName::SetAddonEnabled,
+        OpName::InstallAddon,
+        OpName::UninstallAddon,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -3182,7 +3184,42 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         IpcError::Schema
     );
 
-    for op in [OpName::ProviderSearch, OpName::SetAddonEnabled] {
+    let (_, message) = run("installAddon", json!({"id": "spotify-librespot"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::InstallAddon { ref id } if id == "spotify-librespot"
+    ));
+    // Only an add-on Banana lists can be installed, and the page cannot say where from.
+    assert_eq!(
+        run("installAddon", json!({"id": "my-addon"})).unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        run(
+            "installAddon",
+            json!({"id": "soundcloud-web", "repo": "someone/else"})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+    let (_, message) = run("uninstallAddon", json!({"id": "my-addon"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::UninstallAddon { ref id } if id == "my-addon"
+    ));
+    for bad in ["../x", "Upper", ""] {
+        assert_eq!(
+            run("uninstallAddon", json!({"id": bad})).unwrap_err(),
+            IpcError::Bounds
+        );
+    }
+
+    for op in [
+        OpName::ProviderSearch,
+        OpName::SetAddonEnabled,
+        OpName::InstallAddon,
+        OpName::UninstallAddon,
+    ] {
         assert!(allowed(Sender::Ui, op));
         assert!(!allowed(Sender::Player, op));
         assert!(!allowed(Sender::Shell, op));

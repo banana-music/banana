@@ -226,8 +226,9 @@ impl Router {
         self.discord_available = true;
     }
 
-    /// The desktop runs an add-on supervisor. From now on `providerSearch` and `setAddonEnabled` are queued for it
-    /// (see [`Router::take_addon_requests`]), and opening Settings asks it for the add-on list.
+    /// The desktop runs an add-on supervisor. From now on `providerSearch`, `setAddonEnabled`, `installAddon` and
+    /// `uninstallAddon` are queued for it (see [`Router::take_addon_requests`]), and opening Settings asks it for the
+    /// add-on list.
     pub fn enable_addons(&mut self) {
         self.addons.enabled = true;
     }
@@ -786,6 +787,14 @@ impl Router {
                     .push(AddonRequest::SetEnabled { id, enabled });
                 return Vec::new();
             }
+            Inbound::InstallAddon { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Install { id });
+                return Vec::new();
+            }
+            Inbound::UninstallAddon { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Uninstall { id });
+                return Vec::new();
+            }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
@@ -860,7 +869,9 @@ impl Router {
             | Inbound::AppleArtDemand(_)
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
-            | Inbound::SetAddonEnabled { .. } => {
+            | Inbound::SetAddonEnabled { .. }
+            | Inbound::InstallAddon { .. }
+            | Inbound::UninstallAddon { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

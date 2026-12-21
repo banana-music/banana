@@ -140,6 +140,7 @@ name = "banana-addon"
 version = "0.0.0"
 dependencies = [
  "banana-core",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",
@@ -228,9 +229,11 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "souvlaki",
  "tao",
  "tray-icon",
+ "ureq",
  "wry",
  "zeroize",
 ]

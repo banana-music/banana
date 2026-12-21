@@ -64,7 +64,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-library` | Folder scanning, tag and cover reading, the scan cache |
 | `banana-api` | Apple catalog JSON parsing and SoundCloud oEmbed |
 | `banana-apple` | Starts and supervises the Apple helper process and speaks its protocol |
-| `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol and track checks |
+| `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol, track checks, the official list and the checks on its signed releases |
 | `banana-auth` | Keeps developer and user tokens apart, credential storage |
 | `banana-store` | Preferences, resume state and the in-memory search index |
 | `banana-os` | Contracts for media controls, single instance and the tray, and redacted diagnostics |
@@ -94,7 +94,7 @@ Messages between the page and the app are JSON envelopes with a version, an id, 
 
 ## Add-ons
 
-Optional providers that Banana does not ship, such as an unofficial SoundCloud search, can be installed as add-ons: a folder under `%LOCALAPPDATA%\Banana\addons\`. Each one is off until the user turns it on, and runs as its own process in an AppContainer that can reach the internet but not the user's files. The supervisor in `crates/banana-desktop/src/addons.rs` runs on the core thread and talks to each process over a small framed protocol. With no add-on installed nothing starts. See [addons.md](addons.md).
+Optional providers that Banana does not ship, such as an unofficial SoundCloud search, can be installed as add-ons: a folder under `%LOCALAPPDATA%\Banana\addons\`. The official ones can be installed from Settings, which downloads a signed release on a thread of its own (`addons/install.rs`); this is the only time Banana fetches add-on files, and only when the user asks. Each add-on is off until the user turns it on, and runs as its own process in an AppContainer that can reach the internet but not the user's files. The supervisor in `crates/banana-desktop/src/addons.rs` runs on the core thread and talks to each process over a small framed protocol. With no add-on installed nothing starts. See [addons.md](addons.md).
 
 ## The Apple Music helper
 

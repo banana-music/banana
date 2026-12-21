@@ -3,6 +3,7 @@
 //! `addons.json` maps an add-on id to the SHA-256 of its executable as it was when the user turned it on. A file that
 //! changed since then is not started until the user turns it on again.
 
+use crate::catalog::{Official, official};
 use crate::discover::{Discovered, Problem, executable_path, hash_file};
 use crate::manifest::{Capability, Kind};
 use banana_core::track::PlainText;
@@ -133,6 +134,10 @@ pub enum AddonState {
     Failed,
     Changed,
     Invalid,
+    /// An official add-on that is not installed.
+    Available,
+    /// Being downloaded, to install or update it.
+    Installing,
 }
 
 /// What the page gets for one add-on (the `addons` message). Text was cleaned when the manifest was read.
@@ -150,8 +155,11 @@ pub struct AddonView {
     pub disclaimer: Option<PlainText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
+    /// Banana lists this id and can install it.
+    pub official: bool,
     pub state: AddonState,
-    /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`.
+    /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`,
+    /// `notPublished`, `downloadFailed`, `badSignature`, `badPackage`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
 }
@@ -169,6 +177,7 @@ pub fn view(found: &Discovered, state: AddonState, problem: Option<&'static str>
             description: manifest.description.clone(),
             disclaimer: Some(manifest.disclaimer.clone()),
             homepage: manifest.homepage.clone(),
+            official: official(&found.id).is_some(),
             state,
             problem,
         },
@@ -182,8 +191,31 @@ pub fn view(found: &Discovered, state: AddonState, problem: Option<&'static str>
             description: None,
             disclaimer: None,
             homepage: None,
+            official: official(&found.id).is_some(),
             state: AddonState::Invalid,
             problem: Some(problem.unwrap_or(invalid.code())),
         },
+    }
+}
+
+/// The card of an official add-on that is not installed.
+pub fn catalog_view(
+    listed: &Official,
+    state: AddonState,
+    problem: Option<&'static str>,
+) -> AddonView {
+    AddonView {
+        id: listed.id.to_owned(),
+        name: PlainText::sanitize(listed.name),
+        version: String::new(),
+        kind: Some(Kind::Provider),
+        source: Some(listed.source.to_owned()),
+        capabilities: Vec::new(),
+        description: None,
+        disclaimer: Some(PlainText::sanitize(listed.disclaimer)),
+        homepage: None,
+        official: true,
+        state,
+        problem,
     }
 }
