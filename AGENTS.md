@@ -109,4 +109,4 @@ Never:
 - **Source checks read file text.** UI tests read `crates/banana-desktop/src/apple/worker.rs` for browse limits (`page_budget`, `extras_wait`, `load_more_cooldown`, page counts). `worker/tests/diagnostics.rs` lists every worker module for the Debug formatting scan, and a new file under `worker/` must be added there.
 - **New bridge ops go in three places:** the `ops` list in `bridge.js`, `OpName` in `banana-ipc`, and the router.
 - **Comments with work tags** such as `W2` or `W5-E` point to old planning items, not to anything in this repository.
-- **SoundCloud** plays only behind `SOUNDCLOUD_ATTRIBUTION_READY`. The UI must show uploader, logo and permalink for every SoundCloud item, and tests pair the flag with that UI.
+- **SoundCloud** plays only behind `SOUNDCLOUD_ATTRIBUTION_READY`. The UI shows uploader and a non-clickable logo for every SoundCloud item, with the permalink in the right-click context menu, and tests pair the flag with that UI.

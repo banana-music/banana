@@ -21,7 +21,7 @@ import {MARK, icon} from '../ui/icons.js';
 import {appleCreditKey, artistLinkHtml} from '../ui/links.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
-import {logoLabel, scCredit, scLogo, workLink} from '../soundcloud.js';
+import {scCredit, scLogoStatic} from '../soundcloud.js';
 import {autoplayNotice, pickTag} from '../radio.js';
 import {syncSling} from '../slingshot.js';
 
@@ -144,7 +144,7 @@ export function upRowHtml(e, i, list) {
  const time = !e.unavailable && u.durationMs > 0 ? '<span class="tm">' + fmt(u.durationMs) + '</span>' : '';
  const tag = pickTag(e.key), auto = tag ? '<span class="autotag" title="' + esc(tag.title) + '">' + esc(tag.label) + '</span>' : '';
  const grip = '<span class="upgrip" aria-hidden="true"></span>';
- const credit = u.sc ? scLogo(workLink(u), logoLabel(u), 'sclogo-row', true) : '';
+ const credit = u.sc ? scLogoStatic('SoundCloud', 'sclogo-row', true) : '';
  return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '"><button class="upbtn" data-act="jump"' + dk + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now">' + grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db">' + title + '</span>' + (e.unavailable && !u.sc ? '' : '<span class="ar ellipsis db">' + esc(artistName(u)) + (!e.unavailable ? ' ' + auto : '') + '</span>') + (e.unavailable ? upWarn(e.unavailable) + auto : '') + '</span></button>' + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend">' + credit + '<span class="upside">' + time + remove + '</span></span></div>';
 }
 
