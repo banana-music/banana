@@ -8,6 +8,7 @@ export function identKey(ident) {
   ident.local !== undefined ? 'l:' + ident.local :
   ident.spotify !== undefined ? 'sp:' + ident.spotify :
   ident.soundcloud !== undefined ? 'sc:' + ident.soundcloud :
+  ident.addon !== undefined ? 'a:' + ident.addon?.source + ':' + ident.addon?.id :
   'x:' + JSON.stringify(ident);
 }
 

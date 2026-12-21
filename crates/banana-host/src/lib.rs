@@ -231,6 +231,9 @@ impl Router {
     /// add-on list.
     pub fn enable_addons(&mut self) {
         self.addons.enabled = true;
+        // The supervisor attaches after the saved volume was applied, so it is told what that is.
+        self.addons
+            .start_at_volume(self.prefs.volume, self.prefs.muted);
     }
 
     /// The add-on requests the page sent since the last call, in order.
@@ -493,6 +496,8 @@ impl Router {
             Some(SoundLock::Apple)
         } else if self.soundcloud.active.is_some() {
             Some(SoundLock::SoundCloud)
+        } else if self.addons.active.is_some() {
+            Some(SoundLock::Addon)
         } else {
             None
         }
@@ -726,7 +731,9 @@ impl Router {
                 Err(code) => return vec![Outbound::Error { code }],
             },
             Inbound::PlayerReport(report)
-                if self.mode != HostMode::Local && self.soundcloud.active.is_none() =>
+                if self.mode != HostMode::Local
+                    && self.soundcloud.active.is_none()
+                    && self.addons.active.is_none() =>
             {
                 (Input::Player(report), false)
             }
@@ -1008,6 +1015,14 @@ impl Router {
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
+        if matches!(track.identity, TrackIdentity::Addon(_)) {
+            // Never the page's metadata: only what an add-on search gave the router.
+            return self
+                .addons
+                .allowed_track(&track.identity)
+                .cloned()
+                .ok_or(IpcError::NotAllowed);
+        }
         if self.apple.enabled
             && matches!(
                 track.identity,
@@ -1025,7 +1040,7 @@ impl Router {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
             // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
-            (TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_), _)
+            (TrackIdentity::SoundCloud(_), _)
             | (TrackIdentity::Local(_), HostMode::Demo)
             | (_, HostMode::Local) => Err(IpcError::NotAllowed),
             _ => Ok(track),
@@ -1210,14 +1225,20 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
-        if !self.soundcloud.enabled {
+        if !self.soundcloud.enabled && !self.addons.enabled {
             return self.apply_apple_then_base(command, None);
         }
-        let routed = self
-            .soundcloud
-            .route(command, self.session.current_unavailable());
-        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud item that
-        // the SoundCloud route keeps from the base engine.
+        let unavailable = self.session.current_unavailable();
+        let mut routed = if self.soundcloud.enabled {
+            self.soundcloud.route(command, unavailable)
+        } else {
+            Some(command.clone())
+        };
+        if self.addons.enabled {
+            routed = routed.and_then(|command| self.addons.route(&command, unavailable));
+        }
+        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud or add-on
+        // item that its route keeps from the base engine.
         let lookahead = match command {
             PlayerCommand::LoadWindow(window) => Some(&window.next),
             _ => None,
@@ -1285,7 +1306,10 @@ impl Router {
                     .expect("embedded engine")
                     .drain_reports();
                 Some(
-                    if router.soundcloud.active.is_some() || router.apple.active.is_some() {
+                    if router.soundcloud.active.is_some()
+                        || router.apple.active.is_some()
+                        || router.addons.active.is_some()
+                    {
                         Vec::new()
                     } else {
                         reports

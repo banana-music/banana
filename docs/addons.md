@@ -82,7 +82,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
-| `provider.capabilities` | One or more of `search`, `resolve`, `play` and `account`. Banana uses `search` and `account` today. |
+| `provider.capabilities` | One or more of `search`, `resolve`, `play` and `account`. Banana uses `search`, `account` and `play` today. |
 
 Banana cleans every text field before the page sees it, and the page draws it as plain text.
 
@@ -124,9 +124,13 @@ Banana to the add-on:
 | `hello` | `protocol: 1`, `banana` (Banana's version) | `hello` |
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
+| `play` | `id`, `track` (the add-on's track id), `positionMs` | `playback` events, or `error` |
+| `pause`, `resume`, `stop` | `id` | `playback` events |
+| `seek` | `id`, `positionMs` | `playback` events |
+| `volume` | `id`, `percent` (0 to 100) | none |
 | `shutdown` | none | none; exit |
 
-The `resolve` request and `play` are reserved for later add-ons.
+The `resolve` request is reserved for later add-ons.
 
 The add-on to Banana:
 
@@ -135,6 +139,7 @@ The add-on to Banana:
 | `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters) |
 | `results` | `id`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode` |
+| `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported` or `failed`; optional `retryAfterMs` |
 
 `id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on. A newer search then waits, and replaces an older one that is still waiting. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
@@ -153,6 +158,18 @@ A sign-in happens in the user's own browser, so the add-on never sees their pass
 
 `authUrl` must be `https://`, at most 500 characters of plain URL characters, with a normal host name and no user name in it. `userCode` is 1 to 32 letters, digits, spaces or hyphens, and comes only with `authUrl`. A signed-in answer has neither. Anything else is a malformed frame.
 
+### Playing
+
+An add-on with `play` plays its own tracks through the computer's audio. Banana tells it what to do and shows what it reports.
+
+- `play` starts a track. Its `id` names this play, and every later message about it carries the same `id`. Banana sends `volume` just before it, and again whenever the volume changes.
+- Send `playback` when the state changes, and every second or so while the track plays so the position moves. `durationMs` once is enough. `ended` means the track ran out; `failed`, or an `error` with the play's `id`, means it could not be played.
+- While a track should be playing, 20 seconds without a `playing` event counts as failed. A paused or ended play may stay silent.
+- Events and errors for an earlier play are ignored, so an add-on need not race a `stop`.
+- More than 100 `playback` events in a second stops the add-on.
+
+Only one add-on track plays at a time. The queue shows one that cannot play as unavailable, with Skip and Retry. Add-on tracks are not saved with the queue, liked or added to playlists, and Banana's equalizer, loudness and crossfade do not apply to them.
+
 ### Tracks
 
 A track:
@@ -168,7 +185,7 @@ A track:
 - `permalink`: required for `soundcloud`. It must be a public SoundCloud track link, not a playlist.
 - `artworkUrl`: optional. Banana does not use it yet and never fetches it.
 
-A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. Tracks of other sources are dropped until an add-on can play them.
+A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. A track of any other source is kept only when its add-on has `play`: it is named by the source and `id`, and only that add-on plays it. The page can queue it only from a search result Banana still holds, so the text shown is always what the add-on sent.
 
 ## Page messages
 
@@ -191,7 +208,7 @@ These differ from the first design on purpose and will change when the work that
 - When two add-ons serve one source, the one that runs first keeps it. At startup that is the one whose folder name sorts first. There is no setting to choose yet.
 - `LOCALAPPDATA`, `TEMP` and `TMP` are set for the add-on, pointing inside its own AppContainer folder, because Windows does not start an AppContainer process without them. Banana's own values are never passed on.
 - The official SoundCloud search does not yet take precedence over a SoundCloud add-on. That rule comes with the official search, so neither replaces the other today.
-- `resolve` and `play` can be declared in the manifest and `hello`, but Banana does not send those requests yet.
+- `resolve` can be declared in the manifest and `hello`, but Banana does not send that request yet.
 
 ## Writing an add-on
 
@@ -199,6 +216,7 @@ These differ from the first design on purpose and will change when the work that
 - A Windows x64 `.exe` that speaks the protocol on standard input and output: answer `hello` within 5 seconds, serve what it declared, and exit on `shutdown` or when its input ends.
 - It must work inside an AppContainer with only internet access. It cannot read user files, so keep state in `BANANA_ADDON_DATA`.
 - An add-on with `account` answers `signIn` straight away and finishes the sign-in in the background.
+- An add-on with `play` answers controls quickly and reports the position from its player, not from a timer of its own.
 - A SoundCloud add-on sends every track with a public `permalink`, a title and the uploader. Banana plays it through the widget.
 
 ## Publishing a release

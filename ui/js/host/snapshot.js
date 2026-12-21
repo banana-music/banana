@@ -1,7 +1,7 @@
 import {field} from '../logic/util.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {hintSongDirection} from '../player/songTransition.js';
-import {S, curSong, position, seekDrag, songFromMeta} from '../state.js';
+import {S, curSong, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
 import {onLinkQueued, scSong} from '../soundcloud.js';
 import {appleEntrySong, beginQueueArt, endQueueArt, refreshSearchArt} from '../apple.js';
@@ -42,6 +42,7 @@ export function applySnapshot(p) {
  S.locked = !open;
  beginQueueArt();
  S.cur = open && p.current ? entryOf(p.current) : null;
+ if (S.cur) noteDuration(S.cur.song, p.current.entry.track);
  S.up = open ? [].concat(
   (p.picks || []).map(v => upEntry(v, 'p')),
   (p.lane || []).map(v => upEntry(v, laneZone(v))),

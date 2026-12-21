@@ -91,6 +91,8 @@ pub enum SoundLock {
     Apple,
     /// SoundCloud plays in its own embedded player.
     SoundCloud,
+    /// An add-on plays the song itself.
+    Addon,
 }
 
 /// What the page needs to draw the equalizer and normalization controls.
