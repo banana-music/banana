@@ -149,7 +149,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .addonsrc-ic{flex-shrink:0}
 .addondisc{margin-top:6px;color:var(--text2)}
 .addonacts{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:8px;flex-shrink:0;margin-left:auto}
-.addonmore{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:18px}
+.btn.addonmore{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:18px}
 .addonmore svg{display:block;width:20px;height:20px;fill:currentColor}
 .addonproblem{color:var(--text2)}
 .addonurl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -397,7 +397,7 @@ const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
 const RISK_FALLBACK = {
- spotify: 'Unofficial. Needs Spotify Premium. Your account could be limited or banned.',
+ spotify: 'Unofficial. Needs Premium. Your account could be banned.',
  soundcloud: 'Unofficial. Use at your own risk.'
 };
 const ROW_PROBLEM = {
@@ -420,6 +420,15 @@ export function serviceAddon(source) {
  return ADDONS.list.find(a => a.official === true && a.source === source) || null;
 }
 
+// Whether songs of `source` can play right now: its add-on is installed and on, and signed in where it has an account.
+// A host without add-ons does not decide this here, so the page keeps listing every service it always did.
+export function servicePlayable(source) {
+ if (!hasOp('installAddon')) return true;
+ const addon = serviceAddon(source);
+ if (!addon || addon.state !== 'on') return false;
+ return !addon.capabilities.includes('account') || addon.account?.state === 'signedIn';
+}
+
 // What the More menu holds for an add-on, as the page sees it now.
 function moreItems(addon, extra = []) {
  const items = [...extra];
@@ -433,11 +442,13 @@ function signingInPart(addon, label) {
  const account = addon.account;
  const lines = [];
  let status;
- if (!account.url && !account.code) {
-  status = 'Finish signing in in the ' + label + ' window.';
+ // Banana opens a sign-in window of its own for Spotify, and for an add-on that gives neither an address nor a code. The
+ // row then says only that, with no address or code on show; Open link stays beside Cancel in case the window did not
+ // open. Any other add-on signs in through the browser, so the address and code are shown.
+ if (addon.source === 'spotify' || (!account.url && !account.code)) {
+  status = 'Finish in the ' + label + ' window.';
  } else {
-  // Banana opens Spotify's own sign-in window for it; every other add-on signs in through the browser.
-  status = addon.source === 'spotify' ? 'Finish signing in in the Spotify window.' : 'Finish signing in in your browser.';
+  status = 'Finish in your browser.';
   if (account.url) lines.push('<div class="ld addonurl" title="' + esc(account.url) + '">' + esc(account.url) + '</div>');
   if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
  }
@@ -538,7 +549,9 @@ function rowModel(addon, label) {
 function rowHtml(addon, label, manual = false) {
  const model = rowModel(addon, label);
  const id = addon ? addon.id : OFFICIAL_ID[label.toLowerCase()];
- const risk = (addon && addon.disclaimer) || (manual ? '' : RISK_FALLBACK[label.toLowerCase()]) || '';
+ // An official service shows Banana's own short line, not the longer text an installed release carries in its manifest. A
+ // hand-copied add-on has only its own.
+ const risk = manual ? (addon && addon.disclaimer) || '' : RISK_FALLBACK[label.toLowerCase()] || '';
  const noticeText = addon ? addonNoticeText(addon) : '';
  const tag = manual ? ' <span class="addonver">Not from Banana</span>' : '';
  const more = model.menu.length

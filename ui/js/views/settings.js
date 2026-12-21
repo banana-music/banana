@@ -1,4 +1,4 @@
-import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm} from '../addons.js';
+import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
 import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
@@ -152,7 +152,9 @@ export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one
 function playFromHtml() {
  // Apple Music is listed only while Banana has it, as everywhere else. Without it the check sits on the service songs
  // really play from: the next one down the list.
- const shown = PLAY_FROM.filter(id => id !== 'apple' || appleOn());
+ // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
+ // choice is never rewritten for that; the check just sits on the first service left.
+ const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
  const cur = [saved, ...PLAY_FROM].find(id => shown.includes(id));
  const rows = shown.map(id => {
