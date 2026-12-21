@@ -31,7 +31,7 @@ const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtm
 const SC = 'soundcloud-web';
 const SP = 'spotify-librespot';
 const RISK_SC = 'Unofficial. Use at your own risk.';
-const RISK_SP = 'Unofficial. Needs Premium. Your account could be banned.';
+const RISK_SP = 'Unofficial. Needs Premium.';
 
 const soundcloud = (extra = {}) => ({
  id: SC, name: 'SoundCloud (unofficial)', version: '0.1.0', kind: 'provider', source: 'soundcloud', official: true,
@@ -79,7 +79,7 @@ test('with nothing installed each service shows one Install button and no Connec
  assert.match(html, /<div class="lt">SoundCloud<\/div>/);
  assert.match(html, /<div class="lt">Spotify<\/div>/);
  assert.match(rowOf(html, SC), /class="ld addondisc">Unofficial\. Use at your own risk\.</);
- assert.match(rowOf(html, SP), /class="ld addondisc">Unofficial\. Needs Premium\. Your account could be banned\.</);
+ assert.match(rowOf(html, SP), /class="ld addondisc">Unofficial\. Needs Premium\.</);
  assert.doesNotMatch(html, /accountConnect|addonSignIn|Connect</);
  // Nothing technical on the row, and no separate section.
  assert.doesNotMatch(html, /addonver|0\.1\.0|Searches and plays|example\.com|class="switch"|toggleAddon|<h3>Add-ons<\/h3>/);
