@@ -20,13 +20,13 @@ const LOCKS = ['apple', 'soundCloud'];
 /* Why the controls are locked. Each is one short sentence, shown on every locked control. */
 export const SOUND_NOTES = {
  apple: 'Uses the Apple Music player.',
- soundCloud: 'Uses the SoundCloud player.',
+ soundCloud: '',
  demo: 'Add a music folder to use sound settings.'
 };
 /* The same three reasons for crossfade, which is about the change between two songs rather than the sound of one. */
 export const CROSSFADE_NOTES = {
  apple: 'Uses the Apple Music player.',
- soundCloud: 'Uses the SoundCloud player.',
+ soundCloud: '',
  demo: 'Add a music folder to use crossfade.'
 };
 

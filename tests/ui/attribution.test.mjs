@@ -71,14 +71,14 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.ok(!np.includes('From SoundCloud, uploaded by'), 'redundant credit sentence is removed');
   assert.ok(!np.includes('class="scby"'), 'removed sentence class is absent');
   assert.ok(!np.includes('<img src=x'), 'host text never becomes markup');
-  assert.ok(np.includes('>Open on SoundCloud</a>'), 'a plain link to the original page');
+  assert.ok(!np.includes('Open on SoundCloud'), 'no visible Open on SoundCloud link in Now playing');
   assert.ok(np.includes('src="' + ART + '"'), 'artwork comes from the local art route');
   assert.ok(!np.includes('data-act="like"'), 'no like for an item outside the library');
   for (const a of links(np)) {
     assert.match(a, / target="_blank" rel="noopener noreferrer"/, a);
     assert.match(a, /href="https:\/\/soundcloud\.com\/(?:artist\/track|curator\/song)"/, a);
   }
-  assert.deepEqual(hrefs(np), [TRACK, TRACK, SONG], 'Now playing: logo and text link; Up next: the row logo');
+  assert.deepEqual(hrefs(np), [TRACK, SONG], 'Now playing: linked logo; Up next: the row logo');
   assert.match(np, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"[^>]*aria-label="Open Song by Curator on SoundCloud"/);
   assert.match(np, /<img class="logo-dark" alt="" src="\/img\/soundcloud-logo-white\.png"/);
   assert.match(np, /<img class="logo-light" alt="" src="\/img\/soundcloud-logo-black\.png"/);
@@ -120,7 +120,7 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   const npTop = np.slice(0, np.indexOf('class="uplist"'));
   assert.equal(npTop.split('Uploader A').length - 1, 2, 'Uploader A appears once in artist line and once in logo aria-label');
   assert.ok(!np.includes('From SoundCloud, uploaded by'));
-  assert.ok(np.includes('>Open on SoundCloud</a>'));
+  assert.ok(!np.includes('Open on SoundCloud'));
   assert.ok(np.includes('class="npwarn"'));
   // The bar: uploader beside the reason, logo still linked.
   const bar = nowHtml(song(S.cur.song));

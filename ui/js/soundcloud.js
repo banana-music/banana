@@ -120,7 +120,7 @@ export const logoLabel = s => 'Open ' + s.title + ' by ' + s.artistName + ' on S
 /* Now playing: the linked logo and a plain link to the original page (the artist line above already credits the uploader). */
 export function scCredit(s) {
  const to = workLink(s);
- return '<div class="sccredit"><span class="sclinks">' + scLogo(to, logoLabel(s)) + '<a class="textlink" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a></span></div>';
+ return '<div class="sccredit"><span class="sclinks">' + scLogo(to, logoLabel(s)) + '</span></div>';
 }
 
 /* The search page for a pasted link. */

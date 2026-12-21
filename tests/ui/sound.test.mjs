@@ -261,9 +261,9 @@ test('while SoundCloud plays the controls are locked, say why, show the saved ch
       assert.ok(lockOf(key), key + ' is locked');
       for (const c of control(text, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     }
-    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.soundCloud);
-    assert.equal(lockOf('normalization').note, sound.SOUND_NOTES.soundCloud);
-    assert.ok(text.includes(esc(sound.SOUND_NOTES.soundCloud)));
+    assert.equal(lockOf('eq').note, '');
+    assert.equal(lockOf('normalization').note, '');
+    assert.ok(!text.includes('Uses the SoundCloud player.'));
     // The saved choice is shown as it is. It is not erased and not presented as applying.
     assert.match(control(text, 'eq')[0], /aria-checked="true"/);
     assert.match(control(text, 'normalization').find(c => c.includes('data-val="album"')), /aria-checked="true"/);
@@ -334,7 +334,7 @@ test('the sound sentences are plain: no dashes, no emoji and one sentence each',
     assert.equal(text.split('. ').length, 1 + (text.match(/\. [A-Z]/g) || []).length);
   }
   assert.equal(sound.SOUND_NOTES.apple.match(/\./g).length, 1);
-  assert.equal(sound.SOUND_NOTES.soundCloud.match(/\./g).length, 1);
+  assert.equal(sound.SOUND_NOTES.soundCloud, '');
   const source = readFileSync(new URL('../../ui/js/logic/sound.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /[\u2013\u2014]/);
 });
@@ -427,7 +427,7 @@ test('crossfade stays locked off for a host that does not send it, and for strea
     assert.deepEqual(sent(), []);
   } finally { clearSong(); }
   asSong('sc.9', { sc: { link: 'https://soundcloud.com/a/b' } });
-  try { assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.soundCloud); } finally { clearSong(); }
+  try { assert.equal(lockOf('crossfade').note, ''); } finally { clearSong(); }
   send({ available: false });
   assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
   send({});
