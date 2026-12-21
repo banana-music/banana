@@ -95,6 +95,10 @@ function qualifies(cover, allStop) {
 const fullCover = cover => cover.total > 0 && cover.matched === cover.total;
 const tiered = (base, full) => base + (full ? R.fullMatch : 0);
 
+/* The names in a song's artist credit: "inoqx & molly", "hxvvxn, inoqx" or "Proxy feat. inoqx" each name inoqx. */
+const CREDIT_SPLIT = /\s*(?:,|&|\+|;|\/|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bvs\b\.?|\s+x\s+)\s*/iu;
+export const creditNames = artist => String(artist || '').split(CREDIT_SPLIT).map(normalize).filter(Boolean);
+
 export function textScore(text, query) {
   const t = normalize(text), q = normalize(query);
   if (!q || !t) return 0;
@@ -151,8 +155,18 @@ export function mergeSongs(songs, prefer) {
   vs.sort((a, b) => rank(a.src) - rank(b.src));
   // Two copies on one service (the album and a compilation, say) still name that service once.
   return {...vs[0], versions: vs, srcs: [...new Set(vs.map((v) => v.src))],
-   score: Math.max(...vs.map((v) => v.score)), pop: Math.max(...vs.map((v) => v.pop || 0))};
+   score: Math.max(...vs.map((v) => v.score)), pop: Math.max(...vs.map((v) => v.pop || 0)),
+   byArtist: vs.some((v) => v.byArtist)};
  });
+}
+
+/* The Songs list. A song credited to the artist the query names comes before every song that only mentions that name in
+   its title or album: a reupload or mix titled "inoqx - HIT IT" by another uploader never pushes the artist's own songs
+   down. Then score plus pop, then pop, then catalog order. The page builds the catalog in a fixed source order whichever
+   source answered first, so a late answer merges into the list by these rules instead of by arrival. */
+export function rankSongs(list) {
+ return list.filter((x) => x.score > 0).sort((a, b) => (b.byArtist ? 1 : 0) - (a.byArtist ? 1 : 0)
+  || (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
 }
 
 // catalog: { artists, songs, albums, playlists }; source: 'all' or a source id; preferred: the source merged songs play from.
@@ -182,6 +196,9 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
   const ranked = (list) => list.filter((x) => x.score > 0)
     .sort((a, b) => (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
   const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
+  // The query names an artist when its whole free text equals one of a song's credited names.
+  const freeNorm = queryWords.join(' ');
+  const byQueryArtist = (artist) => !!freeNorm && creditNames(artist).includes(freeNorm);
 
   const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
@@ -211,10 +228,10 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
     } else if (s.providerMatch && !hasTags) {
       score = 1;
     }
-    return { ...s, kind: 'song', score };
+    return { ...s, kind: 'song', score, byArtist: score > 1 && byQueryArtist(s.artist) };
   }).filter((s) => s.score > 0);
   // The same song from several sources is one result that plays from the preferred one.
-  const songs = ranked(mergeSongs(scored, preferOrder(preferred)));
+  const songs = rankSongs(mergeSongs(scored, preferOrder(preferred)));
   // Songs whose own title matches a non-stop-word query word (or the whole query) drive related artists and albums.
   const titleHit = (title) => qualifies(coverOf([title]), allStop) || hasContains(title);
   const titleHits = browseAll ? [] : scored.filter((s) => titleHit(s.title));
