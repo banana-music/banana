@@ -16,7 +16,7 @@
  --src-dot:#2A2620;--src-ring:#1A1814;--q-div:#3A352C;--src-pill:rgba(255,255,255,.05);--src-pill-on:rgba(255,255,255,.10);
  /* Settings > Integrations: its controls' lines, and Discord's own colours, which stay dark in both themes */
  --ctl-line:#2A2620;--ctl-sel:#24211A;--lastfm:#D51007;
- --dc-blurple:#5865F2;--dc-card:#232428;--dc-member:#2B2D31;--dc-button:#4E5058;--dc-text:#F2F3F5;--dc-text2:#DBDEE1;--dc-muted:#B5BAC1;--dc-online:#23A55A;--dc-ink:#14120F;--dc-still:#8E8778;
+ --dc-blurple:#5865F2;--dc-card:#232428;--dc-member:#2B2D31;--dc-button:#4E5058;--dc-text:#F2F3F5;--dc-text2:#DBDEE1;--dc-muted:#B5BAC1;--dc-online:#23A55A;--dc-ink:#14120F;
  --apple-ink:#F6F2EA;--ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;--t-throw:.3s;--t-trail:.46s;
  color-scheme:dark
 }
