@@ -167,6 +167,7 @@ pub enum AppleEvent {
         years: Vec<AppleSongYear>,
         play_excluded: Vec<CatalogId>,
         motion: bool,
+        banner: bool,
     },
     /// The motion header so far, the answer to an `ArtistMotion` request: local paths, or none when there is none.
     ArtistMotion {

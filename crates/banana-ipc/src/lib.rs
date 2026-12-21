@@ -641,6 +641,9 @@ pub enum Outbound {
         /// Apple has a motion header for this artist: the page may ask for it with `appleArtistMotion`.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         motion: bool,
+        /// A banner picture follows for this artist, so the page draws its wide header at once.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        banner: bool,
     },
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.

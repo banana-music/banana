@@ -73,6 +73,7 @@ impl Router {
                 years,
                 play_excluded,
                 motion,
+                banner,
             } => {
                 // Only the answer to a live request: a late one (after a sign out) or one nobody asked for changes nothing.
                 let Some(asked) = self.take_artist_request(request) else {
@@ -136,6 +137,7 @@ impl Router {
                         years,
                         play_excluded,
                         motion,
+                        banner,
                     },
                     cap,
                 )
@@ -188,6 +190,7 @@ impl Router {
                     years,
                     play_excluded,
                     motion,
+                    banner,
                 }]
             }
             AppleEvent::ArtistMotion {

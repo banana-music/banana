@@ -1903,6 +1903,7 @@ fn apple_outbound_messages_have_exact_json() {
     let page = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1944,6 +1945,7 @@ fn apple_outbound_messages_have_exact_json() {
     let full = Outbound::AppleArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: true,
         request: 5,
         artist: cid("5765"),
         name: banana_core::track::PlainText::sanitize("Band"),
@@ -1968,7 +1970,7 @@ fn apple_outbound_messages_have_exact_json() {
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
-        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "songs": [], "albums": [],
+        json!({"op": "appleArtistPage", "payload": {"request": 5, "artist": "5765", "name": "Band", "banner": true, "songs": [], "albums": [],
             "latest": {"id": "2001", "name": "First", "year": 2019, "released": "2019-08-17", "trackCount": 12},
             "similar": [{"id": "77", "name": "Other"}],
             "years": [{"id": "301", "year": 2018}]}})

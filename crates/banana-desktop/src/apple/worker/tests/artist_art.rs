@@ -58,7 +58,7 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
         "the page still goes out before its pictures"
     );
     let fetched_urls = fetched(&rig);
-    assert!(fetched_urls.contains(&editorial_url("artist-banner", 1200, 420, false)));
+    assert!(fetched_urls.contains(&editorial_url("artist-banner", 2400, 1350, false)));
     assert!(fetched_urls.contains(&editorial_url("artist-logo", 800, 240, true)));
     assert!(
         !fetched_urls.contains(&thumb_url("artist-banner", Art::Own))

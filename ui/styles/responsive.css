@@ -45,6 +45,8 @@
  .hero .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .colhead{gap:28px}.colhead .cover{width:220px;height:220px}.colhead h1{font-size:46px}
  .banner{height:300px}.banner h1,.arthead h1{font-size:54px}
+ .arthead.hero h1{font-size:46px}
+ .arthead.hero .wordmark .art img{max-height:80px}
  .arthead .avatar{width:180px;height:180px}
  .artgrid{grid-template-columns:minmax(0,1fr);gap:40px}
  /* Latest release stacks above Top songs as a small card: the cover with its date, title and song count beside it */
@@ -94,6 +96,8 @@
   .arthead .avatar{width:112px;height:112px}
   .arthead h1,.banner h1{font-size:32px;margin:12px 0}
   .arthead .wordmark img{max-height:64px}
+  .arthead.hero h1{font-size:32px;margin:0}
+  .arthead.hero .wordmark .art img{max-height:64px}
   .banner{height:244px}
   .banner .over{inset:auto 16px 20px}
  }

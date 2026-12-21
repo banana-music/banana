@@ -23,7 +23,7 @@ export const WIRE = {
      appleArtist {artist}                      artist is the catalog id of an artist the host named in appleTrackArtists or on an
                                                artist page; the host refuses any other with notAllowed
      appleTrackArtists {tracks: [{id, artist}]}   the first artist of songs the page already has (id is the song's catalog id)
-     appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?, motion?}   request is the id of the appleArtist
+     appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?, motion?, banner?}   request is the id of the appleArtist
                                                message; at most 20 songs (track metadata) and 24 albums ({id, name, year?,
                                                released?, trackCount?, reference?}); latest is one more album, the artist's latest release;
                                                similar at most 10 {id, name} artists the page may open; years the release year of
@@ -168,6 +168,7 @@ export function cleanArtistPage(p) {
  }
  const result = {request: p.request, artist: p.artist, name, songs, albums, latest, similar, years};
  if (p.motion === true) result.motion = true;
+ if (p.banner === true) result.banner = true;
  if (Array.isArray(p.play_excluded)) result.playExcluded = new Set(p.play_excluded.slice(0, MAX_ARTIST_SONGS).filter(id => have.has(id)));
  return result;
 }

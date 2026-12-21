@@ -103,10 +103,10 @@ pub(crate) const MAX_BACKGROUND_ART_QUEUE: usize = 320;
 const ART_FAIR_TURN: u32 = 4;
 /// The side of a cover, in pixels. The same as the player's now playing art, so one download serves both.
 const THUMB_EDGE: u16 = 300;
-/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a wide JPEG banner for the
-/// header band and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
+/// Editorial artist art asks for its own rendition instead of stretching a 300 px thumbnail: a JPEG banner that fills
+/// the artist header and a transparent PNG wordmark whose width fits the heading. Templates that cannot supply those
 /// renditions safely are left to the plain avatar and visible name fallback.
-const EDITORIAL_BANNER_BOX: (u16, u16) = (1200, 420);
+const EDITORIAL_BANNER_BOX: (u16, u16) = (2400, 1350);
 const EDITORIAL_LOGO_BOX: (u16, u16) = (800, 240);
 /// The largest cover kept for search rows, artist pages and browse pages. Playback art has its own larger limit.
 pub(crate) const COVER_MAX_BYTES: u64 = 256 * 1024;

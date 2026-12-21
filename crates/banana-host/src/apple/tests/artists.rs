@@ -17,6 +17,7 @@ fn artist_page(
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -238,6 +239,7 @@ fn similar_artists_join_the_artists_the_page_may_open_and_are_capped_and_cleaned
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -310,6 +312,7 @@ fn the_latest_release_may_have_a_picture_when_it_is_not_one_of_the_albums() {
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -334,6 +337,7 @@ fn similar_artists_are_forgotten_with_the_account() {
     router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         request: 5,
         artist: cid("5765"),
         name: PlainText::sanitize("Band"),
@@ -541,6 +545,7 @@ fn an_artist_page_nobody_asked_for_changes_nothing() {
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -564,6 +569,7 @@ fn an_artist_page_nobody_asked_for_changes_nothing() {
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
@@ -607,6 +613,7 @@ fn a_page_in_flight_at_sign_out_is_dropped_and_cannot_refill_the_allowlist() {
         let out = router.apple_event(AppleEvent::ArtistPage {
             play_excluded: Vec::new(),
             motion: false,
+            banner: false,
             latest: None,
             similar: Vec::new(),
             years: Vec::new(),
@@ -671,6 +678,7 @@ fn another_account_ends_the_waiting_artist_requests_too() {
     let out = router.apple_event(AppleEvent::ArtistPage {
         play_excluded: Vec::new(),
         motion: false,
+        banner: false,
         latest: None,
         similar: Vec::new(),
         years: Vec::new(),
