@@ -211,7 +211,7 @@ fn clamp_chars(text: &str, max_chars: usize) -> String {
 pub(crate) fn activity_payload(
     track: Option<&PresenceTrack>,
     pid: u32,
-    nonce: u64,
+    request: u64,
     now_unix_ms: u64,
 ) -> Value {
     let activity = track.and_then(|t| {
@@ -282,7 +282,7 @@ pub(crate) fn activity_payload(
             "pid": pid,
             "activity": activity,
         },
-        "nonce": nonce.to_string(),
+        "nonce": request.to_string(),
     })
 }
 
@@ -342,7 +342,7 @@ fn open_discord_pipe() -> Option<std::fs::File> {
     None
 }
 
-fn read_reply(pipe: &mut (impl Read + Write), expected_nonce: Option<&str>) -> io::Result<Value> {
+fn read_reply(pipe: &mut (impl Read + Write), request: Option<&str>) -> io::Result<Value> {
     for _ in 0..MAX_REPLY_FRAMES {
         let (op, reply) = read_frame(pipe)?;
         match op {
@@ -357,7 +357,7 @@ fn read_reply(pipe: &mut (impl Read + Write), expected_nonce: Option<&str>) -> i
                 pipe.write_all(&pong)?;
                 pipe.flush()?;
             }
-            OP_FRAME => match expected_nonce {
+            OP_FRAME => match request {
                 None => return Ok(reply),
                 Some(want) if reply.get("nonce").and_then(Value::as_str) == Some(want) => {
                     return Ok(reply);
@@ -396,18 +396,47 @@ fn unix_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Sends one `SET_ACTIVITY` payload. `false` when Discord answers that it refuses it and keeps showing what it had.
+fn send_payload(pipe: &mut (impl Read + Write), payload: &Value) -> io::Result<bool> {
+    let frame = encode_frame(OP_FRAME, payload)?;
+    pipe.write_all(&frame)?;
+    pipe.flush()?;
+    let reply = read_reply(pipe, payload["nonce"].as_str())?;
+    Ok(reply.get("evt").and_then(Value::as_str) != Some("ERROR"))
+}
+
+/// Shows `track`, or nothing. Discord refuses a whole card for one picture or button it does not accept, so the song and
+/// the artist alone are tried next. When it refuses those too, the card is cleared, so an earlier song never stays up, and
+/// the error makes the worker connect and try again after the usual wait.
 fn send_activity(
     pipe: &mut (impl Read + Write),
     track: Option<&PresenceTrack>,
-    nonce: u64,
+    request: &mut u64,
     now_unix: u64,
 ) -> io::Result<()> {
-    let payload = activity_payload(track, std::process::id(), nonce, now_unix);
-    let frame = encode_frame(OP_FRAME, &payload)?;
-    pipe.write_all(&frame)?;
-    pipe.flush()?;
-    let nonce_str = nonce.to_string();
-    read_reply(pipe, Some(&nonce_str)).map(|_| ())
+    let mut payload = |track| {
+        let payload = activity_payload(track, std::process::id(), *request, now_unix);
+        *request = request.wrapping_add(1);
+        payload
+    };
+    if send_payload(pipe, &payload(track))? {
+        return Ok(());
+    }
+    if track.is_some() {
+        let mut plain = payload(track);
+        if let Some(card) = plain["args"]["activity"].as_object_mut() {
+            card.remove("assets");
+            card.remove("buttons");
+        }
+        if send_payload(pipe, &plain)? {
+            return Ok(());
+        }
+        send_payload(pipe, &payload(None))?;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "discord refused the activity",
+    ))
 }
 
 /// Coalesced state passed from the core thread to the Discord RPC thread.
@@ -546,7 +575,8 @@ fn run_worker<P: Read + Write + Send + 'static>(
     let mut last_sent: Option<PresenceTrack> = None;
     let mut last_sent_start: Option<u64> = None;
     let mut sent_once = false;
-    let mut nonce: u64 = 1;
+    // Numbers each request, so its reply can be told from others. Discord calls the field `nonce`; it protects nothing.
+    let mut request: u64 = 1;
     let mut next_connect = Instant::now();
 
     loop {
@@ -594,8 +624,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 
         if !enabled || stop {
             if let Some(mut handle) = pipe.take() {
-                let _ = send_activity(&mut handle, None, nonce, unix_now_ms());
-                nonce = nonce.wrapping_add(1);
+                let _ = send_activity(&mut handle, None, &mut request, unix_now_ms());
             }
             last_sent = None;
             last_sent_start = None;
@@ -638,13 +667,12 @@ fn run_worker<P: Read + Write + Send + 'static>(
         }
 
         if let Some(handle) = pipe.as_mut() {
-            if send_activity(handle, track.as_ref(), nonce, send_unix).is_ok() {
-                nonce = nonce.wrapping_add(1);
+            if send_activity(handle, track.as_ref(), &mut request, send_unix).is_ok() {
                 last_sent_start = track.as_ref().and_then(|track| start_ms(track, send_unix));
                 last_sent = track;
                 sent_once = true;
             } else {
-                // Pipe closed or errored: drop quietly and reconnect lazily later.
+                // Pipe closed or errored, or every form refused: drop quietly and reconnect lazily later.
                 pipe = None;
                 last_sent = None;
                 last_sent_start = None;
@@ -1032,6 +1060,72 @@ mod tests {
             }),
         );
         assert_eq!(shown().cover, None);
+    }
+
+    #[test]
+    fn a_refused_card_falls_back_then_clears_and_is_tried_again() {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            // Per connection, whether Discord accepts each activity in turn.
+            for answers in [&[false, true, false, false, true][..], &[true, true][..]] {
+                let (mut pipe, _) = listener.accept().expect("accept client");
+                read_frame(&mut pipe).expect("read handshake");
+                let ready = json!({"cmd": "DISPATCH", "evt": "READY"});
+                pipe.write_all(&encode_frame(OP_FRAME, &ready).unwrap())
+                    .expect("write ready");
+                for accepted in answers {
+                    let (_, msg) = read_frame(&mut pipe).expect("read activity");
+                    let evt = if *accepted {
+                        Value::Null
+                    } else {
+                        json!("ERROR")
+                    };
+                    let reply = json!({"cmd": "SET_ACTIVITY", "evt": evt, "nonce": msg["nonce"]});
+                    pipe.write_all(&encode_frame(OP_FRAME, &reply).unwrap())
+                        .expect("write reply");
+                    let _ = tx.send(msg["args"]["activity"].clone());
+                }
+            }
+        });
+        let presence = DiscordPresence::start_with(
+            Some("1234567890".into()),
+            Box::new(move || TcpStream::connect(addr).ok()),
+            Duration::from_millis(50),
+        );
+        let next = || rx.recv_timeout(Duration::from_secs(10)).expect("activity");
+
+        // The full card is refused, so the song goes out alone and that is what Discord shows.
+        presence.update(true, Some(song()));
+        assert!(next().get("assets").is_some());
+        let plain = next();
+        assert_eq!(plain["details"], "Midnight City");
+        assert_eq!(plain["state"], "M83");
+        assert!(plain.get("assets").is_none() && plain.get("buttons").is_none());
+
+        // Both forms of the next song are refused: the earlier song is taken down.
+        let second = PresenceTrack {
+            entry: EntryId::from_raw(2),
+            title: "Wait".into(),
+            ..song()
+        };
+        presence.update(true, Some(second));
+        assert_eq!(next()["details"], "Wait");
+        assert_eq!(next()["details"], "Wait");
+        assert!(next().is_null());
+
+        // It is not taken for shown: after the wait, a new connection gets the full card again.
+        let again = next();
+        assert_eq!(again["details"], "Wait");
+        assert!(again.get("assets").is_some());
+
+        drop(presence);
+        assert!(next().is_null());
+        server.join().expect("server");
     }
 
     #[test]
