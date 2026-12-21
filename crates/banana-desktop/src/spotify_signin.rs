@@ -111,6 +111,19 @@ pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
     remove_profile_dir(&profile_dir(app_data))
 }
 
+/// Makes room for a fresh sign-in profile. A missing folder needs nothing. A leftover folder must be removed, and a
+/// failed removal returns [`SignInError::Profile`] so the open stops instead of reusing a possibly authenticated
+/// profile.
+fn clear_leftover_profile(
+    profile: &Path,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), SignInError> {
+    if profile.exists() {
+        remove(profile).map_err(|_| SignInError::Profile)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInError {
     Url,
@@ -160,10 +173,10 @@ impl SignInWindow {
             return Err(SignInError::Url);
         }
         let profile = profile_dir(app_data);
-        // A folder left by a crash is never reused: each attempt starts with a clean profile.
-        if profile.exists() {
-            let _ = remove_profile_dir(&profile);
-        }
+        // A folder left by a crash is never reused. If it cannot be removed, opening stops rather than reusing a
+        // profile that may still hold a previous Spotify or social-provider session; Settings' browser fallback
+        // still runs from the failed open.
+        clear_leftover_profile(&profile, remove_profile_dir)?;
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
         // The same app icon as Banana's main window. A build without the embedded icon keeps the default.
         let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
@@ -336,6 +349,37 @@ mod tests {
             fitted_inner_size(1.0, None, 39),
             PhysicalSize::new(560, 900)
         );
+    }
+
+    #[test]
+    fn a_leftover_profile_that_cannot_be_removed_stops_the_window_from_opening() {
+        let missing = std::env::temp_dir().join("banana-spotify-signin-absent-profile-dir");
+        let _ = std::fs::remove_dir_all(&missing);
+        assert_eq!(
+            clear_leftover_profile(&missing, |_| panic!("a missing profile needs no removal")),
+            Ok(())
+        );
+
+        let leftover = std::env::temp_dir().join("banana-spotify-signin-leftover-profile-dir");
+        let _ = std::fs::remove_dir_all(&leftover);
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("Cookies"), b"session").unwrap();
+        assert_eq!(
+            clear_leftover_profile(&leftover, |_| Err(io::Error::other("locked"))),
+            Err(SignInError::Profile),
+            "cleanup failure refuses to open the window"
+        );
+        assert!(leftover.exists(), "the leftover profile stays untouched");
+
+        let mut removed = false;
+        assert_eq!(
+            clear_leftover_profile(&leftover, |path| {
+                removed = true;
+                std::fs::remove_dir_all(path)
+            }),
+            Ok(())
+        );
+        assert!(removed && !leftover.exists());
     }
 
     #[test]
