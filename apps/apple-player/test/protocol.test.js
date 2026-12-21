@@ -290,6 +290,11 @@ test('credential-shaped content never leaves the helper', () => {
   assert.match(e.payload.message, /\[redacted\]/);
   assert.equal(P.scrub('x'.repeat(130)), '[redacted]');
   assert.equal(P.looksSecret('plain text'), false);
+  // A long picture address on Apple's image host is not a secret; the same run anywhere else, or a token in it, still is.
+  const path = 'image/thumb/' + 'a1b2/'.repeat(50) + 'cropped.png/{w}x{h}bb.jpg';
+  assert.equal(P.encodeEvent('apiResult', { ok: true, data: { url: 'https://is1-ssl.mzstatic.com/' + path } }, 4).ok, true);
+  assert.equal(P.looksSecret('https://example.com/' + path), true);
+  assert.equal(P.looksSecret('https://is1-ssl.mzstatic.com/eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJ4In0.sig'), true);
 });
 
 test('apiResult is size capped and rejects non-JSON values', () => {
