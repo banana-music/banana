@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {installEnv} from './env.mjs';
-import {search,cardsPerRow,textScore} from '../../ui/js/logic/searchRanking.js';
+import {search,cardsPerRow,creditNames,textScore} from '../../ui/js/logic/searchRanking.js';
 import {fieldTag,localGenres,parseSearchQuery,parseYearFilter,removeFieldTag,suggestions} from '../../ui/js/logic/searchDiscovery.js';
 
 const env=installEnv();
@@ -326,4 +326,57 @@ test('recent searches can be removed individually and cleared without starting a
  assert.equal(env.el('#q').value,'');
  assert.equal(requests().length,0,'clearing all recent searches never starts a search');
  onBridge({op:'appleStatus',payload:{state:'signedOut'}});
+});
+test('a late SoundCloud answer merges below the artist\'s own songs instead of replacing them',()=>{
+ // Shaped like Nate's "inoqx" search: Apple Music answers first with the artist's songs, then SoundCloud adds reuploads and
+ // mixes by other users whose titles start with the artist's name. The page puts add-on songs before Apple's in the catalog.
+ const apple=[
+  S('a1','Paranoid','Agony & inoqx','Paranoid - Single',30),
+  S('a2','HIT IT','inoqx','INOQX LOST FILES 1 - EP',28),
+  S('a3','June','inoqx & Senua','June - Single',26),
+  S('a4','Kома','hxvvxn, inoqx','Kома - Single',24),
+  S('a5','Die Her Hero','8luejay feat. inoqx','Die Her Hero',22),
+  S('a6','Unrelated','Someone Else','inoqx tribute',20),
+ ];
+ const soundcloud=[
+  S('sc1','inoqx - HIT IT','muggus','',30,'soundcloud'),
+  S('sc2','INOQX UNFINISHED SONGS MIX','1/1/2353','',28,'soundcloud'),
+  S('sc3','INOQX HIDDEN SOULS UNFINISHED','Agony','',26,'soundcloud'),
+  S('sc4','inoqx - SATELLITE (unfinished)','zzzm','',24,'soundcloud'),
+  S('sc5','oyasumi','inoqx','',29,'soundcloud'),
+ ];
+ const artists=[{id:'apple:artist:1',name:'inoqx',srcs:['apple'],src:'apple',pop:30,catalogId:'1',ref:{kind:'artist',id:'1'}}];
+ const appleOnly=search(CAT(apple,artists),'inoqx','all');
+ const merged=search(CAT([...soundcloud,...apple],artists),'inoqx','all');
+ const ids=r=>r.songs.map(s=>s.id);
+ assert.deepEqual(ids(appleOnly),['a1','a2','a3','a4','a5','a6']);
+ assert.equal(merged.top.kind+':'+merged.top.id,'artist:apple:artist:1','the artist stays the top result');
+ assert.deepEqual(ids(merged).slice(0,6),['a1','sc5','a2','a3','a4','a5'],'songs credited to inoqx on any service come first, in score order');
+ assert.deepEqual(ids(merged).slice(6),['sc1','sc2','sc3','sc4','a6'],'title-only matches by other uploaders follow');
+ assert.equal(merged.counts.songs,11,'no result is dropped when SoundCloud answers');
+ // The order is the same whichever source the catalog lists first.
+ assert.deepEqual(ids(search(CAT([...apple,...soundcloud],artists),'inoqx','all')),ids(merged));
+ // A title or album match by another artist still counts as a song when nobody is credited with the query.
+ assert.deepEqual(ids(search(CAT(soundcloud.slice(0,4)),'inoqx','all')),['sc1','sc2','sc3','sc4']);
+ // Only the whole query names an artist: a longer query keeps the ordinary ranking.
+ assert.ok(!search(CAT([...soundcloud,...apple],artists),'inoqx hit it','all').songs.some(s=>s.byArtist));
+ const html=resultsHtml('inoqx',CAT([...soundcloud,...apple],artists),6);
+ assert.deepEqual([...html.matchAll(/class="findRow"[^>]*data-song="([^"]+)"/g)].map(m=>m[1]),['a1','sc5','a2','a3'],'the Songs section on All keeps the artist\'s songs');
+});
+test('an artist whose name holds a separator still counts as the artist the query names',()=>{
+ const songs=[
+  S('dc1','AC/DC','Fan Uploads','',30,'soundcloud'),
+  S('dc2','Thunderstruck','AC/DC','The Razors Edge',10),
+  S('dc3','Shout','Earth, Wind & Fire','',8),
+ ];
+ assert.deepEqual(search(CAT(songs),'AC/DC','all').songs.map(s=>s.id),['dc2','dc1'],'the whole credit equals the query');
+ assert.ok(search(CAT(songs),'Earth, Wind & Fire','all').songs.find(s=>s.id==='dc3').byArtist);
+});
+test('creditNames splits an artist credit into its names',()=>{
+ assert.deepEqual(creditNames('inoqx & molly'),['inoqx','molly']);
+ assert.deepEqual(creditNames('hxvvxn, inoqx'),['hxvvxn','inoqx']);
+ assert.deepEqual(creditNames('Proxy feat. inoqx'),['proxy','inoqx']);
+ assert.deepEqual(creditNames('astro raver x xn88'),['astro raver','xn88']);
+ assert.deepEqual(creditNames('Max Rx'),['max rx']);
+ assert.deepEqual(creditNames(''),[]);
 });

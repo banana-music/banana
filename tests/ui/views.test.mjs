@@ -21,8 +21,9 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
-const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
+const { cleanDiscordPreview, discordPreviewState, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
+const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
 const { MARK_SMALL, MARK_MEDIUM, MARK, icon } = await import('../../ui/js/ui/icons.js');
@@ -137,7 +138,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['discord', 'autoUpdate'] } });
   assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available in this build.' });
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['autoUpdate'] } });
-  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('system'))[0];
+  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('integrations'))[0];
   assert.match(discordSw(), /aria-checked="false"/);
   assert.doesNotMatch(discordSw(), /disabled|data-locked/);
   env.take();
@@ -145,6 +146,150 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.deepEqual(env.take(), [['setSetting', { key: 'discord', value: true }]]);
   onBridge({ op: 'settings', payload: { ...base, discord: true, locked: ['autoUpdate'] } });
   assert.match(discordSw(), /aria-checked="true"/);
+});
+
+test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
+ const page = () => sectionHtml('integrations');
+ const controls = key => [...page().matchAll(new RegExp('<(?:button|select)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+ const options = key => [...(new RegExp('<select data-set="' + key + '"[\\s\\S]*?</select>').exec(page()) || [''])[0].matchAll(/<option value="([^"]+)"/g)].map(m => m[1]);
+ const keys = Object.keys(DISCORD_CHOICES);
+ const press = (key, val) => settingControl({ dataset: { set: key, val }, disabled: false, getAttribute: () => val === undefined ? 'switch' : 'radio', setAttribute() {} });
+ settings();
+ assert.doesNotMatch(sectionHtml('system'), /Discord/, 'the switch moved here from System');
+ for (const key of keys) {
+  assert.ok(controls(key).length, key);
+  for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
+ }
+ // Short labels and no descriptions; the old long names stay the controls' accessible names.
+ assert.doesNotMatch(page(), /class="ld"/);
+ for (const [label, name] of [['Album cover', 'Show album cover'], ['Member list', 'Name in the member list'], ['Open song', 'Open Song button'], ['Listen on Banana', 'Listen on Banana button']]) {
+  assert.match(page(), new RegExp('>' + label + '</span>'));
+  assert.match(page(), new RegExp('aria-label="' + name + '"'));
+ }
+ assert.match(controls('discord')[0], /aria-label="Show what I am playing on Discord"/);
+ // Every value a control offers is one the host takes, and the default is the one shown.
+ for (const [key, [, values]] of Object.entries(DISCORD_CHOICES)) {
+  assert.equal(valueOf(key), values[0], key);
+  const offered = key === 'discordOrder' || key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
+  // Apple Music is offered only where Banana has it, as everywhere else.
+  if (typeof values[0] === 'string') assert.deepEqual(offered, key === 'discordOpenIn' ? values.filter(v => v !== 'apple') : values, key);
+ }
+ // The line orders keep their wording.
+ assert.match(page(), /<option value="songAlbumArtist">Song, album, artist<\/option>/);
+ // A saved Apple Music choice still shows as chosen.
+ settings({ discordCard: { ...card, openSongIn: 'apple' } });
+ assert.match(page(), /<option value="apple" selected>Apple Music<\/option>/);
+ settings();
+ // One choice goes out by its own name, and the page waits for the host's answer.
+ env.take();
+ press('discordCover');
+ press('discordSmallImage', 'artist');
+ setSetting('discordOrder', 'albumArtistSong');
+ setSetting('discordOrder', 'songSongSong');
+ assert.deepEqual(env.take(), [{ cover: false }, { smallImage: 'artist' }, { order: 'albumArtistSong' }].map(value => ['setSetting', { key: 'discordCard', value }]));
+ assert.equal(valueOf('discordCover'), true);
+ // Without the Open song button there is nothing to choose for it.
+ settings({ discordCard: { ...card, cover: false, songButton: false } });
+ assert.equal(valueOf('discordCover'), false);
+ assert.deepEqual(controls('discordOpenIn'), []);
+ // The switch off: everything under the Discord row is gone, and the choices keep their saved values.
+ settings({ discord: false, discordCard: { ...card, time: 'passed' } });
+ assert.doesNotMatch(controls('discord')[0], / disabled/);
+ for (const key of keys) assert.deepEqual(controls(key), [], key);
+ assert.doesNotMatch(page(), /igbody|Preview/);
+ assert.equal(valueOf('discordTime'), 'passed');
+ // Turning it on shows them again, fading in once.
+ settings({ discordCard: { ...card, time: 'passed' } });
+ assert.match(page(), /class="igbody reveal/);
+ assert.doesNotMatch(page(), /class="igbody reveal/);
+ // Discord cannot show the time left on a Listening card, so it is not offered.
+ assert.doesNotMatch(page(), /Time left|data-val="left"/);
+ // No Discord in this build, or a host that does not know the choices: locked.
+ settings({ discord: false, locked: ['discord', 'autoUpdate'] });
+ assert.match(controls('discord')[0], / disabled data-locked="true"/);
+ assert.match(page(), /Not available in this build\./);
+ for (const bad of [undefined, { ...card, time: 'clock' }]) {
+  settings({ discordCard: bad });
+  for (const key of keys) assert.ok(isLocked(key), key);
+ }
+ env.take();
+ press('discordCover');
+ press('lastfm');
+ assert.deepEqual(env.take(), [], 'a locked control sends nothing');
+ assert.match(controls('lastfm')[0], /aria-checked="false"[^>]* disabled data-locked="true"/);
+ assert.match(page(), /Last\.fm[\s\S]*Not available yet/);
+});
+
+test('the Discord preview draws what the desktop would send, playing or paused, and only switches the preview', () => {
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'] } });
+ const NOW = 1_800_000_000_000, LOGO = 'https://x.test/logo.png', SMALL = 'https://x.test/small.png', COVER = 'https://is1-ssl.mzstatic.com/x/cover.jpg/300x300bb.jpg';
+ const art = '/art/' + 'ab'.repeat(16) + '.png';
+ const send = payload => onBridge({ op: 'discordPreview', payload });
+ const playing = { type: 2, status_display_type: 2, details: 'Lovers Rock', state: 'TV Girl', assets: { large_image: COVER, large_text: 'Who Really Cares', small_image: SMALL, small_text: 'Banana' }, timestamps: { start: NOW - 84_000, end: NOW + 129_000 }, buttons: [{ label: 'Listen on Banana', url: 'https://github.com/banana-music/banana' }, { label: 'Open Song', url: 'https://music.apple.com/song/1' }] };
+ const paused = { ...playing, state: 'TV Girl \u00b7 Paused', timestamps: undefined };
+ const preview = () => /<section class="igpreview"[\s\S]*<\/section>/.exec(sectionHtml('integrations'))?.[0] || '';
+ // No song yet: no preview, and the options take the whole width.
+ send(null);
+ assert.equal(preview(), '');
+ assert.match(sectionHtml('integrations'), /class="igbody solo"/);
+ send({ playing, paused, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ resetDiscordPreview();
+ let p = preview();
+ assert.match(p, /<div class="dcline first">Lovers Rock<\/div><div class="dcline">TV Girl<\/div><div class="dcline">Who Really Cares<\/div>/);
+ assert.match(p, new RegExp('<img alt="" src="' + art + '">'), 'the cover Banana holds, not the web address');
+ assert.doesNotMatch(p, /mzstatic|x\.test/, 'no web address reaches the page');
+ assert.match(p, /dcwave[\s\S]*is-playing/);
+ assert.match(p, /<span class="dcnow">1:24<\/span>[\s\S]*<span>3:33<\/span>/);
+ assert.match(p, /<span class="dcbutton">Listen on Banana<\/span><span class="dcbutton">Open Song<\/span>/);
+ assert.match(p, /Listening to Lovers Rock/);
+ assert.match(p, /data-val="playing" aria-checked="true"/);
+ // Paused: the paused activity, with no time; the wave stands still. Nothing is sent to the host.
+ env.take();
+ setDiscordPreviewMode('paused');
+ p = preview();
+ assert.deepEqual(env.take(), []);
+ assert.match(p, /TV Girl \u00b7 Paused/);
+ assert.doesNotMatch(p, /dcbar|elapsed/);
+ assert.match(p, /dcwave[\s\S]*is-still/);
+ assert.equal(discordPreviewState().mode, 'paused');
+ // Hidden while paused: Discord shows nothing, and the member list says Online.
+ send({ playing, paused: null, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ p = preview();
+ assert.match(p, /Nothing shows while paused/);
+ assert.match(p, /Online/);
+ // Opening the page starts on Playing again.
+ resetDiscordPreview();
+ assert.equal(discordPreviewState().mode, 'playing');
+ // Elapsed only, the logo as the cover, the artist's picture, the member list naming Banana, one button.
+ const other = { ...playing, status_display_type: 0, assets: { large_image: LOGO, large_text: 'Who Really Cares', small_image: 'https://is1-ssl.mzstatic.com/x/artist.jpg/300x300bb.jpg' }, timestamps: { start: NOW - 84_000 }, buttons: [{ label: 'Listen on Banana', url: 'https://github.com/banana-music/banana' }] };
+ send({ playing: other, paused, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ p = preview();
+ assert.match(p, /class="dccover dclogo"/);
+ assert.match(p, /class="dcsmall dcartist"/);
+ assert.match(p, /<span class="dcnow">1:24<\/span> elapsed/);
+ assert.doesNotMatch(p, /dcbar/);
+ assert.match(p, /Listening to Banana/);
+ assert.equal((p.match(/class="dcbutton"/g) || []).length, 1);
+ // A payload the page cannot read shows no preview.
+ for (const bad of [{ playing: 'x', now: NOW }, { playing, now: 'soon' }, []]) {
+  send(bad);
+  assert.equal(preview(), '', JSON.stringify(bad));
+ }
+ assert.equal(cleanDiscordPreview({ playing: { ...playing, details: 'x'.repeat(999) }, now: NOW }).playing.details.length, 256);
+ // Before anything has played, the desktop's sample song is drawn like any song, with a quiet note that says it is a sample.
+ send({ playing, paused, advancing: false, sample: true, now: NOW, art: null, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ p = preview();
+ assert.match(p, /<h3>Preview <span class="igsample">Sample song<\/span><\/h3><div class="dccard">/);
+ assert.match(p, /<div class="dcline first">Lovers Rock<\/div>/);
+ assert.match(sectionHtml('integrations'), /class="igbody"/, 'the preview keeps its column');
+ // A real song replaces it, and the note goes.
+ send({ playing, paused, advancing: true, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ assert.doesNotMatch(preview(), /igsample|Sample song/);
+ assert.equal(cleanDiscordPreview({ playing, now: NOW, sample: 'yes' }).sample, false, 'only true marks a sample');
+ send(null);
 });
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
@@ -289,7 +434,7 @@ test('settings that work stay adjustable', () => {
 });
 
 test('every settings section renders labelled, inline-style-free controls', () => {
-  assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'system']);
+  assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'integrations', 'system']);
   for (const [id] of SECTIONS) {
     const html = sectionHtml(id);
     assert.ok(html.length > 100, id + ' has content');

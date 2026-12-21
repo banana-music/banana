@@ -3,6 +3,9 @@
 //! The host is the only source of truth. The page sends `setSetting` or
 //! `setVolume` or `requestSettings` and renders the `settings` reply.
 
+use banana_core::discord::{
+    CardTime, DiscordCard, LineOrder, MemberName, OpenSongIn, SmallImage, WhenPaused,
+};
 use banana_core::sound::{
     BANDS, BitDepthChoice, EqPreset, Loudness, Normalization, OutputQuality, ResamplerQuality,
     SampleRateChoice, Steps,
@@ -138,6 +141,8 @@ pub struct SettingsSnapshot {
     pub watch_folders: bool,
     /// Show the current song in Discord via the local RPC named pipe.
     pub discord: bool,
+    /// What the Discord card shows, whether or not it is on.
+    pub discord_card: DiscordCard,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,
@@ -182,6 +187,41 @@ impl OutputQualityChange {
             Self::Resampler(resampler) => quality.resampler = resampler,
         }
         quality
+    }
+}
+
+/// The `setSetting` key that changes the Discord card. Its value names only the choices that change.
+pub const DISCORD_CARD_KEY: &str = "discordCard";
+
+/// A change to the Discord card. Only the fields that are present change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DiscordCardChange {
+    pub small_image: Option<SmallImage>,
+    pub time: Option<CardTime>,
+    pub order: Option<LineOrder>,
+    pub member_name: Option<MemberName>,
+    pub when_paused: Option<WhenPaused>,
+    pub cover: Option<bool>,
+    pub banana_button: Option<bool>,
+    pub song_button: Option<bool>,
+    pub open_song_in: Option<OpenSongIn>,
+}
+
+impl DiscordCardChange {
+    /// `card` with this change made.
+    pub fn applied_to(self, card: DiscordCard) -> DiscordCard {
+        DiscordCard {
+            small_image: self.small_image.unwrap_or(card.small_image),
+            time: self.time.unwrap_or(card.time),
+            order: self.order.unwrap_or(card.order),
+            member_name: self.member_name.unwrap_or(card.member_name),
+            when_paused: self.when_paused.unwrap_or(card.when_paused),
+            cover: self.cover.unwrap_or(card.cover),
+            banana_button: self.banana_button.unwrap_or(card.banana_button),
+            song_button: self.song_button.unwrap_or(card.song_button),
+            open_song_in: self.open_song_in.unwrap_or(card.open_song_in),
+        }
     }
 }
 

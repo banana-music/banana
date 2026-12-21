@@ -15,6 +15,7 @@ use banana_core::sound::{Normalization, ResamplerQuality};
 use crate::decode::Decoder;
 use crate::fade::{Fade, Levels, mix_with};
 use crate::loudness::{Analyzer, Key, Norm, Settling, Tags, key_of};
+use crate::meter::{self, Meter};
 use crate::output::{
     self, Controls, DeviceEvent, Frame, LiveStream, MAX_CHANNELS, OutputRequest, Pipe,
     StreamChoice, loudness_ease,
@@ -138,6 +139,8 @@ struct Worker {
     overlap_declined: Option<EntryId>,
     /// The resampler quality new decoders get.
     resampler: ResamplerQuality,
+    /// How loud what plays is, for the fullscreen player (see [`Controls::levels`]).
+    meter: Option<Meter>,
 }
 
 pub(crate) fn run(
@@ -187,6 +190,7 @@ pub(crate) fn run(
         overlap: None,
         overlap_declined: None,
         resampler: ResamplerQuality::default(),
+        meter: None,
     };
     worker.report(PlayerReport::Ready);
     let mut last_panic = None;
@@ -424,6 +428,10 @@ impl Worker {
         self.submitted = self.written;
         self.played = self.written;
         self.last_position = self.written;
+        if let Some(meter) = &mut self.meter {
+            meter.clear();
+        }
+        self.controls.levels.store(0, Ordering::Relaxed);
         self.plan_loudness();
     }
 
@@ -929,6 +937,12 @@ impl Worker {
                 if pipe.ring.push(frame).is_err() {
                     break;
                 }
+                measure(
+                    &mut self.meter,
+                    pipe.format.rate,
+                    &self.samples[self.sample_cursor..end],
+                    self.written + 1,
+                );
                 self.sample_cursor = end;
                 self.written += 1;
                 self.fed += 1;
@@ -1157,6 +1171,12 @@ impl Worker {
             if pipe.ring.push(frame).is_err() {
                 break;
             }
+            measure(
+                &mut self.meter,
+                format.rate,
+                &mixed[..channels],
+                self.written + 1,
+            );
             if first_has {
                 self.sample_cursor += channels;
             }
@@ -1273,6 +1293,25 @@ impl Worker {
             });
             self.last_position += intervals * interval;
         }
+        // The newest measured block that has been heard; nothing while paused or between songs.
+        let heard = self.meter.as_mut().and_then(|meter| meter.due(self.played));
+        if !self.playing || self.spans.is_empty() {
+            self.controls.levels.store(0, Ordering::Relaxed);
+        } else if let Some(levels) = heard {
+            self.controls
+                .levels
+                .store(meter::pack(levels), Ordering::Relaxed);
+        }
+    }
+}
+
+/// Measures a frame that went to the output, the one that ends at frame `written`.
+fn measure(meter: &mut Option<Meter>, rate: u32, frame: &[f32], written: u64) {
+    if meter.as_ref().is_none_or(|meter| meter.rate() != rate) {
+        *meter = Some(Meter::new(rate));
+    }
+    if let Some(meter) = meter {
+        meter.push(frame, written);
     }
 }
 
