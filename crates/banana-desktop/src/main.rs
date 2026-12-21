@@ -38,7 +38,7 @@ mod desktop {
             guard_delivery_script, is_delivery_url,
         },
         config,
-        core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
@@ -47,6 +47,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
         tray::Tray,
@@ -133,6 +134,8 @@ mod desktop {
         OpenLink(String),
         /// An add-on's sign-in link the user asked to open.
         OpenSignIn(String),
+        /// Open the Spotify add-on's own sign-in window on the waiting address, or close it when that sign-in ended.
+        SignInWindow(Option<SignInWindowInfo>),
     }
 
     /// Opens a checked SoundCloud link in the user's default browser, never in a
@@ -662,6 +665,7 @@ mod desktop {
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
+                        CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -748,6 +752,8 @@ mod desktop {
         let mut hidden = false;
         // When a credit link last opened in the browser.
         let mut last_link: Option<Instant> = None;
+        // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
+        let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
         let mut addons = Some(Box::new(Addons::new(
             &app_dir,
@@ -955,6 +961,38 @@ mod desktop {
                 Event::UserEvent(UserEvent::OpenSignIn(link)) => {
                     open_sign_in(&link, &mut last_link);
                 }
+                Event::UserEvent(UserEvent::SignInWindow(window)) => {
+                    match window {
+                        Some(info) if sign_in_window.is_none() => {
+                            match spotify_signin::SignInWindow::open(
+                                target,
+                                &app_dir,
+                                &info.url,
+                                info.code.as_deref(),
+                            ) {
+                                Ok(opened) => sign_in_window = Some(opened),
+                                Err(error) => {
+                                    // The browser link flow stays available in Settings, with the address and code.
+                                    let _ = spotify_signin::clear_profile_dir(&app_dir);
+                                    log(&format!(
+                                        "spotify sign-in window unavailable reason={error:?}"
+                                    ));
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(opened) = sign_in_window.take()
+                                && let Err(error) = opened.close_and_clear_profile()
+                            {
+                                log(&format!(
+                                    "spotify sign-in profile cleanup failed kind={:?}",
+                                    error.kind()
+                                ));
+                            }
+                        }
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -966,21 +1004,51 @@ mod desktop {
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Resized(size),
-                    ..
-                } => view.resize(size),
-                Event::WindowEvent {
-                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
                     ..
                 } => {
-                    view.resize(*new_inner_size);
+                    if window_id == view.window.id() {
+                        view.resize(size);
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
+                    ..
+                } => {
+                    if window_id == view.window.id() {
+                        view.resize(*new_inner_size);
+                    }
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Focused(true),
+                    window_id,
                     ..
                 } => {
-                    if let Some(webview) = &view.webview {
+                    if window_id == view.window.id()
+                        && let Some(webview) = &view.webview
+                    {
                         let _ = webview.focus();
                     }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.window_id() == window_id) =>
+                {
+                    // Closing the window by hand cancels the waiting sign-in; the add-on drops its side on sign-out.
+                    if let Some(opened) = sign_in_window.take()
+                        && let Err(error) = opened.close_and_clear_profile()
+                    {
+                        log(&format!(
+                            "spotify sign-in profile cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                    let _ = view.core.send(CoreMsg::SignInWindowClosed);
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -1003,6 +1071,10 @@ mod desktop {
             }
         });
 
+        // A sign-in window still open at exit closes and takes its own profile folder with it.
+        if let Some(opened) = sign_in_window.take() {
+            let _ = opened.close_and_clear_profile();
+        }
         let _ = view.core.shutdown();
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and

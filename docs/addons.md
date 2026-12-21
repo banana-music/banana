@@ -148,13 +148,13 @@ The add-on to Banana:
 
 Banana asks an add-on with the `account` capability for `status` after its `hello`. Settings then shows whether the user is signed in, with a Sign in or Sign out button.
 
-A sign-in happens in the user's own browser, so the add-on never sees their password in Banana:
+A sign-in starts the service's own browser or device step, so the add-on never sees the user's password in Banana:
 
 1. The user clicks Sign in and Banana sends `signIn`.
 2. The add-on answers at once, without waiting for the user, with `signedIn: false` and `authUrl`, plus `userCode` if the service shows one.
-3. Settings shows the address and the code. The browser opens only when the user clicks Open link.
+3. Settings shows the address and the code. The browser opens only when the user clicks Open link. For the official Spotify add-on (`spotify-librespot`), Banana also opens the waiting address on its own in a Spotify sign-in window: a WebView2 window with its own profile folder (`%LOCALAPPDATA%\Banana\WebView2\spotify-signin`), separate from Banana's page and the SoundCloud widget. It loads Spotify's verification page, which already carries the code when the add-on's address includes it; otherwise the code is in the window title. Top-level navigation stays on HTTPS Spotify hosts, downloads are refused, and one popup attempt is allowed for Google, Facebook or Apple sign-in; email and password on Spotify's own page is the supported path when a provider popup stays blank. The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies. Other add-ons keep only the browser link; for Spotify it remains the fallback when the window cannot open.
 4. Banana asks `status` every 3 seconds. While the sign-in still waits, the add-on answers with `authUrl` again. When it worked, `signedIn: true`. An answer with neither means it failed.
-5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in.
+5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in. Closing the Spotify sign-in window by hand cancels the same way: Banana sends `signOut` and deletes the window's profile folder. When the Spotify add-on reports `signedIn: true`, Banana also closes the window and deletes its profile folder. A failed window open removes the folder, logs the reason and leaves the browser link flow in Settings.
 
 `authUrl` must be `https://`, at most 500 characters of plain URL characters, with a normal host name and no user name in it. `userCode` is 1 to 32 letters, digits, spaces or hyphens, and comes only with `authUrl`. A signed-in answer has neither. Anything else is a malformed frame.
 

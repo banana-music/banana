@@ -1,0 +1,306 @@
+//! Spotify sign-in window for the official `spotify-librespot` add-on.
+//!
+//! The add-on starts Spotify's device authorization flow and keeps polling Spotify itself. This module opens
+//! Spotify's own verification page in a dedicated WebView2 window with its own profile folder
+//! (`<app_data>/WebView2/spotify-signin`), so the user approves the sign-in in a window that feels part of Banana.
+//! The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies.
+//!
+//! Top-level navigation is limited to HTTPS Spotify hosts, downloads are refused, and devtools and the native
+//! context menu stay off. One popup attempt is allowed through WebView2's default handler so Google, Facebook or
+//! Apple sign-in can render; email and password on Spotify's own page is the supported path when a provider popup
+//! stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
+//! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
+
+use std::cell::Cell;
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use tao::dpi::LogicalSize;
+use tao::event_loop::EventLoopWindowTarget;
+use tao::window::{Window, WindowBuilder, WindowId};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+/// Folder name under `<app_data>/WebView2/` for the sign-in window's own WebView2 profile.
+pub const PROFILE_DIR: &str = "spotify-signin";
+const WINDOW_TITLE: &str = "Sign in to Spotify - Banana";
+
+/// Whether `url` may be loaded as the top-level page of the Spotify sign-in window: `about:blank`, or HTTPS with a
+/// Spotify host, no user name and no port. Other providers (Google, Facebook, Apple) open only in the one allowed
+/// popup, never in this window.
+pub fn allowed_navigation(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    host == "spotify.com" || host.ends_with(".spotify.com")
+}
+
+/// The window title. Spotify's verification URL usually already carries the code; when it does not, the code is
+/// shown in the native title bar so the user can read it without switching back to Settings.
+pub fn window_title(url: &str, user_code: Option<&str>) -> String {
+    match user_code.filter(|code| !code.is_empty() && !url.contains(code)) {
+        Some(code) => format!("Sign in to Spotify - code {code} - Banana"),
+        None => WINDOW_TITLE.to_owned(),
+    }
+}
+
+/// The profile folder for the sign-in window.
+pub fn profile_dir(app_data: &Path) -> PathBuf {
+    app_data.join("WebView2").join(PROFILE_DIR)
+}
+
+/// True when `path` is inside `app_data` and names the sign-in profile folder, so cleanup cannot wander.
+pub fn is_profile_path(app_data: &Path, path: &Path) -> bool {
+    path.strip_prefix(app_data).is_ok_and(|inside| {
+        let parts: Vec<std::path::Component<'_>> = inside.components().collect();
+        parts.len() == 2
+            && parts[0] == std::path::Component::Normal(std::ffi::OsStr::new("WebView2"))
+            && parts[1] == std::path::Component::Normal(std::ffi::OsStr::new(PROFILE_DIR))
+    })
+}
+
+/// Deletes the sign-in profile folder, retrying briefly because WebView2 child processes can hold files for a
+/// moment. A missing folder is already clean.
+pub fn remove_profile_dir(profile: &Path) -> io::Result<()> {
+    if !profile.exists() {
+        return Ok(());
+    }
+    let mut last = Ok(());
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(profile) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => last = Err(error),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    last
+}
+
+/// Deletes the sign-in profile folder under `app_data`. Best effort at startup or after a failed open.
+pub fn clear_profile_dir(app_data: &Path) -> io::Result<()> {
+    remove_profile_dir(&profile_dir(app_data))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInError {
+    Url,
+    Profile,
+    Window,
+    WebView,
+}
+
+impl fmt::Display for SignInError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Url => "the sign-in address is not a Spotify HTTPS page",
+            Self::Profile => "could not create the Spotify sign-in profile folder",
+            Self::Window => "could not open the Spotify sign-in window",
+            Self::WebView => "could not create the Spotify sign-in web view",
+        })
+    }
+}
+
+impl std::error::Error for SignInError {}
+
+/// The open sign-in window. Keep it on the event loop thread and close it with [`Self::close_and_clear_profile`]
+/// when the add-on reports the sign-in finished, when the polling times out, or when the user closes it.
+pub struct SignInWindow {
+    webview: WebView,
+    _context: WebContext,
+    window: Window,
+    profile: PathBuf,
+}
+
+impl fmt::Debug for SignInWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignInWindow").finish_non_exhaustive()
+    }
+}
+
+impl SignInWindow {
+    /// Opens `url` in a window with its own profile folder under `app_data`. `user_code` is shown in the title when
+    /// `url` does not already carry it. On failure the profile folder is removed before returning.
+    pub fn open<T>(
+        target: &EventLoopWindowTarget<T>,
+        app_data: &Path,
+        url: &str,
+        user_code: Option<&str>,
+    ) -> Result<Self, SignInError> {
+        if !allowed_navigation(url) || url == "about:blank" {
+            return Err(SignInError::Url);
+        }
+        let profile = profile_dir(app_data);
+        // A folder left by a crash is never reused: each attempt starts with a clean profile.
+        if profile.exists() {
+            let _ = remove_profile_dir(&profile);
+        }
+        std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
+        let window = match WindowBuilder::new()
+            .with_title(window_title(url, user_code))
+            .with_inner_size(LogicalSize::new(560.0, 760.0))
+            .build(target)
+        {
+            Ok(window) => window,
+            Err(_) => {
+                let _ = remove_profile_dir(&profile);
+                return Err(SignInError::Window);
+            }
+        };
+        let mut context = WebContext::new(Some(profile.clone()));
+        // One social sign-in popup per attempt is allowed through WebView2's own default handling (same environment
+        // and profile). A second popup request in the same attempt is refused. Email sign-in needs no popup.
+        let popup_used = Cell::new(false);
+        let webview = WebViewBuilder::new_with_web_context(&mut context)
+            .with_incognito(false)
+            .with_devtools(false)
+            .with_default_context_menus(false)
+            .with_download_started_handler(|_, _| false)
+            .with_navigation_handler(|url| allowed_navigation(&url))
+            .with_new_window_req_handler(move |_url, _features| {
+                if popup_used.replace(true) {
+                    NewWindowResponse::Deny
+                } else {
+                    NewWindowResponse::Allow
+                }
+            })
+            .with_url(url)
+            .build(&window);
+        match webview {
+            Ok(webview) => Ok(Self {
+                webview,
+                _context: context,
+                window,
+                profile,
+            }),
+            Err(_) => {
+                drop(context);
+                drop(window);
+                let _ = remove_profile_dir(&profile);
+                Err(SignInError::WebView)
+            }
+        }
+    }
+
+    /// The window's id, so the event loop can match `CloseRequested` to this window.
+    pub fn window_id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    /// The profile folder this window uses.
+    pub fn profile(&self) -> &Path {
+        &self.profile
+    }
+
+    /// Clears the web view's browsing data, closes the window and deletes its profile folder.
+    pub fn close_and_clear_profile(self) -> io::Result<()> {
+        let Self {
+            webview,
+            _context: context,
+            window,
+            profile,
+        } = self;
+        let cleared = webview.clear_all_browsing_data();
+        drop(webview);
+        drop(context);
+        drop(window);
+        remove_profile_dir(&profile)?;
+        cleared.map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_is_limited_to_https_spotify_hosts() {
+        for allowed in [
+            "about:blank",
+            "https://accounts.spotify.com/login",
+            "https://accounts.spotify.com/oauth2/device/authorize?client_id=a",
+            "https://www.spotify.com/pair",
+            "https://www.spotify.com/pair?code=ABCD-1234",
+            "https://open.spotify.com/",
+            "https://SPOTIFY.COM/pair",
+        ] {
+            assert!(allowed_navigation(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://accounts.spotify.com/login",
+            "https://accounts.spotify.com.evil.test/login",
+            "https://evil.test/accounts.spotify.com/login",
+            "https://accounts.spotify.com@evil.test/",
+            "https://user@accounts.spotify.com/login",
+            "https://accounts.spotify.com:8443/login",
+            "javascript:alert(1)",
+            "https://accounts.google.com/",
+            "https://appleid.apple.com/auth/authorize",
+            "https://www.facebook.com/",
+            "file:///C:/Windows/win.ini",
+            "banana-soundcloud://localhost/",
+            "about:srcdoc",
+            "",
+        ] {
+            assert!(!allowed_navigation(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_code_appears_in_the_title_only_when_the_url_does_not_carry_it() {
+        assert_eq!(
+            window_title("https://www.spotify.com/pair", Some("ABCD-1234")),
+            "Sign in to Spotify - code ABCD-1234 - Banana"
+        );
+        assert_eq!(
+            window_title("https://www.spotify.com/pair", None),
+            "Sign in to Spotify - Banana"
+        );
+        assert_eq!(
+            window_title("https://www.spotify.com/pair", Some("")),
+            "Sign in to Spotify - Banana"
+        );
+        assert_eq!(
+            window_title(
+                "https://accounts.spotify.com/oauth2/device/verify?code=ABCD-1234",
+                Some("ABCD-1234")
+            ),
+            "Sign in to Spotify - Banana",
+            "a verification URL that already carries the code needs no code in the title"
+        );
+    }
+
+    #[test]
+    fn profile_folder_and_cleanup_path_are_scoped() {
+        let app_data = Path::new("C:/Users/example/AppData/Local/Banana");
+        let profile = profile_dir(app_data);
+        assert_eq!(profile, app_data.join("WebView2").join("spotify-signin"));
+        assert!(is_profile_path(app_data, &profile));
+        assert!(!is_profile_path(app_data, app_data));
+        assert!(!is_profile_path(
+            app_data,
+            &app_data.join("WebView2").join("soundcloud-signin")
+        ));
+        assert!(!is_profile_path(app_data, Path::new("C:/Windows")));
+        let elsewhere = std::env::temp_dir().join("banana-spotify-signin-missing-profile-dir");
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        assert!(
+            remove_profile_dir(&elsewhere).is_ok(),
+            "a missing profile is already clean"
+        );
+        // A real folder inside the system temp dir is removed, as a finished sign-in removes its profile.
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("marker"), b"x").unwrap();
+        assert!(remove_profile_dir(&elsewhere).is_ok());
+        assert!(!elsewhere.exists());
+    }
+}
