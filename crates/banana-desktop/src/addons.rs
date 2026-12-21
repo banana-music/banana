@@ -18,7 +18,8 @@ use banana_addon::{
     Discovered, ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL,
     PlaybackState, ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView,
     catalog_view, discover, executable_path, hash_file, is_account_token, official, to_artist_view,
-    to_collection_summary_view, to_collection_view, to_track_meta, view, write_message,
+    to_collection_summary_view, to_collection_view, to_track_meta, version_at_least, view,
+    write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -70,9 +71,19 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
+/// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
+const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
 /// answer of a sign-in that ended without an account, as before.
 pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
+/// The first [`SIGN_IN_WINDOW_ADDON`] version that reads `signInWindow` in Banana's `hello`. Releases before it reject a
+/// `hello` with a field they do not know, so they never get it.
+pub const SIGN_IN_WINDOW_MIN_ADDON: &str = "0.2.0";
+
+/// Whether Banana's `hello` tells add-on `id` at manifest `version` that the sign-in window is there.
+pub fn offers_sign_in_window(id: &str, version: &str) -> bool {
+    id == SIGN_IN_WINDOW_ADDON && version_at_least(version, SIGN_IN_WINDOW_MIN_ADDON)
+}
 
 /// Where the web session captured in the sign-in window is kept between runs. On Windows that is Credential Manager
 /// under the add-on's own target (`soundcloud_signin::CredentialSessions`); tests use a fake, and without one nothing is
@@ -84,6 +95,9 @@ pub trait SessionStore: Send {
     fn read(&mut self) -> io::Result<Option<AccountToken>>;
     /// Disconnect and Uninstall: deletes the kept session and the sign-in window's browsing data.
     fn forget(&mut self) -> io::Result<()>;
+    /// Uninstall while the sign-in window is open: deletes the kept session only. The shell clears the window's
+    /// browsing data when it closes the window.
+    fn forget_saved(&mut self) -> io::Result<()>;
 }
 
 /// What the shell should do with the sign-in window, taken with [`Addons::take_sign_in_window`].
@@ -240,6 +254,8 @@ struct Running {
     waiting: Option<(u32, String)>,
     /// Set once an add-on with an account answered `hello`.
     account: Option<Account>,
+    /// Banana's `hello` said `signInWindow: true` ([`offers_sign_in_window`]).
+    sign_in_window: bool,
     /// Ids of recent plays: what an add-on still says about an old one is ignored.
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
@@ -747,15 +763,20 @@ impl Addons {
                 running.ask_account(AccountAction::SignIn, now);
             }
         } else if account.wait.is_some() || account.view.state == AccountState::SignedIn {
-            // An open sign-in window is closed and cleared by the shell; a session kept from before goes now.
-            let forget = account.window_ok && !account.wants_window();
-            if account.wait.is_some() {
+            // An open sign-in window is closed and cleared by the shell. A session kept from before is deleted first,
+            // and when that fails nothing changes: signing the add-on out would leave a session the next start brings
+            // back while Settings says signed out.
+            if account.window_ok && !account.wants_window() && self.forget_session().is_err() {
+                self.set_problem(id, SIGN_OUT_FAILED);
+                return self.views();
+            }
+            let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+                return self.views();
+            };
+            if let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some()) {
                 account.signed_out(None);
             }
             running.ask_account(AccountAction::SignOut, now);
-            if forget && self.forget_session().is_err() {
-                self.set_problem(id, SIGN_OUT_FAILED);
-            }
         }
         self.views()
     }
@@ -765,6 +786,13 @@ impl Addons {
         self.sessions
             .as_mut()
             .map_or(Ok(()), |sessions| sessions.forget())
+    }
+
+    /// Deletes the kept web session only, while an open sign-in window still uses its browsing data.
+    fn forget_saved_session(&mut self) -> io::Result<()> {
+        self.sessions
+            .as_mut()
+            .map_or(Ok(()), |sessions| sessions.forget_saved())
     }
 
     fn set_problem(&mut self, id: &str, problem: &'static str) {
@@ -830,7 +858,7 @@ impl Addons {
                 running.capabilities = capabilities;
                 if running.capabilities.contains(&Capability::Account) {
                     running.account = Some(Account {
-                        window_ok: id == SIGN_IN_WINDOW_ADDON,
+                        window_ok: running.sign_in_window,
                         ..Account::default()
                     });
                     running.ask_account(AccountAction::Status, now);
@@ -1237,13 +1265,24 @@ impl Addons {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
         if installed && !self.installing.iter().any(|one| one == id) {
+            // The session Banana kept for it goes first. When it cannot be deleted the add-on stays installed and
+            // running, so no session outlives it in Credential Manager; the user can try again. An open sign-in
+            // window's browsing data is cleared by the shell when it closes, once `take_sign_in_window` says so.
+            if id == SIGN_IN_WINDOW_ADDON {
+                let forgot = if self.window_shown.as_deref() == Some(id) {
+                    self.forget_saved_session()
+                } else {
+                    self.forget_session()
+                };
+                if forgot.is_err() {
+                    self.install_problems
+                        .insert(id.to_owned(), SESSION_NOT_REMOVED);
+                    out.extend(self.views());
+                    return out;
+                }
+            }
             self.install_problems.remove(id);
             out.extend(self.stop_now(id));
-            // The session Banana kept for it goes with the add-on. Best effort, like its folder below; an open sign-in
-            // window is closed and cleared by the shell once `take_sign_in_window` says so.
-            if id == SIGN_IN_WINDOW_ADDON {
-                let _ = self.forget_session();
-            }
             if self.enabled.turn_off(id) {
                 out.extend(self.save());
             }
@@ -1355,6 +1394,10 @@ impl Addons {
             .as_ref()
             .map(|manifest| manifest.provider.capabilities.clone())
             .unwrap_or_default();
+        let sign_in_window = found
+            .manifest
+            .as_ref()
+            .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
         let Launched {
             stdin,
             stdout,
@@ -1383,6 +1426,7 @@ impl Addons {
         let hello = HostMessage::Hello {
             protocol: PROTOCOL,
             banana: self.banana.clone(),
+            sign_in_window,
         };
         if !threads.iter().all(|&ok| ok) || writer.send(hello).is_err() {
             process.kill();
@@ -1401,6 +1445,7 @@ impl Addons {
             late: BTreeSet::new(),
             waiting: None,
             account: None,
+            sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
         })

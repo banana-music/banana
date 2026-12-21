@@ -37,9 +37,6 @@ pub const MAX_AUTH_URL_BYTES: usize = 500;
 pub const MAX_USER_CODE_CHARS: usize = 32;
 /// A web session token handed to an add-on, in bytes.
 pub const MAX_ACCOUNT_TOKEN_BYTES: usize = 4096;
-/// The first released Banana version that opens the sign-in window and sends `accountToken`. Development builds report
-/// `0.0.0` and are treated as supporting it. Update this when the feature ships in a numbered release.
-pub const SIGN_IN_WINDOW_MIN_BANANA: &str = "0.0.1";
 
 /// A web session token on its way to an add-on. It zeroizes its bytes when dropped and never shows them in `Debug`.
 /// It serializes as a plain JSON string inside `accountToken`, and that frame goes only to the add-on's standard input.
@@ -95,11 +92,8 @@ pub fn version_at_least(version: &str, minimum: &str) -> bool {
     have >= need
 }
 
-/// True when the Banana version in the add-on's `hello` can open the sign-in window and send `accountToken`.
-/// `0.0.0` is a development build from the tree that carries the handshake, so it counts as supporting it.
-pub fn host_supports_sign_in_window(banana: &str) -> bool {
-    let version = banana.trim();
-    version == "0.0.0" || version_at_least(version, SIGN_IN_WINDOW_MIN_BANANA)
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Whether `url` may be shown as a sign-in link and opened in the user's browser: `https`, a host with no user name in
@@ -137,6 +131,10 @@ pub enum HostMessage {
     Hello {
         protocol: u32,
         banana: String,
+        /// True when Banana will open its sign-in window for this add-on and send `accountToken`. Sent only as `true`
+        /// and left out otherwise, so an add-on that rejects unknown fields reads the same `hello` as before.
+        #[serde(skip_serializing_if = "is_false")]
+        sign_in_window: bool,
     },
     Search {
         id: u32,
@@ -533,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn version_gate_accepts_development_builds_and_numbered_versions_from_the_minimum() {
+    fn version_at_least_compares_numbered_versions() {
         for good in [
             ("0.0.1", "0.0.1"),
             ("0.5.0-beta.1", "0.0.1"),
@@ -553,21 +551,26 @@ mod tests {
         ] {
             assert!(!version_at_least(bad.0, bad.1), "{bad:?}");
         }
-        assert!(host_supports_sign_in_window("0.0.0"));
-        assert!(host_supports_sign_in_window("0.0.1"));
-        assert!(host_supports_sign_in_window("1.2.3"));
-        assert!(!host_supports_sign_in_window("0.0.0.1"));
-        assert!(!host_supports_sign_in_window("unknown"));
-        assert!(!host_supports_sign_in_window(""));
-        // The gate is about the host's version in hello, which older hosts still send as before.
-        let hello = HostMessage::Hello {
-            protocol: PROTOCOL,
-            banana: "0.0.0.1".into(),
+    }
+
+    #[test]
+    fn hello_says_sign_in_window_only_when_banana_offers_it() {
+        let hello = |sign_in_window| {
+            serde_json::to_value(HostMessage::Hello {
+                protocol: PROTOCOL,
+                banana: "0.0.0".into(),
+                sign_in_window,
+            })
+            .unwrap()
         };
-        let value = serde_json::to_value(&hello).unwrap();
-        assert_eq!(value["type"], "hello");
-        assert!(!host_supports_sign_in_window(
-            value["banana"].as_str().unwrap()
-        ));
+        assert_eq!(
+            hello(true),
+            serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0", "signInWindow": true})
+        );
+        // Left out, not false: add-ons that reject unknown fields get exactly the hello they always did.
+        assert_eq!(
+            hello(false),
+            serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+        );
     }
 }

@@ -44,7 +44,7 @@ A newly installed add-on is off. After any update, an add-on that was on shows `
 
 ## Uninstalling
 
-**Uninstall** stops the add-on, drops it from `addons.json`, deletes its folder and removes its AppContainer profile with the data in it, such as a sign-in. It works for every installed add-on, including one copied by hand. If the folder cannot be moved, the add-on stays listed and turned off.
+**Uninstall** stops the add-on, drops it from `addons.json`, deletes its folder and removes its AppContainer profile with the data in it, such as a sign-in. It works for every installed add-on, including one copied by hand. If the folder cannot be moved, the add-on stays listed and turned off. For the official SoundCloud add-on, Banana first deletes the session it kept in Credential Manager. If that fails, the uninstall stops there and the row shows `sessionNotRemoved` (see [the SoundCloud sign-in window](#the-soundcloud-sign-in-window)).
 
 Deleting the folder by hand does the same the next time Banana reads the add-on folders (at start, when Settings opens or when a switch changes). This also happens for an add-on that was turned off before its folder was deleted. A folder that still exists but was not read (past the limit of 16) keeps its entry.
 
@@ -121,7 +121,7 @@ Banana to the add-on:
 
 | `type` | Fields | Answer |
 |---|---|---|
-| `hello` | `protocol: 1`, `banana` (Banana's version) | `hello` |
+| `hello` | `protocol: 1`, `banana` (Banana's version); `signInWindow: true` only when Banana offers its sign-in window to this add-on (see below), otherwise left out | `hello` |
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
 | `accountToken` | `id`, `token` (1 to 4096 printable ASCII bytes): a web session from Banana's sign-in window. Only for `soundcloud-web`, and only after it asked for the window | `account` or `error` |
@@ -161,15 +161,15 @@ A sign-in happens in the user's own browser, so the add-on never sees their pass
 
 #### The SoundCloud sign-in window
 
-SoundCloud has no device-code sign-in, so the official SoundCloud add-on (`soundcloud-web`) can ask Banana to open SoundCloud's own sign-in page in a window of Banana's. The add-on offers this only when Banana's version in `hello` supports it (`host_supports_sign_in_window`; development builds report `0.0.0` and do). Banana opens the window for that add-on id only. Any other add-on that asks gets the answer of a sign-in that ended without an account.
+SoundCloud has no device-code sign-in, so the official SoundCloud add-on (`soundcloud-web`) can ask Banana to open SoundCloud's own sign-in page in a window of Banana's. Banana's `hello` says it can with `signInWindow: true`, and the add-on offers the window only when that field is there. Banana sends the field only to `soundcloud-web` at version 0.2.0 or later (`SIGN_IN_WINDOW_MIN_ADDON`), because earlier releases refuse a `hello` with a field they do not know. Every other add-on, and an earlier SoundCloud release, gets the same `hello` as before, and a Banana without the window never sends the field, so the add-on keeps its old behavior there. Banana opens the window only for an add-on it sent the field to. Any other add-on that asks gets the answer of a sign-in that ended without an account.
 
 1. The user clicks Sign in and Banana sends `signIn`. The add-on answers `signedIn: false, signInWindow: true`, with no `authUrl` or `userCode`.
 2. Banana opens the sign-in window. Settings shows the sign-in as waiting, with `account.window: true` and no link or code. `openAddonSignIn` brings the window to the front. Banana does not ask the add-on anything while the window is open.
-3. The window has its own WebView2 profile (`%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin`), with no Banana bridge or IPC. Top-level navigation stays on HTTPS `soundcloud.com` hosts, downloads are refused, and devtools and the context menu are off. A social button's popup opens in a second web view on the same profile, in a small window Banana owns. That popup may visit any HTTPS host, cannot download or open more popups, and goes away when it calls `window.close()` or the user closes it. Email sign-in needs no popup.
+3. The window has its own WebView2 profile (`%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin`), with no Banana bridge or IPC. Top-level navigation stays on HTTPS `soundcloud.com` hosts, downloads are refused, and devtools and the context menu are off. It has Banana's app icon, opens at 1000x860 (shrunk to fit the screen's work area), and its WebView2 environment starts with `--hide-scrollbars`, because SoundCloud's page always shows a vertical scrollbar otherwise; the wheel and keyboard still scroll. A social button's popup opens in a second web view on the same profile, in a small window Banana owns. That popup may visit any HTTPS host, cannot download or open more popups, and goes away when it calls `window.close()` or the user closes it. Email sign-in needs no popup.
 4. When SoundCloud sets a new `oauth_token` cookie in that profile, Banana closes the window, deletes the profile folder and sends the value to the add-on in `accountToken` over its standard input. The add-on checks it and answers with `account`: `signedIn: true` with `display`, or `signedIn: false` when the session does not work (the sign-in failed).
 5. Only after `signedIn: true` does Banana keep the session, in Windows Credential Manager under `Banana.Addon.soundcloud-web.Session`. At the next start, when the add-on answers its first `status` with `signedIn: false, signInWindow: true`, Banana offers the kept session once in `accountToken`. If the add-on refuses it, Banana deletes it and the account is signed out. If the check gets no answer, the session is kept for the next start.
 
-Closing the window by hand cancels the sign-in with no problem shown. A window that cannot open ends it with `signInFailed`. Cancel in Settings, the 10-minute limit, or the add-on stopping close the window and clear its profile. Sign out and uninstalling the add-on delete the kept session and the profile folder. The token never reaches the page or the log, and its `Debug` output is redacted.
+Closing the window by hand cancels the sign-in with no problem shown. A window that cannot open ends it with `signInFailed`. Cancel in Settings, the 10-minute limit, or the add-on stopping close the window and clear its profile. Sign out and uninstalling the add-on delete the kept session and the profile folder, and the session goes first. If it cannot be deleted, nothing else happens. Sign out leaves the account signed in with `signOutFailed`, and the add-on is not told to sign out. Uninstall leaves the add-on installed and running, with the row problem `sessionNotRemoved`. Either way, no session is left in Credential Manager for a later start to bring back while Settings says signed out. Uninstalling while the window is open deletes only the kept session, and the profile is cleared when Banana closes the window. The token never reaches the page or the log, and its `Debug` output is redacted.
 
 ### Playing
 

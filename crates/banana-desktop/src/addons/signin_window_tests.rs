@@ -12,6 +12,10 @@ const ADDON: &str = SIGN_IN_WINDOW_ADDON;
 struct Kept {
     saved: Option<String>,
     forgets: usize,
+    /// Deletes that kept the browsing data, for an open window.
+    saved_only: usize,
+    /// Deleting fails, as when Credential Manager refuses.
+    stuck: bool,
 }
 
 #[derive(Clone, Default)]
@@ -31,6 +35,28 @@ impl FakeSessions {
     fn forgets(&self) -> usize {
         self.0.lock().unwrap().forgets
     }
+
+    fn saved_only(&self) -> usize {
+        self.0.lock().unwrap().saved_only
+    }
+
+    fn stuck(&self, stuck: bool) {
+        self.0.lock().unwrap().stuck = stuck;
+    }
+
+    fn delete(&self, saved_only: bool) -> io::Result<()> {
+        let mut kept = self.0.lock().unwrap();
+        if kept.stuck {
+            return Err(io::Error::other("Credential Manager refused"));
+        }
+        kept.saved = None;
+        if saved_only {
+            kept.saved_only += 1;
+        } else {
+            kept.forgets += 1;
+        }
+        Ok(())
+    }
 }
 
 impl SessionStore for FakeSessions {
@@ -44,11 +70,20 @@ impl SessionStore for FakeSessions {
     }
 
     fn forget(&mut self) -> io::Result<()> {
-        let mut kept = self.0.lock().unwrap();
-        kept.saved = None;
-        kept.forgets += 1;
-        Ok(())
+        self.delete(false)
     }
+
+    fn forget_saved(&mut self) -> io::Result<()> {
+        self.delete(true)
+    }
+}
+
+/// Sets the installed manifest version of add-on `id` before it starts.
+fn set_version(harness: &Harness, id: &str, version: &str) {
+    let path = harness.folder(id).join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["version"] = json!(version);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 }
 
 /// Signed out, and able to take a session from the window: every account answer says so. A session is good only when
@@ -82,10 +117,21 @@ fn account_for<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
     account_of(out, id)
 }
 
-/// The add-on `id` turned on with `sessions`, after its first account answer.
+/// The add-on `id`, at the first version that reads `signInWindow`, turned on with `sessions`.
 fn started(tag: &str, id: &str, behavior: Behavior, sessions: &FakeSessions) -> Harness {
+    started_at(tag, id, SIGN_IN_WINDOW_MIN_ADDON, behavior, sessions)
+}
+
+fn started_at(
+    tag: &str,
+    id: &str,
+    version: &str,
+    behavior: Behavior,
+    sessions: &FakeSessions,
+) -> Harness {
     let source = if id == ADDON { "soundcloud" } else { "other" };
     let mut harness = Harness::new(tag, &[(id, source, behavior)]);
+    set_version(&harness, id, version);
     harness.addons.sessions = Some(Box::new(sessions.clone()));
     harness.addons.start(harness.now);
     harness.switch(id, true);
@@ -323,4 +369,116 @@ fn uninstalling_the_soundcloud_add_on_deletes_its_kept_session() {
     harness.until(has_account(AccountState::SignedIn));
     harness.request(AddonRequest::Uninstall { id: ADDON.into() });
     assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
+    assert!(!harness.folder(ADDON).exists());
+}
+
+#[test]
+fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
+    assert!(offers_sign_in_window(ADDON, "0.2.0"));
+    assert!(offers_sign_in_window(ADDON, "1.0.0"));
+    assert!(!offers_sign_in_window(ADDON, "0.1.2"));
+    assert!(!offers_sign_in_window(ADDON, "not-a-version"));
+    assert!(!offers_sign_in_window("other-web", "0.2.0"));
+
+    let hello_of = |harness: &Harness| harness.spy.hellos.lock().unwrap()[0].clone();
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-hello", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    assert_eq!(
+        hello_of(&harness),
+        json!({"type": "hello", "protocol": 1, "banana": "0.0.0", "signInWindow": true})
+    );
+
+    // A SoundCloud release from before gets the hello it always did, and a window answer from it is a failed sign-in.
+    let mut harness = started_at("window-hello-old", ADDON, "0.1.2", window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    assert_eq!(
+        hello_of(&harness),
+        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+    );
+    let out = sign_in(&mut harness, ADDON);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem, account.window),
+        (AccountState::SignedOut, Some("signInFailed"), false)
+    );
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+
+    // Another add-on at the same version never hears of it.
+    let harness = started("window-hello-other", "other-web", window_flow, &sessions);
+    let hellos = || harness.spy.hellos.lock().unwrap().len();
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while hellos() == 0 && Instant::now() < give_up {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        hello_of(&harness),
+        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+    );
+}
+
+#[test]
+fn a_disconnect_that_cannot_delete_the_kept_session_leaves_the_account_signed_in() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("window-disconnect-stuck", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedIn));
+
+    sessions.stuck(true);
+    let out = ask(&mut harness, false);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedIn, Some("signOutFailed"))
+    );
+    // The add-on was not told to sign out, so Settings and the add-on still agree.
+    settle(&mut harness);
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
+
+    // Once the delete works, Disconnect goes through.
+    sessions.stuck(false);
+    ask(&mut harness, false);
+    let out = harness.until(has_account(AccountState::SignedOut));
+    assert_eq!(account_for(&out, ADDON).unwrap().problem, None);
+    assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
+}
+
+#[test]
+fn an_uninstall_that_cannot_delete_the_kept_session_keeps_the_add_on() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("window-uninstall-stuck", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedIn));
+
+    sessions.stuck(true);
+    let out = harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(
+        state_of(&out, ADDON),
+        Some((AddonState::On, Some("sessionNotRemoved")))
+    );
+    assert!(harness.folder(ADDON).exists());
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
+
+    sessions.stuck(false);
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert!(!harness.folder(ADDON).exists());
+    assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
+}
+
+#[test]
+fn uninstalling_with_the_window_open_deletes_only_the_kept_session() {
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-uninstall-open", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    sign_in(&mut harness, ADDON);
+    assert!(matches!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Open(_))
+    ));
+
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!((sessions.saved_only(), sessions.forgets()), (1, 0));
+    assert!(!harness.folder(ADDON).exists());
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Close)
+    );
 }

@@ -43,8 +43,7 @@ pub use protocol::{
     AccountAction, AccountNeed, AccountToken, AddonMessage, ErrorCode, FrameError, FrameReader,
     HostMessage, MAX_ACCOUNT_TOKEN_BYTES, MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT,
     MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS, MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState,
-    SIGN_IN_WINDOW_MIN_BANANA, encode_frame, host_supports_sign_in_window, is_account_token,
-    is_sign_in_url, version_at_least, write_message,
+    encode_frame, is_account_token, is_sign_in_url, version_at_least, write_message,
 };
 pub use store::{
     AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,

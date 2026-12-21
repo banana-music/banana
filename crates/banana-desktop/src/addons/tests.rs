@@ -102,6 +102,8 @@ struct Spy {
     launches: AtomicUsize,
     live: AtomicUsize,
     removed: Mutex<Vec<String>>,
+    /// Every `hello` Banana sent, as the add-on read it.
+    hellos: Mutex<Vec<Value>>,
 }
 
 struct FakeLauncher {
@@ -163,11 +165,15 @@ impl Launcher for FakeLauncher {
         let (stderr, mut err_out) = io::pipe()?;
         let ended = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&ended);
+        let spy = Arc::clone(&self.spy);
         thread::spawn(move || {
             let _ = err_out.write_all(b"noise the host throws away\n");
             while let Some(message) = read_frame(&mut from_banana) {
                 if message["type"] == "shutdown" {
                     break;
+                }
+                if message["type"] == "hello" {
+                    spy.hellos.lock().unwrap().push(message.clone());
                 }
                 for answer in behavior(&message) {
                     if !write_frame(&mut to_banana, &answer) {
