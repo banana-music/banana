@@ -111,11 +111,36 @@ fn started_at(
     behavior: Behavior,
     sessions: &FakeSessions,
 ) -> Harness {
+    started_as(tag, id, version, behavior, sessions, true)
+}
+
+/// `release` records the folder as the signed release Banana installed, as the installer does after its checks; false
+/// leaves it a folder copied in by hand.
+fn started_as(
+    tag: &str,
+    id: &str,
+    version: &str,
+    behavior: Behavior,
+    sessions: &FakeSessions,
+    release: bool,
+) -> Harness {
     let source = if id == ADDON { "soundcloud" } else { "other" };
     let mut harness = Harness::new(tag, &[(id, source, behavior)]);
     set_version(&harness, id, version);
     harness.addons.sessions = Some(Box::new(sessions.clone()));
     harness.addons.start(harness.now);
+    if release {
+        let folder = harness.folder(id);
+        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+        let package = banana_addon::folder_digest(&folder).unwrap();
+        harness.addons.enabled.mark_verified(
+            id,
+            banana_addon::Release {
+                executable,
+                package,
+            },
+        );
+    }
     harness.switch(id, true);
     harness
 }
@@ -326,6 +351,50 @@ fn only_the_official_soundcloud_add_on_gets_the_window() {
             .sign_in_token("other-web", AccountToken::new(GOOD), harness.now)
             .is_empty()
     );
+    assert_eq!(
+        (sessions.saved().as_deref(), sessions.forgets()),
+        (Some(GOOD), 0)
+    );
+}
+
+#[test]
+fn a_hand_copied_soundcloud_add_on_gets_no_window_and_no_session() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started_as(
+        "window-copied",
+        ADDON,
+        SIGN_IN_WINDOW_MIN_ADDON,
+        window_flow,
+        &sessions,
+        false,
+    );
+    // It runs, as any add-on the user turned on, but not as the signed release.
+    harness.until(|out| {
+        account_for(out, ADDON).is_some_and(|account| account.state == AccountState::SignedOut)
+    });
+    assert!(!harness.addons.is_verified(ADDON));
+    // The kept session was not offered at start: still there, never deleted, and the account stays signed out.
+    settle(&mut harness);
+    assert_eq!(
+        (sessions.saved().as_deref(), sessions.forgets()),
+        (Some(GOOD), 0)
+    );
+    // Its signInWindow answer ends without an account, and no window opens.
+    let out = sign_in(&mut harness, ADDON);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem, account.window),
+        (AccountState::SignedOut, Some("signInFailed"), false)
+    );
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+    // A session from the shell for it is ignored and never reaches its standard input.
+    assert!(
+        harness
+            .addons
+            .sign_in_token(ADDON, AccountToken::new(GOOD), harness.now)
+            .is_empty()
+    );
+    settle(&mut harness);
     assert_eq!(
         (sessions.saved().as_deref(), sessions.forgets()),
         (Some(GOOD), 0)

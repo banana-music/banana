@@ -274,7 +274,8 @@ struct Running {
     waiting: Option<(u32, String)>,
     /// Set once an add-on with an account answered `hello`.
     account: Option<Account>,
-    /// Banana's `hello` said `signInWindow: true` ([`offers_sign_in_window`]).
+    /// Banana's `hello` said `signInWindow: true`: the signed release (`verified`) of an add-on that reads it
+    /// ([`offers_sign_in_window`]).
     sign_in_window: bool,
     /// Ids of recent plays: what an add-on still says about an old one is ignored.
     plays: BTreeSet<u32>,
@@ -840,7 +841,12 @@ impl Addons {
             // The shell closed the window itself.
             self.window_shown = None;
         }
-        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+        let Some(running) = self
+            .slots
+            .get_mut(id)
+            .and_then(|s| s.running.as_mut())
+            .filter(|running| running.verified && running.sign_in_window)
+        else {
             return Vec::new();
         };
         let Some(account) = running.account.as_mut().filter(|a| a.wants_window()) else {
@@ -1679,10 +1685,13 @@ impl Addons {
             .as_ref()
             .map(|manifest| manifest.provider.capabilities.clone())
             .unwrap_or_default();
-        let sign_in_window = found
-            .manifest
-            .as_ref()
-            .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
+        // The window, and the session it captures or keeps, are only for the signed official release: a folder copied in
+        // by hand with the official id gets neither, so it never sees the user's SoundCloud session.
+        let sign_in_window = verified
+            && found
+                .manifest
+                .as_ref()
+                .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
         let Launched {
             stdin,
             stdout,
