@@ -473,6 +473,11 @@ fn uninstalling_with_the_window_open_waits_for_the_window_and_stops_if_its_data_
     );
     assert_eq!(sessions.forgets(), 0);
     assert!(harness.folder(ADDON).exists());
+    // Asked again while the Close is on its way to the shell: it still waits.
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(harness.addons.take_sign_in_window(), None);
+    assert_eq!(sessions.forgets(), 0);
+    assert!(harness.folder(ADDON).exists());
 
     // The shell closed it, but its folder is still locked: the add-on stays, and says why.
     sessions.stuck(true);
@@ -493,6 +498,38 @@ fn uninstalling_with_the_window_open_waits_for_the_window_and_stops_if_its_data_
     // Trying again once the folder can go removes everything.
     sessions.stuck(false);
     harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(sessions.forgets(), 1);
+    assert!(!harness.folder(ADDON).exists());
+}
+
+#[test]
+fn an_uninstall_after_cancel_waits_for_the_close_already_on_its_way() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started(
+        "window-uninstall-after-cancel",
+        ADDON,
+        window_flow,
+        &sessions,
+    );
+    harness.until(has_account(AccountState::SignedIn));
+    ask(&mut harness, false);
+    harness.until(has_account(AccountState::SignedOut));
+    sessions.0.lock().unwrap().forgets = 0;
+    sign_in(&mut harness, ADDON);
+    harness.addons.take_sign_in_window();
+    // Cancel in Settings: the Close goes out, and the shell has not answered yet.
+    ask(&mut harness, false);
+    assert_eq!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Close)
+    );
+
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(sessions.forgets(), 0);
+    assert!(harness.folder(ADDON).exists());
+
+    harness.addons.sign_in_window_cleared(harness.now);
     assert_eq!(sessions.forgets(), 1);
     assert!(!harness.folder(ADDON).exists());
 }

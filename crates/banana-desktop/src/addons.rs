@@ -189,6 +189,8 @@ pub struct Addons {
     window_shown: Option<String>,
     /// Set when the user asked to see the open sign-in window again.
     window_raise: bool,
+    /// Set when the shell was told to close the sign-in window, until it says the window is gone.
+    window_closing: bool,
     /// An Uninstall that waits for the open sign-in window to close and its profile folder to be cleared.
     uninstall_after_window: Option<String>,
     /// The kept web session of [`SIGN_IN_WINDOW_ADDON`]. None in tests of the rest.
@@ -600,6 +602,7 @@ impl Addons {
             open_link: None,
             window_shown: None,
             window_raise: false,
+            window_closing: false,
             uninstall_after_window: None,
             sessions: None,
             play: None,
@@ -702,6 +705,7 @@ impl Addons {
             (Some(id), Some(_)) if raise => Some(SignInWindowCommand::Open(id)),
             (None, Some(_)) => {
                 self.window_shown = None;
+                self.window_closing = true;
                 Some(SignInWindowCommand::Close)
             }
             _ => None,
@@ -757,6 +761,7 @@ impl Addons {
     /// tried to. An Uninstall that waited for the window goes on now, and deletes the kept session and the profile
     /// folder like any other.
     pub fn sign_in_window_cleared(&mut self, now: Instant) -> Vec<Outbound> {
+        self.window_closing = false;
         self.finish_uninstall_after_window(now)
     }
 
@@ -1323,9 +1328,13 @@ impl Addons {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
         if installed && !self.installing.iter().any(|one| one == id) {
-            // An open sign-in window still uses its profile folder. Its sign-in is cancelled, the shell closes it and
-            // clears the folder, and the uninstall goes on from `sign_in_window_cleared` with the checks below.
-            if id == SIGN_IN_WINDOW_ADDON && self.window_shown.as_deref() == Some(id) {
+            // An open or still closing sign-in window uses its profile folder. Its sign-in is cancelled, the shell
+            // closes it and clears the folder, and the uninstall goes on from `sign_in_window_cleared` with the checks
+            // below. A repeated Uninstall meanwhile keeps waiting.
+            let window_busy = self.window_shown.as_deref() == Some(id)
+                || self.window_closing
+                || self.uninstall_after_window.is_some();
+            if id == SIGN_IN_WINDOW_ADDON && window_busy {
                 self.end_window_sign_in(id, None);
                 self.uninstall_after_window = Some(id.to_owned());
                 out.extend(self.views());
