@@ -6,6 +6,7 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ canCatalogSearch,
  canProviderBrowse,
  canProviderSearch,
  onAddons,
@@ -577,6 +578,55 @@ test('going back to a query without songs says it is searching until its artists
     assert.match(done, /No results/);
     assert.doesNotMatch(done, /Searching SoundCloud/);
    }
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('an add-on without catalogSearch (0.2.0) searches as before even on a Banana that can ask for artists', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ resetAddons();
+ const asked = [];
+ let nextId = 950, songsId = 0;
+ const songs = (tracks, failed = false) => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed, tracks}});
+ const track = {identity: {soundCloud: 'https://soundcloud.com/uploader/plain'}, title: 'Plain', artist: 'uploader', durationMs: 1000};
+ try {
+  await withBridge({
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return ++nextId; }
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse'], disclaimer: 'x', state: 'on'}]});
+   assert.equal(canCatalogSearch('soundcloud'), false);
+   selectSource('soundcloud');
+   for (const [q, tracks, shown] of [['plain', [track], /data-song=/], ['plain nothing', [], /No results/]]) {
+    setRoute({name: 'search', q});
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs(tracks);
+    // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
+    const done = viewSearch(q);
+    assert.match(done, shown);
+    assert.doesNotMatch(done, /Searching SoundCloud|Could not|data-sc-ref=/);
+    t.mock.timers.tick(40000);
+    assert.equal(viewSearch(q), done);
+   }
+   // Going back to a kept answer asks for nothing.
+   setRoute({name: 'search', q: 'plain'});
+   t.mock.timers.tick(250);
+   assert.match(viewSearch('plain'), /data-song=/);
+   assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
+   // A failed search is tried again as a search, as before.
+   setRoute({name: 'search', q: 'plain broken'});
+   viewSearch('plain broken');
+   t.mock.timers.tick(250);
+   songs([], true);
+   assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
+   searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+   t.mock.timers.tick(250);
+   assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
  } finally {
   setRoute({name: 'home'});
