@@ -13,7 +13,7 @@ import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
-import {S, album, albumTitle, artistName, curSong, song, store} from '../state.js';
+import {S, album, albumTitle, artistName, curSong, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover, patchRows, scheduleDemand} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -223,8 +223,10 @@ function patchNP() {
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
+ // A SoundCloud song has an id of its own for every queue entry, so a search or Liked songs row knows it by its link.
+ const link = scTrackLink(song(id)), ids = link ? [id, 'sc.search.' + link, 'scLike:' + link] : [id];
  // A merged search row lists every version it stands for, and counts as playing when any of them plays.
- $$('[data-song]').forEach(el => { const on = !!id && (el.dataset.song === id || (el.dataset.versions || '').split(' ').includes(id)); el.classList.toggle('playing', on); });
+ $$('[data-song]').forEach(el => { const on = !!id && (ids.includes(el.dataset.song) || (el.dataset.versions || '').split(' ').some(v => ids.includes(v))); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
  // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
  $$('.bn-np').forEach(m => {

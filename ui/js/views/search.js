@@ -5,15 +5,15 @@ import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, sug
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
 import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
-import {artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
+import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scheduleProviderSearch} from '../addons.js';
-import {MESSAGES, SC, addLink, looksLikeSoundCloud, linkPanel, resetLink, scLogo} from '../soundcloud.js';
+import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
+import {looksLikeSoundCloud, linkPanel, resetLink, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -28,6 +28,14 @@ function searchText(q) {
  const p = parseSearchQuery(q);
  if (p.lyrics) return '';
  return p.freeText;
+}
+/* An add-on is asked for the ordinary text and for the title: and artist: values, which every service can find songs by.
+   Its answer is then filtered here like the songs of any other source. */
+const PROVIDER_FIELDS = ['artist', 'title'];
+function providerText(q) {
+ const p = parseSearchQuery(q);
+ if (p.lyrics) return '';
+ return [p.freeText, ...p.fields.filter(t => PROVIDER_FIELDS.includes(t.field)).map(t => t.value)].filter(Boolean).join(' ');
 }
 // The stacked layers mark of "All sources" in the source list (ALL_ICON in the design board).
 const ALL_ICON = 'M12 2 2 7l10 5 10-5-10-5zM2 12l10 5 10-5-2.2-1.1L12 14.8 4.2 10.9zM2 17l10 5 10-5-2.2-1.1L12 19.8 4.2 15.9z';
@@ -72,7 +80,7 @@ const lenOf = s => s && s.durationMs > 0 ? s.durationMs / 1000 : null;
    can read its metadata without leaking into the local library. Stale entries are evicted when results change. */
 function providerSearchSong(providerSrc, track) {
  if (providerSrc === 'soundcloud') {
-  const id = 'sc.search.' + track.link;
+  const id = scSearchId(track.link);
   const s = Lib.songs.get(id) || {id, transient: true};
   Object.assign(s, {
    transient: true,
@@ -83,7 +91,7 @@ function providerSearchSong(providerSrc, track) {
    albumName: track.album || '',
    durationMs: track.durationMs || 0,
    identity: {soundCloud: track.link},
-   art: null,
+   art: track.art,
    sc: {link: track.link, sound: null}
   });
   Lib.songs.set(id, s);
@@ -140,7 +148,7 @@ function catalog(q) {
  for (const a of Lib.artists.values()) artists.push({...a, srcs:['local'], pop:popularity.get('artist:'+a.id)||0, genres:[...(artistGenres.get(a.id) || [])]});
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, genres:genresOf(p.songIds), src:'library', pop:6});
  const data = {songs, albums, artists, playlists};
- const providerTerm = searchText(q);
+ const providerTerm = providerText(q);
  const keepProviderIds = new Set();
  if (providerTerm) {
   for (const providerSrc of activeProviderSourcesFor(source)) {
@@ -257,7 +265,7 @@ function picture(x) {
  if (Array.isArray(x.art)) return artHtml({cover:[({bust:'avatar',diag:'slope',sun:'sunset'})[x.art[0]] || x.art[0], ...x.art.slice(1)]});
  if (x.kind === 'song') {
   const s = song(x.id);
-  if ((s?.providerSearch || addonSong(s)) && !s.art) {
+  if ((s?.providerSearch || addonSong(s)) && (!s.art || artBroken(s.art))) {
    const mark = logo(s.providerSource || s.service || 'soundcloud', 24);
    if (mark) return '<span class="art scArtFallback" aria-hidden="true">' + mark + '</span>';
   }
@@ -272,15 +280,12 @@ function picture(x) {
 function subtitle(x, top) {
  if (x.kind === 'artist') return top ? x.srcs.map(sourceName).join(', ') : 'Artist';
  if (x.kind === 'playlist') return [x.src === 'library' ? 'Your playlist' : x.owner ? 'By ' + x.owner : '', x.total != null ? plural(x.total,'song','songs') : 'Playlist'].filter(Boolean).join(' · ');
- if (x.kind === 'song' && song(x.id)?.sc) return 'Uploaded by ' + x.artist;
  return [x.artist,x.year].filter(Boolean).join(' · ');
 }
 function action(x, play) {
  const local = x.localId && source==='local';
  const id = esc(local?x.localId:x.id), key = `data-fk="find-${x.kind}-${id}-${play}"`;
  if (x.kind === 'song') {
-  const scUrl = song(x.id)?.sc?.link;
-  if (scUrl) return `${key} data-act="scSearchAdd" data-link="${esc(scUrl)}"`;
   return `${key} data-act="playTop" data-ctx="search" data-id="${id}"`;
  }
  if (x.ref && !local) {
@@ -329,6 +334,8 @@ export function applySearchTopGlow(root) {
  const glow = glowColor(accent);
  if (glow) hero.style.setProperty('--glow', glow);
 }
+/* The More menu has something to do for every song but a result of a source Banana cannot play yet. */
+const hasMenu = s => !!s && (!!s.sc || !s.providerSearch);
 function card(x, top = false) {
  const rawName = x.name || x.title || '';
  const name = esc(rawName), yours = x.src === 'library';
@@ -340,29 +347,28 @@ function card(x, top = false) {
   : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
    ? cover[2]
    : (coverTint(src) || '#766243');
- const meta = '<span class="ellipsis">' + esc(subtitle(x,top)) + '</span>';
+ // The card is one button, so a SoundCloud uploader here gets the artist menu on right-click rather than a link of its own.
+ const scName = x.kind === 'song' && song(x.id)?.sc ? artistName(song(x.id)) : '';
+ const meta = '<span class="ellipsis"' + (scName ? ' data-artist-name="' + esc(scName) + '"' : '') + '>' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
- const topScLink = topSong?.sc?.link || null;
- const topScFeedback = topScLink && SC.link === topScLink && SC.state !== 'idle'
-  ? '<span class="findScMsg" role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</span>'
-  : '';
- const topScBar = topScLink
-  ? '<div class="findScBar">' + scLogo(topScLink, 'Open ' + rawName + ' on SoundCloud', '', true)
-   + '<a class="textlink findScLink" href="' + esc(topScLink) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
-   + '<button class="btn ghost findScAdd" data-act="scSearchAdd" data-link="' + esc(topScLink) + '"' + (SC.state === 'adding' ? ' disabled' : '') + '>Add to queue</button>'
-   + topScFeedback + '</div>'
-  : '';
+ const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
- const canMore = x.kind === 'song' ? !!(topSong && !topSong.sc && !topSong.providerSearch) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}${topScLink ? ' scTop' : ''}" data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
+ const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong><span class="findMeta">${top ? '<b>'+cap(x.kind)+'</b>' : ''}${!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta}</span>
+ <strong class="ellipsis">${name}</strong>${line}
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
- ${topScBar}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
+}
+/* A SoundCloud uploader has no page in Banana yet: a click searches for the name, and a right-click or More on it opens the
+   artist menu (rowMenus.js reads data-artist-name). */
+function scArtistHtml(s) {
+ const name = artistName(s);
+ if (!name) return '';
+ return '<button class="textlink" data-act="findArtist" data-id="' + esc(name) + '" data-artist-name="' + esc(name) + '" aria-label="Search for ' + esc(name) + '">' + esc(name) + '</button>';
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
 const versionsAttr = x => x.versions && x.versions.length > 1 ? ` data-versions="${esc(x.versions.map(v => v.id).join(' '))}"` : '';
@@ -370,24 +376,11 @@ function rows(list, full) {
  const head = full ? '<div class="findRow findHead"><span>#</span><span>Title</span><span class="findAlbum">Album</span><span>Time</span></div>' : '';
  return `<div class="findRows ${full?'full':''}">${head}` + list.map((x,i) => {
   const s = song(x.id);
-  const scUrl = s?.sc?.link || null;
-  const scFeedback = scUrl && SC.link === scUrl && SC.state !== 'idle'
-   ? '<span class="findScMsg" role="status">' + esc(MESSAGES[SC.error || SC.state]) + '</span>'
-   : '';
-  const scMeta = scUrl
-   ? logos(x) + '<span class="ellipsis">Uploaded by ' + esc(x.artist) + '</span>'
-    + scLogo(scUrl, 'Open ' + x.title + ' on SoundCloud', '', true)
-    + '<a class="textlink findScLink" href="' + esc(scUrl) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a>'
-    + scFeedback
-   : logos(x) + '<span class="ellipsis">' + (s ? artistLinkHtml(s) : esc(x.artist)) + '</span>';
-  const scAddBtn = scUrl
-   ? '<button class="btn ghost findScAdd" data-act="scSearchAdd" data-link="' + esc(scUrl) + '"' + (SC.state === 'adding' ? ' disabled' : '') + '>Add to queue</button>'
-   : '';
-  const acts = scUrl ? scAddBtn : (likeableSong(s) ? heartBtn(x.id) : '') + (s && !s.sc && !s.providerSearch ? overflowBtn(x.title || s.title) : '');
-  return `<div class="findRow${scUrl ? ' scRow' : ''}" data-song="${esc(x.id)}"${versionsAttr(x)}>
+  const acts = (likeableSong(s) ? heartBtn(x.id) : '') + (hasMenu(s) ? overflowBtn(x.title || s.title) : '');
+  return `<div class="findRow"${scBusy(s) ? ' aria-busy="true"' : ''} data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
-   <span class="findMeta">${scMeta}</span></div></div>
+   <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? (s.sc ? scArtistHtml(s) : artistLinkHtml(s)) : esc(x.artist)}</span></span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
@@ -402,9 +395,10 @@ function activeFiltersHtml(parsed) {
  return '<div class="findActiveTags" role="group" aria-label="Active field filters"><span class="findFieldLabel">Filtering by</span>' +
   parsed.tags.map((t,i) => '<button class="findTagChip" data-act="findRemoveFilter" data-id="' + i + '" data-fk="find-tag-' + i + '" aria-label="Remove ' + esc(t.field) + ' filter ' + esc(t.value) + '">' + esc(t.field) + ': ' + esc(t.value) + ' ' + icon('x', 2) + '</button>').join('') + '</div>';
 }
-function fieldHelpHtml() {
+/* `only` names the fields the picked source can be searched by; without it every field is offered. */
+function fieldHelpHtml(only = null) {
  return '<div class="findFieldHelp"><span class="findFieldLabel">Field filters</span>' +
-  FIELD_TAGS.map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') + '</div>';
+  FIELD_TAGS.filter(t => !only || only.includes(t.field)).map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') + '</div>';
 }
 function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
@@ -420,6 +414,11 @@ function noSearchYet(id) {
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
 }
+/* A typed album:, genre: or year: filter leaves out every add-on song that does not say, which is nearly all of them. */
+function noSuchField(id, parsed) {
+ const field = canProviderSearch(id) && parsed.fields.find(t => !PROVIDER_FIELDS.includes(t.field));
+ return field ? sourceName(id) + ' songs often have no ' + field.field + ', so that filter can hide them. ' : '';
+}
 export function resultsHtml(q, data, cols, filter='all', selected='all', status='', preferred=playFrom()) {
  const parsed = parseSearchQuery(q);
  const r = search(data,q,filter,preferred);
@@ -432,7 +431,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  const visibleTabs = songsOnly ? ['all', 'songs'] : tabs;
  const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
- const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${songsOnly ? '' : fieldHelpHtml()}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
+ const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml(songsOnly ? PROVIDER_FIELDS : null)}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
  const all = active === 'all';
  function section(t, items, title=cap(t)) {
   const list = all ? items.filter(x=>x!==top).slice(0,t==='songs'?4:cols) : items;
@@ -443,7 +442,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  }
  let body;
  if (r.lyricsUnavailable) body = '<div class="findEmpty findLyricsUnavailable"><h2>Lyrics search isn\'t available yet</h2><p>No lyrics source is connected, so Banana can\'t search lyric text. Remove the <b>lyrics:</b> filter to search titles, artists, albums and genres.</p></div>';
- else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+'Try All sources.'}</div>`;
+ else if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + section('artists',r.artists) + section('playlists',[...r.yours,...r.others]) + section('albums',r.albums);
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);
@@ -457,7 +456,7 @@ export function viewSearch(query) {
  scheduleCatalog(q);
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
- const providerTerm = searchText(q);
+ const providerTerm = providerText(q);
  const providerSources = activeProviderSourcesFor(source);
  if (providerTerm) {
   for (const src of providerSources) scheduleProviderSearch(src, providerTerm);
@@ -528,7 +527,7 @@ export function searchAction(act,b) {
    else openList(item.kind+'Tracks',item.ref,item.title||item.name,item.artist||item.owner);
    break;
   }
-  case 'clearQuery': case 'findRecent':
+  case 'clearQuery': case 'findRecent': case 'findArtist':
    $('#q').value = b.dataset.id || '';
    onSearchInput($('#q').value);
    $('#q').focus();
@@ -582,7 +581,6 @@ export function searchAction(act,b) {
   }
   case 'findTab': selectTab(b.dataset.tab); break;
   case 'providerSearchRetry': retryProviderSearch(b?.dataset?.source || ''); break;
-  case 'scSearchAdd': if (b?.dataset?.link) addLink(b.dataset.link); break;
   case 'findSource':
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; }
    // A 240px list 7px under the whole field, left aligned with it, with the plain source names of the design. A source

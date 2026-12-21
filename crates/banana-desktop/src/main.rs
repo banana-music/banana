@@ -31,7 +31,7 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        addons::{Addons, launch::SandboxLauncher},
+        addons::{Addons, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -644,6 +644,7 @@ mod desktop {
         // SoundCloud artwork lives in memory only and shares the one art route
         // with the library's cached files.
         let soundcloud_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&soundcloud_art);
         let core_proxy = proxy.clone();
         let (core, worker) = CoreHandle::spawn_desktop(
             MODE,
@@ -755,11 +756,10 @@ mod desktop {
         // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
         let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
-        let mut addons = Some(Box::new(Addons::new(
-            &app_dir,
-            Box::new(SandboxLauncher),
-            view.core.addon_sink(),
-        )));
+        let mut addons = Some(Box::new(
+            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
+                .with_covers(Covers::new(addon_art)),
+        ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {

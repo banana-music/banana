@@ -24,10 +24,10 @@ export function selectionInfo() {
  const ids = picked.map(e => e.song);
  const playlist = !sel.queue && route.name === 'playlist' ? Lib.playlists.get(route.id) : null;
  const play = picked.filter(e => !e.unavailable && isSongPlayable(playlist, song(e.song)) && (!live || metaOf(e.song))).map(e => e.song);
- // A queue-only local id expires with this session. Apple likes use a persistent catalog id.
+ // A queue-only local id expires with this session. Apple and SoundCloud likes use a persistent id.
  // Apple Favorites shares the Liked songs page with local likes. Only the local rows are editable.
  const unique = new Set(picked.filter(e => !e.favorite).map(e => e.song));
- const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple);
+ const stable = [...unique].filter(id => !song(id)?.transient || song(id)?.apple || song(id)?.sc);
  return {ids, play, like: stable.filter(likeableSong), pl: stable.filter(playlistableSong)};
 }
 /* What Remove means on this page, or null when it is not offered. */
@@ -60,7 +60,7 @@ export function drawBar() {
  const text = countLabel(n) + (sel.queue ? ' in Up next' : '');
  const actionTitle = (label, eligible) => eligible && eligible < n ? label + ' (' + plural(eligible, 'song', 'songs') + ')' : label;
  const like = allLiked ? 'Unlike' : 'Like';
- const likeTitle = k.like.some(id => song(id)?.apple) ? like + ' in Banana' : like;
+ const likeTitle = k.like.some(id => song(id)?.apple || song(id)?.sc) ? like + ' in Banana' : like;
  bar.innerHTML = '<div class="selpill"><span class="selcount" id="selcount">' + n + ' selected</span><div class="selacts" role="group" aria-labelledby="selcount">' +
   btn('play', 'Play', 'play', {primary: true, off: !k.play.length, title: actionTitle('Play', k.play.length)}) + btn('queue', 'Add to queue', 'queue', {off: !k.play.length, title: actionTitle('Add to queue', k.play.length)}) +
   btn('like', like, 'heart', {off: !k.like.length, title: actionTitle(likeTitle, k.like.length)}) + btn('playlist', 'Add to playlist', 'plus', {off: !k.pl.length, menu: true, title: actionTitle('Add to playlist', k.pl.length)}) +

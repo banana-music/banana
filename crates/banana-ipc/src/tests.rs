@@ -3309,6 +3309,20 @@ fn addons_and_provider_results_have_stable_wire_names() {
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
     );
+    let covers = Outbound::ProviderSearchArt {
+        source: "soundcloud".into(),
+        query_id: 4,
+        covers: vec![crate::ProviderCover {
+            index: 2,
+            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&covers).unwrap(),
+        json!({"op": "providerSearchArt",
+            "payload": {"source": "soundcloud", "query_id": 4, "covers": [
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+    );
     assert_eq!(
         serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
