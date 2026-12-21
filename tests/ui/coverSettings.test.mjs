@@ -252,15 +252,15 @@ test('the small player-bar cover has an up arrow that is hidden until hover or k
  const s = Lib.songs.get(S.cur.song);
  assert.ok(s && s.albumId, 'a library song is playing');
  const bar = env.el('#barNow').outerHTML;
- assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="go" data-route="album" data-id="al\.shoreline" aria-label="Open Shoreline">/);
- assert.match(bar, /<span class="art ">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover" title="Show bigger cover"><svg[^>]*stroke-width="2\.4"[^>]*><path d="m18 15-6-6-6 6"\/><\/svg><\/button><\/div><div class="ellipsis">/, 'the arrow is a sibling of the album link, never nested inside it');
+ assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS" aria-label="Open full screen Now playing">/);
+ assert.match(bar, /<span class="art ">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover" title="Show bigger cover"><svg[^>]*stroke-width="2\.4"[^>]*><path d="m18 15-6-6-6 6"\/><\/svg><\/button><\/div><div class="ellipsis">/, 'the arrow is a sibling of the full-screen button');
  // The arrow does not depend on the right panel: it stays in place when the panel is hidden.
  store.settings.showNowPlaying = false; onPlayerChange();
  assert.match(env.el('#barNow').outerHTML, /data-act="showCover" aria-label="Show bigger cover"/);
  store.settings.showNowPlaying = true; onPlayerChange();
- // A song without an album keeps the arrow beside its bare cover, with no album link.
+ // A song without an album can open the same full-screen view.
  const bare = cover.barCoverHtml({ id: 'x', title: 'Loose track', artistName: 'Someone', durationMs: 1000 });
- assert.match(bare, /^<div class="barcover"><span class="art ">.*<\/span><button class="coverarrow up" data-act="showCover"/);
+ assert.match(bare, /^<div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art ">.*<\/span><\/button><button class="coverarrow up" data-act="showCover"/);
  assert.doesNotMatch(bare, /data-route="album"/);
  // Nothing playing: no cover and no arrow at all.
  assert.doesNotMatch(nowHtml(null), /barcover|coverarrow|showCover/);
@@ -440,7 +440,7 @@ test('the big cover follows the song wherever it lives', () => {
  const panelAfter = /<span class="art bigart">.*?<\/span><div class="nptitle">/.exec(html('#np'))[0];
  assert.notEqual(panelAfter, panelMid, 'the panel cover follows the next song');
  assert.match(panelAfter, /<rect width="100" height="100" fill="#272B33"\/>/, 'Live at Dusk artwork');
- assert.match(env.el('#barNow').outerHTML, /<div class="barcover"><button class="open" data-act="go" data-route="album" data-id="al\.live-at-dusk"/);
+ assert.match(env.el('#barNow').outerHTML, /<div class="barcover"><button class="open" data-act="openFS"/);
 });
 
 test('the sidebar cover follows the sidebar width with 12px corners and shadow, and its down arrow sits 8px in', () => {
