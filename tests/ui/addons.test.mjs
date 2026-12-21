@@ -598,3 +598,75 @@ test('Keyboard focus moves to the add-on row while installing and returns to Che
   resetAddons();
  }
 });
+
+test('Add-on updates do not steal focus when the user moved elsewhere, and confirmed uninstall focuses Install or panel', async () => {
+ resetAddons();
+ const prevDocQs = globalThis.document.querySelector;
+ const prevActive = Object.getOwnPropertyDescriptor(globalThis.document, 'activeElement');
+ const setActive = el => Object.defineProperty(globalThis.document, 'activeElement', {value: el, configurable: true});
+ const focused = [];
+ try {
+  await withBridge({
+   installAddon: () => 1,
+   uninstallAddon: () => 2,
+   setAddonEnabled: () => 3
+  }, () => {
+   const otherControl = {dataset: {act: 'closeSettings'}, closest: () => null};
+   const scRow = {dataset: {addonRow: 'soundcloud-web'}, closest: () => null};
+
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
+    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
+    if (sel.includes('data-act="uninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('uninstall')};
+    if (sel === '#setPanel') return {focus: () => focused.push('panel')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+
+   // 1. User starts an update check, then moves focus to another control while installing: onAddons must NOT steal focus.
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]});
+   setActive(scRow);
+   assert.equal(installAddon('soundcloud-web'), true);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, ['row']);
+
+   focused.length = 0;
+   setActive(otherControl);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, []);
+
+   // 2. List refresh after arming uninstall must NOT pull focus back to Uninstall if user tabbed elsewhere.
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+   focused.length = 0;
+   setActive(otherControl);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, []);
+
+   // 3. Confirming uninstall moves focus to the add-on row (never Check for update or Install) so a second Enter cannot reinstall.
+   setActive(scRow);
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+   focused.length = 0;
+   assert.equal(confirmUninstallAddon('soundcloud-web'), true);
+   assert.deepEqual(focused, ['row']);
+   focused.length = 0;
+   setActive(scRow);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'available', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, ['row']);
+
+   // 4. Confirming uninstall of a manual add-on that disappears moves focus to #setPanel instead of dropping to body.
+   onAddons({addons: [{id: 'manual-drop', name: 'Manual', official: false, state: 'off', disclaimer: 'Risk.'}]});
+   const manualRow = {dataset: {addonRow: 'manual-drop'}, closest: () => null};
+   setActive(manualRow);
+   assert.equal(requestUninstallAddon('manual-drop'), true);
+   assert.equal(confirmUninstallAddon('manual-drop'), true);
+   focused.length = 0;
+   setActive(globalThis.document.body);
+   onAddons({addons: []});
+   assert.deepEqual(focused, ['panel']);
+  });
+ } finally {
+  if (prevActive) Object.defineProperty(globalThis.document, 'activeElement', prevActive);
+  else delete globalThis.document.activeElement;
+  globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});

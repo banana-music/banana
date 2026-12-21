@@ -43,6 +43,7 @@ export const ADDONS = {list: []};
 const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
 let pendingUninstall = null;
 let installingFocusId = null;
+let postUninstallFocusId = null;
 const addonNotices = new Map();
 
 function cleanText(value, max) {
@@ -81,16 +82,19 @@ export function resetAddons() {
  ADDONS.list = [];
  pendingUninstall = null;
  installingFocusId = null;
+ postUninstallFocusId = null;
  addonNotices.clear();
  resetProviderSearch();
 }
 
 export function clearUninstallConfirm() {
  pendingUninstall = null;
+ postUninstallFocusId = null;
 }
 
 export function clearAddonNotices() {
  installingFocusId = null;
+ postUninstallFocusId = null;
  addonNotices.clear();
 }
 
@@ -130,6 +134,19 @@ function focusAddonRow(id) {
  return false;
 }
 
+function isFocusOnAddon(el, id) {
+ if (!el || !id) return false;
+ if (el.dataset?.addon === id || el.dataset?.addonRow === id) return true;
+ const row = typeof el.closest === 'function' ? el.closest('[data-addon-row]') : null;
+ return row?.dataset?.addonRow === id;
+}
+
+function focusMovedElsewhere(active, id) {
+ if (!active) return false;
+ if (typeof document !== 'undefined' && (active === document.body || active === document.documentElement)) return false;
+ return !isFocusOnAddon(active, id);
+}
+
 function restoreAddonFocus(id) {
  return focusAddonAction('installAddon', id)
   || focusAddonAction('uninstallAddon', id)
@@ -140,12 +157,14 @@ function restoreAddonFocus(id) {
 export function onAddons(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
  const clearedId = pendingUninstall;
+ const uninstalledId = postUninstallFocusId;
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  const activeAddon = active && typeof active.closest === 'function' && active.closest('#settings .sbody') && active.dataset?.addon
   ? active.dataset.addon
   : null;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  pendingUninstall = null;
+ postUninstallFocusId = null;
  addonNotices.clear();
  for (const addon of ADDONS.list) {
   if (addon.notice) addonNotices.set(addon.id, addon.notice);
@@ -154,15 +173,29 @@ export function onAddons(payload) {
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
  refreshSettingsSafe();
  if (trackedInstallId) {
-  const tracked = ADDONS.list.find(a => a.id === trackedInstallId);
-  if (tracked && tracked.state === 'installing') {
-   installingFocusId = tracked.id;
-   focusAddonRow(tracked.id);
-  } else {
+  if (focusMovedElsewhere(active, trackedInstallId)) {
    installingFocusId = null;
-   if (tracked) restoreAddonFocus(tracked.id);
+  } else {
+   const tracked = ADDONS.list.find(a => a.id === trackedInstallId);
+   if (tracked && tracked.state === 'installing') {
+    installingFocusId = tracked.id;
+    focusAddonRow(tracked.id);
+   } else {
+    installingFocusId = null;
+    if (tracked) restoreAddonFocus(tracked.id);
+   }
   }
- } else if (clearedId) {
+ } else if (uninstalledId) {
+  if (!focusMovedElsewhere(active, uninstalledId)) {
+   const stillThere = ADDONS.list.find(a => a.id === uninstalledId);
+   if (stillThere) {
+    focusAddonRow(stillThere.id);
+   } else {
+    const panel = $('#setPanel');
+    if (panel && typeof panel.focus === 'function') panel.focus({preventScroll: true});
+   }
+  }
+ } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
   focusAddonAction('uninstallAddon', clearedId);
  }
  if (route.name === 'search') renderView({keepFocus: true});
@@ -201,6 +234,7 @@ export function toggleAddon(id, enabled) {
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
  if (addon.state === 'invalid' && enabled !== false) return false;
  installingFocusId = null;
+ postUninstallFocusId = null;
  addonNotices.clear();
  send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
  return true;
@@ -211,6 +245,7 @@ export function installAddon(id) {
  const addon = ADDONS.list.find(a => a.id === id);
  if (!addon || addon.official !== true || addon.state === 'installing') return false;
  installingFocusId = addon.id;
+ postUninstallFocusId = null;
  addonNotices.clear();
  send('installAddon', {id: addon.id});
  return true;
@@ -221,6 +256,7 @@ export function requestUninstallAddon(id) {
  const addon = ADDONS.list.find(a => a.id === id);
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
  installingFocusId = null;
+ postUninstallFocusId = null;
  addonNotices.clear();
  pendingUninstall = addon.id;
  refreshSettingsSafe();
@@ -243,12 +279,13 @@ export function confirmUninstallAddon(id) {
  pendingUninstall = null;
  if (!addon || addon.state === 'available' || addon.state === 'installing') {
   refreshSettingsSafe();
-  focusAddonAction('uninstallAddon', id);
+  focusAddonRow(id);
   return false;
  }
+ postUninstallFocusId = addon.id;
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
- focusAddonAction('uninstallAddon', id);
+ focusAddonRow(addon.id);
  return true;
 }
 
