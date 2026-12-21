@@ -88,6 +88,22 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
 });
 
+test('a SoundCloud Up next row puts the cloud mark and uploader under the title and keeps the duration at the right', () => {
+  const LONG = 'A SoundCloud Title Long Enough To Truncate In The Queue Panel';
+  snapshot(entry(20, SONG, { title: 'Playing Now', artist: 'Curator', durationMs: 100000 }), [entry(21, TRACK, { title: LONG, artist: 'inoqx', durationMs: 200000 })]);
+  renderNP();
+  const np = env.el('#np').innerHTML;
+  const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
+  const btn = /<button class="upbtn"[^]*?<\/button>/.exec(row)[0];
+  assert.equal((btn.match(/<button\b/g) || []).length, 1, 'the row jump button holds no nested button');
+  assert.ok(btn.includes(esc(LONG)), 'the long title stays inside the jump button');
+  assert.match(btn, /<\/span><span class="ar ellipsis db"><span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud"><svg class="scmark"[^]*?<\/svg><\/span><span data-artist-name="inoqx" data-artist-source="soundcloud">inoqx<\/span>\s*<\/span><\/span><\/button>$/);
+  assert.match(row, /<\/button><button class="iconbtn" data-act="rowMore"/, 'the More button follows the jump button');
+  assert.match(row, /<span class="upend"><span class="upside"><span class="tm">3:20<\/span><button class="upact"/, 'the duration is back in the end column');
+  assert.equal((row.match(/class="sclogo /g) || []).length, 1, 'one cloud mark in the row, on the artist line');
+  assert.ok(!/<span class="upend">[^]*?sclogo/.exec(row), 'the end column holds only the duration and remove control');
+});
+
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
 // build reused "bar" and "row" as modifiers; "bar" is the player bar's own grid, which made the logo
 // a 640px grid and pushed the title and uploader out of view.
@@ -110,7 +126,7 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   const reason = esc("SoundCloud couldn't play this");
   // Up next: the uploader stays above the reason, the logo links the work, Retry stays available.
   const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
-  assert.match(row, /<span class="ar ellipsis db"><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
+  assert.match(row, /<span class="ar ellipsis db"><span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud"><svg class="scmark"[^]*?<\/svg><\/span><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
   assert.ok(row.includes(reason));
   assert.match(row, /<span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud">/);
   assert.match(row, /data-act="retryU" data-key="15">Retry/);
@@ -172,7 +188,7 @@ test('a playlist with no usable song says so, and an answer nobody waits for is 
   addLink(MIX); env.take();
   onBridge({ op: 'soundCloudPlaylist', payload: { queued: 'x', total: -4, skipped: 'no', omitted: null, capped: 'yes' } });
   assert.equal(SC.state, 'failed');
-  assert.deepEqual(SC.result, { queued: 0, total: 0, skipped: [], omitted: 0, capped: false });
+  assert.deepEqual(SC.result, { queued: 0, total: 0, skipped: [], omitted: 0, capped: false, placement: 'next' });
 });
 
 test('a playlist is given longer than a track to answer', () => {

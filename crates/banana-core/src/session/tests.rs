@@ -1345,6 +1345,51 @@ fn add_to_end_appends_after_picks_and_lane_in_order_and_undo_removes_it() {
 }
 
 #[test]
+fn a_drop_uses_the_exact_occurrence_and_undo_removes_only_the_insertions() {
+    let mut s = session();
+    start(&mut s, "album", &["A", "B", "B", "C"], 0);
+    pick(&mut s, "P");
+    command(&mut s, Command::AddToEnd { track: track("Z") });
+    let current = s.queue.current.clone();
+    let original: Vec<_> = s.queue.upcoming().cloned().collect();
+    for at in [0, 2, 4, 5] {
+        let before = original.get(at).map(|entry| entry.id);
+        let tracks = vec![local_track(1), track("B"), local_track(1)];
+        let effects = command(
+            &mut s,
+            Command::InsertBefore {
+                tracks: tracks.clone(),
+                before,
+            },
+        );
+        assert_undo_preserves_playback(&effects);
+        let mut expected: Vec<_> = original.iter().map(|e| e.track.clone()).collect();
+        expected.splice(at..at, tracks);
+        assert_eq!(
+            s.queue
+                .upcoming()
+                .map(|e| e.track.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            notice(&effects).kind,
+            NoticeKind::Inserted {
+                count: 3,
+                position: at as u32 + 1
+            }
+        );
+        undo(&mut s, UndoScope::Notice(notice(&effects).undo.unwrap()));
+        assert_eq!(s.queue.upcoming().cloned().collect::<Vec<_>>(), original);
+        assert_eq!(s.queue.current, current);
+    }
+    for (tracks, before) in [(vec![], None), (vec![track("X")], current.map(|e| e.id))] {
+        assert!(command(&mut s, Command::InsertBefore { tracks, before }).is_empty());
+        assert_eq!(s.queue.upcoming().cloned().collect::<Vec<_>>(), original);
+    }
+}
+
+#[test]
 fn one_notice_restores_a_large_selection_by_occurrence_across_all_groups() {
     let mut s = session();
     start(&mut s, "list", &["A", "B", "B", "C", "D", "B", "E", "F"], 0);

@@ -236,10 +236,19 @@ fn thumbnail_url(value: &str) -> Option<String> {
 /// The picture to show for a search result, from the artwork address SoundCloud lists on the track: the same host rule as
 /// [`metadata`], and 300 px instead of the 100 px the listed `-large` form holds, which is too small for a result card.
 pub fn cover_url(listed: &str) -> Option<String> {
+    sized_url(listed, "t300x300")
+}
+
+/// [`cover_url`] at 500 px, for the large pictures of an artist or release page.
+pub fn large_cover_url(listed: &str) -> Option<String> {
+    sized_url(listed, "t500x500")
+}
+
+fn sized_url(listed: &str, size: &str) -> Option<String> {
     let url = thumbnail_url(listed)?;
     let larger = ["jpg", "png"].into_iter().find_map(|extension| {
         let name = url.strip_suffix(&format!("-large.{extension}"))?;
-        Some(format!("{name}-t300x300.{extension}"))
+        Some(format!("{name}-{size}.{extension}"))
     });
     Some(larger.unwrap_or(url))
 }
@@ -277,7 +286,12 @@ mod tests {
             "",
         ] {
             assert_eq!(cover_url(refused), None, "{refused}");
+            assert_eq!(large_cover_url(refused), None, "{refused}");
         }
+        assert_eq!(
+            large_cover_url("https://i1.sndcdn.com/avatars-a-large.jpg").as_deref(),
+            Some("https://i1.sndcdn.com/avatars-a-t500x500.jpg")
+        );
     }
 
     struct Response(Vec<u8>);

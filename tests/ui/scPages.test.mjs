@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
 installEnv();
-const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
+const {onAddons, providerArtistState, requestProviderArtistTracks, resetAddons} = await import('../../ui/js/addons.js');
 const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
 const {SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
+const {clearListQuery, setListQuery} = await import('../../ui/js/logic/listTools.js');
+const {clearListFilter, listFilterKey} = await import('../../ui/js/listActions.js');
+const {resolveShortcut, shortcutContext} = await import('../../ui/js/shortcuts.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -314,4 +317,346 @@ test('Queueing two 50-track collections before the first lookup finishes preserv
   resetLink();
   resetAddons();
  }
+});
+
+/* Opens the artist page with `extra` in the host's answer and returns a way to draw it again. */
+/* `feed` is an add-on that lists every track a page at a time (`browseTracks`): `asked` holds each page request the page sent, and
+   `answer` replies to the newest. An older add-on has neither. */
+async function withArtist(extra, fn, {feed = false} = {}) {
+ resetAddons();
+ let request = 900;
+ const asked = [];
+ try {
+  await withBridge({providerArtist: () => ++request, providerCollection: () => ++request, providerArtistTracks: payload => { asked.push({...payload, query: request + 1}); return ++request; }, addSoundCloudLink: () => 1}, () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse', ...(feed ? ['browseTracks'] : [])], state: 'on'}]});
+   const ref = 'https://soundcloud.com/uploader';
+   setRoute({name: 'scArtist', id: ref});
+   viewScArtist(ref);
+   onBridge({op: 'providerArtist', payload: {source: 'soundcloud', query_id: request, failed: false,
+    artist: {id: 'soundcloud:users:42', name: 'Uploader', permalink: ref, trackCount: 76, followersCount: 8041},
+    tracks: [], collections: [], ...extra}});
+   fn({ref, query: request, asked, draw: () => viewScArtist(ref),
+    answer: (payload) => onBridge({op: 'providerArtistTracks', payload: {source: 'soundcloud', query_id: asked[asked.length - 1].query, failed: false, ...payload}})});
+  });
+ } finally {
+  setRoute({name: 'home'});
+  resetAddons();
+ }
+}
+
+const scTrack = n => ({identity: {soundCloud: 'https://soundcloud.com/uploader/track-' + n}, title: 'Track ' + n, artist: 'Uploader', durationMs: 180000});
+const scSet = (n, kind, releaseYear) => ({id: 'soundcloud:playlists:' + n, title: 'Set ' + n, kind, artist: 'Uploader', permalink: 'https://soundcloud.com/uploader/sets/set-' + n, releaseYear, trackCount: 3});
+const art = n => '/art/' + String(n).padStart(32, '0') + '.jpg';
+const latestOf = html => /<section class="latest"[\s\S]*?<\/section>/.exec(html)?.[0] || '';
+
+test('the SoundCloud artist page has no Follow button, and the newest release is never a playlist when there are tracks', async () => {
+ await withArtist({tracks: [scTrack(1)], collections: [scSet(1, 'playlist'), scSet(2, 'album', '2023'), scSet(3, 'ep', '2025')]}, ({draw}) => {
+  const html = draw();
+  assert.doesNotMatch(html, /Follow</);
+  assert.doesNotMatch(html, /data-act="follow"/);
+  assert.match(latestOf(html), /Latest release/);
+  assert.match(latestOf(html), /Set 3/);
+ });
+ await withArtist({tracks: [scTrack(1)], collections: [scSet(1, 'playlist')]}, ({draw}) => {
+  const html = draw();
+  assert.equal(latestOf(html), '');
+  assert.match(html, /<h2>Playlists<\/h2>/);
+ });
+ // With nothing else, a playlist stands in, is called one, and is not listed twice.
+ await withArtist({collections: [scSet(1, 'playlist')]}, ({draw}) => {
+  const html = draw();
+  assert.match(latestOf(html), /<h2>Playlist<\/h2>/);
+  assert.doesNotMatch(html, /Latest release|<h2>Playlists<\/h2>/);
+ });
+});
+
+const songRows = html => [...html.matchAll(/<div class="findRow[^"]*" data-song="[^"]*">/g)].length;
+const songsOf = html => /<section class="sec scall" aria-label="Songs">[\s\S]*?<\/section>/.exec(html)?.[0] || '';
+const numbered = (from, count) => Array.from({length: count}, (_, i) => scTrack(from + i));
+
+test('an add-on that cannot list every track keeps the artist answer in a Songs list and says when that is not all of them', async () => {
+ const tracks = numbered(1, 9);
+ await withArtist({tracks}, ({asked, draw}) => {
+  const html = draw();
+  assert.equal([...html.matchAll(/class="toprow/g)].length, 6);
+  assert.equal(songRows(songsOf(html)), 9);
+  assert.match(songsOf(html), /Showing 9 of 76 tracks\./);
+  assert.doesNotMatch(html, /scArtistSongs|Show all/);
+  assert.deepEqual(asked, [], 'an add-on that did not say browseTracks is never asked for a page');
+ });
+ // Six songs are all in Top songs already.
+ await withArtist({tracks: tracks.slice(0, 6)}, ({draw}) => assert.equal(songsOf(draw()), ''));
+});
+
+test('every track of an artist comes below the playlists, a page at a time, newest first', async () => {
+ await withArtist({tracks: numbered(1, 3), collections: [scSet(1, 'playlist')]}, ({ref, asked, draw, answer}) => {
+  // The first page is asked for as the page opens, once, however often it is drawn.
+  let html = draw();
+  draw();
+  assert.deepEqual(asked.map(({query, ...ask}) => ask), [{source: 'soundcloud', ref}]);
+  assert.match(songsOf(html), /Loading songs\.\.\./);
+  assert.ok(html.indexOf('<h2>Playlists</h2>') < html.indexOf('aria-label="Songs"'), 'the songs come after the playlists');
+
+  answer({tracks: numbered(100, 50), next: 'page-2'});
+  html = draw();
+  assert.equal(songRows(songsOf(html)), 50);
+  assert.match(songsOf(html), /Showing 50 of 76 tracks\./);
+  assert.match(songsOf(html), /data-act="scArtistSongs"[^>]*>Show more songs</);
+  assert.equal(asked.length, 1, 'the next page waits for the click');
+
+  // The click asks with the cursor the page named, and a second answer is added under the first.
+  assert.equal(requestProviderArtistTracks('soundcloud', ref).state, 'loading');
+  assert.deepEqual(asked.map(({query, ...ask}) => ask)[1], {source: 'soundcloud', ref, cursor: 'page-2'});
+  html = draw();
+  assert.match(songsOf(html), /Loading more songs\.\.\./);
+  assert.equal(requestProviderArtistTracks('soundcloud', ref).state, 'loading');
+  assert.equal(asked.length, 2, 'a page already on its way is not asked for twice');
+  answer({tracks: numbered(200, 26)});
+  html = draw();
+  assert.equal(songRows(songsOf(html)), 76);
+  assert.match(songsOf(html), /<span>76<\/span>/, 'the numbers go on from the first page');
+  assert.doesNotMatch(songsOf(html), /Show more songs|Showing/);
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.equal(asked.length, 2, 'the last page names no next one, so none is asked for');
+ }, {feed: true});
+});
+
+test('a page of songs that fails keeps the ones already shown and can be tried again; an empty page with a cursor still offers more', async () => {
+ await withArtist({tracks: numbered(1, 8)}, ({ref, asked, draw, answer}) => {
+  // The first page fails: the page falls back to what the artist answer held, and says it could not load the rest.
+  draw();
+  answer({tracks: [], failed: true});
+  let html = draw();
+  assert.equal(songRows(songsOf(html)), 8);
+  assert.match(songsOf(html), /Could not load all songs\. <button[^>]*data-act="scArtistSongs"/);
+  assert.equal(asked.length, 1, 'a failed first page is not asked for again until the user tries again');
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.equal(asked.length, 2);
+  answer({tracks: numbered(100, 20), next: 'page-2'});
+  assert.equal(songRows(songsOf(draw())), 20);
+  // A later page fails: what loaded stays.
+  requestProviderArtistTracks('soundcloud', ref);
+  answer({tracks: [], failed: true});
+  html = draw();
+  assert.equal(songRows(songsOf(html)), 20);
+  assert.match(songsOf(html), /Could not load more songs\. <button/);
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.deepEqual(asked[asked.length - 1].cursor, 'page-2', 'trying again asks for the same page');
+  // SoundCloud's own pages are often empty, so a page with no songs and a cursor is not the end: the button asks again.
+  answer({tracks: [], next: 'page-3'});
+  html = draw();
+  assert.equal(songRows(songsOf(html)), 20);
+  assert.match(songsOf(html), /Show more songs/);
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.equal(asked[asked.length - 1].cursor, 'page-3');
+  // Only a page without a cursor ends it.
+  answer({tracks: numbered(300, 2)});
+  html = draw();
+  assert.equal(songRows(songsOf(html)), 22);
+  assert.doesNotMatch(songsOf(html), /Show more songs/);
+ }, {feed: true});
+});
+
+test('a failure of the song list never takes the artist page away', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({draw, answer}) => {
+  draw();
+  answer({tracks: [], failed: true});
+  const html = draw();
+  assert.match(html, /<h1>Uploader<\/h1>/);
+  assert.match(html, /aria-label="Top songs"/);
+  assert.match(songsOf(html), /Could not load all songs\./);
+ }, {feed: true});
+});
+
+test('an artist with releases but no top songs still asks for the song list, and a failed first page keeps its Try again', async () => {
+ await withArtist({collections: [scSet(1, 'album', '2023')]}, ({ref, asked, draw, answer}) => {
+  let html = draw();
+  assert.equal(asked.length, 1, 'the list is asked for although the overview holds no songs');
+  assert.match(songsOf(html), /Loading songs\.\.\./);
+  answer({tracks: [], failed: true});
+  html = draw();
+  assert.match(songsOf(html), /Could not load all songs\. <button[^>]*data-act="scArtistSongs"/);
+  requestProviderArtistTracks('soundcloud', ref);
+  answer({tracks: numbered(1, 5)});
+  assert.equal(songRows(songsOf(draw())), 5);
+ }, {feed: true});
+ // Nothing at all: the song list alone makes the page, and an empty one says so.
+ await withArtist({}, ({draw, answer}) => {
+  assert.match(draw(), /Loading songs\.\.\./);
+  answer({tracks: numbered(1, 3)});
+  const html = draw();
+  assert.doesNotMatch(html, /No public tracks or releases/);
+  assert.equal(songRows(songsOf(html)), 3);
+ }, {feed: true});
+ await withArtist({}, ({draw, answer}) => {
+  draw();
+  answer({tracks: []});
+  assert.match(draw(), /No public tracks or releases found/);
+ }, {feed: true});
+});
+
+test('a song list that was cut short says so, and no button asks for more that cannot come', async () => {
+ // The add-on or the host left songs out and named no next page.
+ await withArtist({tracks: numbered(1, 2)}, ({draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 20), partial: true});
+  const html = songsOf(draw());
+  assert.equal(songRows(html), 20);
+  assert.match(html, /Some songs could not be listed\./);
+  assert.doesNotMatch(html, /Show more songs|scmore/);
+ }, {feed: true});
+ // The page limit: 40 pages, and a cursor after the last one.
+ await withArtist({tracks: numbered(1, 2)}, ({ref, asked, draw, answer}) => {
+  draw();
+  for (let page = 0; page < 40; page++) {
+   if (page) requestProviderArtistTracks('soundcloud', ref);
+   answer({tracks: numbered(100 + page * 3, 3), next: 'page-' + (page + 2)});
+  }
+  const html = songsOf(draw());
+  assert.equal(asked.length, 40);
+  assert.equal(songRows(html), 120);
+  assert.doesNotMatch(html, /Show more songs|scArtistSongs|scmore/, 'no button that would send nothing');
+  assert.match(html, /Showing the first 120 of 76 songs|Showing the first 120 songs\. The rest are not listed here\./);
+  requestProviderArtistTracks('soundcloud', ref);
+  assert.equal(asked.length, 40, 'nothing is sent past the limit');
+ }, {feed: true});
+});
+
+test('the song list has a filter box that looks through every song, asking for the rest of the pages while words are typed', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({ref, asked, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 10), next: 'page-2'});
+  let html = songsOf(draw());
+  assert.match(html, /class="listq" type="search" data-list-filter="scSongs:/);
+  assert.match(html, /placeholder="Filter songs"/);
+  assert.match(html, /10 songs/);
+  assert.equal(asked.length, 1);
+
+  setListQuery('scSongs:' + ref, 'track 103');
+  html = songsOf(draw());
+  assert.equal(asked.length, 2, 'a word typed asks for the next page');
+  assert.deepEqual(asked.map(({query, ...ask}) => ask)[1], {source: 'soundcloud', ref, cursor: 'page-2'});
+  assert.equal(songRows(html), 1, 'only the songs that match are listed');
+  assert.match(html, /Showing 1 of 10 songs/);
+  assert.match(html, /Loading more songs/);
+  answer({tracks: numbered(110, 10), next: 'page-3'});
+  html = songsOf(draw());
+  assert.equal(asked.length, 3, 'and the next, until the list ends');
+  answer({tracks: numbered(120, 10)});
+  html = songsOf(draw());
+  assert.equal(asked.length, 3);
+  assert.equal(songRows(html), 1, 'only Track 103 matches');
+  setListQuery('scSongs:' + ref, 'no such song');
+  html = songsOf(draw());
+  assert.match(html, /No songs match "no such song"/);
+  assert.equal(songRows(html), 0);
+  clearListQuery('scSongs:' + ref);
+  assert.equal(songRows(songsOf(draw())), 30);
+ }, {feed: true});
+});
+
+test('the filter matches the title, ignores case and accents, and counts an uploader only when it is not the artist', async () => {
+ const song = (n, title, artist) => ({...scTrack(n), title, artist});
+ await withArtist({tracks: numbered(1, 2)}, ({ref, draw, answer}) => {
+  draw();
+  answer({tracks: [song(1, 'Café Noir', 'Uploader'), song(2, 'Sunrise', 'Guest Star'), song(3, 'Moonlight', 'Uploader')]});
+  const key = 'scSongs:' + ref;
+  const rowsFor = words => { setListQuery(key, words); return songRows(songsOf(draw())); };
+  assert.equal(rowsFor('CAFE'), 1, 'case and accents do not matter');
+  assert.equal(rowsFor('café'), 1);
+  assert.equal(rowsFor('guest'), 1, 'an uploader that is not the artist is searched');
+  assert.equal(rowsFor('sunrise guest'), 1, 'every word has to match');
+  assert.equal(rowsFor('uploader'), 0, 'the artist\'s own name matches no song: it is on every one');
+  assert.match(songsOf(draw()), /No songs match "uploader"/);
+  assert.equal(rowsFor('  '), 3, 'blank words list everything');
+  clearListQuery(key);
+ }, {feed: true});
+});
+
+test('while words are typed, an add-on that cannot list every song says only the songs it holds are searched', async () => {
+ await withArtist({tracks: numbered(1, 9)}, ({ref, draw}) => {
+  assert.match(songsOf(draw()), /Showing 9 of 76 tracks\./);
+  setListQuery('scSongs:' + ref, 'track 3');
+  const html = songsOf(draw());
+  assert.equal(songRows(html), 1);
+  assert.match(html, /Only 9 of 76 songs can be searched here\./);
+  assert.doesNotMatch(html, /Showing 9 of 76 tracks/);
+  clearListQuery('scSongs:' + ref);
+ });
+});
+
+test('the filter field is a normal field: Tab reaches it, typing in it fires no shortcut, and Esc or the clear button empties it', async () => {
+ await withArtist({tracks: numbered(1, 2)}, ({ref, draw, answer}) => {
+  draw();
+  answer({tracks: numbered(100, 10)});
+  const key = 'scSongs:' + ref;
+  let html = songsOf(draw());
+  const field = /<input class="listq"[^>]*>/.exec(html)[0];
+  assert.doesNotMatch(field, /tabindex/, 'nothing takes it out of the Tab order');
+  assert.match(field, /placeholder="Filter songs"/);
+  assert.doesNotMatch(html, /listclear/, 'no clear button while it is empty');
+
+  // Typing in the field: letters, Space, slash and chords all belong to the field.
+  const input = {tagName: 'INPUT', isContentEditable: false, closest: () => null};
+  const ctx = shortcutContext(input);
+  assert.equal(ctx.editing, true);
+  for (const e of [{key: 'm'}, {key: 'l'}, {key: 'f'}, {key: ' '}, {key: '/'}, {key: 's', ctrlKey: true}, {key: 'k', ctrlKey: true}]) assert.equal(resolveShortcut(e, ctx), null, 'typing ' + JSON.stringify(e.key));
+
+  setListQuery(key, 'track 105');
+  html = songsOf(draw());
+  assert.equal(songRows(html), 1);
+  assert.match(html, /<button class="listclear" data-act="listClearFilter"[^>]*aria-label="Clear filter for songs by Uploader"/);
+  // Esc in the field empties it and lists every song again.
+  let prevented = false;
+  assert.equal(listFilterKey({key: 'Escape', preventDefault() { prevented = true; }}, {dataset: {listFilter: key}}), true);
+  assert.equal(prevented, true);
+  assert.equal(songRows(songsOf(draw())), 10);
+  // The clear button does the same.
+  setListQuery(key, 'nothing like it');
+  assert.match(songsOf(draw()), /No songs match "nothing like it"[\s\S]*data-act="listClearFilter"/);
+  clearListFilter(key);
+  assert.equal(songRows(songsOf(draw())), 10);
+ }, {feed: true});
+});
+
+test('a release page has the same filter box and Play and Shuffle for its songs', async () => {
+ resetAddons();
+ try {
+  await withBridge({providerCollection: () => 700, addSoundCloudLink: () => 1}, () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud (unofficial)', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse'], state: 'on'}]});
+   const set = 'https://soundcloud.com/uploader/sets/night-ep';
+   setRoute({name: 'scCollection', id: set});
+   viewScCollection(set);
+   onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: 700, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Night EP', kind: 'ep', artist: 'Uploader', permalink: set, trackCount: 4}, tracks: numbered(1, 4)}});
+   let html = viewScCollection(set);
+   assert.match(html, /data-list-filter="scCollection:/);
+   assert.equal(songRows(html), 4);
+   assert.match(html, /data-shuffle="1"/);
+   setListQuery('scCollection:' + set, 'track 3');
+   html = viewScCollection(set);
+   assert.equal(songRows(html), 1);
+   clearListQuery('scCollection:' + set);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  resetAddons();
+ }
+});
+
+test('pictures of an artist page land on the avatar, the rows and the releases they are numbered for', async () => {
+ await withArtist({tracks: [scTrack(1), scTrack(2)], collections: [scSet(1, 'album', '2024')]}, ({query, draw}) => {
+  assert.doesNotMatch(draw(), /\/art\//);
+  onBridge({op: 'providerBrowseArt', payload: {source: 'soundcloud', query_id: query, covers: [
+   {index: 0, art_url: art(1)}, {index: 2, art_url: art(2)}, {index: 3, art_url: art(3)}, {index: 4, art_url: 'https://i1.sndcdn.com/x.jpg'}
+  ]}});
+  const html = draw();
+  assert.match(html, new RegExp('data-scart="0"><span class="art avatar"><img alt="" src="' + art(1)));
+  assert.match(html, new RegExp('data-scart="2"><span class="art "><img alt="" src="' + art(2)));
+  assert.match(latestOf(html), new RegExp(art(3)));
+  assert.doesNotMatch(html, /sndcdn/);
+  assert.equal(Lib.songs.get('sc.browse.https://soundcloud.com/uploader/track-2').art, art(2));
+  // An answer to another request changes nothing.
+  onBridge({op: 'providerBrowseArt', payload: {source: 'soundcloud', query_id: query + 1, covers: [{index: 0, art_url: art(9)}]}});
+  assert.doesNotMatch(draw(), new RegExp(art(9)));
+ });
 });

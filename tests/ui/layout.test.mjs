@@ -72,7 +72,11 @@ test('the number column keeps a gap before the cover when it is squeezed', () =>
 // The live check found the bar's SoundCloud title and uploader at 0px and the Now playing credit cut
 // off. These guard the rules behind the fix; only a live check can prove the pixels.
 test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () => {
-  assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
+  // No provider's bar text column grows to fill the bar; every column sizes to its own text and shrinks as one flex item,
+  // so the heart sits right after the title block above a SoundCloud badge as it does for local and Apple songs.
+  assert.equal(find('.now .sctext', 'flex'), null, 'the SoundCloud text column does not stretch past its text');
+  assert.equal(find('.now>.heart', 'flex'), 'none', 'the heart never grows or shrinks');
+  assert.equal(find('.now>.heart', 'margin-left'), '4px', 'the same gap follows every title block');
   assert.equal(find('.now .sclogo-bar img', 'height'), '10px');
   assert.equal(find('.now .sclogo-bar:focus-visible', 'outline-offset'), '-2px', 'the ring is not clipped by the column');
   // No SoundCloud rule may restyle the shared layout classes, and the logo has no rule as a grid.
@@ -87,6 +91,32 @@ test('Up next titles truncate to one line', () => {
   assert.equal(find('.uprow .tl', 'white-space'), 'nowrap');
   assert.equal(find('.uprow .tl', 'text-overflow'), 'ellipsis');
   assert.equal(find('.uprow .tl', 'overflow'), 'hidden');
+});
+
+test('Up next rows line up with the heading at rest and slide right for the drag handle on hover and focus', () => {
+  // The list reaches 4px further into the panel padding so rows end at the Clear button's right edge with the scrollbar clear of them.
+  assert.equal(find('.uplist', 'margin-right'), '-8px');
+  assert.equal(find('.uplist', 'padding-right'), '4px');
+  assert.equal(find('.upbtn', 'position'), 'relative');
+  assert.equal(find('.upgrip', 'position'), 'absolute');
+  assert.equal(find('.upgrip', 'left'), '0');
+  assert.equal(find('.upgrip', 'width'), '10px');
+  assert.equal(find('.upgrip', 'margin-right'), null, 'the grip no longer takes a column at rest');
+  assert.match(find('.upbtn', 'transition') || '', /^padding-left 130ms /);
+  for (const s of ['.uprow:hover .upbtn[data-key]', '.uprow.hv .upbtn[data-key]', '.uprow:focus-within .upbtn[data-key]', '.uprow.lifted .upbtn[data-key]']) assert.equal(find(s, 'padding-left'), '18px', s);
+  assert.equal(find('.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]', 'padding-left'), '0', 'rows passed over during a drag stay at rest');
+  assert.equal(find('.uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip', 'opacity'), '0', 'their handles stay hidden');
+  // Reduced motion: the shared motion rules remove the slide transition.
+  assert.match(css['motion.css'], /\.reduce-motion \*[^{]*\{animation:none!important;transition:none!important\}/);
+  assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^}]*\*::after\{animation:none!important;transition:none!important\}/);
+});
+
+test('SoundCloud queue rows place the small cloud before the uploader at search-row size and colour', () => {
+  assert.equal(find('.uprow .scmark', 'width'), '12px');
+  assert.equal(find('.uprow .scmark', 'height'), '12px');
+  assert.equal(find('.uprow .sclogo-row', 'color'), 'var(--faint)');
+  assert.equal(find('.uprow .sclogo-row', 'display'), 'inline-flex');
+  assert.equal(find('.findLogos', 'color'), 'var(--faint)', 'same colour as in search result rows');
 });
 
 test('Up next keeps its scrollbar gutter but shows the thumb only on hover, focus inside or drag', () => {

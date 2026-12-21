@@ -32,6 +32,8 @@ pub enum Capability {
     Play,
     /// Has a sign-in state Settings can show and change.
     Account,
+    /// Lists all of an artist's tracks, a page at a time (`artistTracks`). Only with `browse`.
+    BrowseTracks,
     /// Finds artists and albums/playlists for a query too, asked for with a request of its own so that they never hold
     /// up the tracks. Needs `search`. A Banana that does not know it refuses the manifest, and its update check never
     /// offers such an add-on.
