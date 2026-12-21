@@ -8,11 +8,13 @@ const {
  addonStateText,
  addonsGroupHtml,
  canProviderSearch,
+ installAddon,
  onAddons,
  onProviderSearchResults,
  providerSearchPanel,
  resetAddons,
- toggleAddon
+ toggleAddon,
+ uninstallAddon
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {setRoute} = await import('../../ui/js/router.js');
@@ -208,5 +210,71 @@ test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and
   assert.match(done, /Add to queue/);
  });
  selectSource('all');
+ resetAddons();
+});
+
+test('Official add-on cards render Install, progress, Uninstall, install problem codes, and manual label', async () => {
+ resetAddons();
+ const installed = [], uninstalled = [];
+ await withBridge({
+  installAddon: payload => { installed.push(payload); return 1; },
+  uninstallAddon: payload => { uninstalled.push(payload); return 2; },
+  setAddonEnabled: () => 3
+ }, () => {
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {
+      id: 'soundcloud-web',
+      name: 'SoundCloud (unofficial)',
+      source: 'soundcloud',
+      disclaimer: 'Unofficial SoundCloud disclaimer.',
+      official: true,
+      state: 'available'
+     },
+     {
+      id: 'spotify-web',
+      name: 'Spotify (unofficial)',
+      source: 'spotify',
+      disclaimer: 'Unofficial Spotify disclaimer.',
+      official: true,
+      state: 'installing'
+     },
+     {
+      id: 'manual-drop',
+      name: 'Manual Addon',
+      version: '1.0.0',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Manual disclaimer.',
+      official: false,
+      state: 'off'
+     }
+    ]
+   }
+  });
+
+  const html = sectionHtml('accounts');
+  assert.match(html, /data-act="installAddon" data-addon="soundcloud-web">Install<\/button>/);
+  assert.match(html, /Unofficial SoundCloud disclaimer\./);
+  assert.match(html, /data-act="installAddon" data-addon="spotify-web" disabled aria-busy="true">Installing\.\.\.<\/button>/);
+  assert.match(html, /Not from Banana/);
+  assert.match(html, /data-act="uninstallAddon" data-addon="manual-drop" title="Removes this add-on and its saved data">Uninstall<\/button>/);
+
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.equal(installAddon('spotify-web'), false);
+  assert.equal(installAddon('manual-drop'), false);
+  assert.deepEqual(installed, [{id: 'soundcloud-web'}]);
+
+  assert.equal(uninstallAddon('manual-drop'), true);
+  assert.equal(uninstallAddon('soundcloud-web'), false);
+  assert.deepEqual(uninstalled, [{id: 'manual-drop'}]);
+
+  for (const problem of ['notPublished', 'downloadFailed', 'badSignature', 'badPackage']) {
+   const text = addonStateText({state: 'available', problem});
+   assert.ok(text.length > 8 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
+  }
+ });
  resetAddons();
 });

@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {toggleAddon} from './addons.js';
+import {installAddon, toggleAddon, uninstallAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -173,6 +173,8 @@ document.addEventListener('click', e => {
   case 'accountRetry': providerAccountAction(service, 'retry', e.isTrusted); break;
   case 'accountConnect': providerAccountAction(service, 'connect', e.isTrusted); break;
   case 'toggleAddon': if (b?.dataset?.addon) toggleAddon(b.dataset.addon, b.getAttribute('aria-checked') !== 'true'); break;
+  case 'installAddon': if (b?.dataset?.addon) installAddon(b.dataset.addon); break;
+  case 'uninstallAddon': if (b?.dataset?.addon) uninstallAddon(b.dataset.addon); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;

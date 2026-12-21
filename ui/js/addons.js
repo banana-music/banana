@@ -6,8 +6,11 @@ import {$, esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {refreshSettings} from './views/settings.js';
 
-const STATES = new Set(['off', 'starting', 'on', 'failed', 'changed', 'invalid']);
-const PROBLEMS = new Set(['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']);
+const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
+const PROBLEMS = new Set([
+ 'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
+]);
 const CAPABILITIES = new Set(['search', 'resolve', 'play', 'account']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
@@ -23,7 +26,11 @@ const PROBLEM_TEXT = {
  newerSchema: 'This add-on needs a newer version of Banana.',
  didNotStart: 'This add-on did not start.',
  stopped: 'This add-on stopped unexpectedly. Turn it off and on again to restart it.',
- sourceTaken: 'Another add-on already serves this source.'
+ sourceTaken: 'Another add-on already serves this source.',
+ notPublished: 'Not published yet.',
+ downloadFailed: 'Download failed. Check your connection and try again.',
+ badSignature: 'Download could not be verified. Nothing was installed.',
+ badPackage: 'The download was incomplete or invalid. Nothing was installed.'
 };
 
 export const ADDONS = {list: []};
@@ -55,7 +62,8 @@ function cleanAddon(raw) {
  const disclaimer = cleanText(raw.disclaimer, 600);
  const homepage = cleanHomepage(raw.homepage);
  const problem = PROBLEMS.has(raw.problem) ? raw.problem : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem};
+ const official = typeof raw.official === 'boolean' ? raw.official : null;
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, official};
 }
 
 export function resetAddons() {
@@ -82,6 +90,8 @@ export const canProviderSearch = source => hasOp('providerSearch') && !!searchAd
 
 export function addonStateText(addon) {
  if (!addon) return '';
+ if (addon.state === 'installing') return 'Installing...';
+ if (addon.state === 'available') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'Not installed';
  if (addon.state === 'changed') return 'This add-on changed since you turned it on. Turn it on again to use the new version.';
  if (addon.state === 'invalid') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on could not be loaded.';
  if (addon.state === 'failed') return (addon.problem && PROBLEM_TEXT[addon.problem]) || 'This add-on stopped unexpectedly. Turn it off and on again to restart it.';
@@ -98,8 +108,24 @@ export function isAddonSwitchOn(addon) {
 export function toggleAddon(id, enabled) {
  if (!hasOp('setAddonEnabled') || typeof id !== 'string' || !id) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (!addon || addon.state === 'invalid') return false;
+ if (!addon || addon.state === 'invalid' || addon.state === 'available' || addon.state === 'installing') return false;
  send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
+ return true;
+}
+
+export function installAddon(id) {
+ if (!hasOp('installAddon') || typeof id !== 'string' || !id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon || addon.official !== true || addon.state !== 'available') return false;
+ send('installAddon', {id: addon.id});
+ return true;
+}
+
+export function uninstallAddon(id) {
+ if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
+ send('uninstallAddon', {id: addon.id});
  return true;
 }
 
@@ -116,21 +142,35 @@ function sourceInfo(sourceId) {
 export function addonsGroupHtml() {
  if (!hasAddons()) return '';
  const canToggle = hasOp('setAddonEnabled');
+ const canInstall = hasOp('installAddon');
+ const canUninstall = hasOp('uninstallAddon');
  const rows = ADDONS.list.map(addon => {
-  const checked = isAddonSwitchOn(addon);
-  const disabled = addon.state === 'invalid' || !canToggle;
   const src = sourceInfo(addon.source);
+  const manualTag = addon.official === false ? ' <span class="addonver">Not from Banana</span>' : '';
   const title = esc(addon.name)
    + (addon.version ? ' <span class="addonver">' + esc(addon.version) + '</span>' : '')
-   + (src.html ? ' ' + src.html : '');
+   + (src.html ? ' ' + src.html : '')
+   + manualTag;
   const desc = addon.description ? '<div class="ld">' + esc(addon.description) + '</div>' : '';
   const stateLine = '<div class="ld addonstate">' + esc(addonStateText(addon)) + '</div>';
   const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
   const homepage = addon.homepage
    ? '<div class="ld"><a class="textlink" href="' + esc(addon.homepage) + '" target="_blank" rel="noopener noreferrer">Homepage</a></div>'
    : '';
-  const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
-  return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + disclaimer + homepage + '</div>' + switchBtn + '</div>';
+  let controls;
+  if (addon.state === 'available' || addon.state === 'installing') {
+   const busy = addon.state === 'installing';
+   controls = '<div class="addonacts"><button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '"' + (busy || !canInstall ? ' disabled' : '') + (busy ? ' aria-busy="true"' : '') + '>' + (busy ? 'Installing...' : 'Install') + '</button></div>';
+  } else {
+   const checked = isAddonSwitchOn(addon);
+   const disabled = addon.state === 'invalid' || !canToggle;
+   const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
+   const uninstallBtn = canUninstall
+    ? '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>'
+    : '';
+   controls = '<div class="addonacts">' + uninstallBtn + switchBtn + '</div>';
+  }
+  return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + disclaimer + homepage + '</div>' + controls + '</div>';
  });
  return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
 }
