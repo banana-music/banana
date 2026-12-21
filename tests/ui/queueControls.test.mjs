@@ -360,3 +360,54 @@ test('a cancelled long list leaves no folded toast behind: a later Play next and
  assert.match(toastEl.innerHTML, /3 songs will play next/);
  reset();
 });
+
+test('one command and one Undo token cover the whole queue selection', () => {
+ reset();
+ const keys = Array.from({length: 65}, (_, i) => 90 + i);
+ A.removeMany(keys);
+ assert.deepEqual(env.take(), [['removeMany', {entries: keys}]]);
+ onNotice({kind: {kind: 'removedMany', count: 65}, undo: 123});
+ assert.match(env.el('#toast').innerHTML, /65 songs removed from Up next/);
+ env.el('#toast')._undo();
+ assert.deepEqual(env.take(), [['undo', {scope: {kind: 'notice', token: 123}}]]);
+ assert.equal(A.removeMany(Array.from({length: 16000}, (_, i) => i + 1)), false);
+ assert.deepEqual(env.take(), [], 'oversized selections never send a partial edit');
+});
+
+test('preview Undo restores repeated occurrences and leaves subsequent edits alone', () => {
+ reset();
+ Sim.addEnd([ids[0], ids[1], ids[0], ids[2]]);
+ const before = S.up.slice();
+ const keys = [before[0].key, before[2].key];
+ Sim.removeMany(keys);
+ assert.deepEqual(S.up, before.filter(e => !keys.includes(e.key)));
+ env.el('#toast')._undo();
+ assert.deepEqual(S.up, before);
+ Sim.removeMany(keys);
+ const undo = env.el('#toast')._undo;
+ Sim.move(S.up[0].key, 'down');
+ const edited = S.up.slice();
+ undo();
+ assert.deepEqual(S.up, edited);
+ reset();
+});
+
+test('batch playback ignores unavailable entries and keeps queue-only ids out of local playlists', async () => {
+ reset();
+ const selection = await import('../../ui/js/selection.js');
+ const batch = await import('../../ui/js/batch.js');
+ const [a, b] = ids;
+ Lib.songs.set('temp', {...song(b), id: 'temp', transient: true});
+ S.up = [
+  {song: a, key: 30, unavailable: 'fileMissing'},
+  {song: a, key: 31},
+  {song: 'temp', key: 32},
+  {song: a, key: 33}
+ ];
+ try {
+  selection.selectEvery(true);
+  assert.deepEqual(batch.selectionInfo(), {ids: [a, a, 'temp', a], play: [a, 'temp', a], like: [a], pl: [a]});
+  batch.queueSelected();
+  assert.deepEqual(env.take(), [a, b, a].map(id => ['addToEnd', {track: metaOf(id)}]));
+ } finally { selection.clearSel(); Lib.songs.delete('temp'); reset(); }
+});

@@ -12,7 +12,9 @@ use crate::queue::{
 };
 use crate::shuffle::shuffle;
 use crate::track::{PlainText, SourceKind, SourceRef, TrackMeta};
-use crate::undo::{UNDO_DEPTH, UndoAction, UndoLabel, UndoScope, UndoToken, UndoUnavailable};
+use crate::undo::{
+    RemovedRows, UNDO_DEPTH, UndoAction, UndoLabel, UndoScope, UndoToken, UndoUnavailable,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -79,6 +81,10 @@ pub enum Command {
     },
     Remove {
         entry: EntryId,
+    },
+    /// Remove the selected occurrences together, with one notice and one Undo step.
+    RemoveMany {
+        entries: Vec<EntryId>,
     },
     Jump {
         entry: EntryId,
@@ -538,6 +544,20 @@ impl Session {
                     }
                 }
             }
+            RemoveMany { entries } => {
+                let selected: BTreeSet<_> = entries.iter().copied().collect();
+                if entries.len() < 2
+                    || selected.len() != entries.len()
+                    || self
+                        .queue
+                        .upcoming()
+                        .filter(|e| selected.contains(&e.id))
+                        .count()
+                        != entries.len()
+                {
+                    return Err(CoreError::UnknownEntry);
+                }
+            }
             Remove { entry } | Jump { entry } | SkipUnavailable { entry }
                 if self.queue.find(*entry).is_none() =>
             {
@@ -723,6 +743,7 @@ impl Session {
             Command::Move { entry, direction } => self.move_entry(entry, direction, changes),
             Command::MoveTo { entry, before } => self.move_entry_to(entry, before, changes),
             Command::Remove { entry } => self.remove_entry(entry, false, changes),
+            Command::RemoveMany { entries } => self.remove_many(entries, changes),
             Command::SkipUnavailable { entry } => {
                 if self.entry(entry).is_some_and(|entry| {
                     matches!(self.availability(entry), Availability::Unavailable { .. })
@@ -1032,6 +1053,22 @@ impl Session {
         self.refill();
         changes.load();
         changes.say(NoticeKind::Removed { title }, undo);
+    }
+
+    fn remove_many(&mut self, entries: Vec<EntryId>, changes: &mut Changes) {
+        let count = entries.len() as u32;
+        let selected = entries.into_iter().collect();
+        let queue = &mut self.queue;
+        let action = UndoAction::RestoreSelection {
+            picks: RemovedRows::take(&mut queue.picks, &selected, &queue.played),
+            lane: RemovedRows::take(&mut queue.lane, &selected, &queue.played),
+            tail: RemovedRows::take(&mut queue.tail, &selected, &queue.played),
+            lane_source: queue.lane_source.clone(),
+        };
+        let undo = self.record(UndoLabel::Selection { count }, action);
+        // Like Clear, do not repopulate an emptied queue from the repeat cycle.
+        changes.load();
+        changes.say(NoticeKind::RemovedMany { count }, undo);
     }
 
     fn jump(&mut self, id: EntryId, changes: &mut Changes) {

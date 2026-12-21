@@ -1584,6 +1584,38 @@ fn add_to_end_appends_after_play_next_and_lane_and_clear_queue_is_undoable() {
 }
 
 #[test]
+fn one_queue_removal_notice_restores_every_selected_entry_through_the_bridge() {
+    use banana_core::notice::NoticeKind;
+    use serde_json::json;
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));
+    let lane_ids = |router: &Router| {
+        let QueueSnapshot::Open { lane, .. } = router.snapshot() else {
+            panic!("open snapshot");
+        };
+        lane.into_iter().map(|row| row.entry.id).collect::<Vec<_>>()
+    };
+    let before = lane_ids(&router);
+    let payload = json!({"entries": &before[1..7]}).to_string();
+    let removed = router.handle(Sender::Ui, &wire("ui", 2, "removeMany", &payload));
+    let tokens: Vec<_> = removed
+        .iter()
+        .filter_map(|message| match message {
+            Outbound::Notice(notice) => {
+                assert_eq!(notice.kind, NoticeKind::RemovedMany { count: 6 });
+                Some(notice.undo.unwrap().0)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(lane_ids(&router), [before[0], before[7]]);
+    let payload = json!({"scope": {"kind": "notice", "token": tokens[0]}}).to_string();
+    router.handle(Sender::Ui, &wire("ui", 3, "undo", &payload));
+    assert_eq!(lane_ids(&router), before);
+}
+
+#[test]
 fn demo_unknown_collection_is_not_allowed_and_leaves_the_queue_alone() {
     let mut router = Router::new(HostMode::Demo);
     let outbound = router.handle(

@@ -41,7 +41,7 @@ export function payloadOf(el) {
  const row = el.closest(ROW);
  if (row) {
   if (isReorderRow(row)) return null;
-  const group = isSelected(row.dataset.song) && count() > 1 ? selectedIds() : [row.dataset.song];
+  const group = isSelected(row) && count() > 1 ? selectedIds() : [row.dataset.song];
   const els = $$(ROW, $('#view')).filter(r => group.includes(r.dataset.song));
   return labelled(group, els);
  }

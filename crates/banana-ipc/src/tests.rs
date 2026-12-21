@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -670,6 +670,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Move,
         OpName::MoveTo,
         OpName::Remove,
+        OpName::RemoveMany,
         OpName::ClearQueue,
         OpName::Jump,
         OpName::Next,
@@ -833,6 +834,20 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
         IpcError::Schema
     );
 
+    let (_, message) = run("removeMany", json!({"entries": [7, 9]})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::Command(Command::RemoveMany { entries })
+            if entries == [EntryId::from_raw(7), EntryId::from_raw(9)]
+    ));
+    for bad in [
+        json!({}),
+        json!({"entries":[7,"9"]}),
+        json!({"entries":[7,9],"extra":true}),
+    ] {
+        assert_eq!(run("removeMany", bad).unwrap_err(), IpcError::Schema);
+    }
+
     for payload in [json!({}), Value::Null] {
         let (_, message) = run("clearQueue", payload).unwrap();
         assert!(matches!(message, Inbound::Command(Command::ClearQueue)));
@@ -848,6 +863,7 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
             ("appendArtistTrack", json!({"track": apple_track})),
             ("move", json!({"entry": 7, "direction": "up"})),
             ("remove", json!({"entry": 7})),
+            ("removeMany", json!({"entries": [7, 9]})),
             ("clearQueue", json!({})),
         ] {
             let bytes = input(&envelope(name, op, payload));

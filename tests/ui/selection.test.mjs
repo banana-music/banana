@@ -271,19 +271,20 @@ test('Add to playlist skips songs already there and ones a local playlist cannot
  } finally { Lib.songs.delete('sc.two'); }
 });
 
-test('Remove: from a local playlist (every occurrence), from Liked songs, from the library; each has Undo and clears the selection', () => {
+test('Remove: from a local playlist (selected occurrences), from Liked songs, from the library; each has Undo and clears the selection', () => {
  const [a, b, c, d] = demoIds.slice(0, 4);
  const p = { id: 'local.pl.rm', title: 'Mix', source: 'banana', cover: ['orb', '#111', '#222', '#333'], songIds: [a, b, c, b, d] };
  store.playlists.push(p); loadLibrary(Lib.data);
  setRoute({ name: 'playlist', id: p.id });
  const rows = page(p.songIds);
+ rows.forEach((row, i) => { row.dataset.playlistIndex = String(i); });
  selection.afterRender({ name: 'playlist', id: p.id });
  selection.selectRow(rows[1], {});
  selection.selectRow(rows[2], { ctrl: true });
  assert.equal(batch.removeSelected(), true);
- assert.deepEqual(store.playlists.find(x => x.id === p.id).songIds, [a, d], 'both b rows and c go');
+ assert.deepEqual(store.playlists.find(x => x.id === p.id).songIds, [a, b, d], 'the second b stays');
  const t = env.el('#toast');
- assert.match(t.innerHTML, /Removed 3 songs from Mix/);
+ assert.match(t.innerHTML, /Removed 2 songs from Mix/);
  t._undo();
  assert.deepEqual(store.playlists.find(x => x.id === p.id).songIds, [a, b, c, b, d]);
  assert.equal(selection.count(), 0);
@@ -367,4 +368,103 @@ test('the batch bar and selection are wired into the page, with the handoff drag
  // The rest of the motion goes off through motion.css's rule for every element under .reduce-motion.
  assert.match(read('ui/styles/motion.css'), /\.reduce-motion \*,\.reduce-motion \*::before,\.reduce-motion \*::after\{animation:none!important;transition:none!important\}/);
  assert.match(read('ui/js/batch.js'), /pill\.classList\.add\("in"\)/);
+});
+
+test('Up next keeps entry keys separate from songs and the page, even across redraws', () => {
+ const [a, b] = demoIds;
+ const viewRows = page([a, b]);
+ selection.selectRow(viewRows[0]);
+ const up = [a, b, a].map((song, i) => ({song, key: 21 + i, unavailable: i === 0}));
+ S.up = up;
+ const list = up.map(({song, key}, i) => {
+  const row = mkRow(song, i);
+  const button = {
+   dataset: {key: String(key)}, setAttribute(k, v) { this[k] = v; },
+   focus() { this.focused = true; },
+   closest(s) { return s === selection.QUEUE_ROW ? row : s === 'button, a' ? this : null; }
+  };
+  row.querySelector = () => button;
+  row.parentElement = {querySelector: s => list.find(r => s.includes('"' + r.querySelector().dataset.key + '"'))?.querySelector()};
+  return row;
+ });
+ const original = document.querySelectorAll;
+ document.querySelectorAll = s => s === selection.QUEUE_ROW ? list : original(s);
+ const key = (i, key, mods = {}) => batch.batchKeys({key, target: list[i].querySelector(), preventDefault() {}, ...mods});
+ try {
+  assert.equal(key(0, ' '), false, 'plain Space still activates the Play button');
+  assert.equal(key(0, ' ', {ctrlKey: true}), true);
+  assert.deepEqual(picks(viewRows), []);
+  assert.deepEqual(picks(list), [a]);
+  assert.match(list[0].querySelector()['aria-description'], /Selected/);
+  assert.equal(key(0, 'ArrowDown', {shiftKey: true}), true);
+  assert.equal(list[1].querySelector().focused, true);
+  assert.deepEqual(selection.selectedEntries().map(e => e.key), [21, 22]);
+  assert.deepEqual(batch.selectionInfo().play, [b]);
+  assert.equal(key(1, 'a', {metaKey: true}), true);
+  assert.deepEqual(selection.selectedIds(), [a, b, a]);
+  assert.deepEqual(batch.selectionInfo().play, [b, a]);
+  assert.deepEqual(batch.selectionInfo().like, [a, b]);
+  batch.drawBar();
+  assert.match(bar.innerHTML, /Remove from Up next/);
+  assert.equal(key(2, ' ', {ctrlKey: true}), true);
+  S.up = [up[2], up[0]];
+  selection.afterQueueRender();
+  assert.deepEqual(selection.selectedEntries().map(e => e.key), [21]);
+  assert.equal(key(0, 'Delete'), true);
+  assert.deepEqual(S.up.map(e => e.key), [23], 'the second copy survives');
+  assert.equal(selection.count(), 0);
+ } finally { document.querySelectorAll = original; selection.clearSel(); S.up = []; }
+});
+
+test('Apple Favorites stay read-only even alongside editable likes on the same page', () => {
+ const [local, favorite] = demoIds;
+ const before = new Set(store.likes);
+ try {
+  store.likes.add(local);
+  store.likes.add(favorite);
+  setRoute({name: 'liked', filter: 'all'});
+  const rows = page([local, favorite]);
+  rows[1].dataset.ai = '0';
+  selection.afterRender({name: 'liked', filter: 'all'});
+  selection.selectRow(rows[1]);
+  assert.deepEqual(batch.selectionInfo().play, [favorite]);
+  assert.deepEqual(batch.selectionInfo().like, []);
+  assert.equal(batch.removeKind(), null);
+  selection.selectEvery();
+  assert.deepEqual(batch.selectionInfo().like, [local]);
+  assert.equal(batch.removeSelected(), true);
+  assert.ok(store.likes.has(favorite));
+  assert.ok(!store.likes.has(local));
+ } finally { selection.clearSel(); store.likes = before; }
+});
+
+test('Select all includes queue entries beyond the rendered rows and skips invalid keys', () => {
+ const [a] = demoIds;
+ S.up = Array.from({length: 80}, (_, key) => ({song: a, key})).concat({song: a, key: -1});
+ try {
+  selection.selectEvery(true);
+  assert.equal(selection.count(), 80);
+  assert.deepEqual(batch.selectionInfo().play, Array(80).fill(a));
+  assert.deepEqual(batch.selectionInfo().like, [a]);
+  selection.selectEvery();
+  assert.equal(selection.sel.queue, false);
+ } finally { selection.clearSel(); S.up = []; }
+});
+
+test('playlist selection follows the stored slots through filtering and reordering', () => {
+ const [a, b] = demoIds;
+ const rows = page([a, a]);
+ rows[0].dataset.playlistIndex = '0';
+ rows[1].dataset.playlistIndex = '2';
+ selection.afterRender({name: 'playlist', id: 'slots'});
+ selection.selectRow(rows[1]);
+ assert.deepEqual(picks(rows), [a]);
+ assert.equal(rows[0].attrs['aria-selected'], undefined);
+ selection.moveSelection([a, b, a], [0, 2], [2, 0]);
+ selection.afterRender({name: 'playlist', id: 'slots'});
+ assert.equal(rows[0].attrs['aria-selected'], 'true');
+ assert.equal(rows[1].attrs['aria-selected'], undefined);
+ selection.selectEvery();
+ assert.deepEqual(selection.selectedIds(), [a, a]);
+ selection.clearSel();
 });

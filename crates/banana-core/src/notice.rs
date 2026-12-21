@@ -23,6 +23,9 @@ pub enum NoticeKind {
     Removed {
         title: PlainText,
     },
+    RemovedMany {
+        count: u32,
+    },
     Moved {
         title: PlainText,
         position: u32,
@@ -72,6 +75,7 @@ impl NoticeKind {
             Self::Cleared { count } => format!("Cleared {count} songs from Up next."),
             Self::NothingNew => "All songs already queued".into(),
             Self::Removed { title } => format!("{title} removed"),
+            Self::RemovedMany { count } => format!("{count} songs removed from Up next"),
             Self::Moved { title, position } => format!("{title} moved to {position}"),
             Self::Jumped { title } => format!("Jumped to {title}"),
             Self::Started { source_title } => format!("Started {source_title}"),
@@ -79,6 +83,7 @@ impl NoticeKind {
                 UndoLabel::PlayNext { title } => format!("{title} is out of Up next."),
                 UndoLabel::Removal { title } | UndoLabel::SkipUnavailable { title } =>
                     format!("{title} is back in Up next."),
+                UndoLabel::Selection { count } => format!("{count} songs are back in Up next."),
                 UndoLabel::Move { title } =>
                     format!("{title} is back at position {}.", position.unwrap_or_default()),
                 UndoLabel::Jump { skipped: 1, first_title } =>
