@@ -78,7 +78,7 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .dd-ghost.over .dd-tip{background:var(--accent);border-color:transparent;color:var(--on-accent)}
 .dd-ghost .dd-tip.no{color:var(--text2)}
 /* Drop targets. */
-#pllist .plr.dd-over .plrow{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+.plcard.dd-over,.findOpen.dd-over,#pllist .plr.dd-over .plrow{background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
 #pllist .plr.dd-refuse .plrow{opacity:.55}
 #plNewBtn.dd-over{background:var(--accent);color:var(--on-accent);transform:scale(1.12)}
 .uplist.dd-over{box-shadow:inset 0 0 0 2px var(--accent-soft);border-radius:8px}

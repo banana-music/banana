@@ -1454,6 +1454,44 @@ fn play_next_run_joins_behind_the_run_and_ahead_of_older_picks_over_the_wire() {
 }
 
 #[test]
+fn a_drop_inside_a_collection_keeps_the_anchor_and_rejects_an_invalid_batch() {
+    let mut router = Router::new(HostMode::Demo);
+    router.handle(Sender::Ui, &wire("ui", 1, "startCollection", GOLDEN_HOUR));
+    let QueueSnapshot::Open { lane, .. } = router.snapshot() else {
+        panic!()
+    };
+    let before = lane[2].entry.id.get();
+    let payload = format!(r#"{{"tracks":[{TRACK_A},{TRACK_B}],"before":{before}}}"#);
+    let result = router.handle(Sender::Ui, &wire("ui", 2, "insertBefore", &payload));
+    assert!(
+        result
+            .iter()
+            .any(|out| matches!(out, Outbound::Notice(n) if n.undo.is_some()))
+    );
+    let QueueSnapshot::Open { lane: after, .. } = router.snapshot() else {
+        panic!()
+    };
+    assert_eq!(after[2].entry.track.title.as_str(), "Alpha");
+    assert_eq!(after[3].entry.track.title.as_str(), "Bravo");
+    assert_eq!(after[4].entry.id.get(), before);
+    let forged = payload.replace(
+        r#""catalog":"102""#,
+        r#""local":"l.00000000000000000000000000000001""#,
+    );
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &wire("ui", 3, "insertBefore", &forged))),
+        Some(IpcError::NotAllowed)
+    );
+    let QueueSnapshot::Open {
+        lane: unchanged, ..
+    } = router.snapshot()
+    else {
+        panic!()
+    };
+    assert_eq!(unchanged.len(), after.len());
+}
+
+#[test]
 fn add_to_end_appends_after_play_next_and_lane_and_clear_queue_is_undoable() {
     use banana_core::notice::NoticeKind;
     let mut router = Router::new(HostMode::Demo);
