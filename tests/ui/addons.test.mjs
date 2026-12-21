@@ -6,6 +6,8 @@ installEnv();
 const {
  ADDONS,
  addonNoticeText,
+ addonSignIn,
+ addonSignOut,
  addonStateText,
  addonsGroupHtml,
  canProviderSearch,
@@ -14,6 +16,7 @@ const {
  installAddon,
  onAddons,
  onProviderSearchResults,
+ openAddonSignIn,
  pendingUninstallId,
  providerSearchPanel,
  requestUninstallAddon,
@@ -595,6 +598,153 @@ test('Keyboard focus moves to the add-on row while installing and returns to Che
   });
  } finally {
   globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});
+
+test('Add-on updates do not steal focus when the user moved elsewhere, and confirmed uninstall focuses Install or panel', async () => {
+ resetAddons();
+ const prevDocQs = globalThis.document.querySelector;
+ const prevActive = Object.getOwnPropertyDescriptor(globalThis.document, 'activeElement');
+ const setActive = el => Object.defineProperty(globalThis.document, 'activeElement', {value: el, configurable: true});
+ const focused = [];
+ try {
+  await withBridge({
+   installAddon: () => 1,
+   uninstallAddon: () => 2,
+   setAddonEnabled: () => 3
+  }, () => {
+   const otherControl = {dataset: {act: 'closeSettings'}, closest: () => null};
+   const scRow = {dataset: {addonRow: 'soundcloud-web'}, closest: () => null};
+
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
+    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
+    if (sel.includes('data-act="uninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('uninstall')};
+    if (sel === '#setPanel') return {focus: () => focused.push('panel')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+
+   // 1. User starts an update check, then moves focus to another control while installing: onAddons must NOT steal focus.
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]});
+   setActive(scRow);
+   assert.equal(installAddon('soundcloud-web'), true);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, ['row']);
+
+   focused.length = 0;
+   setActive(otherControl);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, []);
+
+   // 2. List refresh after arming uninstall must NOT pull focus back to Uninstall if user tabbed elsewhere.
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+   focused.length = 0;
+   setActive(otherControl);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, []);
+
+   // 3. Confirming uninstall moves focus to the add-on row (never Check for update or Install) so a second Enter cannot reinstall.
+   setActive(scRow);
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+   focused.length = 0;
+   assert.equal(confirmUninstallAddon('soundcloud-web'), true);
+   assert.deepEqual(focused, ['row']);
+   focused.length = 0;
+   setActive(scRow);
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'available', disclaimer: 'Risk.'}]});
+   assert.deepEqual(focused, ['row']);
+
+   // 4. Confirming uninstall of a manual add-on that disappears moves focus to #setPanel instead of dropping to body.
+   onAddons({addons: [{id: 'manual-drop', name: 'Manual', official: false, state: 'off', disclaimer: 'Risk.'}]});
+   const manualRow = {dataset: {addonRow: 'manual-drop'}, closest: () => null};
+   setActive(manualRow);
+   assert.equal(requestUninstallAddon('manual-drop'), true);
+   assert.equal(confirmUninstallAddon('manual-drop'), true);
+   focused.length = 0;
+   setActive(globalThis.document.body);
+   onAddons({addons: []});
+   assert.deepEqual(focused, ['panel']);
+  });
+ } finally {
+  if (prevActive) Object.defineProperty(globalThis.document, 'activeElement', prevActive);
+  else delete globalThis.document.activeElement;
+  globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});
+
+const PAIR_URL = 'https://accounts.spotify.com/pair?code=ABCD&x=%20';
+const spotify = account => ({addons: [{
+ id: 'spotify-librespot', name: 'Spotify', version: '0.1.0', official: true, source: 'spotify',
+ capabilities: ['search', 'account'], disclaimer: 'Risk.', state: 'on', account
+}]});
+
+test('Add-on sign-in shows the link and code, and signs in or opens only for a real click', async () => {
+ resetAddons();
+ const sent = [];
+ try {
+  await withBridge({
+   addonAccount: payload => { sent.push(['account', payload]); return 1; },
+   openAddonSignIn: payload => { sent.push(['open', payload]); return 2; }
+  }, () => {
+   onBridge({op: 'addons', payload: spotify({state: 'signedOut', needs: 'premium'})});
+   let html = addonsGroupHtml();
+   assert.match(html, /Not signed in\. A Premium account is needed\./);
+   assert.match(html, /data-act="addonSignIn" data-addon="spotify-librespot">Sign in</);
+   assert.equal(addonSignIn('spotify-librespot', false), false);
+   assert.equal(addonSignOut('spotify-librespot'), false);
+   assert.equal(openAddonSignIn('spotify-librespot', true), false);
+   assert.equal(addonSignIn('spotify-librespot', true), true);
+   assert.deepEqual(sent, [['account', {id: 'spotify-librespot', action: 'signIn'}]]);
+
+   sent.length = 0;
+   onBridge({op: 'addons', payload: spotify({state: 'signingIn', url: PAIR_URL, code: 'ABCD-1234'})});
+   html = addonsGroupHtml();
+   assert.match(html, /class="addonurl">https:\/\/accounts\.spotify\.com\/pair\?code=ABCD&amp;x=%20</);
+   assert.match(html, /Your code: <strong class="addoncode">ABCD-1234</);
+   assert.match(html, />Open link</);
+   assert.match(html, />Cancel</);
+   assert.doesNotMatch(html, /href=/);
+   assert.equal(addonSignIn('spotify-librespot', true), false);
+   assert.equal(openAddonSignIn('spotify-librespot', false), false);
+   assert.equal(openAddonSignIn('spotify-librespot', true), true);
+   assert.equal(addonSignOut('spotify-librespot'), true);
+   assert.deepEqual(sent, [
+    ['open', {id: 'spotify-librespot'}],
+    ['account', {id: 'spotify-librespot', action: 'signOut'}]
+   ]);
+
+   onBridge({op: 'addons', payload: spotify({state: 'signedIn', display: 'Nate <b>'})});
+   html = addonsGroupHtml();
+   assert.match(html, /Signed in as Nate &lt;b&gt;/);
+   assert.match(html, />Sign out</);
+
+   onBridge({op: 'addons', payload: spotify({state: 'signedOut', problem: 'signInFailed'})});
+   assert.match(addonsGroupHtml(), /Sign-in did not work\. Try again\./);
+  });
+ } finally {
+  resetAddons();
+ }
+});
+
+test('A sign-in address that is not plain HTTPS is never shown or opened', async () => {
+ resetAddons();
+ try {
+  await withBridge({addonAccount: () => 1, openAddonSignIn: () => 2}, () => {
+   for (const url of [
+    'http://spotify.com/pair', 'javascript:alert(1)', 'file:///C:/x.exe', 'https://localhost/x',
+    'https://spotify.com@evil.example/', 'https://spotify.com/a b', 'https://spotify.com/<x>',
+    'https://spotify.com/' + 'a'.repeat(500)
+   ]) {
+    onBridge({op: 'addons', payload: spotify({state: 'signingIn', url, code: 'ABCD'})});
+    const html = addonsGroupHtml();
+    assert.doesNotMatch(html, /addonurl|addoncode|>Open link</, url);
+    assert.match(html, />Cancel</);
+    assert.equal(openAddonSignIn('spotify-librespot', true), false, url);
+   }
+  });
+ } finally {
   resetAddons();
  }
 });

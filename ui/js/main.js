@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {cancelUninstallAddon, confirmUninstallAddon, installAddon, requestUninstallAddon, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, confirmUninstallAddon, installAddon, openAddonSignIn, requestUninstallAddon, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -177,6 +177,9 @@ document.addEventListener('click', e => {
   case 'uninstallAddon': if (b?.dataset?.addon) requestUninstallAddon(b.dataset.addon); break;
   case 'confirmUninstallAddon': if (b?.dataset?.addon) confirmUninstallAddon(b.dataset.addon); break;
   case 'cancelUninstallAddon': cancelUninstallAddon(); break;
+  case 'addonSignIn': if (b?.dataset?.addon) addonSignIn(b.dataset.addon, e.isTrusted); break;
+  case 'addonSignOut': if (b?.dataset?.addon) addonSignOut(b.dataset.addon); break;
+  case 'addonOpenSignIn': if (b?.dataset?.addon) openAddonSignIn(b.dataset.addon, e.isTrusted); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;

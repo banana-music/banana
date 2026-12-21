@@ -148,3 +148,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .addondisc{margin-top:6px;color:var(--text2)}
 .addonhome{color:var(--text2);overflow-wrap:anywhere}
 .addonacts{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.addonacct{margin-top:6px;color:var(--text2)}
+.addonurl{overflow-wrap:anywhere}
+.addoncode{letter-spacing:.08em}
+.addonacctacts{display:flex;gap:10px;margin-top:6px}
