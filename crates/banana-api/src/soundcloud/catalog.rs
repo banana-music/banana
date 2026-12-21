@@ -401,7 +401,16 @@ mod tests {
             .find(|(key, _)| key == "state")
             .unwrap();
         let callback = format!("banana://soundcloud/callback?code=mock-code&state={state}");
-        let tokens = catalog.finish_sign_in(pending, &callback).unwrap();
+        let mut pending = Some(pending);
+        assert!(matches!(
+            catalog.finish_sign_in(&mut pending, "banana://soundcloud/callback?state=other"),
+            Err(ApiError::Unauthorized)
+        ));
+        let tokens = catalog.finish_sign_in(&mut pending, &callback).unwrap();
+        assert!(matches!(
+            catalog.finish_sign_in(&mut pending, &callback),
+            Err(ApiError::Cancelled)
+        ));
         let mut session = crate::soundcloud::AccountSession::new(tokens);
         assert_eq!(session.name(&catalog).unwrap().as_str(), "Mock Listener");
         let (likes, more) = session.likes(&catalog).unwrap();

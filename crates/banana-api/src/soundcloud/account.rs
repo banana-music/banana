@@ -116,10 +116,20 @@ impl Catalog {
 
     pub fn finish_sign_in(
         &self,
-        authorization: Authorization,
+        pending: &mut Option<Authorization>,
         callback: &str,
     ) -> Result<Tokens, ApiError> {
-        let code = authorization.code(callback)?;
+        let authorization = pending.as_ref().ok_or(ApiError::Cancelled)?;
+        let code = match authorization.code(callback) {
+            Ok(code) => code,
+            Err(ApiError::Cancelled) => {
+                pending.take();
+                return Err(ApiError::Cancelled);
+            }
+            Err(error) => return Err(error),
+        };
+        // Consume the verified state before making the one-time code exchange.
+        let authorization = pending.take().ok_or(ApiError::Cancelled)?;
         #[derive(Serialize)]
         struct Exchange<'a> {
             code: &'a str,
@@ -235,17 +245,25 @@ impl Authorization {
         }
         let mut code = None;
         let mut state = None;
+        let mut denial = None;
         for (key, value) in url.query_pairs() {
             match key.as_ref() {
                 "code" if code.is_none() && !value.is_empty() => {
                     code = Some(Zeroizing::new(value.into_owned()))
                 }
                 "state" if state.is_none() => state = Some(value),
+                "error" if denial.is_none() && !value.is_empty() => denial = Some(value),
                 "code" | "state" | "error" => return Err(ApiError::Unauthorized),
                 _ => {}
             }
         }
         if state.as_deref() != Some(self.state.as_str()) {
+            return Err(ApiError::Unauthorized);
+        }
+        if code.is_none() && denial.as_deref() == Some("access_denied") {
+            return Err(ApiError::Cancelled);
+        }
+        if denial.is_some() {
             return Err(ApiError::Unauthorized);
         }
         code.ok_or(ApiError::Unauthorized)
@@ -272,9 +290,19 @@ mod tests {
             format!("{good}&code=second-code"),
             format!("{good}&state=second-state"),
             format!("{good}#fragment"),
+            format!("{good}&error=access_denied"),
         ] {
             assert!(authorization.code(&invalid).is_err());
         }
+        let denied = format!(
+            "{CALLBACK}?error=access_denied&state={}",
+            authorization.state
+        );
+        assert_eq!(authorization.code(&denied), Err(ApiError::Cancelled));
+        assert_eq!(
+            authorization.code(&denied.replace(&authorization.state, "other")),
+            Err(ApiError::Unauthorized)
+        );
         assert_eq!(authorization.url.host_str(), Some("secure.soundcloud.com"));
         assert!(
             authorization
