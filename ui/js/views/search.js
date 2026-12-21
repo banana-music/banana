@@ -9,7 +9,8 @@ import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta,
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
-import {artistLinkHtml} from '../ui/links.js';
+import {creditSegments} from '../logic/artistCredits.js';
+import {appleCredits, artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
@@ -46,13 +47,13 @@ const logo = (id, size = 15) => {
 };
 /* The services an item is on. A song's logos are in play order: with more than one, the first (the one it plays from) is
    brighter than the rest. Screen readers hear the services by name. */
-const logos = (x, size = 12) => {
+const logos = (x, size = 12, icons) => {
  const ids = x.srcs || [x.src];
  if (!ids.length || !ids.every(id => sources.some(s => s.id === id))) return '';
  const merged = x.kind === 'song' && ids.length > 1;
  const spoken = id => id === 'local' ? 'this computer' : sourceName(id);
  const label = merged ? 'Plays from ' + spoken(ids[0]) + '. Also on ' + ids.slice(1).map(spoken).join(', ') : ids.map(sourceName).join(', ');
- return `<span class="findLogos${merged ? ' lead' : ''}" role="img" aria-label="${esc(label)}">${ids.map(id => logo(id, size)).join('')}</span>`;
+ return `<span class="findLogos${merged ? ' lead' : ''}" role="${icons ? 'group' : 'img'}" aria-label="${esc(label)}">${icons || ids.map(id => logo(id, size)).join('')}</span>`;
 };
 export const playFrom = () => cleanPlayFrom(store.settings.playFrom);
 export function searchCols() {
@@ -393,32 +394,80 @@ function card(x, top = false) {
   : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
    ? cover[2]
    : (coverTint(src) || '#766243');
- // The card is one button, so a SoundCloud uploader here gets the artist menu on right-click rather than a link of its own.
- const scName = x.kind === 'song' && song(x.id)?.sc ? artistName(song(x.id)) : '';
- const meta = '<span class="ellipsis"' + (scName ? ' data-artist-name="' + esc(scName) + '"' : '') + '>' + esc(subtitle(x,top)) + '</span>';
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
- const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
+ // Keep artist buttons beside the card button so each has its own click and tab stop.
+ const credit = topSong || (top && x.kind === 'album' && x.artistId ? x : null);
+ const byline = credit && x.kind === 'album' ? artistLinkHtml(credit) : '';
+ const meta = '<span class="ellipsis">' + (byline ? byline + (x.year ? ' · ' + esc(x.year) : '') : esc(subtitle(x,top))) + '</span>';
+ const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (topSong ? songByline(x, topSong, true) : !top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
- <strong class="ellipsis">${name}</strong>${line}
- ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
+ <strong class="ellipsis">${name}</strong>${credit ? '' : line}
+ ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>${credit ? line : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
-/* A SoundCloud uploader opens the artist page when browse is available; otherwise a click searches for the name, and
-   a right-click or More on it opens the artist menu (rowMenus.js reads data-artist-name / data-artist-ref). */
-function scArtistHtml(s) {
+// Artist navigation is independent of playback.
+export function preferredArtistSource(pages) {
+ return ['spotify','apple','soundcloud','local'].find(src => pages.get(src)?.id);
+}
+
+export function artistPage(src, s, canBrowse = canProviderBrowse) {
  const name = artistName(s);
- if (!name) return '';
- const ref = canProviderBrowse('soundcloud') ? scArtistFromTrack(s.sc?.link) : null;
- if (ref) {
-  return '<button class="textlink" data-act="go" data-route="scArtist" data-id="' + esc(ref) + '" data-artist-name="' + esc(name) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud">' + esc(name) + '</button>';
+ if (!name) return null;
+ if (src === 'local' && s.artistId) return {name, route:'artist', id:s.artistId};
+ if (src === 'apple' || (src === 'spotify' && canBrowse(src))) {
+  const spotify = src === 'spotify';
+  const credits = spotify ? s.addonArtists : appleCredits(s);
+  if (!Array.isArray(credits)) return null;
+  const parts = creditSegments(name, spotify ? credits.filter(c => typeof c?.id === 'string' && /^[A-Za-z0-9]{22}$/.test(c.id)) : credits);
+  const first = parts.find(p => p.id);
+  if (first) return {name:first.text, route:spotify ? 'spotifyArtist' : 'appleArtist', id:first.id, parts};
  }
- return '<button class="textlink" data-act="findArtist" data-id="' + esc(name) + '" data-artist-name="' + esc(name) + '" aria-label="Search for ' + esc(name) + '">' + esc(name) + '</button>';
+ if (src === 'soundcloud' && canBrowse(src)) {
+  const id = scArtistFromTrack(s.sc?.link);
+  if (id) return {name, route:'scArtist', id};
+ }
+ return null;
+}
+
+function artistButton(src, page, body, cls) {
+ const name = esc(page.name), id = esc(page.id);
+ const menu = src === 'soundcloud' ? ` data-artist-name="${name}" data-artist-ref="${id}" data-artist-source="soundcloud"` : '';
+ const service = src === 'local' ? 'This PC' : sourceName(src);
+ return `<button class="${cls}" data-act="go" data-route="${page.route}" data-id="${id}"${menu} aria-label="${name}, ${esc(service)} artist page">${body}</button>`;
+}
+
+function songByline(x, s, top = false) {
+ const size = top ? 13 : 12;
+ const ids = x.srcs || [x.src], pages = new Map();
+ for (const v of x.versions || [x]) {
+  if (pages.has(v.src)) continue;
+  const page = artistPage(v.src, v.id === x.id ? s : song(v.id));
+  if (page) pages.set(v.src, page);
+ }
+ const src = preferredArtistSource(pages);
+ const year = top && x.year ? ' · ' + esc(x.year) : '';
+ if (!src) {
+  const name = esc(artistName(s) || x.artist);
+  const search = ids.length === 1 && s?.sc && name;
+  const label = search ? `<button class="textlink" data-act="findArtist" data-id="${name}" data-artist-name="${name}" aria-label="Search for ${name}">${name}</button>` : name;
+  return logos(x,size) + '<span class="ellipsis">' + label + year + '</span>';
+ }
+ const primary = pages.get(src);
+ const names = (primary.parts || [{text:primary.name,id:primary.id}]).map(p =>
+  p.id ? artistButton(src, {...primary,id:p.id,name:p.text}, esc(p.text), 'textlink') : esc(p.text)).join('');
+ const icons = ids.map(id => {
+  const page = pages.get(id);
+  return page ? artistButton(id, page, logo(id,size), id === src ? 'artistSource preferred' : 'artistSource')
+   : `<span role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
+ }).join('');
+ return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
+  (year ? '<span class="artistYear">' + year + '</span>' : '');
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
 const versionsAttr = x => x.versions && x.versions.length > 1 ? ` data-versions="${esc(x.versions.map(v => v.id).join(' '))}"` : '';
@@ -430,7 +479,7 @@ function rows(list, full) {
   return `<div class="findRow"${scBusy(s) ? ' aria-busy="true"' : ''} data-song="${esc(x.id)}"${versionsAttr(x)}>
    <button class="findNum" aria-label="Play ${esc(x.title)}" ${action(x,true)}><span>${i+1}</span>${MARK_SMALL}${icon('play')}</button>
    <div class="findTrack">${picture(x)}<div><button class="ellipsis" ${action(x,false)}>${esc(x.title)}</button>
-   <span class="findMeta">${logos(x)}<span class="ellipsis">${s ? (s.sc ? scArtistHtml(s) : artistLinkHtml(s)) : esc(x.artist)}</span></span></div></div>
+   <span class="findMeta">${songByline(x,s)}</span></div></div>
    ${full ? '<span class="findAlbum ellipsis">'+esc(x.album)+'</span>' : ''}<span>${esc(x.time)}</span>
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';

@@ -3,7 +3,7 @@
 
 use super::token::{
     CredentialVault, ImportError, MAX_INPUT_BYTES, MIN_REMAINING, StoredTokenSource, TOKEN_TARGET,
-    TokenProblem, TokenVault, check_token, format_utc, import, probe, read_bounded,
+    TokenProblem, TokenVault, check_token, format_utc, import, read_bounded,
 };
 use banana_apple::supervisor::TokenSource;
 use banana_auth::AuthError;
@@ -219,12 +219,8 @@ fn the_token_never_shows_in_debug_or_error_text() {
 }
 
 #[test]
-fn probe_reports_without_handing_out_the_token() {
-    assert_eq!(
-        probe(&MemoryVault::default(), NOW),
-        Err(TokenProblem::Missing)
-    );
-    let info = probe(&MemoryVault::holding(&valid(30)), NOW).expect("present");
+fn a_check_reports_the_expiry_without_handing_out_the_token() {
+    let info = check_token(&Secret::new(valid(30)), NOW).expect("usable");
     assert_eq!(info.expires_at, NOW + 30 * DAY);
 }
 

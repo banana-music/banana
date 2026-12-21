@@ -355,7 +355,7 @@ test('the batch bar and selection are wired into the page, with the handoff drag
  assert.match(html, /<div class=selbar id=selbar role=region aria-label="Selected songs" hidden><\/div>/);
  for (const m of ['/js/batch.js', '/js/selection.js', '/js/logic/selection.js', '/js/reorder.js', '/js/dragdrop.js']) assert.ok(html.includes('<link rel="modulepreload" href="' + m + '">'), m);
  const main = read('ui/js/main.js');
- assert.match(main, /initReorder\(\);\ninitBatch\(\);\ninitDragDrop\(\);/, 'reorder binds before the selection so its click guard runs first');
+ assert.match(main, /initReorder\(transferRow\);\ninitBatch\(\);\ninitDragDrop\(\);/, 'reorder binds before the selection so its click guard runs first');
  assert.match(main, /if \(batchKeys\(e\)\) return;/);
  const index = read('ui/js/views/index.js');
  assert.match(index, /selectionAfterRender\(route\);/);

@@ -99,7 +99,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
-| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `play`, `account` and `catalogSearch`. `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). Banana uses all but `resolve` today. |
+| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `browseTracks`, `play`, `account` and `catalogSearch`. `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). `browseTracks` needs `browse` and lists artist tracks in pages. Banana uses all but `resolve` today. |
 
 Banana cleans every text field before the page sees it, and the page draws it as plain text.
 
@@ -142,6 +142,7 @@ Banana to the add-on:
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `catalogSearch` | `id`, `query` (1 to 120 bytes); only to an add-on that lists `catalogSearch` | `catalog` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
+| `artistTracks` | `id`, `ref` (the artist's link), optional `cursor` (left out for the first page, otherwise the `next` of the page before). Sent only to an add-on whose `hello` listed `browseTracks`. | `artistTracks` or `error` |
 | `play` | `id`, `track` (the add-on's track id), `positionMs` | `playback` events, or `error` |
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
@@ -156,6 +157,7 @@ The add-on to Banana:
 |---|---|
 | `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters) |
 | `results` | `id`, `tracks` (at most 50) |
+| `artistTracks` | `id`, `tracks` (at most 50, newest first), optional `next` (1 to 400 printable characters with no quotes or angle brackets: the `cursor` that asks for the page after this one; left out after the last page). A page may hold no tracks and still have a `next`. Optional `incomplete: true` says the list goes on past what the add-on could reach (a missing `next` is then not the end). |
 | `catalog` | `id`, `artists` and `collections` (at most 10 each, see below) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode` |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
@@ -250,6 +252,8 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 - `providerSearchCatalog { source, query }` asks an add-on with `catalogSearch` for the artists, albums and playlists of the same query, in parallel. The answer has the same name: `providerSearchCatalog { source, query_id, artists, collections, failed }`, with an envelope id of its own. An artist has `id`, `name`, `permalink` and optional `followersCount`, `trackCount`, `playlistCount` and `verified`. A collection has `id`, `title`, `kind`, `artist`, `permalink` and optional `releaseYear` and `trackCount`.
 - Search shows the tracks as soon as they are there, and SoundCloud's artists and albums as cards when they land. They are scored by the same rules as every other card and can become the top result. The page keeps still for them: the cards follow the ones from other sources in each section, a section that only they fill goes last, and no song row moves. An artist named exactly like an Apple Music or local artist in the results joins that card.
 - `providerSearchArt { source, query_id, covers }` follows with the covers of either answer as they arrive. Each cover has `index`, the result's place in `tracks`, and `art_url`, a local `/art/` path. A cover from `providerSearchCatalog` also has `of: "artist"` or `of: "collection"`, and `index` is then its place in that list. A newer request of the same kind stops the downloads of the one before.
+- `providerArtistTracks { source, ref, cursor? }` from the page asks for one page of all an artist's tracks, newest first, whether or not they are on a release. It has no `cursor` for the first page, and then the `next` of the page before. The answer is `providerArtistTracks { source, query_id, tracks, next?, failed }`. `failed` is true at once when no running add-on of that source listed `browseTracks`, so the page keeps the tracks of its `providerArtist` answer. The answer has `partial: true` when the list has a gap the page cannot fill: a page cut to fit one message (it has no `next`, because the page after it would start past the tracks that were left out) or a page the add-on called `incomplete`.
+- `providerBrowseArt { source, query_id, covers }` follows a `providerArtist`, `providerCollection` or `providerArtistTracks` answer the same way. A `providerArtistTracks` page has no picture of its own, so its `index` starts at 1 for its first track. `index` 0 is the page's own picture (the artist's avatar, or the release's cover), then come the `tracks` in order, then an artist's `collections`. The page's own picture and the releases are downloaded at 500 px (at most 512 KiB), tracks at 300 px. A release without a picture shows the artist's avatar, and a release page without one shows a track's. A newer request does not stop them, because the page keeps what it loaded.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
 Without the supervisor (outside the desktop app) these page operations are refused.

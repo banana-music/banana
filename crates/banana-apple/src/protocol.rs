@@ -19,6 +19,7 @@ use banana_core::{secret::Secret, track::PlainText};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub const WIRE_VERSION: u8 = 1;
@@ -28,6 +29,7 @@ pub const MAX_IDS: usize = 300;
 pub const MAX_QUEUE_ITEMS: usize = 300;
 const MAX_TOKEN_BYTES: usize = 4096;
 const MAX_SECONDS: f64 = 86_400.0;
+const MAX_TOKEN_LIFETIME_S: u32 = 366 * 86_400;
 
 /// Failures while building or reading a protocol line. Display strings never carry payload values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -282,9 +284,10 @@ impl BrowseRequest {
 /// Host to helper commands, with the exact names of `PROTOCOL.md`.
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// Once per helper run. The developer token is a secret: redacted in `Debug`, and the encoded line is zeroised on drop.
+    /// Once per helper run. The developer token is a secret: redacted in `Debug`, and the encoded line is zeroised on drop. It
+    /// is the fallback for the web player's token, which the helper finds itself, so it may be missing.
     Configure {
-        developer_token: Secret,
+        developer_token: Option<Secret>,
         app_name: String,
         app_build: String,
     },
@@ -489,7 +492,9 @@ impl Command {
                 app_name,
                 app_build,
             } => {
-                valid_token(developer_token.expose_secret())
+                developer_token
+                    .as_ref()
+                    .is_none_or(|token| valid_token(token.expose_secret()))
                     && valid_app_name(app_name)
                     && valid_app_build(app_build)
             }
@@ -548,10 +553,14 @@ impl Command {
                 app_name,
                 app_build,
             } => {
-                out.extend_from_slice(b"{\"developerToken\":");
-                serde_json::to_writer(&mut *out, developer_token.expose_secret())
-                    .map_err(|_| ProtocolError::Json)?;
-                out.extend_from_slice(b",\"appName\":");
+                out.push(b'{');
+                if let Some(token) = developer_token {
+                    out.extend_from_slice(b"\"developerToken\":");
+                    serde_json::to_writer(&mut *out, token.expose_secret())
+                        .map_err(|_| ProtocolError::Json)?;
+                    out.push(b',');
+                }
+                out.extend_from_slice(b"\"appName\":");
                 serde_json::to_writer(&mut *out, app_name).map_err(|_| ProtocolError::Json)?;
                 out.extend_from_slice(b",\"appBuild\":");
                 serde_json::to_writer(&mut *out, app_build).map_err(|_| ProtocolError::Json)?;
@@ -655,8 +664,12 @@ wire_enum!(
         PlaybackFailed = "playback-failed", ApiFailed = "api-failed", ResponseTooLarge = "response-too-large",
         ResponseFiltered = "response-filtered", RequestBlocked = "request-blocked", CspViolation = "csp-violation",
         PlayerLoadFailed = "player-load-failed", PlayerCrashed = "player-crashed", BadEvent = "bad-event", Busy = "busy",
-        Internal = "internal", QueueNotLoaded = "queue-not-loaded",
+        Internal = "internal", QueueNotLoaded = "queue-not-loaded", NoToken = "no-token", TokenRejected = "token-rejected",
     }
+);
+wire_enum!(
+    /// Whose developer token the helper uses: the one of Apple's web player, or the one Banana stored.
+    TokenOrigin { Web = "web", Stored = "stored" }
 );
 
 impl Playback {
@@ -714,6 +727,14 @@ pub struct AuthStatus {
     pub configured: bool,
     pub state: AuthState,
     pub reason: Option<AuthReason>,
+}
+
+/// The developer token the helper configures its player with. Never the token itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenInUse {
+    pub origin: TokenOrigin,
+    /// How long the web player's token stays valid. The host knows the lifetime of its own.
+    pub expires_in: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -779,6 +800,7 @@ pub struct ApiResult {
 pub enum Event {
     Ready(Ready),
     AuthStatus(AuthStatus),
+    Token(TokenInUse),
     State(PlayerState),
     NowPlaying(NowPlaying),
     Time(Time),
@@ -822,6 +844,13 @@ struct AuthWire {
     configured: bool,
     state: AuthState,
     reason: Option<AuthReason>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TokenWire {
+    source: TokenOrigin,
+    expires_in_s: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -963,6 +992,17 @@ pub fn parse_event(line: &str) -> Result<Received, ProtocolError> {
                 state: w.state,
                 reason: w.reason,
             })
+        }
+        "token" => {
+            let w: TokenWire = parse(env.payload)?;
+            schema(
+                w.expires_in_s.is_none_or(|s| s <= MAX_TOKEN_LIFETIME_S)
+                    && (w.source == TokenOrigin::Stored || w.expires_in_s.is_some()),
+                Event::Token(TokenInUse {
+                    origin: w.source,
+                    expires_in: w.expires_in_s.map(|s| Duration::from_secs(u64::from(s))),
+                }),
+            )?
         }
         "state" => {
             let w: StateWire = parse(env.payload)?;
