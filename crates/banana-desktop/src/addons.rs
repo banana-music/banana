@@ -73,6 +73,7 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
+const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
@@ -210,6 +211,8 @@ pub struct Addons {
     uninstall_after_window: Option<String>,
     /// The kept web session of [`SIGN_IN_WINDOW_ADDON`]. None in tests of the rest.
     sessions: Option<Box<dyn SessionStore>>,
+    /// Cleanup succeeded while the SoundCloud add-on was absent or being uninstalled.
+    missing_session_cleaned: bool,
     /// The track an add-on plays now.
     play: Option<playback::Play>,
     /// The volume each play starts with, 0 to 100, and 0 while muted.
@@ -417,7 +420,7 @@ impl Account {
     fn token_failed(&mut self, restore: bool) {
         self.token = None;
         if restore {
-            self.view.state = AccountState::SignedOut;
+            self.signed_out(Some(SESSION_RESTORE_FAILED));
         } else {
             self.signed_out(Some(SIGN_IN_FAILED));
         }
@@ -695,6 +698,7 @@ impl Addons {
             window_closing: false,
             uninstall_after_window: None,
             sessions: None,
+            missing_session_cleaned: false,
             play: None,
             volume: 100,
             reports: Vec::new(),
@@ -1025,32 +1029,49 @@ impl Addons {
 
     /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
     fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
-        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+        let Some(running) = self.slots.get(id).and_then(|s| s.running.as_ref()) else {
             return self.views();
         };
-        let busy = running.asking_account();
-        let Some(account) = &mut running.account else {
+        let Some(account) = &running.account else {
             return self.views();
         };
-        if sign_in {
-            if !busy && account.view.state == AccountState::SignedOut {
-                running.ask_account(AccountAction::SignIn, now);
+        let action = if sign_in {
+            if running.asking_account() || account.view.state != AccountState::SignedOut {
+                return self.views();
             }
-        } else if account.wait.is_some() || account.view.state == AccountState::SignedIn {
-            // An open sign-in window is closed and cleared by the shell. A session kept from before is deleted first,
-            // and when that fails nothing changes: signing the add-on out would leave a session the next start brings
-            // back while Settings says signed out.
+            // A new sign-in replaces a former session even if the new attempt is cancelled.
+            if account.window_ok
+                && self
+                    .sessions
+                    .as_mut()
+                    .is_some_and(|sessions| !matches!(sessions.read(), Ok(None)))
+                && self.forget_session().is_err()
+            {
+                self.set_problem(id, SIGN_OUT_FAILED);
+                return self.views();
+            }
+            AccountAction::SignIn
+        } else {
+            if !account.window_ok
+                && account.wait.is_none()
+                && account.view.state != AccountState::SignedIn
+            {
+                return self.views();
+            }
+            // The shell clears an open window. Otherwise forget any saved session before asking the add-on to sign out.
             if account.window_ok && !account.wants_window() && self.forget_session().is_err() {
                 self.set_problem(id, SIGN_OUT_FAILED);
                 return self.views();
             }
-            let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
-                return self.views();
-            };
-            if let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some()) {
+            AccountAction::SignOut
+        };
+        if let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) {
+            if action == AccountAction::SignOut
+                && let Some(account) = running.account.as_mut().filter(|a| a.wait.is_some())
+            {
                 account.signed_out(None);
             }
-            running.ask_account(AccountAction::SignOut, now);
+            running.ask_account(action, now);
         }
         self.views()
     }
@@ -1390,6 +1411,14 @@ impl Addons {
             !found.iter().any(|f| f.id == id)
                 && matches!(fs::symlink_metadata(dir.join(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         };
+        if deleted(SIGN_IN_WINDOW_ADDON) {
+            if !self.missing_session_cleaned && self.window_shown.is_none() && !self.window_closing
+            {
+                self.missing_session_cleaned = self.forget_session().is_ok();
+            }
+        } else {
+            self.missing_session_cleaned = false;
+        }
         let removed = self.enabled.remove_deleted(deleted);
         for id in &removed.sandboxes {
             self.launcher.remove_sandbox(id);
@@ -1684,6 +1713,9 @@ impl Addons {
                     .insert(id.to_owned(), SESSION_NOT_REMOVED);
                 out.extend(self.views());
                 return out;
+            }
+            if id == SIGN_IN_WINDOW_ADDON {
+                self.missing_session_cleaned = true;
             }
             self.install_problems.remove(id);
             self.updates.remove(id);
@@ -2448,21 +2480,27 @@ impl Addons {
                 }
             }
             Some(Session::Forget) => {
-                if let Some(sessions) = self.sessions.as_mut() {
-                    let _ = sessions.forget();
+                if let Some(sessions) = self.sessions.as_mut()
+                    && sessions.forget().is_err()
+                    && let Some(account) = &mut running.account
+                {
+                    account.view.problem = Some(SIGN_OUT_FAILED);
                 }
             }
             Some(Session::Restore) => {
-                let kept = self
-                    .sessions
-                    .as_mut()
-                    .and_then(|sessions| sessions.read().ok().flatten())
-                    .filter(|token| is_account_token(token.expose()));
-                if let Some(token) = kept {
-                    if let Some(account) = &mut running.account {
-                        account.view.state = AccountState::Checking;
+                match self.sessions.as_mut().map(|sessions| sessions.read()) {
+                    Some(Ok(Some(token))) if is_account_token(token.expose()) => {
+                        if let Some(account) = &mut running.account {
+                            account.view.state = AccountState::Checking;
+                        }
+                        running.send_token(token, true, now);
                     }
-                    running.send_token(token, true, now);
+                    Some(Err(_) | Ok(Some(_))) => {
+                        if let Some(account) = &mut running.account {
+                            account.token_failed(true);
+                        }
+                    }
+                    None | Some(Ok(None)) => {}
                 }
             }
             None => {}

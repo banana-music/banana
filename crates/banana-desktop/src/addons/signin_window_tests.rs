@@ -126,6 +126,9 @@ fn started_as(
 ) -> Harness {
     let source = if id == ADDON { "soundcloud" } else { "other" };
     let mut harness = Harness::new(tag, &[(id, source, behavior)]);
+    if id != ADDON {
+        harness._scratch.addon(ADDON, "soundcloud");
+    }
     set_version(&harness, id, version);
     harness.addons.sessions = Some(Box::new(sessions.clone()));
     harness.addons.start(harness.now);
@@ -662,4 +665,60 @@ fn a_window_that_closes_by_itself_during_an_uninstall_lets_it_finish() {
         .sign_in_window_closed(ADDON, false, harness.now);
     assert_eq!(sessions.forgets(), 1);
     assert!(!harness.folder(ADDON).exists());
+}
+
+#[test]
+fn an_unanswered_restore_can_be_forgotten_from_the_signed_out_row() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("restore-forget", ADDON, token_never_answered, &sessions);
+    harness.until(has_account(AccountState::Checking));
+    harness.now += REQUEST_TIMEOUT;
+    let out = harness.addons.tick(harness.now);
+    let account = account_for(&out, ADDON).unwrap();
+    assert_eq!(account.state, AccountState::SignedOut);
+    assert_eq!(account.problem, Some(SESSION_RESTORE_FAILED));
+
+    sessions.stuck(true);
+    let out = ask(&mut harness, false);
+    assert_eq!(
+        account_for(&out, ADDON).unwrap().problem,
+        Some(SIGN_OUT_FAILED)
+    );
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
+    sessions.stuck(false);
+    ask(&mut harness, false);
+    assert_eq!(sessions.saved(), None);
+}
+
+#[test]
+fn a_new_window_sign_in_forgets_the_prior_session_before_opening() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("restore-replace", ADDON, token_never_answered, &sessions);
+    harness.until(has_account(AccountState::Checking));
+    harness.now += REQUEST_TIMEOUT;
+    harness.addons.tick(harness.now);
+
+    sign_in(&mut harness, ADDON);
+    assert_eq!(sessions.saved(), None);
+    assert!(matches!(
+        harness.addons.take_sign_in_window(),
+        Some(SignInWindowCommand::Open(id)) if id == ADDON
+    ));
+}
+
+#[test]
+fn removing_the_add_on_folder_retries_failed_session_cleanup_on_refresh() {
+    let sessions = FakeSessions::holding(GOOD);
+    let mut harness = started("folder-removed", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedIn));
+    std::fs::remove_dir_all(harness.folder(ADDON)).unwrap();
+
+    sessions.stuck(true);
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(sessions.saved().as_deref(), Some(GOOD));
+    sessions.stuck(false);
+    harness.request(AddonRequest::Refresh);
+    assert_eq!((sessions.saved(), sessions.forgets()), (None, 1));
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(sessions.forgets(), 1);
 }
