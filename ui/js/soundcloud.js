@@ -135,14 +135,17 @@ export function scLogo(href, label, cls = '', mark = false) {
  const art = mark ? '<svg class="scmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg>' : '<img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24">';
  return '<a class="sclogo' + (cls ? ' ' + cls : '') + '" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(label) + '">' + art + '</a>';
 }
+export function scLogoStatic(label = 'SoundCloud', cls = '', mark = false) {
+ const art = mark ? '<svg class="scmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + SERVICE_PATHS.soundcloud + '</svg>' : '<img class="logo-dark" alt="" src="/img/soundcloud-logo-white.png" width="200" height="24"><img class="logo-light" alt="" src="/img/soundcloud-logo-black.png" width="200" height="24">';
+ return '<span class="sclogo sclogo-static' + (cls ? ' ' + cls : '') + '" role="img" aria-label="' + esc(label) + '">' + art + '</span>';
+}
 /* Where a credit points: the sound playing now when the widget named a public page, else the item. */
 export const workLink = s => s && s.sc ? s.sc.sound || s.sc.link : null;
 export const logoLabel = s => 'Open ' + s.title + ' by ' + s.artistName + ' on SoundCloud';
 
-/* Now playing: the linked logo and a plain link to the original page (the artist line above already credits the uploader). */
-export function scCredit(s) {
- const to = workLink(s);
- return '<div class="sccredit"><span class="sclinks">' + scLogo(to, logoLabel(s)) + '<a class="textlink" href="' + esc(to) + '" target="_blank" rel="noopener noreferrer">Open on SoundCloud</a></span></div>';
+/* Player credit: plain, non-interactive SoundCloud logo (no link; opening SoundCloud lives in the context menu). */
+export function scCredit() {
+ return '<div class="sccredit"><span class="sclinks">' + scLogoStatic('SoundCloud') + '</span></div>';
 }
 
 /* The search page for a pasted link. */

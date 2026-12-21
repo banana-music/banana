@@ -103,16 +103,14 @@ fn t_soundcloud_gate_ships_with_the_attribution_ui() {
     for needle in [
         "soundcloud-logo-white.png",
         "soundcloud-logo-black.png",
-        "target=\"_blank\"",
-        "Open on SoundCloud",
-        "logoLabel",
+        "scLogoStatic",
     ] {
         assert!(credit.contains(needle), "{needle}");
     }
     for user in ["js/player/nowplaying.js", "js/player/bar.js"] {
         let (_, text) = asset(user).expect(user);
         assert!(
-            text.contains("scCredit") || text.contains("scLogo"),
+            text.contains("scCredit") || text.contains("scLogoStatic"),
             "{user}"
         );
     }
