@@ -179,6 +179,40 @@ pub struct AddonView {
     /// A fixed code about the last request, not a fault: `upToDate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<&'static str>,
+    /// The sign-in state of a running add-on that has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountView>,
+}
+
+/// What the page shows of an add-on's account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    pub state: AccountState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<PlainText>,
+    /// `premium`: the service needs a paid account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<&'static str>,
+    /// The sign-in link and code, while a sign-in waits for the user. The page shows them; only Banana opens the link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// A fixed code for the last thing that did not work: `signInFailed`, `signOutFailed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountState {
+    /// Not answered yet.
+    #[default]
+    Checking,
+    SignedOut,
+    SigningIn,
+    SignedIn,
 }
 
 /// The page's view of `found` in `state`. An add-on whose manifest failed shows its folder name and nothing else.
@@ -204,6 +238,7 @@ pub fn view(
             state,
             problem,
             notice: None,
+            account: None,
         },
         Err(invalid) => AddonView {
             id: found.id.clone(),
@@ -220,6 +255,7 @@ pub fn view(
             state: AddonState::Invalid,
             problem: Some(problem.unwrap_or(invalid.code())),
             notice: None,
+            account: None,
         },
     }
 }
@@ -245,5 +281,6 @@ pub fn catalog_view(
         state,
         problem,
         notice: None,
+        account: None,
     }
 }

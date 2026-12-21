@@ -2594,4 +2594,42 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             },
         ]
     );
+
+    let sign_in = wire(
+        "ui",
+        75,
+        "addonAccount",
+        r#"{"id":"spotify-librespot","action":"signIn"}"#,
+    );
+    let sign_out = wire(
+        "ui",
+        76,
+        "addonAccount",
+        r#"{"id":"spotify-librespot","action":"signOut"}"#,
+    );
+    let open = wire("ui", 77, "openAddonSignIn", r#"{"id":"spotify-librespot"}"#);
+    for frame in [&sign_in, &sign_out, &open] {
+        assert_eq!(
+            error_code(&plain.handle(Sender::Ui, frame)),
+            Some(IpcError::NotAllowed)
+        );
+        assert!(router.handle(Sender::Ui, frame).is_empty());
+    }
+    assert!(plain.take_addon_requests().is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![
+            AddonRequest::Account {
+                id: "spotify-librespot".into(),
+                sign_in: true
+            },
+            AddonRequest::Account {
+                id: "spotify-librespot".into(),
+                sign_in: false
+            },
+            AddonRequest::OpenSignIn {
+                id: "spotify-librespot".into()
+            },
+        ]
+    );
 }

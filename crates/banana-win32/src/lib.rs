@@ -1,5 +1,6 @@
 //! banana-win32: the native Windows message box, the single-instance guard,
-//! the activation message helpers used by the Banana desktop shell, and the
+//! the activation message helpers used by the Banana desktop shell, opening a
+//! web link in the default browser, the
 //! kill-on-close job object that keeps a helper process from outliving Banana, the spawn that puts the helper in that job
 //! from its first instruction, one generic Credential Manager entry per name for local secrets, and a recursive folder-change watch
 //! that is polled, never waited on, and the hook for WebView2's report of a failed process.
@@ -9,6 +10,7 @@
 //! `#[allow(unsafe_code)]` and a `// SAFETY:` comment naming its invariant.
 
 mod activation;
+mod browser;
 #[cfg(windows)]
 mod credential;
 #[cfg(not(windows))]
@@ -66,6 +68,7 @@ mod tests;
 #[cfg(windows)]
 pub use activation::is_message_ref;
 pub use activation::{activate_message_id, install_activation_hook, is_message, is_message_id};
+pub use browser::open_https_url;
 pub use credential::{
     MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, read_generic_credential,
     write_generic_credential,

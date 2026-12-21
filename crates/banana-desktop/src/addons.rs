@@ -5,16 +5,20 @@
 //! from standard output and hands them to the core thread as [`AddonEvent`]s, and one reads and throws away its standard
 //! error so a chatty add-on never blocks. Nothing an add-on sends reaches the page or the log as is: answers become
 //! `providerSearchResults` with tracks checked by `banana_addon::to_track_meta`, and a broken add-on is just stopped.
+//! An add-on with an account is asked for its state, and a sign-in that waits for the user's browser is followed by
+//! asking again until it ends.
 //!
 //! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
 //! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use banana_addon::{
-    AddonMessage, AddonState, CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled,
-    FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL, catalog_view, discover, executable_path,
-    hash_file, official, to_track_meta, view, write_message,
+    AccountAction, AccountNeed, AccountState, AccountView, AddonMessage, AddonState, CATALOG,
+    Capability, Check, Discovered, ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT,
+    PROTOCOL, catalog_view, discover, executable_path, hash_file, official, to_track_meta, view,
+    write_message,
 };
+use banana_core::track::PlainText;
 use banana_host::AddonRequest;
 use banana_ipc::Outbound;
 use banana_store::{FileBackend, PrefsBackend};
@@ -43,6 +47,10 @@ pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 pub const ADDONS_DIR: &str = "addons";
 /// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
 pub const MAX_LATE: usize = 64;
+/// How often an add-on is asked whether a waiting sign-in went through.
+pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
+/// The longest a sign-in waits for the user.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -50,6 +58,9 @@ const DID_NOT_START: &str = "didNotStart";
 const UP_TO_DATE: &str = "upToDate";
 const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
+/// Account `problem` codes.
+const SIGN_IN_FAILED: &str = "signInFailed";
+const SIGN_OUT_FAILED: &str = "signOutFailed";
 
 /// A started add-on process, as the supervisor needs it.
 pub trait AddonProcess: Send {
@@ -121,6 +132,8 @@ pub struct Addons {
     install_problems: BTreeMap<String, &'static str>,
     /// Add-ons an install found nothing to do for, until the next request about add-ons.
     up_to_date: BTreeSet<String>,
+    /// A sign-in link the user asked to open, for the shell to take.
+    open_link: Option<String>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -176,16 +189,167 @@ struct Running {
     late: BTreeSet<u32>,
     /// The newest search that did not fit in the requests out at once: page query id and query.
     waiting: Option<(u32, String)>,
+    /// Set once an add-on with an account answered `hello`.
+    account: Option<Account>,
 }
 
 struct Pending {
-    query_id: u32,
+    request: Request,
     until: Instant,
+}
+
+/// What a request that is out asked for.
+#[derive(Clone, Copy)]
+enum Request {
+    /// A search, with the page's query id.
+    Search(u32),
+    /// An account request. Its answer counts only while `epoch` is still the account's.
+    Account { action: AccountAction, epoch: u32 },
+}
+
+#[derive(Default)]
+struct Account {
+    view: AccountView,
+    /// Moves on with every sign-in or sign-out, so a late answer to an older question changes nothing.
+    epoch: u32,
+    /// Set while a sign-in waits for the user.
+    wait: Option<Wait>,
+}
+
+#[derive(Clone, Copy)]
+struct Wait {
+    next_poll: Instant,
+    give_up: Instant,
+}
+
+impl Account {
+    fn end_wait(&mut self) {
+        self.wait = None;
+        self.view.url = None;
+        self.view.code = None;
+    }
+
+    fn signed_out(&mut self, problem: Option<&'static str>) {
+        self.end_wait();
+        self.view.state = AccountState::SignedOut;
+        self.view.display = None;
+        if problem.is_some() {
+            self.view.problem = problem;
+        }
+    }
+
+    /// An `account` answer to `action`.
+    fn answered(
+        &mut self,
+        action: AccountAction,
+        signed_in: bool,
+        display: Option<&str>,
+        needs: Option<AccountNeed>,
+        link: Option<(String, Option<String>)>,
+        now: Instant,
+    ) {
+        self.view.needs = needs.map(|AccountNeed::Premium| "premium");
+        if signed_in {
+            self.end_wait();
+            self.view.state = AccountState::SignedIn;
+            self.view.display = display
+                .map(PlainText::sanitize)
+                .filter(|name| !name.as_str().is_empty());
+            self.view.problem = None;
+        } else if let Some((url, code)) = link.filter(|_| action != AccountAction::SignOut) {
+            self.view.state = AccountState::SigningIn;
+            self.view.display = None;
+            self.view.url = Some(url);
+            self.view.code = code;
+            self.wait.get_or_insert(Wait {
+                next_poll: now + SIGN_IN_POLL,
+                give_up: now + SIGN_IN_TIMEOUT,
+            });
+        } else {
+            // A sign-in that ends without an account did not work.
+            let failed = action == AccountAction::SignIn || self.wait.is_some();
+            self.signed_out(failed.then_some(SIGN_IN_FAILED));
+        }
+    }
+
+    /// An `error` answer to `action`, or no answer in time.
+    fn failed(&mut self, action: AccountAction) {
+        match action {
+            // A question that failed while the user signs in is asked again at the next poll.
+            AccountAction::Status if self.wait.is_some() => {}
+            AccountAction::Status => {
+                if self.view.state == AccountState::Checking {
+                    self.view.state = AccountState::SignedOut;
+                }
+            }
+            AccountAction::SignIn => self.signed_out(Some(SIGN_IN_FAILED)),
+            AccountAction::SignOut => self.view.problem = Some(SIGN_OUT_FAILED),
+        }
+    }
 }
 
 impl Running {
     fn ready(&self) -> bool {
         self.hello_by.is_none()
+    }
+
+    fn searches_out(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| matches!(pending.request, Request::Search(_)))
+            .count()
+    }
+
+    /// Takes the next request id and sends the message built with it. The request is then pending.
+    fn send(
+        &mut self,
+        request: Request,
+        message: impl FnOnce(u32) -> HostMessage,
+        now: Instant,
+    ) -> bool {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        if self.writer.send(message(id)).is_err() {
+            return false;
+        }
+        self.pending.insert(
+            id,
+            Pending {
+                request,
+                until: now + REQUEST_TIMEOUT,
+            },
+        );
+        true
+    }
+
+    /// Asks the add-on about its account. A sign-in or sign-out starts a new epoch; a status question keeps it.
+    fn ask_account(&mut self, action: AccountAction, now: Instant) {
+        let Some(account) = &mut self.account else {
+            return;
+        };
+        if action != AccountAction::Status {
+            account.epoch = account.epoch.wrapping_add(1);
+            account.view.problem = None;
+        }
+        let epoch = account.epoch;
+        let sent = self.send(
+            Request::Account { action, epoch },
+            |id| HostMessage::Account { id, action },
+            now,
+        );
+        if !sent && let Some(account) = &mut self.account {
+            account.failed(action);
+        }
+    }
+
+    /// Whether an account question of the current epoch is out.
+    fn asking_account(&self) -> bool {
+        let Some(account) = &self.account else {
+            return false;
+        };
+        self.pending.values().any(
+            |pending| matches!(pending.request, Request::Account { epoch, .. } if epoch == account.epoch),
+        )
     }
 }
 
@@ -240,6 +404,7 @@ impl Addons {
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
+            open_link: None,
         }
     }
 
@@ -280,7 +445,44 @@ impl Addons {
                 out.extend(self.views());
                 out
             }
+            AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
+            AddonRequest::OpenSignIn { id } => {
+                self.open_link = self
+                    .slots
+                    .get(&id)
+                    .and_then(|slot| slot.running.as_ref())
+                    .and_then(|running| running.account.as_ref())
+                    .and_then(|account| account.view.url.clone());
+                Vec::new()
+            }
         }
+    }
+
+    /// The sign-in link to open in the user's browser, once, after they asked for it.
+    pub fn take_sign_in_link(&mut self) -> Option<String> {
+        self.open_link.take()
+    }
+
+    /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
+    fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
+        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+            return self.views();
+        };
+        let busy = running.asking_account();
+        let Some(account) = &mut running.account else {
+            return self.views();
+        };
+        if sign_in {
+            if !busy && account.view.state == AccountState::SignedOut {
+                running.ask_account(AccountAction::SignIn, now);
+            }
+        } else if account.wait.is_some() || account.view.state == AccountState::SignedIn {
+            if account.wait.is_some() {
+                account.signed_out(None);
+            }
+            running.ask_account(AccountAction::SignOut, now);
+        }
+        self.views()
     }
 
     /// Something an add-on's reader thread saw. Events of a run that was stopped since are dropped.
@@ -326,22 +528,41 @@ impl Addons {
                 }
                 running.hello_by = None;
                 running.capabilities = capabilities;
+                if running.capabilities.contains(&Capability::Account) {
+                    running.account = Some(Account::default());
+                    running.ask_account(AccountAction::Status, now);
+                }
                 self.views()
             }
             _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
             AddonMessage::Results {
                 id: request,
                 tracks,
-            } => self.answer(&id, request, Some(&tracks), now),
-            AddonMessage::Error { id: request, .. } => self.answer(&id, request, None, now),
-            // Banana never asks about an account yet, so any such answer is to a question it did not ask.
-            AddonMessage::Account { .. } => self.stop_failed(&id, STOPPED, now),
+            } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+            AddonMessage::Error { id: request, .. } => self.answer(&id, request, Reply::Error, now),
+            AddonMessage::Account {
+                id: request,
+                signed_in,
+                display,
+                needs,
+                auth_url,
+                user_code,
+            } => {
+                let reply = Reply::Account {
+                    signed_in,
+                    display: display.as_deref(),
+                    needs,
+                    link: auth_url.map(|url| (url, user_code)),
+                };
+                self.answer(&id, request, reply, now)
+            }
         }
     }
 
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         let mut out = Vec::new();
+        let mut changed = false;
         let ids: Vec<String> = self.slots.keys().cloned().collect();
         for id in ids {
             let Some(running) = self.slots.get_mut(&id).and_then(|s| s.running.as_mut()) else {
@@ -366,16 +587,52 @@ impl Addons {
                 .filter(|(_, pending)| now >= pending.until)
                 .map(|(&request, _)| request)
                 .collect();
+            let before = running.account.as_ref().map(|account| account.view.clone());
             for request in late {
-                if let Some(pending) = running.pending.remove(&request) {
-                    out.push(failed_search(&running.source, pending.query_id));
-                    running.late.insert(request);
-                    if running.late.len() > MAX_LATE {
-                        running.late.pop_first();
+                let Some(pending) = running.pending.remove(&request) else {
+                    continue;
+                };
+                match pending.request {
+                    Request::Search(query_id) => {
+                        out.push(failed_search(&running.source, query_id));
                     }
+                    Request::Account { action, epoch } => {
+                        if let Some(account) = &mut running.account
+                            && account.epoch == epoch
+                        {
+                            account.failed(action);
+                        }
+                    }
+                }
+                running.late.insert(request);
+                if running.late.len() > MAX_LATE {
+                    running.late.pop_first();
                 }
             }
             out.extend(Self::send_waiting(running, now));
+            let asking = running.asking_account();
+            if let Some(account) = &mut running.account
+                && let Some(wait) = account.wait
+            {
+                if now >= wait.give_up {
+                    account.signed_out(Some(SIGN_IN_FAILED));
+                    // Tells the add-on to drop its side of the sign-in.
+                    running.ask_account(AccountAction::SignOut, now);
+                    if let Some(account) = &mut running.account {
+                        account.view.problem = Some(SIGN_IN_FAILED);
+                    }
+                } else if now >= wait.next_poll && !asking {
+                    account.wait = Some(Wait {
+                        next_poll: now + SIGN_IN_POLL,
+                        ..wait
+                    });
+                    running.ask_account(AccountAction::Status, now);
+                }
+            }
+            changed |= before != running.account.as_ref().map(|account| account.view.clone());
+        }
+        if changed {
+            out.extend(self.views());
         }
         out
     }
@@ -500,6 +757,12 @@ impl Addons {
                 let enabled = self.enabled.pinned(&one.id).is_some();
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
+                if state == AddonState::On {
+                    addon.account = slot
+                        .and_then(|slot| slot.running.as_ref())
+                        .and_then(|running| running.account.as_ref())
+                        .map(|account| account.view.clone());
+                }
                 addon
             })
             .collect();
@@ -778,6 +1041,7 @@ impl Addons {
             pending: BTreeMap::new(),
             late: BTreeSet::new(),
             waiting: None,
+            account: None,
         })
     }
 
@@ -869,7 +1133,7 @@ impl Addons {
         }) else {
             return vec![failed_search(source, query_id)];
         };
-        if running.pending.len() < MAX_IN_FLIGHT {
+        if running.searches_out() < MAX_IN_FLIGHT {
             return Self::send_search(running, query_id, query, now);
         }
         // Full: this search waits for a free place, and replaces (fails) an older one that was waiting.
@@ -886,27 +1150,16 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
-        let request = running.next_id;
-        running.next_id = running.next_id.wrapping_add(1).max(1);
-        if running
-            .writer
-            .send(HostMessage::Search { id: request, query })
-            .is_err()
-        {
-            return vec![failed_search(&running.source, query_id)];
+        let message = |id| HostMessage::Search { id, query };
+        if running.send(Request::Search(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_search(&running.source, query_id)]
         }
-        running.pending.insert(
-            request,
-            Pending {
-                query_id,
-                until: now + REQUEST_TIMEOUT,
-            },
-        );
-        Vec::new()
     }
 
     fn send_waiting(running: &mut Running, now: Instant) -> Vec<Outbound> {
-        if running.pending.len() >= MAX_IN_FLIGHT {
+        if running.searches_out() >= MAX_IN_FLIGHT {
             return Vec::new();
         }
         match running.waiting.take() {
@@ -915,18 +1168,12 @@ impl Addons {
         }
     }
 
-    /// An answer to request `request`: tracks, or `None` for an `error`.
-    fn answer(
-        &mut self,
-        id: &str,
-        request: u32,
-        tracks: Option<&[banana_addon::AddonTrack]>,
-        now: Instant,
-    ) -> Vec<Outbound> {
+    /// An answer to request `request`.
+    fn answer(&mut self, id: &str, request: u32, reply: Reply, now: Instant) -> Vec<Outbound> {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return Vec::new();
         };
-        let Some(pending) = running.pending.remove(&request) else {
+        let Some(asked) = running.pending.get(&request).map(|pending| pending.request) else {
             // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
             // never sent) breaks the protocol.
             if running.late.remove(&request) {
@@ -934,21 +1181,67 @@ impl Addons {
             }
             return self.stop_failed(id, STOPPED, now);
         };
+        let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
-        let mut out = vec![match tracks {
-            Some(tracks) => fit_results(
-                source.clone(),
-                pending.query_id,
-                tracks
-                    .iter()
-                    .filter_map(|track| to_track_meta(&source, track))
-                    .collect(),
-            ),
-            None => failed_search(&source, pending.query_id),
-        }];
+        let mut out = Vec::new();
+        match (asked, reply) {
+            (Request::Search(query_id), Reply::Tracks(tracks)) => {
+                out.push(fit_results(
+                    source.clone(),
+                    query_id,
+                    tracks
+                        .iter()
+                        .filter_map(|track| to_track_meta(&source, track))
+                        .collect(),
+                ));
+            }
+            (Request::Search(query_id), Reply::Error) => {
+                out.push(failed_search(&source, query_id));
+            }
+            (
+                Request::Account { action, epoch },
+                Reply::Account {
+                    signed_in,
+                    display,
+                    needs,
+                    link,
+                },
+            ) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    account.answered(action, signed_in, display, needs, link, now);
+                }
+            }
+            (Request::Account { action, epoch }, Reply::Error) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    account.failed(action);
+                }
+            }
+            // An answer of the wrong kind breaks the protocol.
+            _ => return self.stop_failed(id, STOPPED, now),
+        }
+        running.pending.remove(&request);
         out.extend(Self::send_waiting(running, now));
+        if before != running.account.as_ref().map(|account| account.view.clone()) {
+            out.extend(self.views());
+        }
         out
     }
+}
+
+/// What an add-on sent back for a request.
+enum Reply<'a> {
+    Tracks(&'a [banana_addon::AddonTrack]),
+    Account {
+        signed_in: bool,
+        display: Option<&'a str>,
+        needs: Option<AccountNeed>,
+        link: Option<(String, Option<String>)>,
+    },
+    Error,
 }
 
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
@@ -995,7 +1288,10 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
     let source = running.source.clone();
     let mut out: Vec<Outbound> = std::mem::take(&mut running.pending)
         .into_values()
-        .map(|pending| failed_search(&source, pending.query_id))
+        .filter_map(|pending| match pending.request {
+            Request::Search(query_id) => Some(failed_search(&source, query_id)),
+            Request::Account { .. } => None,
+        })
         .collect();
     out.extend(
         running

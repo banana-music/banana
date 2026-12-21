@@ -430,3 +430,46 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
         assert_eq!(album(blank), Some(None), "{blank:?}");
     }
 }
+
+#[test]
+fn an_account_answer_carries_a_sign_in_link_only_while_one_waits_and_only_https() {
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let account = |extra: serde_json::Value| {
+        let mut message = json!({"type": "account", "id": 1, "signedIn": false});
+        for (key, value) in extra.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        message
+    };
+    assert!(
+        decode(account(json!({
+            "authUrl": "https://accounts.spotify.com/authorize?client_id=a&scope=x%20y",
+            "userCode": "ABCD-1234"
+        })))
+        .is_ok()
+    );
+    assert!(decode(account(json!({"authUrl": "https://spotify.com/pair"}))).is_ok());
+
+    let long = format!("https://example.com/{}", "a".repeat(MAX_AUTH_URL_BYTES));
+    for bad in [
+        json!({"authUrl": "http://spotify.com/pair"}),
+        json!({"authUrl": "file:///C:/Windows/System32/calc.exe"}),
+        json!({"authUrl": "https://localhost/pair"}),
+        json!({"authUrl": "https://spotify.com@evil.example/pair"}),
+        json!({"authUrl": "https://spotify.com/pair page"}),
+        json!({"authUrl": "https://spotify.com/\"x"}),
+        json!({"authUrl": long}),
+        json!({"userCode": "ABCD-1234"}),
+        json!({"authUrl": "https://spotify.com/pair", "userCode": ""}),
+        json!({"authUrl": "https://spotify.com/pair", "userCode": "<b>"}),
+        json!({"authUrl": "https://spotify.com/pair", "userCode": "A".repeat(MAX_USER_CODE_CHARS + 1)}),
+        json!({"signedIn": true, "authUrl": "https://spotify.com/pair"}),
+    ] {
+        assert_eq!(
+            decode(account(bad.clone())),
+            Err(FrameError::Malformed),
+            "{bad}"
+        );
+    }
+}
