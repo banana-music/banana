@@ -641,15 +641,16 @@ test('Add-on updates do not steal focus when the user moved elsewhere, and confi
    onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]});
    assert.deepEqual(focused, []);
 
-   // 3. Confirming uninstall moves focus to the row's Install button when the official add-on becomes available.
+   // 3. Confirming uninstall moves focus to the add-on row (never Check for update or Install) so a second Enter cannot reinstall.
    setActive(scRow);
    assert.equal(requestUninstallAddon('soundcloud-web'), true);
    focused.length = 0;
    assert.equal(confirmUninstallAddon('soundcloud-web'), true);
+   assert.deepEqual(focused, ['row']);
    focused.length = 0;
-   setActive(globalThis.document.body);
+   setActive(scRow);
    onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'available', disclaimer: 'Risk.'}]});
-   assert.deepEqual(focused, ['install']);
+   assert.deepEqual(focused, ['row']);
 
    // 4. Confirming uninstall of a manual add-on that disappears moves focus to #setPanel instead of dropping to body.
    onAddons({addons: [{id: 'manual-drop', name: 'Manual', official: false, state: 'off', disclaimer: 'Risk.'}]});
