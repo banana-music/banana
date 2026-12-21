@@ -11,12 +11,12 @@ import {cleanZoom} from './shellZoom.js';
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
 export function loadLibrary(data) {
  // SoundCloud and Apple Music queue items are not part of any library: they stay while the queue holds them.
- const sc = [...Lib.songs.values()].filter(s => s.sc || s.apple);
+ const sc = [...Lib.songs.values()].filter(s => s.sc || s.apple || addonSong(s));
  Lib.data = data; Lib.songs.clear(); for (const s of sc) Lib.songs.set(s.id, s); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
  for (const a of data.albums || []) Lib.albums.set(a.id, a);
  // An Apple song keeps its page id across a library swap, so the queue's entry for it keeps its marks.
- for (const s of sc) if (s.apple) Lib.byIdent.set(identKey(s.identity), s.id);
+ for (const s of sc) if (s.apple || addonSong(s)) Lib.byIdent.set(identKey(s.identity), s.id);
  for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
  for (const p of data.playlists || []) Lib.playlists.set(p.id, {...p, mine: true});
  for (const p of store.playlists) Lib.playlists.set(p.id, {...p, mine: true, local: true});
@@ -30,6 +30,9 @@ export const artistName = s => s ? (artist(s.artistId)?.name ?? s.artistName ?? 
 export const albumTitle = s => s ? (album(s.albumId)?.title ?? s.albumName ?? '') : '';
 export const songsOf = ids => ids.map(song).filter(Boolean);
 export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs || 0), 0);
+/* A song only an add-on can play. Its id means something to that add-on alone, so Banana keeps no likes or playlist
+   entries for it. */
+export const addonSong = s => !!(s && s.identity && typeof s.identity === 'object' && s.identity.addon);
 export function songFromMeta(tr) {
  tr = tr || {};
  const k = identKey(tr.identity);
@@ -39,6 +42,7 @@ export function songFromMeta(tr) {
  const service = ident && typeof ident === 'object' && typeof ident.spotify === 'string' ? 'spotify' : ident && typeof ident === 'object' && typeof ident.soundcloud === 'string' ? 'soundcloud' : null;
  const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: ident, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
  if (service) { s.service = service; s.serviceId = ident[service]; }
+ else if (addonSong(s)) s.service = ident.addon.source;
  Lib.songs.set(id, s); Lib.byIdent.set(k, id);
  return id;
 }

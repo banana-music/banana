@@ -187,7 +187,7 @@ export function songServiceFor(playlist, song) {
 }
 export function isSongPlayable(playlist, song) {
  if (!song) return false;
- if (!P.active) return true;
+ if (!P.active || song.identity?.addon) return true;
  const service = songServiceFor(playlist, song);
  return !service || isServiceConnected(service);
 }

@@ -60,6 +60,8 @@ pub enum UnavailableReason {
     DecodeFailed,
     OutputUnavailable,
     SoundCloudUnavailable,
+    /// The add-on that plays this source is off, stopped or could not play the track.
+    AddonUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

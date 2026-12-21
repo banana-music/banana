@@ -15,18 +15,20 @@ export const CROSSFADE_MIN = 1, CROSSFADE_MAX = 12, CROSSFADE_DEFAULT = 6;
 /* What the controls show when the host has not said anything: nothing is applied. */
 export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off', crossfade: false, crossfadeSec: CROSSFADE_DEFAULT};
 const SOURCES = ['idle', 'tags', 'soundCheck', 'measured', 'measuring', 'unavailable'];
-const LOCKS = ['apple', 'soundCloud'];
+const LOCKS = ['apple', 'soundCloud', 'addon'];
 
 /* Why the controls are locked. Each is one plain sentence, shown on every locked control. */
 export const SOUND_NOTES = {
  apple: 'Apple Music plays through its own player, so the equalizer and loudness settings do not apply to it.',
  soundCloud: 'SoundCloud plays through its own player, so the equalizer and loudness settings do not apply to it.',
+ addon: 'This song plays through its add-on, so the equalizer and loudness settings do not apply to it.',
  demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use the equalizer and loudness settings.'
 };
 /* The same three reasons for crossfade, which is about the change between two songs rather than the sound of one. */
 export const CROSSFADE_NOTES = {
  apple: 'Apple Music plays through its own player, so Banana cannot fade its songs into each other.',
  soundCloud: 'SoundCloud plays through its own player, so Banana cannot fade its songs into each other.',
+ addon: 'This song plays through its add-on, so Banana cannot fade it into the next one.',
  demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use crossfade.'
 };
 
@@ -91,7 +93,7 @@ export function soundValue(sound, k) {
 }
 
 /* Why a sound control cannot be used right now, as {reason, note}, or null when it can.
-   `streaming` is the page's own view of the song playing (apple, soundCloud or null); the host's lock counts too. */
+   `streaming` is the page's own view of the song playing (apple, soundCloud, addon or null); the host's lock counts too. */
 export function soundLock(sound, streaming, live) {
  const reason = (sound && sound.lock) || streaming;
  if (reason) return {reason, note: SOUND_NOTES[reason]};

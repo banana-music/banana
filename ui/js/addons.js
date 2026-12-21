@@ -2,9 +2,11 @@ import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {MESSAGES, SC, scLink, scLogo} from './soundcloud.js';
+import {songFromMeta} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+import {overflowBtn} from './views/shared.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
@@ -504,9 +506,16 @@ export function providerSearchPanel(source, raw) {
   });
   body = rows.length ? rows.join('') : '<p>No SoundCloud tracks found.</p>';
  } else {
+  const plays = !!searchAddonFor(source)?.capabilities.includes('play');
   const rows = searchState.tracks.flatMap(track => {
    if (!track || typeof track.title !== 'string' || !track.title.trim() || typeof track.artist !== 'string' || !track.artist.trim()) return [];
-   return '<div class="srow"><div><strong>' + esc(track.title) + '</strong><p>' + esc(track.artist) + '</p></div></div>';
+   const text = '<div><strong>' + esc(track.title) + '</strong><p>' + esc(track.artist) + '</p></div>';
+   const named = track.identity?.addon;
+   if (!plays || named?.source !== source || typeof named.id !== 'string') return '<div class="srow">' + text + '</div>';
+   const id = songFromMeta(track);
+   return '<div class="srow" data-song="' + esc(id) + '">' + text + '<div class="addonacts">'
+    + '<button class="btn ghost" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(track.title) + '">Play</button>'
+    + overflowBtn(track.title) + '</div></div>';
   });
   body = rows.length ? rows.join('') : '<p>No ' + esc(label) + ' tracks found.</p>';
  }

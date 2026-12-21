@@ -24,6 +24,8 @@ const {
  toggleAddon
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
+const {likeableSong, playlistableSong, songMenuItems} = await import('../../ui/js/actions.js');
+const {metaOf} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {H} = await import('../../ui/js/state.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
@@ -744,6 +746,41 @@ test('A sign-in address that is not plain HTTPS is never shown or opened', async
     assert.equal(openAddonSignIn('spotify-librespot', true), false, url);
    }
   });
+ } finally {
+  resetAddons();
+ }
+});
+
+test('Add-on search results can be played and queued only when the add-on plays them', async () => {
+ resetAddons();
+ const spotifyAddon = capabilities => ({addons: [{
+  id: 'spotify-librespot', name: 'Spotify', version: '0.1.0', source: 'spotify', capabilities, disclaimer: 'Risk.', state: 'on'
+ }]});
+ const track = {identity: {addon: {source: 'spotify', id: 'spotify:track:abc'}}, title: 'Night <Drive>', artist: 'Band', durationMs: 1000};
+ try {
+  for (const [capabilities, playable] of [[['search', 'play'], true], [['search'], false]]) {
+   resetAddons();
+   let requestId = 700;
+   await withBridge({providerSearch: () => ++requestId}, async () => {
+    onBridge({op: 'addons', payload: spotifyAddon(capabilities)});
+    providerSearchPanel('spotify', 'night');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    onProviderSearchResults({source: 'spotify', query_id: requestId, tracks: [track], failed: false});
+    const html = providerSearchPanel('spotify', 'night');
+    assert.match(html, /Night &lt;Drive&gt;/);
+    if (playable) {
+     assert.match(html, /data-act="playSong" data-id="x\d+" aria-label="Play Night &lt;Drive&gt;"/);
+     assert.match(html, /data-act="rowMore"/);
+     const id = /data-song="(x\d+)"/.exec(html)[1];
+     assert.deepEqual(metaOf(id).identity, track.identity);
+     assert.equal(likeableSong(id), false);
+     assert.equal(playlistableSong(id), false);
+     assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+    } else {
+     assert.doesNotMatch(html, /playSong|rowMore/);
+    }
+   });
+  }
  } finally {
   resetAddons();
  }

@@ -9,7 +9,7 @@ import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
-import {H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
+import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -36,7 +36,7 @@ const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'bo
    while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
    which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
-const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : null; };
+const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
  const lock = soundLock(soundOf(), streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.

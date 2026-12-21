@@ -2677,3 +2677,97 @@ fn page_commands_cannot_play_an_add_on_identity() {
         }
     }
 }
+
+#[test]
+fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        player::{PlayerReport, UnavailableReason},
+        track::TrackMeta,
+    };
+    let found = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Night Drive".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let claimed = TrackMeta {
+        title: "Not what the add-on said".to_owned().into(),
+        ..found.clone()
+    };
+    let play = |track: &TrackMeta| {
+        Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: banana_core::queue::Origin::Pick,
+        })
+    };
+
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    // The supervisor first learns the volume in use.
+    assert!(matches!(
+        router.take_addon_commands()[..],
+        [PlayerCommand::SetVolume { .. }]
+    ));
+    router.allow_addon_tracks(&[Outbound::ProviderSearchResults {
+        source: "spotify".into(),
+        query_id: 1,
+        tracks: vec![found.clone()],
+        failed: false,
+    }]);
+    router.relay(play(&claimed));
+    let current = |router: &Router| match router.snapshot() {
+        QueueSnapshot::Open {
+            current: Some(current),
+            playing,
+            ..
+        } => (current, playing),
+        other => panic!("expected a current entry, got {other:?}"),
+    };
+    let (view, playing) = current(&router);
+    assert_eq!(view.entry.track, found, "the router's copy, not the page's");
+    assert!(!playing, "not playing before the add-on starts");
+
+    let commands = router.take_addon_commands();
+    let Some(PlayerCommand::LoadWindow(window)) = commands
+        .iter()
+        .find(|command| matches!(command, PlayerCommand::LoadWindow(_)))
+    else {
+        panic!("expected an add-on load, got {commands:?}");
+    };
+    let entry = window.current.as_ref().unwrap().entry;
+    assert!(window.playing);
+    router.report_addon(PlayerReport::Accepted {
+        rev: window.rev,
+        entry,
+    });
+    router.report_addon(PlayerReport::Started { entry });
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 3000,
+    });
+    assert!(current(&router).1);
+
+    // Transport goes to the add-on, not the engine.
+    router.relay(Inbound::Command(Command::TogglePlay));
+    assert_eq!(router.take_addon_commands(), [PlayerCommand::Pause]);
+    // A report about another entry is stale.
+    router.report_addon(PlayerReport::Ended {
+        entry: banana_core::ids::EntryId::from_raw(entry.get() + 100),
+    });
+    assert_eq!(current(&router).0.entry.id, entry);
+
+    router.report_addon(PlayerReport::Failed {
+        entry,
+        reason: UnavailableReason::AddonUnavailable,
+    });
+    assert_eq!(router.take_addon_commands(), [PlayerCommand::ResetSession]);
+    assert!(matches!(
+        current(&router).0.availability,
+        banana_core::player::Availability::Unavailable {
+            reason: UnavailableReason::AddonUnavailable
+        }
+    ));
+}

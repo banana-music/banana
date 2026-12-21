@@ -373,7 +373,7 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
         "durationMs": 215000,
         "permalink": "https://soundcloud.com/uploader/song-one"
     }));
-    let meta = to_track_meta("soundcloud", &good).unwrap();
+    let meta = to_track_meta("soundcloud", &good, false).unwrap();
     assert_eq!(
         meta.identity,
         TrackIdentity::SoundCloud(
@@ -407,14 +407,21 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
         changed("/permalink", json!("https://evil.test/uploader/song")),
         changed("/permalink", serde_json::Value::Null),
     ] {
-        assert_eq!(to_track_meta("soundcloud", &bad), None, "{bad:?}");
+        assert_eq!(to_track_meta("soundcloud", &bad, false), None, "{bad:?}");
     }
     assert_eq!(
-        to_track_meta("soundcloud", &changed("/id", json!("x"))).map(|m| m.duration_ms),
+        to_track_meta("soundcloud", &changed("/id", json!("x")), false).map(|m| m.duration_ms),
         Some(None)
     );
     // No identity yet for sources Banana cannot play.
-    assert_eq!(to_track_meta("spotify", &good), None);
+    assert_eq!(to_track_meta("spotify", &good, false), None);
+    // With an add-on that plays it, the track keeps its source and id; the add-on's link is not needed.
+    let played = to_track_meta("spotify", &good, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(&played.identity).unwrap(),
+        json!({"addon": {"source": "spotify", "id": "soundcloud:tracks:123"}})
+    );
+    assert_eq!(to_track_meta("local", &good, true), None);
 
     // The album is optional: a blank, control-only or oversized one is left out and the track stays.
     let album = |value: &str| {
@@ -422,7 +429,7 @@ fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_pla
             "id": "soundcloud:tracks:123", "title": "Song", "artist": "Uploader", "album": value,
             "permalink": "https://soundcloud.com/uploader/song-one"
         });
-        to_track_meta("soundcloud", &track(raw))
+        to_track_meta("soundcloud", &track(raw), true)
             .map(|meta| meta.album.map(|a| a.as_str().to_owned()))
     };
     assert_eq!(album("Night Drives"), Some(Some("Night Drives".to_owned())));
@@ -471,5 +478,38 @@ fn an_account_answer_carries_a_sign_in_link_only_while_one_waits_and_only_https(
             Err(FrameError::Malformed),
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn playback_messages_have_stable_wire_names_and_bounded_times() {
+    assert_eq!(
+        serde_json::to_value(HostMessage::Play {
+            id: 4,
+            track: "spotify:track:abc".into(),
+            position_ms: 1500
+        })
+        .unwrap(),
+        json!({"type": "play", "id": 4, "track": "spotify:track:abc", "positionMs": 1500})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Volume { id: 4, percent: 80 }).unwrap(),
+        json!({"type": "volume", "id": 4, "percent": 80})
+    );
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    assert!(
+        decode(json!({"type": "playback", "id": 4, "state": "playing", "positionMs": 10, "durationMs": 20}))
+            .is_ok()
+    );
+    let day = 24 * 60 * 60 * 1000 + 1;
+    for bad in [
+        json!({"type": "playback", "id": 4, "state": "buffering", "positionMs": 0}),
+        json!({"type": "playback", "id": 4, "state": "playing"}),
+        json!({"type": "playback", "id": 4, "state": "playing", "positionMs": day}),
+        json!({"type": "playback", "id": 4, "state": "playing", "positionMs": 0, "durationMs": day}),
+        json!({"type": "playback", "id": 4, "state": "playing", "positionMs": 0, "extra": 1}),
+    ] {
+        assert_eq!(decode(bad.clone()), Err(FrameError::Malformed), "{bad}");
     }
 }
