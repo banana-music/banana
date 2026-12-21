@@ -375,9 +375,7 @@ function activeFiltersHtml(parsed) {
 }
 function fieldHelpHtml() {
  return '<div class="findFieldHelp"><span class="findFieldLabel">Field filters</span>' +
-  FIELD_TAGS.map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') +
-  '<span class="findLyricsNote">Lyrics search unavailable: no lyrics source connected.</span>' +
-  (appleConnected() && allowsApple() ? '<span class="findFieldNote">Apple Music songs carry no genre or year, so genre: and year: filters hide them.</span>' : '') + '</div>';
+  FIELD_TAGS.map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') + '</div>';
 }
 function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
