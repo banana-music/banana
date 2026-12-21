@@ -753,6 +753,7 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
     // What the main thread was last told about the Spotify sign-in window.
@@ -920,7 +921,9 @@ fn run(
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
                     let track = if discord_on {
-                        presence_from_snapshot(&router.snapshot())
+                        presence_from_snapshot(&router.snapshot_with_art(), |path| {
+                            discord_art.as_ref()?.address_of(path)
+                        })
                     } else {
                         None
                     };
