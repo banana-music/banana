@@ -209,7 +209,12 @@ mod tests {
         net::{TcpListener, TcpStream},
     };
 
-    fn respond(stream: &mut TcpStream, request_line: &str, reply: &str) -> (String, String) {
+    fn respond(
+        stream: &mut TcpStream,
+        request_line: &str,
+        status: &str,
+        reply: &str,
+    ) -> (String, String) {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -238,7 +243,7 @@ mod tests {
         reader.read_exact(&mut body).unwrap();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
             reply.len()
         )
         .unwrap();
@@ -308,48 +313,84 @@ mod tests {
         let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(2)))
+            .http_status_as_error(false)
             .proxy(None)
             .build()
             .new_agent();
         let catalog = Catalog { origin, agent };
         let server = std::thread::spawn(move || {
-            for (request, response) in [
+            for (request, status, response, expected_auth, refresh) in [
                 (
                     "GET /v1/status HTTP/1.1",
+                    "200 OK",
                     r#"{"available":true,"clientId":"mock","redirectUri":"banana://soundcloud/callback"}"#,
+                    "",
+                    None,
                 ),
                 (
                     "POST /v1/oauth/exchange HTTP/1.1",
-                    r#"{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":3600}"#,
+                    "200 OK",
+                    r#"{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":0}"#,
+                    "",
+                    None,
                 ),
-                ("GET /v1/me HTTP/1.1", r#"{"username":"Mock Listener"}"#),
                 (
                     "POST /v1/oauth/refresh HTTP/1.1",
+                    "200 OK",
                     r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}"#,
+                    "",
+                    Some("mock-refresh"),
+                ),
+                (
+                    "GET /v1/me HTTP/1.1",
+                    "200 OK",
+                    r#"{"username":"Mock Listener"}"#,
+                    "Bearer rotated-access",
+                    None,
                 ),
                 (
                     "GET /v1/me/likes/tracks HTTP/1.1",
-                    r#"{"items":[{"permalink":"https://soundcloud.com/artist/track","title":"Track","uploader":"Artist","durationMs":48000}],"more":true}"#,
+                    "401 Unauthorized",
+                    "{}",
+                    "Bearer rotated-access",
+                    None,
                 ),
-                ("POST /v1/disconnect HTTP/1.1", r#"{"disconnected":true}"#),
+                (
+                    "POST /v1/oauth/refresh HTTP/1.1",
+                    "200 OK",
+                    r#"{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600}"#,
+                    "",
+                    Some("rotated-refresh"),
+                ),
+                (
+                    "GET /v1/me/likes/tracks HTTP/1.1",
+                    "200 OK",
+                    r#"{"items":[{"permalink":"https://soundcloud.com/artist/track","title":"Track","uploader":"Artist","durationMs":48000}],"more":true}"#,
+                    "Bearer fresh-access",
+                    None,
+                ),
+                (
+                    "POST /v1/disconnect HTTP/1.1",
+                    "200 OK",
+                    r#"{"disconnected":true}"#,
+                    "Bearer fresh-access",
+                    None,
+                ),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
-                let (auth, body) = respond(&mut stream, request, response);
+                let (auth, body) = respond(&mut stream, request, status, response);
+                assert_eq!(auth, expected_auth);
                 match request {
                     "POST /v1/oauth/exchange HTTP/1.1" => {
                         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
                         assert_eq!(body["code"], "mock-code");
                         assert_eq!(body["verifier"].as_str().unwrap().len(), 43);
-                        assert!(auth.is_empty());
                     }
                     "POST /v1/oauth/refresh HTTP/1.1" => {
                         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-                        assert_eq!(body, serde_json::json!({"refreshToken": "mock-refresh"}));
-                        assert!(auth.is_empty());
+                        assert_eq!(body, serde_json::json!({"refreshToken": refresh.unwrap()}));
                     }
-                    "GET /v1/me HTTP/1.1" => assert_eq!(auth, "Bearer mock-access"),
-                    "GET /v1/status HTTP/1.1" => assert!(auth.is_empty()),
-                    _ => assert_eq!(auth, "Bearer rotated-access"),
+                    _ => assert!(body.is_empty()),
                 }
             }
         });
@@ -361,16 +402,13 @@ mod tests {
             .unwrap();
         let callback = format!("banana://soundcloud/callback?code=mock-code&state={state}");
         let tokens = catalog.finish_sign_in(pending, &callback).unwrap();
-        assert_eq!(
-            catalog.account_name(&tokens).unwrap().as_str(),
-            "Mock Listener"
-        );
-        let tokens = catalog.refresh_account(&tokens).unwrap();
-        let (likes, more) = catalog.account_likes(&tokens).unwrap();
+        let mut session = crate::soundcloud::AccountSession::new(tokens);
+        assert_eq!(session.name(&catalog).unwrap().as_str(), "Mock Listener");
+        let (likes, more) = session.likes(&catalog).unwrap();
         assert!(more);
         assert_eq!(likes.len(), 1);
         assert_eq!(likes[0].artist.as_str(), "Artist");
-        catalog.disconnect_account(&tokens).unwrap();
+        session.disconnect(&catalog).unwrap();
         server.join().unwrap();
     }
 

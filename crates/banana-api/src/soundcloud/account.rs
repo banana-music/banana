@@ -56,6 +56,58 @@ impl Drop for Tokens {
     }
 }
 
+/// Keeps one signed-in account in memory and replaces its refresh token on rotation.
+#[derive(Debug)]
+pub struct AccountSession {
+    tokens: Tokens,
+    received_at: Instant,
+}
+
+impl AccountSession {
+    pub fn new(tokens: Tokens) -> Self {
+        Self {
+            tokens,
+            received_at: Instant::now(),
+        }
+    }
+
+    pub fn name(&mut self, catalog: &Catalog) -> Result<PlainText, ApiError> {
+        self.request(catalog, Catalog::account_name)
+    }
+
+    pub fn likes(&mut self, catalog: &Catalog) -> Result<(Vec<TrackMeta>, bool), ApiError> {
+        self.request(catalog, Catalog::account_likes)
+    }
+
+    pub fn disconnect(mut self, catalog: &Catalog) -> Result<(), ApiError> {
+        self.request(catalog, Catalog::disconnect_account)
+    }
+
+    fn request<T>(
+        &mut self,
+        catalog: &Catalog,
+        read: impl Fn(&Catalog, &Tokens) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let refresh_after = Duration::from_secs(self.tokens.expires_in.saturating_sub(30));
+        if self.received_at.elapsed() >= refresh_after {
+            self.refresh(catalog)?;
+            return read(catalog, &self.tokens);
+        }
+        match read(catalog, &self.tokens) {
+            Err(ApiError::Unauthorized) => {
+                self.refresh(catalog)?;
+                read(catalog, &self.tokens)
+            }
+            result => result,
+        }
+    }
+
+    fn refresh(&mut self, catalog: &Catalog) -> Result<(), ApiError> {
+        *self = Self::new(catalog.refresh_account(&self.tokens)?);
+        Ok(())
+    }
+}
+
 impl Catalog {
     pub fn begin_sign_in(&self) -> Result<Authorization, ApiError> {
         let status = self.get::<BrokerStatus>("/v1/status", None)?;

@@ -3,7 +3,7 @@
 mod account;
 mod catalog;
 
-pub use account::{Authorization, Tokens};
+pub use account::{AccountSession, Authorization, Tokens};
 mod oembed;
 
 pub use catalog::Catalog;
