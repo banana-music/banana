@@ -1,13 +1,14 @@
 //! Starts the Apple side for the core thread: decides at startup what Apple Music can do this run, and when the helper may
 //! start, wires the supervisor, the catalog and the worker together.
 //!
-//! The helper starts only when both gates are on ([`APPLE_ROUTE_READY`] and `APPLE_HOST_ENABLED`), the helper is found
-//! next to Banana and a usable developer token is stored. Otherwise the route only shows a typed status. The decision is
-//! [`plan`], a pure function, so the gate rule is tested without starting anything.
+//! The helper starts only when both gates are on ([`APPLE_ROUTE_READY`] and `APPLE_HOST_ENABLED`) and the helper is found next
+//! to Banana. Otherwise the route only shows a typed status. No stored developer token is needed: the helper takes the one of
+//! Apple's web player, and a stored one is only its fallback. The decision is [`plan`], a pure function, so the gate rule is
+//! tested without starting anything.
 
 use super::catalog::{Catalog, HelperLink, LinkRecv};
 use super::locate::{LocateError, locate};
-use super::token::{CredentialVault, StoredTokenSource, TokenInfo, TokenProblem, probe, unix_now};
+use super::token::StoredTokenSource;
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
 use crate::art::MemoryArt;
 use crate::core_thread::{APPLE_ROUTE_READY, AppleSide, AppleStart, CoreMsg};
@@ -37,25 +38,17 @@ pub(crate) enum Plan {
 pub(crate) fn plan(
     route_ready: bool,
     host_enabled: bool,
-    token: Result<(), TokenProblem>,
     helper: Result<SpawnSpec, LocateError>,
 ) -> Option<Plan> {
     if !(route_ready && host_enabled) {
         return None;
     }
-    Some(match (token, helper) {
-        (Err(TokenProblem::Missing), _) => Plan::Status(AppleState::NotSetUp, None),
-        (Err(TokenProblem::ExpiresSoon), _) => {
-            Plan::Status(AppleState::Unavailable, Some(AppleReason::TokenExpired))
-        }
-        (Err(TokenProblem::Unreadable | TokenProblem::Invalid(_)), _) => {
-            Plan::Status(AppleState::Unavailable, Some(AppleReason::TokenInvalid))
-        }
-        (Ok(()), Err(LocateError::HelperMissing)) => Plan::Status(AppleState::NotInstalled, None),
-        (Ok(()), Err(LocateError::UnsafePath | LocateError::Io(_))) => {
+    Some(match helper {
+        Err(LocateError::HelperMissing) => Plan::Status(AppleState::NotInstalled, None),
+        Err(LocateError::UnsafePath | LocateError::Io(_)) => {
             Plan::Status(AppleState::Unavailable, Some(AppleReason::DataDirUnusable))
         }
-        (Ok(()), Ok(spec)) => Plan::Start(spec),
+        Ok(spec) => Plan::Start(spec),
     })
 }
 
@@ -123,17 +116,15 @@ pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<Ap
     starter_with(
         APPLE_ROUTE_READY,
         banana_apple::APPLE_HOST_ENABLED,
-        || probe(&CredentialVault::new(), unix_now()),
         || locate(&local_app_data),
         art,
     )
 }
 
-/// [`starter`] with the gates and the two startup reads passed in, so a test can see which reads happen.
+/// [`starter`] with the gates and the startup read passed in, so a test can see whether it happens.
 fn starter_with(
     route_ready: bool,
     host_enabled: bool,
-    token: impl FnOnce() -> Result<TokenInfo, TokenProblem>,
     helper: impl FnOnce() -> Result<SpawnSpec, LocateError>,
     art: Arc<MemoryArt>,
 ) -> Option<AppleStart> {
@@ -141,7 +132,7 @@ fn starter_with(
     if !(route_ready && host_enabled) {
         return None;
     }
-    let decided = plan(route_ready, host_enabled, token().map(|_| ()), helper())?;
+    let decided = plan(route_ready, host_enabled, helper())?;
     Some(Box::new(
         move |core: Sender<CoreMsg>| -> Box<dyn AppleSide> {
             match decided {
@@ -165,8 +156,9 @@ fn starter_with(
     ))
 }
 
-/// A token source that tells the worker the lifetime of every token it mints, so the card's expiry warning follows the
-/// token each helper is configured with, a rotated one too.
+/// A token source that tells the worker the lifetime of every stored token it mints, so the card's expiry warning follows the
+/// token each helper is configured with, a rotated one too. The warning goes away when the helper says it uses the web
+/// player's token instead.
 struct ReportingTokens<T: TokenSource> {
     inner: T,
     worker: Sender<WorkerMsg>,
@@ -304,24 +296,19 @@ mod tests {
         assert!(!std::hint::black_box(APPLE_ROUTE_READY));
         assert!(!std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
         assert!(starter(std::env::temp_dir(), Arc::new(MemoryArt::default())).is_none());
-        // Even with a token and a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
+        // Even with a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
         for (route, host) in [(false, false), (true, false), (false, true)] {
-            assert!(
-                plan(route, host, Ok(()), Ok(spec())).is_none(),
-                "{route} {host}"
-            );
+            assert!(plan(route, host, Ok(spec())).is_none(), "{route} {host}");
         }
     }
 
-    /// Security (16597d4): a gate that is off means startup does not even read the Credential Manager or look for the
-    /// helper.
+    /// Security (16597d4): a gate that is off means startup does not even look for the helper.
     #[test]
     fn with_a_gate_off_startup_reads_nothing() {
         for (route, host) in [(false, false), (true, false), (false, true)] {
             let started = starter_with(
                 route,
                 host,
-                || panic!("the token was read with a gate off"),
                 || panic!("the helper was looked for with a gate off"),
                 Arc::new(MemoryArt::default()),
             );
@@ -330,48 +317,29 @@ mod tests {
     }
 
     /// The status a plan shows, or `None` when it starts the helper.
-    fn shown(
-        token: Result<(), TokenProblem>,
-        helper: Result<SpawnSpec, LocateError>,
-    ) -> Option<(AppleState, Option<AppleReason>)> {
-        match plan(true, true, token, helper).expect("both gates on") {
+    fn shown(helper: Result<SpawnSpec, LocateError>) -> Option<(AppleState, Option<AppleReason>)> {
+        match plan(true, true, helper).expect("both gates on") {
             Plan::Start(_) => None,
             Plan::Status(state, reason) => Some((state, reason)),
         }
     }
 
+    /// The web player's token comes from the helper, so a PC with no stored token starts it too.
     #[test]
-    fn the_helper_starts_only_with_a_token_and_a_found_helper() {
+    fn the_helper_starts_whenever_it_is_found() {
         use AppleReason as R;
         use AppleState as S;
         assert!(matches!(
-            plan(true, true, Ok(()), Ok(spec())),
+            plan(true, true, Ok(spec())),
             Some(Plan::Start(started)) if started.electron_exe == spec().electron_exe
         ));
         assert_eq!(
-            shown(Err(TokenProblem::Missing), Ok(spec())),
-            Some((S::NotSetUp, None))
-        );
-        assert_eq!(
-            shown(Err(TokenProblem::ExpiresSoon), Ok(spec())),
-            Some((S::Unavailable, Some(R::TokenExpired)))
-        );
-        assert_eq!(
-            shown(Err(TokenProblem::Unreadable), Ok(spec())),
-            Some((S::Unavailable, Some(R::TokenInvalid)))
-        );
-        assert_eq!(
-            shown(Ok(()), Err(LocateError::HelperMissing)),
+            shown(Err(LocateError::HelperMissing)),
             Some((S::NotInstalled, None))
         );
         assert_eq!(
-            shown(Ok(()), Err(LocateError::UnsafePath)),
+            shown(Err(LocateError::UnsafePath)),
             Some((S::Unavailable, Some(R::DataDirUnusable)))
-        );
-        // A missing token wins over a missing helper: the first step to show is the token.
-        assert_eq!(
-            shown(Err(TokenProblem::Missing), Err(LocateError::HelperMissing)),
-            Some((S::NotSetUp, None))
         );
     }
 }

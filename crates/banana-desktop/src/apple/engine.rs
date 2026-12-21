@@ -22,7 +22,7 @@ use super::token::EXPIRY_WARNING;
 use banana_apple::machine::{RESUME_MAX_AGE, Status};
 use banana_apple::protocol::{
     AuthReason, AuthState, AuthStatus, Command as HelperCommand, ErrorCode, Event, NowPlaying,
-    Playback, Received, RestoreTarget,
+    Playback, Received, RestoreTarget, TokenOrigin,
 };
 use banana_apple::supervisor::{CommandError, Commander, DropReason, Notice};
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -426,6 +426,14 @@ impl AppleEngine {
             self.push_card_status(&mut out);
         }
         out
+    }
+
+    /// The helper uses the web player's token, which it renews by itself: no expiry to warn about.
+    fn web_token(&mut self, out: &mut Vec<EngineOut>) {
+        self.token_warn_at = None;
+        if std::mem::replace(&mut self.token_expiring, false) {
+            self.push_card_status(out);
+        }
     }
 
     /// Turns the token warning on once its time came, with a fresh card status when it shows one.
@@ -994,6 +1002,15 @@ impl AppleEngine {
                 self.reported_volume = None;
                 self.requested_volume = None;
             }
+            Event::Token(token) => match token.origin {
+                TokenOrigin::Web => {
+                    self.web_token(out);
+                    out.push(EngineOut::Log("apple token: web player"));
+                }
+                TokenOrigin::Stored => {
+                    out.push(EngineOut::Log("apple token: stored, no web player token"));
+                }
+            },
             Event::Queue(_) | Event::ApiResult(_) => {}
         }
     }
@@ -1167,6 +1184,14 @@ impl AppleEngine {
             // the sign in are fine, so nothing changes here.
             ErrorCode::QueueNotLoaded => {
                 out.push(EngineOut::Log("apple play refused: queue not loaded"));
+            }
+            ErrorCode::NoToken => {
+                out.push(EngineOut::Log(
+                    "apple token: none from the web player, none stored",
+                ));
+            }
+            ErrorCode::TokenRejected => {
+                out.push(EngineOut::Log("apple token: refused by Apple, renewing"));
             }
             _ => out.push(EngineOut::Log("apple helper error")),
         }

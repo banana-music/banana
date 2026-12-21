@@ -222,6 +222,15 @@ fn main() {
                 configures += 1;
                 let token_len = payload["developerToken"].as_str().map_or(0, str::len);
                 log(&dir, &format!("configure tokenlen={token_len}"));
+                if mode == "no-token" {
+                    emit(
+                        &mut out,
+                        "error",
+                        json!({"code": "no-token", "message": "no developer token"}),
+                        id,
+                    );
+                    continue;
+                }
                 if mode == "slow-configure" {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(number.max(1))));
                 }
