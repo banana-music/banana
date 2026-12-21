@@ -1,4 +1,5 @@
 import {A} from './host.js';
+import {canProviderBrowse} from './addons.js';
 import {appleContextTarget, openAppleAlbumContextMenu, openAppleArtistContextMenu, openApplePlaylistContextMenu} from './appleBrowse.js';
 import {openSongContextMenu} from './actions.js';
 import {keyOk} from './logic/availability.js';
@@ -6,6 +7,7 @@ import {sortStateOf} from './logic/listTools.js';
 import {duplicatePlaylist, openPlaylistEditor} from './playlistEditing.js';
 import {playlistRows} from './providers.js';
 import {go, route} from './router.js';
+import {scArtistFromTrack, scSetLink, scUserLink} from './soundcloud.js';
 import {Lib, S, song, store} from './state.js';
 import {copyText} from './songInfo.js';
 import {$} from './ui/dom.js';
@@ -152,11 +154,29 @@ export function artistMenuTarget(el) {
  const row = typeof named.closest === 'function' ? named.closest('[data-song]') : null;
  const owner = row && row.dataset ? song(row.dataset.song) : null;
  const source = named.dataset.artistSource || (owner && owner.sc ? 'soundcloud' : '');
- return source === 'soundcloud' ? {kind: 'artist', source, name, anchor: named} : null;
+ const ref = scUserLink(named.dataset.artistRef) || (owner && owner.sc ? scArtistFromTrack(owner.sc.link) : null);
+ return source === 'soundcloud' ? {kind: 'artist', source, name, ref, anchor: named} : null;
+}
+function openExternalUrl(url) {
+ if (!url || typeof document === 'undefined') return false;
+ const a = document.createElement('a');
+ if (!a || typeof a.click !== 'function') return false;
+ a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+ a.click();
+ return true;
 }
 export function artistMenuItems(target) {
  if (!target || target.kind !== 'artist' || target.source !== 'soundcloud' || !target.name) return [];
- return [{id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')}];
+ const items = [];
+ const samePage = route.name === 'scArtist' && target.ref && route.id === target.ref;
+ if (target.ref && canProviderBrowse('soundcloud') && !samePage) {
+  items.push({id: 'open', label: 'Go to artist', icon: icon('artist')});
+ }
+ items.push({id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')});
+ if (target.ref) {
+  items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
+ }
+ return items;
 }
 export function searchForArtist(name) {
  const text = String(name || '').replace(/\s+/g, ' ').trim().slice(0, ARTIST_NAME_MAX);
@@ -169,12 +189,32 @@ export function searchForArtist(name) {
 }
 export function runArtistPick(target, pick) {
  if (!target || !target.name) return false;
+ if (pick === 'open' && target.ref && canProviderBrowse('soundcloud')) { go({name: 'scArtist', id: target.ref}); return true; }
  if (pick === 'search') return searchForArtist(target.name);
  if (pick === 'copyName') {
   copyText(target.name).then(ok => toast(ok ? 'Copied artist name' : 'Couldn\'t copy to clipboard.'));
   return true;
  }
+ if (pick === 'copyLink' && target.ref) {
+  copyText(target.ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
+  return true;
+ }
+ if (pick === 'openExternal' && target.ref) return openExternalUrl(target.ref);
  return false;
+}
+export function openScCollectionContextMenu(btn, rawRef, rawArtistRef) {
+ const ref = scSetLink(rawRef);
+ if (!ref) return false;
+ const artistRef = scUserLink(rawArtistRef);
+ const items = [];
+ if (artistRef && canProviderBrowse('soundcloud')) items.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+ items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
+ openAt(btn || null, null, items, pick => {
+  if (pick === 'artist' && artistRef) go({name: 'scArtist', id: artistRef});
+  else if (pick === 'copyLink') copyText(ref).then(ok => toast(ok ? 'Copied SoundCloud link' : 'Couldn\'t copy to clipboard.'));
+  else if (pick === 'openExternal') openExternalUrl(ref);
+ }, btn || null);
+ return true;
 }
 export function openArtistContextMenu(target, at, opts = {}) {
  if (target && target.source === 'apple') return openAppleArtistContextMenu(target, at, {btn: opts.btn || null, returnTo: opts.returnTo || null});

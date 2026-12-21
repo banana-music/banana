@@ -16,6 +16,41 @@ export {SC_LINK, scLink};
 export const SC_HOME = 'https://soundcloud.com/';
 const RESERVED_OWNERS = new Set(['discover', 'search', 'you', 'pages', 'settings', 'upload', 'stream', 'charts', 'stations']);
 const RESERVED_TRACKS = new Set(['albums', 'tracks', 'sets', 'reposts', 'likes', 'followers', 'following', 'popular-tracks', 'comments']);
+const SC_SLUG = /^[A-Za-z0-9_-]+$/;
+
+/* Canonical SoundCloud user permalink (`https://soundcloud.com/<owner>`), or null. */
+export function scUserLink(raw) {
+ const s = String(raw || '').trim();
+ if (!s || s.length > 512) return null;
+ let url;
+ try { url = new URL(s); } catch { return null; }
+ if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return null;
+ if (!['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname.toLowerCase())) return null;
+ const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+ if (parts.length !== 1 || !SC_SLUG.test(parts[0]) || RESERVED_OWNERS.has(parts[0])) return null;
+ return 'https://soundcloud.com/' + parts[0];
+}
+
+/* Canonical SoundCloud set (album/playlist) permalink (`https://soundcloud.com/<owner>/sets/<slug>`), or null. */
+export function scSetLink(raw) {
+ const s = String(raw || '').trim();
+ if (!s || s.length > 512) return null;
+ let url;
+ try { url = new URL(s); } catch { return null; }
+ if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return null;
+ if (!['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname.toLowerCase())) return null;
+ const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1);
+ if (parts.length !== 3 || parts[1] !== 'sets' || !SC_SLUG.test(parts[0]) || !SC_SLUG.test(parts[2]) || RESERVED_OWNERS.has(parts[0])) return null;
+ return 'https://soundcloud.com/' + parts[0] + '/sets/' + parts[2];
+}
+
+/* Derives the canonical SoundCloud user permalink from a canonical track permalink, or null. */
+export function scArtistFromTrack(link) {
+ const canonical = scLink(link);
+ if (!canonical) return null;
+ const parts = canonical.slice('https://soundcloud.com/'.length).split('/');
+ return parts.length === 2 ? scUserLink('https://soundcloud.com/' + parts[0]) : null;
+}
 
 /* Text that is meant as a SoundCloud address, so the search box offers to add it instead of searching. */
 export const looksLikeSoundCloud = text => /^(?:https?:\/\/)?(?:www\.|m\.|on\.)?soundcloud\.com(?:[/?#]|$)/i.test(String(text || '').trim());

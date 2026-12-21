@@ -1,4 +1,5 @@
 import {A} from './host.js';
+import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, addonSong, curSong, ensureScLikeSongs, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
@@ -11,7 +12,7 @@ import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
 import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
-import {canAdd, playLink, playNextLink, queueLink, scLink} from './soundcloud.js';
+import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
@@ -40,6 +41,9 @@ export function songMenuItems(id, opts = {}) {
   // on its row; library, local playlists and radio never apply.
   if (playable && scUrl && canAdd()) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
   if (likeSlot(s)) items.push(likeItem(id));
+  if (scUrl && canProviderBrowse('soundcloud') && scArtistFromTrack(scUrl)) {
+   addBlock(items, [{id: 'artist', label: 'Go to artist', icon: icon('artist')}]);
+  }
  } else {
   if (playable) {
    items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
@@ -128,7 +132,10 @@ export function runSongPick(id, pick, opts = {}) {
  if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
  if (pick === 'artist') {
   if (s.artistId) go({name: 'artist', id: s.artistId});
-  else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
+  else if (s.sc && canProviderBrowse('soundcloud')) {
+   const ref = scArtistFromTrack(scLink(s.sc.link));
+   if (ref) go({name: 'scArtist', id: ref});
+  } else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
   return true;
  }
  if (pick.startsWith('pl:')) {
