@@ -34,11 +34,11 @@ pub use manifest::{
 };
 pub use protocol::{
     AccountAction, AccountNeed, AddonMessage, ErrorCode, FrameError, FrameReader, HostMessage,
-    MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS, PROTOCOL,
-    encode_frame, write_message,
+    MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS,
+    MAX_USER_CODE_CHARS, PROTOCOL, encode_frame, is_sign_in_url, write_message,
 };
 pub use store::{
-    AddonState, AddonView, Check, ENABLED_FILE, Enabled, MAX_ENABLED_BYTES, Removed, catalog_view,
-    view,
+    AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,
+    MAX_ENABLED_BYTES, Removed, catalog_view, view,
 };
 pub use track::{AddonTrack, to_track_meta};
