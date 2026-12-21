@@ -32,6 +32,40 @@ fn library_artist_catalog_artwork_becomes_a_real_card_avatar() {
 }
 
 #[test]
+fn a_discord_preview_picture_is_downloaded_like_a_cover_and_only_from_apple() {
+    let mut rig = new_rig(&[]).showing();
+    let ask = |address: &str| {
+        WorkerMsg::Requests(vec![AppleRequest::PreviewPicture {
+            address: address.to_owned(),
+        }])
+    };
+    let answers = |out: &[WorkerOut]| -> Vec<(String, Option<String>)> {
+        events(out)
+            .into_iter()
+            .filter_map(|event| match event {
+                AppleEvent::PreviewPicture { address, path } => {
+                    Some((address.clone(), path.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let picture = thumb_url("face", Art::Own);
+    rig.send(ask(&picture));
+    let out = rig.until(|seen| !answers(seen).is_empty());
+    let [(address, Some(path))] = &answers(&out)[..] else {
+        panic!("a path: {:?}", answers(&out));
+    };
+    assert_eq!(address, &picture);
+    assert!(path.starts_with("/art/"));
+    assert_eq!(fetched(&rig), std::slice::from_ref(&picture));
+    let elsewhere = "https://example.com/face.jpg";
+    let out = rig.send(ask(elsewhere));
+    assert_eq!(answers(&out), [(elsewhere.to_owned(), None)]);
+    assert_eq!(fetched(&rig).len(), 1, "no other host is asked");
+}
+
+#[test]
 fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
     let mut rig = new_rig(&[]).showing();
     rig.link.0.lock().unwrap().artist_art = Art::Own;
