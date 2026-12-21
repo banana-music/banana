@@ -12,6 +12,7 @@ const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
 ]);
+const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'play', 'account']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
@@ -34,9 +35,14 @@ const PROBLEM_TEXT = {
  badPackage: 'The download was incomplete or invalid. Nothing was installed.'
 };
 
+const NOTICE_TEXT = {
+ upToDate: 'Already up to date.'
+};
+
 export const ADDONS = {list: []};
 const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
 let pendingUninstall = null;
+const addonNotices = new Map();
 
 function cleanText(value, max) {
  return typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -64,19 +70,31 @@ function cleanAddon(raw) {
  const disclaimer = cleanText(raw.disclaimer, 600);
  const homepage = cleanHomepage(raw.homepage);
  const problem = PROBLEMS.has(raw.problem) ? raw.problem : null;
+ const notice = NOTICES.has(raw.notice) ? raw.notice : null;
  const official = typeof raw.official === 'boolean' ? raw.official : null;
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, official, enabled};
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled};
 }
 
 export function resetAddons() {
  ADDONS.list = [];
  pendingUninstall = null;
+ addonNotices.clear();
  resetProviderSearch();
 }
 
 export function clearUninstallConfirm() {
  pendingUninstall = null;
+}
+
+export function clearAddonNotices() {
+ addonNotices.clear();
+}
+
+export function addonNoticeText(addon) {
+ if (!addon) return '';
+ const code = addonNotices.get(addon.id);
+ return (code && NOTICE_TEXT[code]) || '';
 }
 
 export function pendingUninstallId() {
@@ -103,6 +121,10 @@ export function onAddons(payload) {
  const clearedId = pendingUninstall;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  pendingUninstall = null;
+ addonNotices.clear();
+ for (const addon of ADDONS.list) {
+  if (addon.notice) addonNotices.set(addon.id, addon.notice);
+ }
  refreshSettingsSafe();
  if (clearedId) focusAddonAction('uninstallAddon', clearedId);
  if (route.name === 'search') renderView({keepFocus: true});
@@ -140,6 +162,7 @@ export function toggleAddon(id, enabled) {
  const addon = ADDONS.list.find(a => a.id === id);
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
  if (addon.state === 'invalid' && enabled !== false) return false;
+ addonNotices.clear();
  send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
  return true;
 }
@@ -147,7 +170,8 @@ export function toggleAddon(id, enabled) {
 export function installAddon(id) {
  if (!hasOp('installAddon') || typeof id !== 'string' || !id) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (!addon || addon.official !== true || addon.state !== 'available') return false;
+ if (!addon || addon.official !== true || addon.state === 'installing') return false;
+ addonNotices.clear();
  send('installAddon', {id: addon.id});
  return true;
 }
@@ -156,6 +180,7 @@ export function requestUninstallAddon(id) {
  if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id) return false;
  const addon = ADDONS.list.find(a => a.id === id);
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
+ addonNotices.clear();
  pendingUninstall = addon.id;
  refreshSettingsSafe();
  focusAddonAction('cancelUninstallAddon', addon.id);
@@ -210,6 +235,8 @@ export function addonsGroupHtml() {
    + manualTag;
   const desc = addon.description ? '<div class="ld">' + esc(addon.description) + '</div>' : '';
   const stateLine = '<div class="ld addonstate">' + esc(addonStateText(addon)) + '</div>';
+  const noticeText = addonNoticeText(addon);
+  const noticeLine = noticeText ? '<div class="ld addonnotice" role="status">' + esc(noticeText) + '</div>' : '';
   const disclaimer = addon.disclaimer ? '<div class="ld addondisc">' + esc(addon.disclaimer) + '</div>' : '';
   const homepage = addon.homepage
    ? '<div class="ld addonhome">' + esc(addon.homepage) + '</div>'
@@ -224,14 +251,17 @@ export function addonsGroupHtml() {
    const checked = isAddonSwitchOn(addon);
    const disabled = (addon.state === 'invalid' && !checked) || !canToggle;
    const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
+   const updateBtn = canInstall && addon.official === true && pendingUninstall !== addon.id
+    ? '<button class="btn ghost" data-act="installAddon" data-addon="' + esc(addon.id) + '">Check for update</button>'
+    : '';
    const uninstallBtn = !canUninstall
     ? ''
     : pendingUninstall === addon.id
      ? '<button class="btn ghost" data-act="cancelUninstallAddon" data-addon="' + esc(addon.id) + '">Keep</button><button class="btn ghost" data-act="confirmUninstallAddon" data-addon="' + esc(addon.id) + '" title="Deletes this add-on and its saved data">Confirm uninstall</button>'
      : '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>';
-   controls = '<div class="addonacts">' + uninstallBtn + switchBtn + '</div>';
+   controls = '<div class="addonacts">' + updateBtn + uninstallBtn + switchBtn + '</div>';
   }
-  return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + disclaimer + homepage + '</div>' + controls + '</div>';
+  return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + noticeLine + disclaimer + homepage + '</div>' + controls + '</div>';
  });
  return '<section class="sgroup" aria-label="Add-ons"><h3>Add-ons</h3><div class="scard">' + rows.join('') + '</div></section>';
 }
