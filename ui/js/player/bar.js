@@ -2,7 +2,7 @@ import {SET, Sim, live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {clamp, fmt} from '../logic/util.js';
 import {motionReduced} from '../motion.js';
-import {S, artistName, curSong, position, seekDrag, store} from '../state.js';
+import {S, curSong, position, seekDrag, store} from '../state.js';
 import {artKey} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -90,7 +90,7 @@ export function nowHtml(s) {
  const reason = un ? warnBar(un) : '';
  // A SoundCloud item keeps its whole credit in the text column: title, the uploader (also beside an
  // error), then the linked logo on its own line. A sibling logo would take the title's width.
- const by = s.sc ? esc(artistName(s)) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
+ const by = s.sc ? artistLinkHtml(s) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
  const heart = likeableSong(s) ? heartBtn(s.id) : '';
  const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;

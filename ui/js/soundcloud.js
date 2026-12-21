@@ -1,4 +1,4 @@
-import {hasOp, live, send} from './host.js';
+import {hasOp, live, send, songStarts} from './host.js';
 import {artPath} from './logic/clean.js';
 import {route} from './router.js';
 import {Lib, S, song} from './state.js';
@@ -76,7 +76,8 @@ function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  const later = SC.later; SC.later = null;
  rerender();
- if (later) addLink(later.text, later.placement);
+ // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
+ if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
@@ -88,7 +89,7 @@ export function addLink(text, placement = 'next') {
  const parsed = parseLink(text);
  if (SC.state === 'adding') {
   // The same request again changes nothing; a different one waits for the answer to the first.
-  if (parsed.link && !(parsed.link === SC.link && placement === SC.placement)) SC.later = {text, placement};
+  if (parsed.link && !(parsed.link === SC.link && placement === SC.placement)) SC.later = {text, placement, starts: songStarts.n};
   return;
  }
  SC.link = parsed.link || null;
