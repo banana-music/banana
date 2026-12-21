@@ -1,7 +1,8 @@
 import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
-import {FIELD_TAGS, fieldTag, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {fieldTag, fold, localGenres, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
+import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
 import {Lib, addonSong, albumTitle, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
@@ -434,20 +435,151 @@ function rows(list, full) {
    ${acts ? '<span class="findacts">' + acts + '</span>' : ''}</div>`;
  }).join('') + '</div>';
 }
-function suggestionsHtml(list) {
- if (!list.length) return '';
- return '<div class="findSuggestBar" role="group" aria-label="Search suggestions"><span class="findSuggestLabel">Suggestions</span>' +
-  list.map((s,i) => '<button class="findSuggest" data-act="findSuggest" data-id="' + esc(s.query) + '" data-kind="' + esc(s.kind) + '" data-fk="find-suggest-' + i + '"><span>' + esc(cap(s.kind)) + '</span>' + esc(s.label) + '</button>').join('') + '</div>';
+/* ---------- Suggestions dropdown ----------
+   Under the search field: up to four of the suggestions (the same ones, in the same order, as ever), each with its cover and
+   what it is. Nothing is highlighted when it opens; the arrow keys and the pointer highlight a row, Enter or a click runs it
+   like the chip it replaced. It is drawn into #qSuggest (index.html), outside the page, so it never moves the results. */
+const SUGGEST_ROWS = 4;
+const sug = {rows: [], open: false, active: -1};
+function suggestRows(data, list, source) {
+ const pool = {song: data.songs, album: data.albums, artist: data.artists, playlist: data.playlists};
+ const nameOf = (kind, x) => kind === 'song' || kind === 'album' ? x.title : kind === 'artist' ? x.name : x.name ?? x.title;
+ const sourceOk = x => !x.scOnly && (source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source));
+ return list.map(s => {
+  const key = fold(s.label);
+  const item = (pool[s.kind] || []).find(x => (s.kind === 'playlist' ? x.src === 'library' || sourceOk(x) : sourceOk(x)) && fold(nameOf(s.kind, x)) === key);
+  const kind = s.kind === 'song' ? 'Song' : s.kind === 'album' ? 'Album' : s.kind === 'artist' ? 'Artist' : 'Playlist';
+  const by = s.kind === 'song' || s.kind === 'album' ? item?.artist : '';
+  return {query: s.query, label: s.label, sub: by ? kind + ' · ' + by : kind, pic: item ? picture({...item, kind: s.kind}) : ''};
+ });
+}
+const suggestShown = () => !!(sug.open && sug.rows.length && $('#q')?.value?.trim() && document.activeElement === $('#q'));
+export function syncSuggest() {
+ const box = $('#qSuggest'), input = $('#q');
+ if (!box || !input) return;
+ const show = suggestShown() && route.name === 'search';
+ const wasHidden = box.hidden;
+ if (!show) {
+  box.hidden = true;
+  box.innerHTML = '';
+ } else {
+  const rows = sug.rows;
+  if (sug.active >= rows.length) sug.active = -1;
+  box.innerHTML = rows.map((r, i) => '<div class="sgrow' + (i === sug.active ? ' on' : '') + '" role="option" id="qSuggest-' + i + '" aria-selected="' + (i === sug.active) + '" data-act="findSuggest" data-id="' + esc(r.query) + '">'
+   + '<span class="sgart">' + r.pic + '</span><span class="sgtext"><span class="sgtitle">' + esc(r.label) + '</span><span class="sgsub">' + esc(r.sub) + '</span></span></div>').join('')
+   + '<div class="sgdiv" aria-hidden="true"></div><div class="sghint" aria-hidden="true"><span>Type</span><kbd>:</kbd><span>to filter by artist, album or year</span></div>';
+  box.classList.toggle('fresh', wasHidden);
+  box.hidden = false;
+ }
+ input.setAttribute('aria-expanded', String(show));
+ if (show && sug.active >= 0) input.setAttribute('aria-activedescendant', 'qSuggest-' + sug.active);
+ else input.removeAttribute('aria-activedescendant');
+}
+export function closeSuggest() {
+ sug.open = false;
+ sug.active = -1;
+ syncSuggest();
+}
+/* The field was focused: a non-empty field offers its suggestions again. */
+export function suggestFocus() {
+ if (!$('#q')?.value?.trim()) return;
+ sug.open = true;
+ syncSuggest();
+}
+/* ---------- Filter pills ----------
+   Artist, Year and Genre after the last tab. One value each; the results, every tab count and the other pills' menus narrow
+   to it exactly as the typed field filter would, and the search field is left alone. A new search starts them all idle. */
+let pills = emptyPills();
+let pillMenu = '';
+let pillFresh = false;
+function resetPills() { pills = emptyPills(); pillMenu = ''; }
+function pillArtist(data, name) {
+ const key = fold(name);
+ const a = (data.artists || []).find(x => !x.scOnly && fold(x.name) === key) || (data.artists || []).find(x => fold(x.name) === key);
+ return a ? picture({...a, kind: 'artist'}) : '';
+}
+function pillMenuHtml(p, values, data) {
+ const cur = pills[p.field];
+ const rows = values.map((v, i) => {
+  const on = fold(v.value) === fold(cur);
+  const face = p.field === 'artist' ? '<span class="fav">' + (pillArtist(data, v.value) || icon('mic', 2)) + '</span>' : '';
+  return '<button class="frow' + (on ? ' on' : '') + '" role="option" aria-selected="' + on + '" tabindex="-1" data-act="findPillPick" data-id="' + p.field + '" data-v="' + esc(v.value) + '" data-fk="pill-' + p.field + '-' + i + '">'
+   + face + '<span class="fv">' + esc(v.value) + '</span><span class="fc">' + v.count + '</span><span class="fk">' + (on ? icon('check', 2.4) : '') + '</span></button>';
+ }).join('');
+ return '<div class="fmenu' + (pillFresh ? ' fresh' : '') + '" id="pillMenu-' + p.field + '" role="listbox" aria-label="' + p.menu + '">' + rows + '</div>';
+}
+function pillsHtml(data, q, filter, preferred, r, extra) {
+ // What a pill lists comes from the results the OTHER pills leave, never its own, so a chosen value can be swapped or cleared.
+ const memo = new Map();
+ const without = others => {
+  if (others.length === extra.length) return r;
+  const key = others.map(t => t.field).join();
+  if (!memo.has(key)) memo.set(key, search(data, q, filter, preferred, others));
+  return memo.get(key);
+ };
+ const out = PILLS.map(p => {
+  const cur = pills[p.field];
+  const rf = without(pillTags(pills, p.field));
+  let values = pillValues(p.field, [...rf.songs, ...rf.albums]);
+  if (cur && !values.some(v => fold(v.value) === fold(cur))) values = [{value: cur, count: 0}, ...values];
+  if (!cur && values.length < PILL_MIN_VALUES) return '';
+  const open = pillMenu === p.field;
+  const state = 'data-act="findPill" data-id="' + p.field + '" data-fk="pill-' + p.field + '" aria-haspopup="listbox" aria-expanded="' + open + '"' + (open ? ' aria-controls="pillMenu-' + p.field + '"' : '');
+  const main = cur
+   ? '<span class="fpill set' + (open ? ' open' : '') + '"><button class="fval" ' + state + '>' + icon(p.icon, 2) + '<span>' + esc(cur) + '</span></button>'
+     + '<button class="frm" data-act="findPillClear" data-id="' + p.field + '" data-fk="pill-' + p.field + '-clear" aria-label="' + p.remove + '">' + icon('x', 2.4) + '</button></span>'
+   : '<button class="fpill' + (open ? ' open' : '') + '" ' + state + '>' + icon(p.icon, 2) + '<span class="flabel">' + p.label + '</span>' + icon('chevron', 2) + '</button>';
+  return '<div class="fpillwrap">' + main + (open ? pillMenuHtml(p, values, data) : '') + '</div>';
+ }).join('');
+ return out ? '<div class="findPills" role="group" aria-label="Filter results"><span class="findPillDiv" aria-hidden="true"></span><div class="fpills">' + out + '</div></div>' : '';
+}
+/* When the tabs leave no room, the divider and the pills move under them together and the divider goes. */
+let pillObserver = null;
+export function syncPillRow() {
+ const g = $('.findPills'), tabsEl = $('.findFilters [role=tablist]');
+ if (pillObserver) pillObserver.disconnect();
+ if (!g || !tabsEl) return;
+ const fit = () => {
+  g.removeAttribute('data-wrapped');
+  if (g.getBoundingClientRect().top > tabsEl.getBoundingClientRect().top + 1) g.setAttribute('data-wrapped', '');
+  // An open menu stays inside the page: it slides left only as far as it has to.
+  const menu = $('.fmenu'), page = $('#view');
+  if (menu && page) {
+   menu.style.left = '';
+   const over = menu.getBoundingClientRect().right - page.getBoundingClientRect().right;
+   if (over > 0) menu.style.left = -over + 'px';
+  }
+ };
+ fit();
+ if (typeof ResizeObserver === 'function') {
+  pillObserver = new ResizeObserver(fit);
+  pillObserver.observe(g.parentNode);
+  pillObserver.observe(tabsEl);
+ }
+}
+function closePillMenuDom() {
+ const menu = $('.fmenu');
+ const field = pillMenu;
+ pillMenu = '';
+ if (!menu) return;
+ menu.remove();
+ $$('.findPills [aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+ $$('.fpill.open').forEach(b => b.classList.remove('open'));
+ const pillBtn = $('[data-fk="pill-' + field + '"]');
+ const active = document.activeElement;
+ if (pillBtn && (!active || active === document.body)) pillBtn.focus();
+}
+/* A click anywhere closes what is open under the field or under a pill when it lands outside of it. */
+export function searchOutside(e) {
+ const t = e.target;
+ if (!t || typeof t.closest !== 'function') return;
+ if (pillMenu && !t.closest('.fpillwrap')) closePillMenuDom();
+ if (sug.open && !t.closest('.search')) closeSuggest();
 }
 function activeFiltersHtml(parsed) {
  if (!parsed.tags.length) return '';
  return '<div class="findActiveTags" role="group" aria-label="Active field filters"><span class="findFieldLabel">Filtering by</span>' +
   parsed.tags.map((t,i) => '<button class="findTagChip" data-act="findRemoveFilter" data-id="' + i + '" data-fk="find-tag-' + i + '" aria-label="Remove ' + esc(t.field) + ' filter ' + esc(t.value) + '">' + esc(t.field) + ': ' + esc(t.value) + ' ' + icon('x', 2) + '</button>').join('') + '</div>';
-}
-/* `only` names the fields the picked source can be searched by; without it every field is offered. */
-function fieldHelpHtml(only = null) {
- return '<div class="findFieldHelp"><span class="findFieldLabel">Field filters</span>' +
-  FIELD_TAGS.filter(t => !only || only.includes(t.field)).map(t => '<button class="findFieldChip" data-act="findFieldTag" data-id="' + t.field + '" data-fk="find-field-' + t.field + '" title="' + esc(t.example) + '">' + t.field + ':</button>').join('') + '</div>';
 }
 function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
@@ -470,7 +602,8 @@ function noSuchField(id, parsed) {
 }
 export function resultsHtml(q, data, cols, filter='all', selected='all', status='', preferred=playFrom()) {
  const parsed = parseSearchQuery(q);
- const r = search(data,q,filter,preferred);
+ const extra = pillTags(pills);
+ const r = search(data,q,filter,preferred,extra);
  const {top,counts} = r;
  const active = counts[selected] ? selected : 'all';
  if (selected===tab && active!==selected) tab=active;
@@ -480,8 +613,11 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  // An add-on source shows the kinds it found: songs, plus artists, albums or playlists from one with catalogSearch.
  const visibleTabs = songsOnly ? tabs.filter(t => t === 'all' || t === 'songs' || counts[t] > 0) : tabs;
  const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
- const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
- const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml(songsOnly ? PROVIDER_FIELDS : null)}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;
+ const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, SUGGEST_ROWS, filter);
+ const lit = sug.rows[sug.active]?.query;
+ sug.rows = suggestRows(data, suggestionList, filter);
+ sug.active = lit === undefined ? -1 : sug.rows.findIndex(x => x.query === lit);
+ const header = `<h1>Results for “${esc(q)}”</h1>${activeFiltersHtml(parsed)}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div>${pillsHtml(data, q, filter, preferred, r, extra)}</div>`;
  const all = active === 'all';
  function section(t, items, title=cap(t)) {
   const list = all ? items.filter(x=>x!==top || (t==='songs' && data.songsStay)).slice(0,t==='songs'?4:cols) : items;
@@ -508,7 +644,8 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
 export function viewSearch(query) {
  setTint('#1E3F8A','glow');
  const q = query.trim();
- if (last !== q) { tab='all'; last=q; }
+ if (last !== q) { tab='all'; last=q; resetPills(); }
+ if (!q || looksLikeSoundCloud(q)) { sug.rows = []; sug.active = -1; }
  scheduleCatalog(q);
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
@@ -540,20 +677,37 @@ function focusRecentAfterRemove(index) {
 }
 export function searchKeys(e) {
  const key = e.key, t = e.target;
- if (t?.id === 'q' && key === 'ArrowDown') {
-  const first = $('.find [data-act="findSuggest"]');
-  if (first) { e.preventDefault(); if (typeof first.focus === 'function') first.focus(); return true; }
- }
- if (t?.dataset?.act === 'findSuggest' && ['ArrowDown','ArrowUp','Home','End','Escape'].includes(key)) {
-  const list = $$('.find [data-act="findSuggest"]');
-  const i = list.indexOf(t);
-  if (i >= 0) {
+ if (t?.id === 'q') {
+  const n = sug.rows.length, shown = suggestShown();
+  if (key === 'Escape' && shown) { e.preventDefault(); closeSuggest(); return true; }
+  if ((key === 'ArrowDown' || key === 'ArrowUp') && n && $('#q').value.trim() && !e.altKey) {
    e.preventDefault();
-   if (key === 'Escape') { const q = $('#q'); if (q && typeof q.focus === 'function') q.focus(); return true; }
-   const n = key === 'Home' ? 0 : key === 'End' ? list.length - 1 : (i + (key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
-   if (typeof list[n].focus === 'function') list[n].focus();
+   // A closed list opens again with nothing highlighted; an open one moves the highlight and wraps round.
+   if (shown) sug.active = key === 'ArrowDown' ? (sug.active + 1) % n : sug.active <= 0 ? n - 1 : sug.active - 1;
+   else sug.open = true;
+   syncSuggest();
    return true;
   }
+  if (key === 'Enter' && shown) {
+   if (sug.active < 0) { closeSuggest(); return false; }
+   e.preventDefault();
+   searchAction('findSuggest', {dataset: {id: sug.rows[sug.active].query}});
+   return true;
+  }
+ }
+ if (pillMenu && t && typeof t.closest === 'function' && t.closest('.fpillwrap') && ['ArrowDown','ArrowUp','Home','End','Escape'].includes(key)) {
+  e.preventDefault();
+  if (key === 'Escape') {
+   const field = pillMenu;
+   pillMenu = '';
+   renderView({keepFocus: true});
+   $('[data-fk="pill-' + field + '"]')?.focus();
+   return true;
+  }
+  const list = $$('.fmenu .frow'), i = list.indexOf(t.closest('.frow'));
+  const chosen = Math.max(0, list.findIndex(r => r.classList.contains('on')));
+  if (list.length) list[key === 'Home' ? 0 : key === 'End' ? list.length - 1 : i < 0 ? (key === 'ArrowDown' ? chosen : list.length - 1) : (i + (key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+  return true;
  }
  if (t?.dataset?.act !== 'findTab' || !['ArrowRight','ArrowLeft','Home','End'].includes(key)) return false;
  const enabled = [...document.querySelectorAll('.find [role=tab]:enabled')];
@@ -610,20 +764,40 @@ export function searchAction(act,b) {
   case 'findSuggest':
    $('#q').value = b.dataset.id || '';
    onSearchInput($('#q').value);
+   closeSuggest();
    $('#q').focus();
    break;
+  case 'findPill': {
+   const field = b.dataset.id || '';
+   pillMenu = pillMenu === field ? '' : field;
+   pillFresh = !!pillMenu;
+   renderView({keepFocus: true});
+   pillFresh = false;
+   // Focus stays on the pill, which says it is expanded; the arrow keys go down into the menu from there.
+   $('[data-fk="pill-' + field + '"]')?.focus();
+   break;
+  }
+  case 'findPillPick': {
+   const field = b.dataset.id || '', value = b.dataset.v || '';
+   pills[field] = fold(pills[field]) === fold(value) ? '' : value;
+   pillMenu = '';
+   renderView({keepFocus: true});
+   ($('[data-fk="pill-' + field + '"]') || $('.find [aria-selected="true"]'))?.focus();
+   break;
+  }
+  case 'findPillClear': {
+   const field = b.dataset.id || '';
+   pills[field] = '';
+   pillMenu = '';
+   renderView({keepFocus: true});
+   ($('[data-fk="pill-' + field + '"]') || $('.find [aria-selected="true"]'))?.focus();
+   break;
+  }
   case 'findGenre': {
    const tag = fieldTag('genre', b.dataset.id || '');
    $('#q').value = tag;
    onSearchInput(tag);
    $('#q').focus();
-   break;
-  }
-  case 'findFieldTag': {
-   const input = $('#q'), field = b.dataset.id || '', value = input.value || '';
-   input.value = value && !/\s$/.test(value) ? value + ' ' + field + ':' : value + field + ':';
-   input.focus();
-   if (route.name === 'search') onSearchInput(input.value);
    break;
   }
   case 'findRemoveFilter': {
@@ -658,6 +832,9 @@ export function onSearchInput(v) {
  resetLink();
  resetProviderSearch();
  tab='all';
+ resetPills();
+ sug.open = !!q;
+ sug.active = -1;
  L.results=null;
  L.term=q;
  L.query=null;

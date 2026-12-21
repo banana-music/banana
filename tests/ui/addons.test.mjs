@@ -28,7 +28,7 @@ const {A} = await import('../../ui/js/host.js');
 const {viewLiked} = await import('../../ui/js/views/library.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
 const {SC, onLinkQueued} = await import('../../ui/js/soundcloud.js');
-const {searchAction, selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+const {searchAction, selectSource, suggestFocus, viewSearch} = await import('../../ui/js/views/search.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -223,9 +223,8 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   S.up = before;
   delete globalThis.window.banana.jump;
 
-  // Only the fields SoundCloud can be asked for are offered, and their values are part of what it is asked.
-  const fields = [...done.matchAll(/data-act="findFieldTag" data-id="(\w+)"/g)].map(m => m[1]);
-  assert.deepEqual(fields, ['artist', 'title']);
+  // The values of the fields SoundCloud can be asked for are part of what it is asked.
+  assert.doesNotMatch(done, /findFieldTag|Field filters/, 'the results no longer list typed field filters');
   sent.length = 0;
   setRoute({name: 'search', q: 'drive artist:"Synth Rider"'});
   resetProviderSearch();
@@ -427,8 +426,11 @@ test('artists that land late push nothing down, and only what is missing is aske
    selectSource('all');
    await typed('late drive');
    songs(track);
-   const suggested = page => page.match(/<div class="findSuggestBar".*?<\/div>/)?.[0];
+   const q = document.querySelector('#q');
+   const suggested = () => { document.activeElement = q; document.querySelector('#view').contains = () => false; q.value = 'late drive'; suggestFocus(); return document.querySelector('#qSuggest').innerHTML; };
    const early = viewSearch('late drive');
+   const suggestedEarly = suggested();
+   assert.match(suggestedEarly, /role="option"/, 'the dropdown has its rows');
    found({artists: [scArtist(1), scArtist(2)], collections: [{id: 'soundcloud:playlists:3', title: 'Late Drive', kind: 'album', artist: 'x', permalink: 'https://soundcloud.com/x/sets/late-drive'}]});
    const full = viewSearch('late drive');
    // The one card in the Albums row is still the library's, though SoundCloud's album has the exact name, and the new
@@ -440,7 +442,7 @@ test('artists that land late push nothing down, and only what is missing is aske
    const albums = viewSearch('late drive');
    assert.ok(albums.indexOf('Late Drive Live</strong>') < albums.indexOf('data-sc-ref="https://soundcloud.com/x/sets/late-drive"'));
    searchAction('findTab', {dataset: {tab: 'all'}});
-   assert.equal(suggested(full), suggested(early), 'the suggestions above the results stay the same');
+   assert.equal(suggested(), suggestedEarly, 'the suggestions under the field stay the same');
 
    // Typed past before the artists landed: the late answer is dropped, and going back shows the songs at once and asks
    // only for the artists.

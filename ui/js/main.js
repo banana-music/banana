@@ -43,7 +43,7 @@ import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {beginViewComposition, endViewComposition, measureShelves, renderView} from './views/index.js';
-import {onSearchInput, renderSourcePill, searchAction, searchKeys} from './views/search.js';
+import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
@@ -80,6 +80,7 @@ document.addEventListener('focusin', e => {
  plRename = {id: t.dataset.id, title: p ? p.title : String(t.textContent || ''), cancelled: false};
 });
 document.addEventListener('click', e => {
+ searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
  if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
@@ -478,7 +479,10 @@ $('#plSearchIcon').outerHTML = icon('search'); $('#plSearchClose').innerHTML = i
 $('#settingsBtn').innerHTML = icon('settings', 2);
 $('#shortcutHelpBtn').innerHTML = icon('help', 2);
 $('#back').innerHTML = icon('left', 2); $('#fwd').innerHTML = icon('right', 2);
-$('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); });
+$('#q').addEventListener('focus', () => { if (!$('#q').value && route.name !== 'search') onSearchInput(''); suggestFocus(); });
+// A suggestion is picked with the pointer without taking the keyboard away from the field.
+$('#qSuggest').addEventListener('mousedown', e => e.preventDefault());
+$('#q').addEventListener('blur', e => { if (!e.relatedTarget || typeof e.relatedTarget.closest !== 'function' || !e.relatedTarget.closest('.search')) closeSuggest(); });
 $('#searchIcon').outerHTML = icon('search');
 renderSourcePill();
 loadLibrary(DEMO);
