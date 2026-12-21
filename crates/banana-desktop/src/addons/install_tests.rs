@@ -845,9 +845,10 @@ fn a_check_does_not_offer_a_release_this_banana_cannot_read_and_an_install_leave
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
 
-    // Newer, correctly signed, but it names a capability this Banana does not know.
+    // Newer, correctly signed, but it names a capability this Banana does not know. (Browse was the one when this was
+    // first written; this Banana reads it now, so the example is one no Banana knows yet.)
     let mut newer = Release::new("0.2.0", b"second program");
-    newer.manifest["provider"]["capabilities"] = json!(["search", "browse"]);
+    newer.manifest["provider"]["capabilities"] = json!(["search", "teleport"]);
     newer.publish(&github);
     let out = harness.check(false);
     assert!(list(&out).is_none_or(|views| views.iter().all(|view| !view.update)));
