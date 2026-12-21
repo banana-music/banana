@@ -1186,8 +1186,11 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
-        if let Some(covers) = &self.covers {
-            covers.cancel();
+        // Only SoundCloud results have covers, and a search of all sources asks every add-on.
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect(query_id);
         }
         let Some(running) = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {

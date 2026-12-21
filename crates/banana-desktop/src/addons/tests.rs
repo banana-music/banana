@@ -1126,6 +1126,50 @@ fn a_newer_search_drops_the_covers_of_the_one_before() {
 }
 
 #[test]
+fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let covers = Covers::with_fetch(
+        art,
+        Arc::new(move |url| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    );
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
+    let wanted = |name: &str| {
+        vec![(
+            0,
+            format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
+        )]
+    };
+    covers.expect(1);
+    covers.expect(2);
+    // The newer search is answered first, and the older one while its cover downloads.
+    assert!(
+        covers
+            .start("soundcloud", 2, &wanted("new"), &sink)
+            .is_none()
+    );
+    assert!(
+        covers
+            .start("soundcloud", 1, &wanted("old"), &sink)
+            .is_none()
+    );
+    drop(go);
+    let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+    let EventKind::Cover(arrived) = event.kind else {
+        panic!("not a cover");
+    };
+    let out = covers.arrived(arrived);
+    assert_eq!(covers_of(out.as_slice(), 2).len(), 1);
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
 fn a_cover_that_fails_or_is_too_large_leaves_the_placeholder() {
     let mut harness = Harness::new("covers-bad", &[("covers", "soundcloud", with_covers)]);
     harness.addons.covers = Some(Covers::with_fetch(

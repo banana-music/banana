@@ -27,13 +27,17 @@ const MAX_COVER_BYTES: usize = 256 * 1024;
 /// After this many downloads without a connection the rest of the search keeps its placeholders.
 const MAX_OFFLINE: usize = THREADS;
 
+/// No query id is this large.
+const NO_SEARCH: u64 = u64::MAX;
+
 type Fetch = Arc<dyn Fn(&str) -> Result<Artwork, ApiError> + Send + Sync>;
 
 /// Downloads the covers of the newest search and drops what is left of an older one.
 pub struct Covers {
     art: Arc<MemoryArt>,
     fetch: Fetch,
-    /// Moves on with every search. A download of an earlier one is not told to the page.
+    /// The search the user asked for last. Replies can come in another order, so covers belong to this one and never to
+    /// the reply that came last.
     newest: Arc<AtomicU64>,
 }
 
@@ -46,7 +50,6 @@ impl std::fmt::Debug for Covers {
 /// One cover that arrived.
 #[derive(Debug)]
 pub struct Arrived {
-    search: u64,
     source: String,
     query_id: u32,
     cover: ProviderCover,
@@ -63,17 +66,17 @@ impl Covers {
         Self {
             art,
             fetch,
-            newest: Arc::default(),
+            newest: Arc::new(AtomicU64::new(NO_SEARCH)),
         }
     }
 
-    /// The user searches for something else: nothing more is downloaded for the results before.
-    pub fn cancel(&self) {
-        self.newest.fetch_add(1, Ordering::SeqCst);
+    /// The user searches: nothing more is downloaded for the results before, and only this search gets covers.
+    pub fn expect(&self, query_id: u32) {
+        self.newest.store(query_id.into(), Ordering::SeqCst);
     }
 
     /// Answers with the covers already held, and downloads the others. `wanted` pairs a track's place in the results with
-    /// the address its add-on gave.
+    /// the address its add-on gave. A late answer to an older search gets none and leaves the newer one alone.
     pub fn start(
         &self,
         source: &str,
@@ -81,7 +84,10 @@ impl Covers {
         wanted: &[(u32, String)],
         sink: &EventSink,
     ) -> Option<Outbound> {
-        let search = self.newest.fetch_add(1, Ordering::SeqCst) + 1;
+        let search = u64::from(query_id);
+        if self.newest.load(Ordering::SeqCst) != search {
+            return None;
+        }
         let mut held = Vec::new();
         let mut missing = VecDeque::new();
         for (index, address) in wanted {
@@ -135,7 +141,6 @@ impl Covers {
                             id: String::new(),
                             run: 0,
                             kind: EventKind::Cover(Arrived {
-                                search,
                                 source: source.clone(),
                                 query_id,
                                 cover: ProviderCover { index, art_url },
@@ -153,12 +158,11 @@ impl Covers {
     /// The page message for a cover that arrived, unless the user has searched for something else since.
     pub fn arrived(&self, arrived: Arrived) -> Option<Outbound> {
         let Arrived {
-            search,
             source,
             query_id,
             cover,
         } = arrived;
-        (search == self.newest.load(Ordering::SeqCst))
+        (self.newest.load(Ordering::SeqCst) == u64::from(query_id))
             .then(|| message(&source, query_id, vec![cover]))
             .flatten()
     }
