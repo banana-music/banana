@@ -1067,11 +1067,15 @@ impl Addons {
                     && slot
                         .and_then(|slot| slot.running.as_ref())
                         .is_some_and(|running| !running.verified);
-                if state == AddonState::On {
-                    addon.account = slot
-                        .and_then(|slot| slot.running.as_ref())
-                        .and_then(|running| running.account.as_ref())
-                        .map(|account| account.view.clone());
+                // A running add-on shows what it said in its `hello`, not what its manifest allows. The manifest is only
+                // the most it may say, and an add-on can offer less (the official SoundCloud add-on leaves out
+                // `account` unless Banana offers its sign-in window). Showing the manifest's list made the page wait for an
+                // account that never came. Before the hello, and while it is off, the page gets no account.
+                if state == AddonState::On
+                    && let Some(running) = slot.and_then(|slot| slot.running.as_ref())
+                {
+                    addon.capabilities.clone_from(&running.capabilities);
+                    addon.account = running.account.as_ref().map(|account| account.view.clone());
                 }
                 addon
             })
