@@ -94,8 +94,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, /Adds, updates and removes songs when files in your music folders change\. Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /Uses the cover inside the file before cover\.jpg\. Changing it reads your folders again\. Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /Updates your library when folder files change\. Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /Uses embedded art before cover\.jpg; rescans on change\. Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -110,7 +110,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, openAtStartup: false, locked: ['discord', 'autoUpdate'] } });
   assert.match(startup(), /aria-checked="false"/);
   assert.doesNotMatch(startup(), /disabled|data-locked/);
-  assert.match(sectionHtml('system'), /Starts Banana by itself when you sign in to Windows\./);
+  assert.match(sectionHtml('system'), /Launch when you sign in to Windows\./);
   env.take();
   press();
   assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: true }]]);
@@ -161,8 +161,8 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
   settings({ preferEmbedded: true });
   assert.match(control(), /aria-checked="true"/);
   assert.doesNotMatch(control(), /disabled|data-locked/);
-  assert.match(sectionHtml('library'), /Changing it reads your folders again\.<\/div>/);
-  assert.doesNotMatch(sectionHtml('library'), /Always on for now\. Choosing comes in a later update\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
+  assert.match(sectionHtml('library'), /rescans on change\.<\/div>/);
+  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
   // A click asks the host and the page does not move until the host answers.
   settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: false }]]);
@@ -262,9 +262,9 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.equal(controls(html, 'bitDepth').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(controls(html, 'resampler').filter(c => c.includes('aria-checked="true"')).length, 0);
   assert.equal(valueOf('crossfadeSec'), 6);
-  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. Off by default. ' + LATER_NOTE));
+  assert.ok(html.includes('Fades the end of one song into the next, for songs from your folders. ' + LATER_NOTE));
   // Gapless is real in the native engine, but AAC and untagged MP3 files keep their encoder gap: the note says so.
-  assert.ok(html.includes('No silence between tracks, for live albums and DJ mixes. ' + GAPLESS_NOTE));
+  assert.ok(html.includes('No silence between tracks. ' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
   assert.notEqual(GAPLESS_NOTE, ALWAYS_ON_NOTE);
   assert.match(html, /<output id="xfOut">6 s<\/output>/);
