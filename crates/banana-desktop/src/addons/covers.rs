@@ -10,7 +10,7 @@ use banana_api::{
     ApiError,
     soundcloud::{self, Artwork, ArtworkKind, HttpOEmbed},
 };
-use banana_ipc::{Outbound, ProviderCover};
+use banana_ipc::{CoverOf, Outbound, ProviderCover};
 use std::{
     collections::VecDeque,
     sync::{
@@ -75,13 +75,14 @@ impl Covers {
         self.newest.store(query_id.into(), Ordering::SeqCst);
     }
 
-    /// Answers with the covers already held, and downloads the others. `wanted` pairs a track's place in the results with
-    /// the address its add-on gave. A late answer to an older search gets none and leaves the newer one alone.
+    /// Answers with the covers already held, and downloads the others. `wanted` names a result by its list (`None` for
+    /// tracks) and place, with the picture address its add-on gave. Tracks come first, so they get their covers first. A
+    /// late answer to an older search gets none and leaves the newer one alone.
     pub fn start(
         &self,
         source: &str,
         query_id: u32,
-        wanted: &[(u32, String)],
+        wanted: &[(Option<CoverOf>, u32, String)],
         sink: &EventSink,
     ) -> Option<Outbound> {
         let search = u64::from(query_id);
@@ -90,7 +91,7 @@ impl Covers {
         }
         let mut held = Vec::new();
         let mut missing = VecDeque::new();
-        for (index, address) in wanted {
+        for (of, index, address) in wanted {
             let Some(url) = soundcloud::cover_url(address) else {
                 continue;
             };
@@ -98,8 +99,9 @@ impl Covers {
                 Some(art_url) => held.push(ProviderCover {
                     index: *index,
                     art_url,
+                    of: *of,
                 }),
-                None => missing.push_back((*index, url)),
+                None => missing.push_back((*of, *index, url)),
             }
         }
         let threads = missing.len().min(THREADS);
@@ -121,7 +123,7 @@ impl Covers {
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .pop_front();
-                        let Some((index, url)) = next else {
+                        let Some((of, index, url)) = next else {
                             return;
                         };
                         let picture = match fetch(&url) {
@@ -143,7 +145,7 @@ impl Covers {
                             kind: EventKind::Cover(Arrived {
                                 source: source.clone(),
                                 query_id,
-                                cover: ProviderCover { index, art_url },
+                                cover: ProviderCover { index, art_url, of },
                             }),
                         });
                         if !told {

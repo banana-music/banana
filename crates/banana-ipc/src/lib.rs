@@ -521,13 +521,19 @@ pub enum Outbound {
         can_check_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
+    /// `artists` and `collections` come only from an add-on with `catalogSearch`, and are left out when empty.
     ProviderSearchResults {
         source: String,
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        artists: Vec<banana_addon::ProviderArtistView>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
     },
-    /// Covers of a `providerSearchResults` sent before, as they arrive. Each names its track by its place in `tracks`.
+    /// Covers of a `providerSearchResults` sent before, as they arrive. Each names its result by its place in `tracks`,
+    /// or in `artists` or `collections` when it says so in `of`.
     ProviderSearchArt {
         source: String,
         query_id: u32,
@@ -837,10 +843,23 @@ pub struct AppleBrowseArtKeyError;
 /// The cover of one add-on search result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProviderCover {
-    /// The track's place in the results.
+    /// The result's place in its list: `tracks`, unless `of` names another.
     pub index: u32,
     /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
     pub art_url: String,
+    /// Left out for a track's cover, so the message stays as it was for tracks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<CoverOf>,
+}
+
+/// Which list of a `providerSearchResults` a cover belongs to, when not `tracks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverOf {
+    /// An artist's picture.
+    Artist,
+    /// An album's or playlist's cover.
+    Collection,
 }
 
 /// Opaque host and worker issued handle for one browse item's cover: 1 to 64 ASCII bytes from `[A-Za-z0-9_-]`. It is

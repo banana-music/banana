@@ -49,7 +49,7 @@ sequenceDiagram
 
 Lists sent to the page are capped as well. Library data arrives in pages, and the Apple messages have their own `MAX_APPLE_*` caps in the same file.
 
-The add-on operations (`providerSearch`, `setAddonEnabled`, `installAddon`, `uninstallAddon`, `addonAccount`, `openAddonSignIn`, `checkAddonUpdates`) and messages (`addons`, `providerSearchResults`, `providerSearchArt`) take their limits from `crates/banana-addon`: a 120-byte query, a checked source name and add-on id, and at most 50 tracks per answer. Each entry of `addons` carries `enabled`, and may carry `update: true`, a `problem` or a `notice` code from a fixed list. The `addons` message carries `can_check_updates: true` only in a debug build, which alone answers `checkAddonUpdates`. The router only queues the operations for the add-on supervisor. See [addons.md](addons.md).
+The add-on operations (`providerSearch`, `setAddonEnabled`, `installAddon`, `uninstallAddon`, `addonAccount`, `openAddonSignIn`, `checkAddonUpdates`) and messages (`addons`, `providerSearchResults`, `providerSearchArt`) take their limits from `crates/banana-addon`: a 120-byte query, a checked source name and add-on id, and at most 50 tracks per answer, plus at most 10 artists and 10 albums or playlists from an add-on with `catalogSearch` (left out when empty; their covers carry `of`). Each entry of `addons` carries `enabled`, and may carry `update: true`, a `problem` or a `notice` code from a fixed list. The `addons` message carries `can_check_updates: true` only in a debug build, which alone answers `checkAddonUpdates`. The router only queues the operations for the add-on supervisor. See [addons.md](addons.md).
 
 ## Adding a command
 

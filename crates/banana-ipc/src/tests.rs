@@ -3310,26 +3310,77 @@ fn addons_and_provider_results_have_stable_wire_names() {
         source: "soundcloud".into(),
         query_id: 4,
         tracks: Vec::new(),
+        artists: Vec::new(),
+        collections: Vec::new(),
         failed: true,
     };
+    // Empty artist and collection lists are left out, so a tracks-only answer is the same message as before.
     assert_eq!(
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
     );
+    let artist = banana_addon::to_artist_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:users:7", "name": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx", "followersCount": 12, "verified": true}))
+        .unwrap(),
+    )
+    .unwrap();
+    let collection = banana_addon::to_collection_summary_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:playlists:9", "title": "LOST FILES",
+            "kind": "album", "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+            "releaseYear": "2025", "trackCount": 8}))
+        .unwrap(),
+    )
+    .unwrap();
+    let rich = Outbound::ProviderSearchResults {
+        source: "soundcloud".into(),
+        query_id: 5,
+        tracks: Vec::new(),
+        artists: vec![artist],
+        collections: vec![collection],
+        failed: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&rich).unwrap(),
+        json!({"op": "providerSearchResults", "payload": {"source": "soundcloud", "query_id": 5, "tracks": [],
+            "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+                "followersCount": 12, "verified": true}],
+            "collections": [{"id": "soundcloud:playlists:9", "title": "LOST FILES", "kind": "album",
+                "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+                "releaseYear": "2025", "trackCount": 8}],
+            "failed": false}})
+    );
     let covers = Outbound::ProviderSearchArt {
         source: "soundcloud".into(),
         query_id: 4,
-        covers: vec![crate::ProviderCover {
-            index: 2,
-            art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
-        }],
+        covers: vec![
+            crate::ProviderCover {
+                index: 2,
+                art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+                of: None,
+            },
+            crate::ProviderCover {
+                index: 0,
+                art_url: "/art/fedcba9876543210fedcba9876543210.jpg".into(),
+                of: Some(crate::CoverOf::Artist),
+            },
+            crate::ProviderCover {
+                index: 1,
+                art_url: "/art/00112233445566778899aabbccddeeff.png".into(),
+                of: Some(crate::CoverOf::Collection),
+            },
+        ],
     };
     assert_eq!(
         serde_json::to_value(&covers).unwrap(),
         json!({"op": "providerSearchArt",
             "payload": {"source": "soundcloud", "query_id": 4, "covers": [
-                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"}]}})
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"},
+                {"index": 0, "art_url": "/art/fedcba9876543210fedcba9876543210.jpg", "of": "artist"},
+                {"index": 1, "art_url": "/art/00112233445566778899aabbccddeeff.png", "of": "collection"}]}})
     );
     assert_eq!(
         serde_json::to_value(Outbound::Addons {

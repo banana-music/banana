@@ -20,6 +20,10 @@ pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 pub const MAX_TO_ADDON: usize = 64 * 1024;
 /// The most tracks one answer may hold.
 pub const MAX_TRACKS: usize = 50;
+/// The most artists one search answer may hold (`catalogSearch`).
+pub const MAX_SEARCH_ARTISTS: usize = 10;
+/// The most albums and playlists one search answer may hold (`catalogSearch`).
+pub const MAX_SEARCH_COLLECTIONS: usize = 10;
 /// A search query, trimmed, in bytes.
 pub const MAX_QUERY_BYTES: usize = 120;
 /// Requests out at once for one add-on.
@@ -139,6 +143,12 @@ pub enum AddonMessage {
     Results {
         id: u32,
         tracks: Vec<AddonTrack>,
+        /// Only from an add-on whose `hello` listed `catalogSearch`; any other add-on that sends one is stopped.
+        #[serde(default)]
+        artists: Vec<AddonArtist>,
+        /// Albums and playlists, with the same rule as `artists`.
+        #[serde(default)]
+        collections: Vec<AddonCollectionSummary>,
     },
     Artist {
         id: u32,
@@ -214,7 +224,16 @@ impl AddonMessage {
         let message: Self = serde_json::from_slice(body).map_err(|_| FrameError::Malformed)?;
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
-            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Results {
+                tracks,
+                artists,
+                collections,
+                ..
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && artists.len() <= MAX_SEARCH_ARTISTS
+                    && collections.len() <= MAX_SEARCH_COLLECTIONS
+            }
             Self::Artist {
                 tracks,
                 collections,

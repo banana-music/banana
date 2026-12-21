@@ -12,7 +12,7 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
+import {activeSearchProviderSources, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchArtists, providerSearchCollections, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
@@ -173,7 +173,7 @@ function catalog(q) {
  }
  evictProviderSearchSongs(null, keepProviderIds);
  const appleTerm = clipQuery(searchText(q));
- if (!allowsApple() || !viewOn('search')) return data;
+ if (!allowsApple() || !viewOn('search')) return withProviderCards(data, providerTerm);
  const localArtists = new Map(artists.map(x=>[normalize(x.name),x]));
  const seen = new Set();
  function add(it,index,mine=false) {
@@ -201,6 +201,39 @@ function catalog(q) {
  }
  for (const item of colOf('libraryPlaylists')?.items || []) if (item.ref?.kind==='playlist') add(item,0,true);
  if (appleTerm) for (const shelf of colOf('search')?.items || []) shelf.items.forEach((item,i)=>add(item,i));
+ return withProviderCards(data, providerTerm);
+}
+
+/* SoundCloud artists, albums and playlists from an add-on with `catalogSearch`. They are ranked by the same rules as every
+   other card. An artist whose name is exactly that of an Apple Music or local artist in the results joins it: the card
+   names both services and opens the Apple Music or local page. Any other one gets a card of its own that opens Banana's
+   SoundCloud page for it. The add-on's order stands in for popularity, as Apple's shelf order does. */
+function withProviderCards(data, providerTerm) {
+ if (!providerTerm || !activeProviderSourcesFor(source).includes('soundcloud')) return data;
+ const byName = new Map();
+ for (const a of data.artists) {
+  const key = normalize(a.name);
+  if (key && !byName.has(key)) byName.set(key, a);
+ }
+ providerSearchArtists('soundcloud', providerTerm).forEach((a, i) => {
+  const pop = Math.max(0, 30 - 2 * i), joined = byName.get(normalize(a.name));
+  if (joined) {
+   if (joined.srcs.includes('soundcloud')) return;
+   joined.srcs = [...joined.srcs, 'soundcloud'];
+   joined.pop = Math.max(joined.pop || 0, pop);
+   return;
+  }
+  const artist = {id: 'sc:artist:' + a.permalink, name: a.name, srcs: ['soundcloud'], src: 'soundcloud', pop, scOnly: true,
+   scRef: a.permalink, art: a.art || null, genres: []};
+  byName.set(normalize(a.name), artist);
+  data.artists.push(artist);
+ });
+ providerSearchCollections('soundcloud', providerTerm).forEach((c, i) => {
+  const pop = Math.max(0, 30 - 2 * i);
+  const base = {id: 'sc:collection:' + c.permalink, src: 'soundcloud', pop, scOnly: true, scRef: c.permalink, art: c.art || null};
+  if (c.kind === 'playlist') data.playlists.push({...base, name: c.title, owner: c.artist, total: c.total, songs: [], genre: ''});
+  else data.albums.push({...base, title: c.title, artist: c.artist, year: c.year, genre: ''});
+ });
  return data;
 }
 
@@ -272,6 +305,8 @@ function picture(x) {
   return artHtml(songCover(x.id));
  }
  if (x.ref) return artHtml({art:x.art,token:x.artToken,cover:x.kind==='artist'?['avatar','#332B29','#AB7852','#63463C']:null});
+ // A SoundCloud artist, album or playlist: its picture once the host has it, the SoundCloud mark until then.
+ if (x.scOnly) return x.art ? artHtml({art: x.art}) : '<span class="art scArtFallback" aria-hidden="true">' + logo('soundcloud', 24) + '</span>';
  if (x.kind === 'artist') return artHtml(avatarSrc(x));
  if (x.kind !== 'playlist') return artHtml(x);
  const tiles = Array.isArray(x.cover?.[0]) ? x.cover.map(art => picture({art})) : x.songs.slice(0,4).map(id => artHtml(songCover(id)));
@@ -288,6 +323,8 @@ function action(x, play) {
  if (x.kind === 'song') {
   return `${key} data-act="playTop" data-ctx="search" data-id="${id}"`;
  }
+ // Banana's SoundCloud artist and album pages show and play them.
+ if (x.scOnly) return `${key} data-act="go" data-route="${x.kind === 'artist' ? 'scArtist' : 'scCollection'}" data-id="${esc(x.scRef)}"`;
  if (x.ref && !local) {
   if (x.kind==='artist' && !play) return `${key} data-act="go" data-route="appleArtist" data-id="${esc(x.catalogId)}"`;
   return `${key} data-act="${play?'findPlay':'findOpen'}" data-ai="${reg(x)}"`;
@@ -355,13 +392,13 @@ function card(x, top = false) {
  const line = '<span class="findMeta">' + (top ? '<b>'+cap(x.kind)+'</b>' : '') + (!top && x.kind==='artist' ? meta+logos(x) : logos(x,top?13:12)+meta) + '</span>';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}>
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong>${line}
  ${!top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : ''}</button>
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
- ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
+ ${(top || x.kind !== 'artist') && !x.scOnly ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
 /* A SoundCloud uploader opens the artist page when browse is available; otherwise a click searches for the name, and
    a right-click or More on it opens the artist menu (rowMenus.js reads data-artist-name / data-artist-ref). */
@@ -432,7 +469,8 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
  // A song picked here plays on its own, followed by related songs: the other results are never queued.
  ctxs.set('search',{key:'search',ids:r.songs.map(x=>x.id),src:null,solo:true});
  const songsOnly = filter !== 'all' && canProviderSearch(filter);
- const visibleTabs = songsOnly ? ['all', 'songs'] : tabs;
+ // An add-on source shows the kinds it found: songs, plus artists, albums or playlists from one with catalogSearch.
+ const visibleTabs = songsOnly ? tabs.filter(t => t === 'all' || t === 'songs' || counts[t] > 0) : tabs;
  const chips = visibleTabs.map(t => `<button role="tab" data-act="findTab" data-fk="tab-${t}" data-tab="${t}" aria-selected="${active===t}" tabindex="${active===t?0:-1}" ${counts[t]===0?'disabled':''}>${cap(t)}${t==='all'?'':'<span>'+counts[t]+'</span>'}</button>`).join('');
  const suggestionList = songsOnly || parsed.lyrics || parsed.fields.length ? [] : suggestions(data, q, 5, filter);
  const header = `<h1>Results for “${esc(q)}”</h1>${suggestionsHtml(suggestionList)}${activeFiltersHtml(parsed)}${fieldHelpHtml(songsOnly ? PROVIDER_FIELDS : null)}<div class="findFilters"><div role="tablist" aria-label="Result types">${chips}</div></div>`;

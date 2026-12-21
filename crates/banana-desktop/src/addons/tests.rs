@@ -429,6 +429,7 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         query_id,
         tracks,
         failed,
+        ..
     }) = out.first()
     else {
         panic!("expected results, got {out:?}");
@@ -443,6 +444,111 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         &tracks[0].identity,
         TrackIdentity::SoundCloud(link) if link.as_str() == "https://soundcloud.com/uploader/night-drive"
     ));
+}
+
+/// Lets add-on `id` list `catalogSearch` in its `hello`, as a manifest of a release that sends artists would.
+fn allow_catalog_search(harness: &Harness, id: &str) {
+    let path = harness.folder(id).join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// A search answer with tracks, artists (one with a page address that is not a SoundCloud profile) and an album.
+fn catalog_answer(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![
+                json!({"type": "hello", "protocol": 1, "capabilities": ["search", "catalogSearch"]}),
+            ]
+        }
+        Some("search") => vec![json!({"type": "results", "id": message["id"],
+        "tracks": [{"id": "sc-1", "title": "HIT IT", "artist": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx/hit-it", "durationMs": 146000}],
+        "artists": [
+            {"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+             "avatarUrl": "https://i1.sndcdn.com/avatars-abc-large.jpg", "description": "Long profile text",
+             "location": "Somewhere", "followersCount": 1200, "trackCount": 40, "verified": false},
+            {"id": "soundcloud:users:8", "name": "Elsewhere", "permalink": "https://evil.example/inoqx"},
+            {"id": "soundcloud:users:9", "name": "inoqx archive", "permalink": "https://soundcloud.com/inoqx-archive"}
+        ],
+        "collections": [
+            {"id": "soundcloud:playlists:3", "title": "LOST FILES", "kind": "album", "artist": "inoqx",
+             "permalink": "https://soundcloud.com/inoqx/sets/lost-files", "releaseYear": "2025", "trackCount": 8}
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+/// Sends an artist without having said `catalogSearch`.
+fn uninvited_artists(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [],
+            "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx"}]})],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_catalog_search_answer_brings_checked_artists_and_collections_to_the_page() {
+    let mut harness = Harness::new("catalog", &[("catalog", "soundcloud", catalog_answer)]);
+    allow_catalog_search(&harness, "catalog");
+    harness.addons.start(harness.now);
+    harness.switch("catalog", true);
+    harness.until(has_state("catalog", AddonState::On));
+    assert!(harness.search(9, "inoqx").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    let Some(Outbound::ProviderSearchResults {
+        tracks,
+        artists,
+        collections,
+        failed: false,
+        ..
+    }) = out.first()
+    else {
+        panic!("expected results, got {out:?}");
+    };
+    assert_eq!(tracks.len(), 1);
+    // The artist whose page is not a SoundCloud profile is left out; the others keep their order.
+    let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["inoqx", "inoqx archive"]);
+    assert_eq!(artists[0].permalink, "https://soundcloud.com/inoqx");
+    assert_eq!(
+        (artists[0].followers_count, artists[0].track_count),
+        (Some(1200), Some(40))
+    );
+    // No profile text on a result card.
+    assert_eq!(
+        (&artists[0].description, &artists[0].location),
+        (&None, &None)
+    );
+    assert_eq!(collections.len(), 1);
+    assert_eq!(
+        collections[0].permalink,
+        "https://soundcloud.com/inoqx/sets/lost-files"
+    );
+    // The page never sees a picture's remote address.
+    let page = serde_json::to_string(&out).unwrap();
+    assert!(!page.contains("sndcdn"), "{page}");
+}
+
+#[test]
+fn artists_from_an_add_on_that_did_not_say_catalog_search_stop_it() {
+    let mut harness = Harness::new(
+        "uninvited",
+        &[("uninvited", "soundcloud", uninvited_artists)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("uninvited", true);
+    harness.until(has_state("uninvited", AddonState::On));
+    assert!(harness.search(4, "inoqx").is_empty());
+    let out = harness.until(has_state("uninvited", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "uninvited"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(results(&out), [(4, true, 0)]);
 }
 
 #[test]
@@ -490,6 +596,8 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             source: "soundcloud".into(),
             query_id: 3,
             tracks: more,
+            artists: Vec::new(),
+            collections: Vec::new(),
             failed: false,
         })
         .unwrap_err(),
@@ -530,6 +638,8 @@ fn one_late_answer_to_a_timed_out_request_is_ignored_and_a_second_one_stops_the_
         kind: EventKind::Message(Box::new(AddonMessage::Results {
             id: 1,
             tracks: Vec::new(),
+            artists: Vec::new(),
+            collections: Vec::new(),
         })),
     };
     assert!(harness.addons.event(answer(), harness.now).is_empty());

@@ -3,6 +3,7 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, scLink} from './logic/clean.js';
 import {Lib} from './state.js';
+import {scSetLink, scUserLink} from './soundcloud.js';
 import {artArrived, artHtml, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -17,7 +18,11 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account', 'catalogSearch']);
+/* The most artists and albums or playlists one search answer may hold, as the host allows. */
+const MAX_SEARCH_ARTISTS = 10;
+const MAX_SEARCH_COLLECTIONS = 10;
+const COLLECTION_KINDS = new Set(['album', 'ep', 'single', 'playlist']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
@@ -667,7 +672,8 @@ function cachedSearch(source, term) {
 function cacheSearch(entry) {
  const key = cacheKey(entry.source, entry.term);
  searchCache.delete(key);
- searchCache.set(key, {tracks: entry.tracks, art: entry.art, answered: entry.answered, at: Date.now()});
+ searchCache.set(key, {tracks: entry.tracks, art: entry.art, artists: entry.artists, collections: entry.collections,
+  answered: entry.answered, at: Date.now()});
  while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
 }
 
@@ -676,10 +682,11 @@ function startProviderSearch(source, term, fresh = false) {
  evictProviderSearchSongs(source);
  const hit = fresh ? null : cachedSearch(source, term);
  if (hit) {
-  providerSearches.set(source, {source, term, request: null, tracks: hit.tracks, art: hit.art, answered: hit.answered, state: 'done', timer: 0});
+  providerSearches.set(source, {source, term, request: null, tracks: hit.tracks, art: hit.art, artists: hit.artists,
+   collections: hit.collections, answered: hit.answered, state: 'done', timer: 0});
   return;
  }
- const entry = {source, term, request: null, tracks: [], state: 'loading', timer: 0};
+ const entry = {source, term, request: null, tracks: [], artists: [], collections: [], state: 'loading', timer: 0};
  providerSearches.set(source, entry);
  entry.timer = setTimeout(() => {
   if (providerSearches.get(source) !== entry) return;
@@ -731,9 +738,49 @@ export function onProviderSearchResults(payload) {
  entry.art = [];
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+ // Only an add-on that said `catalogSearch` sends these; the host checked them, and the page checks them again.
+ const rich = catalogSearchOf(payload.source);
+ entry.artists = rich ? cleanSearchArtists(payload.source, payload.artists) : [];
+ entry.collections = rich ? cleanSearchCollections(payload.source, payload.collections) : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
  if (route.name === 'search') renderView({keepFocus: true});
+}
+
+const catalogSearchOf = source => ADDONS.list.some(a => a.source === source && a.state === 'on' && a.capabilities.includes('catalogSearch'));
+const text = (v, max = 512) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+/* A SoundCloud profile or set must be a canonical soundcloud.com address; another source's must be plain HTTPS. */
+const pageLink = (source, raw, kind) => {
+ if (source === 'soundcloud') return kind === 'artist' ? scUserLink(raw) : scSetLink(raw);
+ return typeof raw === 'string' && SAFE_HTTPS.test(raw) ? raw : null;
+};
+function cleanSearchArtists(source, raw) {
+ if (!Array.isArray(raw)) return [];
+ return raw.slice(0, MAX_SEARCH_ARTISTS).flatMap(a => {
+  const name = text(a?.name), permalink = pageLink(source, a?.permalink, 'artist');
+  if (!name || !permalink) return [];
+  return [{name, permalink, followers: count(a.followersCount), tracks: count(a.trackCount), verified: a.verified === true, art: null}];
+ });
+}
+function cleanSearchCollections(source, raw) {
+ if (!Array.isArray(raw)) return [];
+ return raw.slice(0, MAX_SEARCH_COLLECTIONS).flatMap(c => {
+  const title = text(c?.title), artist = text(c?.artist), permalink = pageLink(source, c?.permalink, 'collection');
+  if (!title || !artist || !permalink || !COLLECTION_KINDS.has(c.kind)) return [];
+  const year = typeof c.releaseYear === 'string' && /^\d{4}$/.test(c.releaseYear) ? c.releaseYear : '';
+  return [{title, artist, kind: c.kind, permalink, year, total: count(c.trackCount), art: null}];
+ });
+}
+
+/* The artists and the albums or playlists of the newest answer for `raw`, with the covers that arrived so far. */
+export function providerSearchArtists(source, raw) {
+ const entry = providerSearches.get(source);
+ return entry && entry.term === String(raw || '').trim() && entry.state === 'done' ? entry.artists || [] : [];
+}
+export function providerSearchCollections(source, raw) {
+ const entry = providerSearches.get(source);
+ return entry && entry.term === String(raw || '').trim() && entry.state === 'done' ? entry.collections || [] : [];
 }
 
 /* The page's id of a SoundCloud search result. */
@@ -750,7 +797,24 @@ export function onProviderSearchArt(payload) {
  const entry = shown || [...searchCache.entries()]
   .find(([key, kept]) => key.startsWith(payload.source + '\u0000') && kept.answered === payload.query_id)?.[1];
  if (!entry) return;
- for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
+ for (const cover of payload.covers.slice(0, MAX_RESULTS + MAX_SEARCH_ARTISTS + MAX_SEARCH_COLLECTIONS)) {
+  // An artist's picture or an album's cover: only the picture of its card changes, as for songs.
+  if (cover?.of === 'artist' || cover?.of === 'collection') {
+   const path = artPath(cover.art_url), item = (cover.of === 'artist' ? entry.artists : entry.collections)?.[cover.index];
+   if (!path || !item) continue;
+   item.art = path;
+   artArrived(path);
+   if (!shown) continue;
+   for (const el of $$('#view .findCard')) {
+    if (el.dataset?.scRef !== item.permalink) continue;
+    const art = el.querySelector?.('.art');
+    if (!art) continue;
+    art.outerHTML = artHtml({art: path});
+    watchCover(el.querySelector('.art img'));
+   }
+   continue;
+  }
+  if (cover?.of !== undefined) continue;
   const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
   if (!path || !track) continue;
   entry.art[cover.index] = path;

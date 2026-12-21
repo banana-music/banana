@@ -26,7 +26,7 @@ use banana_core::player::{
 };
 use banana_core::track::PlainText;
 use banana_host::AddonRequest;
-use banana_ipc::Outbound;
+use banana_ipc::{CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
 use covers::Covers;
 use install::{Failure, Installer, Prepared};
@@ -432,6 +432,8 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
         source: source.to_owned(),
         query_id,
         tracks: Vec::new(),
+        artists: Vec::new(),
+        collections: Vec::new(),
         failed: true,
     }
 }
@@ -809,7 +811,18 @@ impl Addons {
             AddonMessage::Results {
                 id: request,
                 tracks,
-            } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+                artists,
+                collections,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Results {
+                    tracks: &tracks,
+                    artists: &artists,
+                    collections: &collections,
+                },
+                now,
+            ),
             AddonMessage::Artist {
                 id: request,
                 artist,
@@ -1645,8 +1658,27 @@ impl Addons {
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
         let mut out = Vec::new();
+        let catalog_search = running.capabilities.contains(&Capability::CatalogSearch);
         match (asked, reply) {
-            (Request::Search(query_id), Reply::Tracks(tracks)) => {
+            // Artists and collections in a search answer are only for an add-on that said in `hello` it sends them.
+            (
+                Request::Search(_),
+                Reply::Results {
+                    artists,
+                    collections,
+                    ..
+                },
+            ) if !catalog_search && (!artists.is_empty() || !collections.is_empty()) => {
+                return self.stop_failed(id, STOPPED, now);
+            }
+            (
+                Request::Search(query_id),
+                Reply::Results {
+                    tracks,
+                    artists,
+                    collections,
+                },
+            ) => {
                 let (tracks, pictures): (Vec<_>, Vec<_>) = tracks
                     .iter()
                     .filter_map(|track| {
@@ -1656,21 +1688,53 @@ impl Addons {
                         ))
                     })
                     .unzip();
-                let results = fit_results(source.clone(), query_id, tracks);
+                let (artists, artist_pictures): (Vec<_>, Vec<_>) = artists
+                    .iter()
+                    .filter_map(|artist| {
+                        let mut view = to_artist_view(&source, artist)?;
+                        // A result card shows no profile text.
+                        view.description = None;
+                        view.location = None;
+                        Some((view, artist.avatar_url.clone()))
+                    })
+                    .unzip();
+                let (collections, collection_pictures): (Vec<_>, Vec<_>) = collections
+                    .iter()
+                    .filter_map(|item| {
+                        Some((
+                            to_collection_summary_view(&source, item)?,
+                            item.artwork_url.clone(),
+                        ))
+                    })
+                    .unzip();
+                let results = fit_results(source.clone(), query_id, tracks, artists, collections);
                 let shown = match &results {
-                    Outbound::ProviderSearchResults { tracks, .. } => tracks.len(),
-                    _ => 0,
+                    Outbound::ProviderSearchResults {
+                        tracks,
+                        artists,
+                        collections,
+                        ..
+                    } => [tracks.len(), artists.len(), collections.len()],
+                    _ => [0; 3],
                 };
                 out.push(results);
                 // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
                 if source == "soundcloud"
                     && let Some(covers) = &self.covers
                 {
-                    let wanted: Vec<(u32, String)> = (0..)
-                        .zip(pictures)
-                        .take(shown)
-                        .filter_map(|(index, picture)| Some((index, picture?)))
-                        .collect();
+                    let mut wanted = Vec::new();
+                    for (of, pictures, shown) in [
+                        (None, pictures, shown[0]),
+                        (Some(CoverOf::Artist), artist_pictures, shown[1]),
+                        (Some(CoverOf::Collection), collection_pictures, shown[2]),
+                    ] {
+                        wanted.extend(
+                            (0..)
+                                .zip(pictures)
+                                .take(shown)
+                                .filter_map(|(index, picture)| Some((of, index, picture?))),
+                        );
+                    }
                     out.extend(covers.start(&source, query_id, &wanted, &self.sink));
                 }
             }
@@ -1758,7 +1822,11 @@ impl Addons {
 
 /// What an add-on sent back for a request.
 enum Reply<'a> {
-    Tracks(&'a [banana_addon::AddonTrack]),
+    Results {
+        tracks: &'a [banana_addon::AddonTrack],
+        artists: &'a [AddonArtist],
+        collections: &'a [AddonCollectionSummary],
+    },
     Artist {
         artist: &'a AddonArtist,
         tracks: &'a [banana_addon::AddonTrack],
@@ -1780,15 +1848,38 @@ enum Reply<'a> {
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
 /// [`banana_ipc::MAX_FRAME_BYTES`]. Fifty tracks with every text field at its longest are about twice that, and a
 /// message that does not fit would never reach the page.
+/// Artists and collections (at most 10 each, with no description) always fit beside some tracks; should they not, the
+/// collections and then the artists go too.
 fn fit_results(
     source: String,
     query_id: u32,
     tracks: Vec<banana_core::track::TrackMeta>,
+    mut artists: Vec<ProviderArtistView>,
+    mut collections: Vec<ProviderCollectionSummaryView>,
 ) -> Outbound {
+    let only = |artists: &[ProviderArtistView], collections: &[ProviderCollectionSummaryView]| {
+        banana_ipc::encode(&Outbound::ProviderSearchResults {
+            source: source.clone(),
+            query_id,
+            tracks: Vec::new(),
+            artists: artists.to_vec(),
+            collections: collections.to_vec(),
+            failed: false,
+        })
+        .is_ok()
+    };
+    while !collections.is_empty() && !only(&artists, &collections) {
+        collections.pop();
+    }
+    while !artists.is_empty() && !only(&artists, &collections) {
+        artists.pop();
+    }
     let message = |tracks: Vec<banana_core::track::TrackMeta>| Outbound::ProviderSearchResults {
         source: source.clone(),
         query_id,
         tracks,
+        artists: artists.clone(),
+        collections: collections.clone(),
         failed: false,
     };
     let fits = |count: usize| banana_ipc::encode(&message(tracks[..count].to_vec())).is_ok();

@@ -32,6 +32,10 @@ pub enum Capability {
     Play,
     /// Has a sign-in state Settings can show and change.
     Account,
+    /// Its search answers may also carry artists and albums/playlists next to the tracks. Needs `search`. A Banana that
+    /// does not know it refuses the manifest, so such an add-on never meets a host that would stop it for the extra
+    /// fields, and Banana's own update check never offers it to one.
+    CatalogSearch,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +181,12 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
     };
     let provider = raw.provider.ok_or(bad)?;
     if !is_source(&provider.source) || provider.capabilities.is_empty() {
+        return Err(bad);
+    }
+    // Richer search answers are a kind of search answer.
+    if provider.capabilities.contains(&Capability::CatalogSearch)
+        && !provider.capabilities.contains(&Capability::Search)
+    {
         return Err(bad);
     }
     let mut capabilities = provider.capabilities;

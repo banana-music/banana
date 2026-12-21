@@ -282,6 +282,82 @@ test('covers of SoundCloud results arrive after them and only from the host art 
  resetAddons();
 });
 
+test('SoundCloud artists, albums and playlists from catalogSearch join the search cards by the same ranking', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ const sent = [];
+ let nextId = 600;
+ const addon = capabilities => ({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities, disclaimer: 'x', state: 'on'}]});
+ const answer = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, failed: false,
+  tracks: [{identity: {soundCloud: 'https://soundcloud.com/muggus/inoqx-hit-it'}, title: 'inoqx - HIT IT', artist: 'muggus', durationMs: 146000}],
+  artists: [
+   {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx', followersCount: 1200},
+   {id: 'soundcloud:users:8', name: 'Elsewhere', permalink: 'https://evil.example/inoqx'},
+   {id: 'soundcloud:users:9', name: 'inoqx archive', permalink: 'https://soundcloud.com/inoqx-archive'}
+  ],
+  collections: [
+   {id: 'soundcloud:playlists:3', title: 'INOQX LOST FILES', kind: 'album', artist: 'inoqx', permalink: 'https://soundcloud.com/inoqx/sets/lost-files', releaseYear: '2025', trackCount: 8},
+   {id: 'soundcloud:playlists:4', title: 'inoqx favourites', kind: 'playlist', artist: 'zzzm', permalink: 'https://soundcloud.com/zzzm/sets/inoqx-favourites', trackCount: 30},
+   {id: 'soundcloud:playlists:5', title: 'inoqx bad', kind: 'mixtape', artist: 'x', permalink: 'https://soundcloud.com/x/sets/bad'}
+  ]}});
+ try {
+  await withBridge({providerSearch: payload => { sent.push(payload.query); return ++nextId; }}, async () => {
+   onAddons(addon(['search', 'catalogSearch']));
+   selectSource('soundcloud');
+   setRoute({name: 'search', q: 'inoqx'});
+   viewSearch('inoqx');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   answer();
+   const html = viewSearch('inoqx');
+   // The artist named exactly like the query is the top result, and opens Banana's SoundCloud artist page.
+   const top = html.slice(html.indexOf('class="findCard findTop'), html.indexOf('</section>', html.indexOf('findTop')));
+   assert.match(top, /findTop artist" data-accent="[^"]*" data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.match(top, /data-act="go" data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.doesNotMatch(top, /findPlay/, 'a SoundCloud artist card has no play button of its own');
+   assert.match(top, /class="art scArtFallback"/);
+   // Tabs for what SoundCloud found: songs, artists, albums and playlists.
+   for (const t of ['songs', 'artists', 'albums', 'playlists']) assert.match(html, new RegExp('data-tab="' + t + '"[^>]*>[A-Z][a-z]+<span>[1-9]'));
+   // The artist whose page is not on soundcloud.com and the set of an unknown kind are left out.
+   assert.doesNotMatch(html, /Elsewhere|inoqx bad/);
+   assert.match(html, /data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx-archive"/);
+   assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/inoqx\/sets\/lost-files"/);
+   assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/zzzm\/sets\/inoqx-favourites"/);
+   // A picture for the artist replaces the mark on its card, and comes back with the next render.
+   const art = '/art/' + 'c'.repeat(32) + '.jpg';
+   onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: nextId, covers: [{index: 0, art_url: art, of: 'artist'}, {index: 9, art_url: art, of: 'artist'}, {index: 0, art_url: art, of: 'nothing'}]}});
+   const drawn = viewSearch('inoqx');
+   assert.ok(drawn.slice(drawn.indexOf('findTop'), drawn.indexOf('</section>', drawn.indexOf('findTop'))).includes('src="' + art + '"'));
+
+   // In All sources, a SoundCloud artist named like a library artist joins that artist's card.
+   loadLibrary({artists: [{id: 'ar1', name: 'inoqx', avatar: ['#2A2620', '#3A352C', '#4A4438']}], albums: [], songs: [], playlists: []});
+   selectSource('all');
+   resetProviderSearch();
+   viewSearch('inoqx');
+   const all = viewSearch('inoqx');
+   assert.equal((all.match(/>inoqx<\/strong>/g) || []).length, 1, 'one inoqx artist card');
+   assert.match(all, /aria-label="On this computer, SoundCloud"/);
+   assert.doesNotMatch(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.match(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx-archive"/);
+
+   // An add-on that did not say catalogSearch gets no cards from such fields.
+   onAddons(addon(['search']));
+   selectSource('soundcloud');
+   setRoute({name: 'search', q: 'inoqx again'});
+   viewSearch('inoqx again');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   answer();
+   const plain = viewSearch('inoqx again');
+   assert.doesNotMatch(plain, /data-sc-ref|data-tab="artists"/);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
+
 test('going back to a recent SoundCloud query shows its answer at once without asking again', async () => {
  resetAddons();
  const link = n => 'https://soundcloud.com/uploader/back-' + n, art = '/art/' + '7'.repeat(32) + '.jpg';

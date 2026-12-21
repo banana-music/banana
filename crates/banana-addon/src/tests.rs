@@ -57,6 +57,61 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn catalog_search_needs_search_and_a_search_answer_carries_a_bounded_number_of_artists_and_collections()
+ {
+    let mut rich = manifest_json();
+    rich["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    assert_eq!(
+        parse(&rich).unwrap().provider.capabilities,
+        [Capability::Search, Capability::CatalogSearch]
+    );
+    rich["provider"]["capabilities"] = json!(["resolve", "catalogSearch"]);
+    assert_eq!(parse(&rich), Err(ManifestError::Invalid));
+
+    let decode =
+        |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
+    let artist = |n: usize| {
+        json!({"id": format!("soundcloud:users:{n}"), "name": format!("a{n}"),
+            "permalink": format!("https://soundcloud.com/a{n}")})
+    };
+    let set = |n: usize| {
+        json!({"id": format!("soundcloud:playlists:{n}"), "title": "t", "kind": "playlist", "artist": "a",
+            "permalink": format!("https://soundcloud.com/a/sets/s{n}")})
+    };
+    // A tracks-only answer reads as before, with nothing else in it.
+    let Ok(AddonMessage::Results {
+        artists,
+        collections,
+        ..
+    }) = decode(json!({"type": "results", "id": 1, "tracks": []}))
+    else {
+        panic!("a tracks-only answer must read");
+    };
+    assert!(artists.is_empty() && collections.is_empty());
+    let full = |artists: usize, sets: usize| {
+        decode(json!({"type": "results", "id": 1, "tracks": [],
+            "artists": (0..artists).map(artist).collect::<Vec<_>>(),
+            "collections": (0..sets).map(set).collect::<Vec<_>>()}))
+    };
+    assert!(full(MAX_SEARCH_ARTISTS, MAX_SEARCH_COLLECTIONS).is_ok());
+    assert_eq!(
+        full(MAX_SEARCH_ARTISTS + 1, 0).unwrap_err(),
+        FrameError::Malformed
+    );
+    assert_eq!(
+        full(0, MAX_SEARCH_COLLECTIONS + 1).unwrap_err(),
+        FrameError::Malformed
+    );
+    // An unknown field inside an artist is still refused.
+    let mut odd = artist(1);
+    odd["email"] = json!("x@example.com");
+    assert_eq!(
+        decode(json!({"type": "results", "id": 1, "tracks": [], "artists": [odd]})).unwrap_err(),
+        FrameError::Malformed
+    );
+}
+
+#[test]
 fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     let manifest = parse(&manifest_json()).unwrap();
     assert_eq!(manifest.id, "soundcloud-web");
