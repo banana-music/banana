@@ -11,20 +11,26 @@
 //! stays blank. The add-on's device-code poll decides when the sign-in succeeded: Banana then closes the window
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
+use crate::shell::APP_ICON_ORDINAL;
 use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event_loop::EventLoopWindowTarget;
-use tao::window::{Window, WindowBuilder, WindowId};
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+use tao::window::{Icon, Window, WindowBuilder, WindowId};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 /// Folder name under `<app_data>/WebView2/` for the sign-in window's own WebView2 profile.
 pub const PROFILE_DIR: &str = "spotify-signin";
 const WINDOW_TITLE: &str = "Sign in to Spotify - Banana";
+/// Logical inner size. The height fits Spotify's login page at 100% scale on a 1080p screen without a scrollbar; when
+/// the monitor's work area is shorter, the window shrinks to stay inside it.
+const LOGICAL_WIDTH: f64 = 560.0;
+const LOGICAL_HEIGHT: f64 = 900.0;
 
 /// Whether `url` may be loaded as the top-level page of the Spotify sign-in window: `about:blank`, or HTTPS with a
 /// Spotify host, no user name and no port. Other providers (Google, Facebook, Apple) open only in the one allowed
@@ -51,6 +57,20 @@ pub fn window_title(url: &str, user_code: Option<&str>) -> String {
         Some(code) => format!("Sign in to Spotify - code {code} - Banana"),
         None => WINDOW_TITLE.to_owned(),
     }
+}
+
+/// The inner size for a window at `scale` on a monitor whose work area is `work_height` physical pixels tall. The
+/// title bar and borders take `chrome` physical pixels. It keeps the logical size that fits Spotify's page unless that
+/// would overflow the work area.
+fn fitted_inner_size(scale: f64, work_height: Option<i32>, chrome: u32) -> PhysicalSize<u32> {
+    let physical = |logical: f64| (logical * scale).round().max(1.0) as u32;
+    let width = physical(LOGICAL_WIDTH);
+    let desired = physical(LOGICAL_HEIGHT);
+    let height = work_height
+        .and_then(|height| u32::try_from(height).ok())
+        .map(|height| height.saturating_sub(chrome).max(1))
+        .map_or(desired, |fit| desired.min(fit));
+    PhysicalSize::new(width, height)
 }
 
 /// The profile folder for the sign-in window.
@@ -145,9 +165,13 @@ impl SignInWindow {
             let _ = remove_profile_dir(&profile);
         }
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
+        // The same app icon as Banana's main window. A build without the embedded icon keeps the default.
+        let app_icon = Icon::from_resource(APP_ICON_ORDINAL, None).ok();
         let window = match WindowBuilder::new()
             .with_title(window_title(url, user_code))
-            .with_inner_size(LogicalSize::new(560.0, 760.0))
+            .with_inner_size(LogicalSize::new(LOGICAL_WIDTH, LOGICAL_HEIGHT))
+            .with_window_icon(app_icon.clone())
+            .with_taskbar_icon(app_icon)
             .build(target)
         {
             Ok(window) => window,
@@ -156,6 +180,17 @@ impl SignInWindow {
                 return Err(SignInError::Window);
             }
         };
+        // Shrink to the monitor work area when the default size would not fit, so the window never opens under a
+        // taskbar. On a 1080p screen at 100% scale the default height fits and no scrollbar shows.
+        let scale = window.scale_factor();
+        let inner = window.inner_size();
+        let chrome = window.outer_size().height.saturating_sub(inner.height);
+        let work_height =
+            banana_win32::work_area::of_window(&window).map(|(_, top, _, bottom)| bottom - top);
+        let fitted = fitted_inner_size(scale, work_height, chrome);
+        if fitted != inner {
+            window.set_inner_size(fitted);
+        }
         let mut context = WebContext::new(Some(profile.clone()));
         // One social sign-in popup per attempt is allowed through WebView2's own default handling (same environment
         // and profile). A second popup request in the same attempt is refused. Email sign-in needs no popup.
@@ -276,6 +311,30 @@ mod tests {
             ),
             "Sign in to Spotify - Banana",
             "a verification URL that already carries the code needs no code in the title"
+        );
+    }
+
+    #[test]
+    fn the_window_fits_the_work_area_and_keeps_its_default_height_when_it_fits() {
+        // 1080p at 100% scale: a 1040 px work area under the taskbar leaves room for the 900 px page plus the title.
+        assert_eq!(
+            fitted_inner_size(1.0, Some(1040), 39),
+            PhysicalSize::new(560, 900)
+        );
+        // 1440p at 125% scale.
+        assert_eq!(
+            fitted_inner_size(1.25, Some(1380), 48),
+            PhysicalSize::new(700, 1125)
+        );
+        // A shorter screen shrinks the window to the work area instead of putting it under the taskbar.
+        assert_eq!(
+            fitted_inner_size(1.0, Some(728), 39),
+            PhysicalSize::new(560, 689)
+        );
+        // No work area answer keeps the default size.
+        assert_eq!(
+            fitted_inner_size(1.0, None, 39),
+            PhysicalSize::new(560, 900)
         );
     }
 
