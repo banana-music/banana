@@ -448,6 +448,10 @@ mod tests {
                 Command::PlayNext {
                     track: track.clone(),
                 },
+                Command::InsertBefore {
+                    tracks: vec![track.clone()],
+                    before: None,
+                },
             ] {
                 assert!(
                     matches!(

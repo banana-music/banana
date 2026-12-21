@@ -103,7 +103,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -663,6 +663,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::PlayNext,
         OpName::PlayNextRun,
         OpName::AddToEnd,
+        OpName::InsertBefore,
         OpName::AppendArtistTrack,
         OpName::PlayNow,
         OpName::StartCollection,
@@ -748,6 +749,16 @@ fn queue_append_move_remove_and_clear_decode_from_ui_only_with_exact_payloads() 
     });
     let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
 
+    let (_, message) = run("insertBefore", json!({"tracks":[track,track],"before":77})).unwrap();
+    assert!(
+        matches!(message, Inbound::Command(Command::InsertBefore { tracks, before: Some(id) }) if tracks.len()==2 && id.get()==77)
+    );
+    let mut forged = track.clone();
+    forged["origin"] = json!("pick");
+    assert_eq!(
+        run("insertBefore", json!({"tracks":[track,forged]})).unwrap_err(),
+        IpcError::Schema
+    );
     let (_, message) = run("addToEnd", json!({"track": track.clone()})).unwrap();
     match message {
         Inbound::Command(Command::AddToEnd { track }) => {

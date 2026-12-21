@@ -273,14 +273,32 @@ export const A = {
   else send('move', {entry: key, direction: to < from ? 'up' : 'down'});
   return true;
  },
- // Adds songs to Up next. In the demo player they go to `at` (an index); a live host has no insert command, so they join the
- // end of the queue (Add to queue) and the row arrows or a drag reorder them from there.
- queueAt(ids, at) {
-  if (live) { A.addToQueue(ids); return; }
+ // Keep a drop anchored to the occurrence that was shown, even if playback advances.
+ canInsert() { return !live || hasOp('insertBefore'); },
+ queueAt(ids, at, before = S.up[at]?.key ?? null) {
   ids = ids.filter(id => isSongPlayable(null, song(id)));
-  if (!ids.length) return;
-  Sim.insert(ids, at);
-  toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue');
+  if (!ids.length) return false;
+  if (!A.canInsert()) { A.addToQueue(ids); return true; }
+  const index = before === null ? S.up.length : S.up.findIndex(e => e.key === before);
+  if (index < 0) { toast('Up next changed. Choose a position again.'); return false; }
+  if (live) {
+   const tracks = ids.map(metaOf).filter(Boolean);
+   if (!tracks.length) return false;
+   const payload = {tracks, before};
+   // Leave space for the envelope inside the 64 KiB bridge frame. Never split an Undo step.
+   if (new TextEncoder().encode(JSON.stringify(payload)).length > 65000) {
+    toast('Select fewer songs to add at once.');
+    return false;
+   }
+   send('insertBefore', payload);
+  } else {
+   const added = new Set(Sim.insert(ids, index));
+   toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the queue' : ids.length + ' songs added to the queue', () => {
+    S.up = S.up.filter(e => !added.has(e));
+    Sim.sync();
+   });
+  }
+  return true;
  },
  clear() { cancelAutoplay(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
@@ -299,6 +317,7 @@ export const A = {
 
 export const NOTICE = {
  added: k => 'Added ' + k.title + (k.then ? ' · Then ' + k.then : ' · Next in queue'),
+ inserted: k => 'Added ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' at position ' + k.position,
  addedToEnd: k => k.added + ' added to the end', addedAtEnd: k => 'Added ' + k.title + ' · At the end of the queue',
  cleared: k => 'Cleared ' + k.count + (k.count === 1 ? ' song' : ' songs') + ' from Up next',
  removedMany: k => k.count + ' songs removed from Up next',

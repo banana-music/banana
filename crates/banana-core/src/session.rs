@@ -39,6 +39,11 @@ pub enum Command {
         track: TrackMeta,
         join: bool,
     },
+    /// One drop in display order. Without an anchor it goes at the absolute end.
+    InsertBefore {
+        tracks: Vec<TrackMeta>,
+        before: Option<EntryId>,
+    },
     /// Add to queue: the track plays after every pick and the whole collection lane.
     AddToEnd {
         track: TrackMeta,
@@ -521,6 +526,14 @@ impl Session {
             {
                 return Err(CoreError::StalePrompt);
             }
+            InsertBefore { tracks, before } => {
+                if tracks.is_empty() {
+                    return Err(CoreError::EmptyCollection);
+                }
+                if before.is_some_and(|id| self.queue.find(id).is_none()) {
+                    return Err(CoreError::UnknownEntry);
+                }
+            }
             Move { entry, direction } => {
                 let (group, index) = self.queue.find(*entry).ok_or(CoreError::UnknownEntry)?;
                 let items = self.queue.group(group);
@@ -664,6 +677,14 @@ impl Session {
                     lane_seq: self.lane_seq,
                 }
             }
+            Origin::Inserted { source, group, .. } => {
+                self.lane_seq += 1;
+                Origin::Inserted {
+                    source,
+                    group,
+                    lane_seq: self.lane_seq,
+                }
+            }
             origin @ (Origin::Pick | Origin::Queued | Origin::SoundCloud { .. }) => origin,
         };
         Entry {
@@ -679,6 +700,7 @@ impl Session {
         match command {
             Command::PlayNext { track } => self.queue_pick(track, Origin::Pick, changes),
             Command::PlayNextRun { track, join } => self.queue_pick_run(track, join, changes),
+            Command::InsertBefore { tracks, before } => self.insert_before(tracks, before, changes),
             Command::AddToEnd { track } => self.queue_add_to_end(track, true, changes),
             Command::AppendArtistTrack { track } => self.queue_add_to_end(track, false, changes),
             Command::ClearQueue => self.clear_queue(changes),
@@ -1119,6 +1141,43 @@ impl Session {
         let title = target.track.title.clone();
         self.start(target, true, changes);
         changes.say(NoticeKind::Jumped { title }, undo);
+    }
+
+    fn insert_before(
+        &mut self,
+        tracks: Vec<TrackMeta>,
+        before: Option<EntryId>,
+        changes: &mut Changes,
+    ) {
+        // Validation and insertion happen on the same thread. Never turn a stale anchor into an append.
+        let (group, at) = match before {
+            Some(id) => self.queue.find(id).expect("validated upcoming entry"),
+            None => (Group::Tail, self.queue.tail.len()),
+        };
+        let origin = match self.queue.group(group).get(at).and_then(Entry::source) {
+            Some(source) => Origin::Inserted {
+                source: source.clone(),
+                group,
+                lane_seq: 0,
+            },
+            None if group == Group::Picks => Origin::Pick,
+            None => Origin::Queued,
+        };
+        let position = (self.queue.group_offset(group) + at + 1) as u32;
+        let count = tracks.len() as u32;
+        let entries: Vec<_> = tracks
+            .into_iter()
+            .map(|t| self.new_entry(t, origin.clone()))
+            .collect();
+        let undo = self.record(
+            UndoLabel::Insertion { count },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|e| e.id).collect(),
+            },
+        );
+        self.queue.group_mut(group).splice(at..at, entries);
+        changes.load();
+        changes.say(NoticeKind::Inserted { count, position }, undo);
     }
 
     fn queue_add_to_end(&mut self, track: TrackMeta, manual: bool, changes: &mut Changes) {

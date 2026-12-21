@@ -30,6 +30,9 @@ pub enum UndoLabel {
     Removal {
         title: PlainText,
     },
+    Insertion {
+        count: u32,
+    },
     Selection {
         count: u32,
     },
@@ -411,7 +414,9 @@ impl UndoLabel {
             Self::PlaylistChange {
                 new_source_title, ..
             } => new_source_title,
-            Self::Clear { .. } | Self::Selection { .. } => return PlainText::sanitize("Up next"),
+            Self::Clear { .. } | Self::Insertion { .. } | Self::Selection { .. } => {
+                return PlainText::sanitize("Up next");
+            }
         };
         title.clone()
     }

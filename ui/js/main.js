@@ -1,7 +1,7 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {cancelUninstallAddon, confirmUninstallAddon, installAddon, requestUninstallAddon, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
-import {initDragDrop} from './dragdrop.js';
+import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
@@ -423,7 +423,7 @@ initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: tru
 // Multi-select and its count bar (batch.js), drag to reorder Up next and a local playlist's tracks (reorder.js), and dragging
 // songs onto playlists and the queue (dragdrop.js).
 // initReorder first: its click guard (no click after a real drag) must run before the selection's click handler.
-initReorder();
+initReorder(transferRow);
 initBatch();
 initDragDrop();
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});

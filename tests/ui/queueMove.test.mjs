@@ -72,7 +72,7 @@ test('an older host without moveTo takes one-place steps only, one move each, an
  } finally { globalThis.window.banana = real; }
 });
 
-test('a drop on the last row on screen with more entries beyond keeps it before them; a live drag drop of new songs joins the end of the queue (no insert command)', () => {
+test('a drop on the last row on screen with more entries beyond keeps it before them; a live drop inserts the whole selection before the indicated entry', () => {
  const k = fill(6);
  env.take();
  // Four rows on screen; entry 0 dropped on the last of them.
@@ -81,8 +81,36 @@ test('a drop on the last row on screen with more entries beyond keeps it before 
  assert.deepEqual(S.up.map(e => e.key), [k[1], k[2], k[3], k[0], k[4], k[5]]);
  A.queueAt([ids[6], ids[7]], 2);
  const sent = env.take();
- assert.deepEqual(sent.map(c => c[0]), ['addToEnd', 'addToEnd'], 'every dropped song joins the end of the queue with Add to queue, in drop order, never at the front');
- assert.deepEqual(sent.map(c => c[1].track.title), [ids[6], ids[7]].map(id => DEMO.songs.find(s => s.id === id).title), 'in order');
+ assert.equal(sent.length, 1);
+ assert.equal(sent[0][0], 'insertBefore');
+ assert.equal(sent[0][1].before, k[3]);
+ assert.deepEqual(sent[0][1].tracks.map(t => t.title), [ids[6], ids[7]].map(id => DEMO.songs.find(s => s.id === id).title));
+});
+
+test('dropping uses a stable target, rejects a stale one and appends only when requested', () => {
+ const k = fill(4);
+ const t = {kind: 'queue', at: 2, before: k[2]};
+ assert.equal(dd.tipFor(t, ids.slice(0,2)), 'Add 2 songs to the queue here');
+ env.take();
+ S.up.shift();
+ dd.applyDrop(t, [ids[0],ids[0]]);
+ const [[op, payload]] = env.take();
+ assert.equal(op, 'insertBefore');
+ assert.equal(payload.before, k[2]);
+ assert.equal(payload.tracks.length, 2);
+ S.up.splice(1,1);
+ assert.equal(dd.applyDrop(t, [ids[0]]), false);
+ assert.deepEqual(env.take(), []);
+ A.queueAt([ids[1]], S.up.length);
+ assert.equal(env.take()[0][1].before, null);
+ assert.equal(A.queueAt(Array(1000).fill(ids[0]), 1), false);
+ assert.deepEqual(env.take(), []);
+ const real = window.banana;
+ try {
+  window.banana = {addToEnd: real.addToEnd};
+  A.queueAt([ids[1]], 0);
+  assert.equal(env.take()[0][0], 'addToEnd');
+ } finally { window.banana = real; }
 });
 
 test('the live drop tip and its line say the songs join the end of the queue, never play next or at the front', () => {

@@ -25,7 +25,8 @@ let appleSample = {key: null, ms: null};
    Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
 function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
 function collectionSourceZone(v) {
- const src = v && v.entry && v.entry.origin && v.entry.origin.source && v.entry.origin.source.source;
+ const origin = v?.entry?.origin;
+ const src = origin?.source?.source || origin?.inserted?.source;
  return src && typeof src === 'object' ? String(src.kind) + ':' + String(src.id) : '';
 }
 function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
