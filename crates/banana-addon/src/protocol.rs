@@ -3,9 +3,13 @@
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
 //! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
 //! Banana chose and gets exactly one answer with that `id`.
+//!
+//! Signing in is a browser step the sandbox cannot take, so the add-on answers `signIn` at once with a link and
+//! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
 
+use crate::browse::{AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS};
 use crate::manifest::Capability;
-use crate::track::AddonTrack;
+use crate::track::{AddonTrack, MAX_DURATION_MS};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -16,10 +20,42 @@ pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 pub const MAX_TO_ADDON: usize = 64 * 1024;
 /// The most tracks one answer may hold.
 pub const MAX_TRACKS: usize = 50;
+/// The most artists one `catalog` answer may hold.
+pub const MAX_SEARCH_ARTISTS: usize = 10;
+/// The most albums and playlists together one `catalog` answer may hold.
+pub const MAX_SEARCH_COLLECTIONS: usize = 10;
 /// A search query, trimmed, in bytes.
 pub const MAX_QUERY_BYTES: usize = 120;
 /// Requests out at once for one add-on.
 pub const MAX_IN_FLIGHT: usize = 4;
+/// A sign-in link, in bytes.
+pub const MAX_AUTH_URL_BYTES: usize = 500;
+/// A sign-in code, in characters.
+pub const MAX_USER_CODE_CHARS: usize = 32;
+
+/// Whether `url` may be shown as a sign-in link and opened in the user's browser: `https`, a host with no user name in
+/// front, and only characters that need no quoting anywhere on the way to the browser.
+pub fn is_sign_in_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    url.len() <= MAX_AUTH_URL_BYTES
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?#=&%+".contains(&b))
+        && host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+}
+
+fn is_user_code(code: &str) -> bool {
+    (1..=MAX_USER_CODE_CHARS).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b' '))
+}
 
 /// Banana to the add-on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -29,10 +65,61 @@ pub const MAX_IN_FLIGHT: usize = 4;
     rename_all_fields = "camelCase"
 )]
 pub enum HostMessage {
-    Hello { protocol: u32, banana: String },
-    Search { id: u32, query: String },
-    Resolve { id: u32, url: String },
-    Account { id: u32, action: AccountAction },
+    Hello {
+        protocol: u32,
+        banana: String,
+    },
+    Search {
+        id: u32,
+        query: String,
+    },
+    /// Asks an add-on with `catalogSearch` for the artists, albums and playlists of `query`. It goes out next to the
+    /// `Search` for the tracks and neither waits for the other.
+    CatalogSearch {
+        id: u32,
+        query: String,
+    },
+    Resolve {
+        id: u32,
+        url: String,
+    },
+    Artist {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Collection {
+        id: u32,
+        #[serde(rename = "ref")]
+        target: String,
+    },
+    Account {
+        id: u32,
+        action: AccountAction,
+    },
+    /// Start a track. `id` names this play: every later playback message and event carries it.
+    Play {
+        id: u32,
+        track: String,
+        position_ms: u32,
+    },
+    Pause {
+        id: u32,
+    },
+    Resume {
+        id: u32,
+    },
+    Stop {
+        id: u32,
+    },
+    Seek {
+        id: u32,
+        position_ms: u32,
+    },
+    Volume {
+        id: u32,
+        percent: u8,
+    },
     Shutdown,
 }
 
@@ -63,6 +150,24 @@ pub enum AddonMessage {
         id: u32,
         tracks: Vec<AddonTrack>,
     },
+    /// The answer to `CatalogSearch`. Both lists are always there, and may be empty.
+    Catalog {
+        id: u32,
+        artists: Vec<AddonArtist>,
+        /// Albums and playlists.
+        collections: Vec<AddonCollectionSummary>,
+    },
+    Artist {
+        id: u32,
+        artist: AddonArtist,
+        tracks: Vec<AddonTrack>,
+        collections: Vec<AddonCollectionSummary>,
+    },
+    Collection {
+        id: u32,
+        collection: AddonCollection,
+        tracks: Vec<AddonTrack>,
+    },
     Account {
         id: u32,
         signed_in: bool,
@@ -70,6 +175,21 @@ pub enum AddonMessage {
         display: Option<String>,
         #[serde(default)]
         needs: Option<AccountNeed>,
+        /// Where the user finishes signing in. Present only while a sign-in waits for them.
+        #[serde(default)]
+        auth_url: Option<String>,
+        /// The code to enter there.
+        #[serde(default)]
+        user_code: Option<String>,
+    },
+    /// What the play `id` is doing. Not an answer: an add-on sends it whenever this changes, and the position while
+    /// the track plays.
+    Playback {
+        id: u32,
+        state: PlaybackState,
+        position_ms: u32,
+        #[serde(default)]
+        duration_ms: Option<u32>,
     },
     Error {
         id: u32,
@@ -77,6 +197,15 @@ pub enum AddonMessage {
         #[serde(default)]
         retry_after_ms: Option<u64>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackState {
+    Playing,
+    Paused,
+    Ended,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -103,9 +232,40 @@ impl AddonMessage {
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
             Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
-            Self::Account { display, .. } => display
-                .as_ref()
-                .is_none_or(|display| display.chars().count() <= 60),
+            Self::Catalog {
+                artists,
+                collections,
+                ..
+            } => artists.len() <= MAX_SEARCH_ARTISTS && collections.len() <= MAX_SEARCH_COLLECTIONS,
+            Self::Artist {
+                tracks,
+                collections,
+                ..
+            } => tracks.len() <= MAX_TRACKS && collections.len() <= MAX_COLLECTIONS,
+            Self::Collection { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Account {
+                signed_in,
+                display,
+                auth_url,
+                user_code,
+                ..
+            } => {
+                display
+                    .as_ref()
+                    .is_none_or(|display| display.chars().count() <= 60)
+                    && auth_url.as_deref().is_none_or(is_sign_in_url)
+                    && user_code.as_deref().is_none_or(is_user_code)
+                    && (user_code.is_none() || auth_url.is_some())
+                    && !(*signed_in && auth_url.is_some())
+            }
+            Self::Playback {
+                position_ms,
+                duration_ms,
+                ..
+            } => {
+                *position_ms <= MAX_DURATION_MS
+                    && duration_ms.is_none_or(|duration| duration <= MAX_DURATION_MS)
+            }
             Self::Error { .. } => true,
         };
         if bounded {
@@ -118,10 +278,13 @@ impl AddonMessage {
     /// The request this message answers, if any.
     pub fn answers(&self) -> Option<u32> {
         match self {
-            Self::Hello { .. } => None,
-            Self::Results { id, .. } | Self::Account { id, .. } | Self::Error { id, .. } => {
-                Some(*id)
-            }
+            Self::Hello { .. } | Self::Playback { .. } => None,
+            Self::Results { id, .. }
+            | Self::Catalog { id, .. }
+            | Self::Artist { id, .. }
+            | Self::Collection { id, .. }
+            | Self::Account { id, .. }
+            | Self::Error { id, .. } => Some(*id),
         }
     }
 }

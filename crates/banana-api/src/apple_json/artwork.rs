@@ -64,7 +64,9 @@ impl ArtworkTemplate {
 
     /// A concrete URL for editorial artwork at an explicit box and format (`png` for transparent wordmarks, otherwise
     /// jpg). Only templates carrying both `{w}` and `{h}` can be resized safely; a fixed thumbnail is refused instead
-    /// of being stretched. A PNG request also needs `{f}` or a literal `.png` target.
+    /// of being stretched. A PNG request needs `{f}`, a literal `.png` target, or a `.jpg`/`.jpeg` target: Apple serves
+    /// the same rendition as a transparent PNG when the extension is swapped, and that is how its wordmarks arrive
+    /// (`.../{w}x{h}bb.jpg`).
     pub fn resolve_editorial(&self, width: u16, height: u16, png: bool) -> Option<String> {
         if width == 0 || height == 0 || width > MAX_ARTWORK_EDGE || height > MAX_ARTWORK_EDGE {
             return None;
@@ -72,13 +74,21 @@ impl ArtworkTemplate {
         if !self.0.contains("{w}") || !self.0.contains("{h}") {
             return None;
         }
-        if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
-            return None;
-        }
+        let template = if png && !self.0.contains("{f}") && !self.0.ends_with(".png") {
+            let stem = [".jpg", ".jpeg"].iter().find_map(|ext| {
+                let cut = self.0.len().checked_sub(ext.len())?;
+                self.0
+                    .get(cut..)
+                    .filter(|tail| tail.eq_ignore_ascii_case(ext))
+                    .map(|_| &self.0[..cut])
+            })?;
+            format!("{stem}.png")
+        } else {
+            self.0.clone()
+        };
         let width = width.to_string();
         let height = height.to_string();
-        let url = self
-            .0
+        let url = template
             .replace("{w}", &width)
             .replace("{h}", &height)
             .replace("{c}", "bb")

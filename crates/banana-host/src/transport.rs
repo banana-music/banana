@@ -70,6 +70,8 @@ pub(super) fn write_message(
         | Outbound::LibraryPage { .. }
         | Outbound::Settings(_)
         | Outbound::SettingsSaveFailed
+        | Outbound::DiscordPreview(_)
+        | Outbound::AudioLevels(_)
         | Outbound::AppleStatus { .. }
         | Outbound::AppleSearchResults { .. }
         | Outbound::AppleSearchFailed { .. }
@@ -90,6 +92,10 @@ pub(super) fn write_message(
         | Outbound::SoundCloudPlaylist { .. }
         | Outbound::Addons { .. }
         | Outbound::ProviderSearchResults { .. }
+        | Outbound::ProviderSearchCatalog { .. }
+        | Outbound::ProviderSearchArt { .. }
+        | Outbound::ProviderArtist { .. }
+        | Outbound::ProviderCollection { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

@@ -1,5 +1,5 @@
 import {DEMO} from './demo.js';
-import {APPLE_ID, identKey} from './logic/clean.js';
+import {APPLE_ID, identKey, scLink} from './logic/clean.js';
 import {cleanListSort, persistentListSort} from './logic/listTools.js';
 import {cleanPlaylistFolders} from './logic/playlistEditing.js';
 import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
@@ -11,17 +11,18 @@ import {cleanZoom} from './shellZoom.js';
 export const Lib = {data: null, songs: new Map(), albums: new Map(), artists: new Map(), playlists: new Map(), byIdent: new Map(), extra: 0};
 export function loadLibrary(data) {
  // SoundCloud and Apple Music queue items are not part of any library: they stay while the queue holds them.
- const sc = [...Lib.songs.values()].filter(s => s.sc || s.apple);
+ const sc = [...Lib.songs.values()].filter(s => (s.sc || s.apple || addonSong(s)) && !s.providerSearch);
  Lib.data = data; Lib.songs.clear(); for (const s of sc) Lib.songs.set(s.id, s); Lib.albums.clear(); Lib.artists.clear(); Lib.playlists.clear(); Lib.byIdent.clear();
  for (const a of data.artists || []) Lib.artists.set(a.id, a);
  for (const a of data.albums || []) Lib.albums.set(a.id, a);
  // An Apple song keeps its page id across a library swap, so the queue's entry for it keeps its marks.
- for (const s of sc) if (s.apple) Lib.byIdent.set(identKey(s.identity), s.id);
+ for (const s of sc) if (s.apple || addonSong(s)) Lib.byIdent.set(identKey(s.identity), s.id);
  for (const s of data.songs || []) { Lib.songs.set(s.id, s); Lib.byIdent.set(identKey(s.identity), s.id); }
  for (const p of data.playlists || []) Lib.playlists.set(p.id, {...p, mine: true});
  for (const p of store.playlists) Lib.playlists.set(p.id, {...p, mine: true, local: true});
  // Liked Apple search songs saved in Banana on this PC reappear in Liked songs after a restart.
  ensureAppleLikeSongs();
+ ensureScLikeSongs();
 }
 export const song = id => Lib.songs.get(id);
 export const album = id => Lib.albums.get(id);
@@ -30,6 +31,9 @@ export const artistName = s => s ? (artist(s.artistId)?.name ?? s.artistName ?? 
 export const albumTitle = s => s ? (album(s.albumId)?.title ?? s.albumName ?? '') : '';
 export const songsOf = ids => ids.map(song).filter(Boolean);
 export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs || 0), 0);
+/* A song only an add-on can play. Its id means something to that add-on alone, so Banana keeps no likes or playlist
+   entries for it. */
+export const addonSong = s => !!(s && s.identity && typeof s.identity === 'object' && s.identity.addon);
 export function songFromMeta(tr) {
  tr = tr || {};
  const k = identKey(tr.identity);
@@ -39,8 +43,14 @@ export function songFromMeta(tr) {
  const service = ident && typeof ident === 'object' && typeof ident.spotify === 'string' ? 'spotify' : ident && typeof ident === 'object' && typeof ident.soundcloud === 'string' ? 'soundcloud' : null;
  const s = {id, title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Math.max(0, +field(tr, 'durationMs', 'duration_ms') || 0), identity: ident, libraryId: field(tr, 'libraryId', 'library_id'), transient: true};
  if (service) { s.service = service; s.serviceId = ident[service]; }
+ else if (addonSong(s)) s.service = ident.addon.source;
  Lib.songs.set(id, s); Lib.byIdent.set(k, id);
  return id;
+}
+/* An add-on may give a song's length only once it plays, and the queue's copy is the newer one. */
+export function noteDuration(id, tr) {
+ const s = Lib.songs.get(id), ms = +field(tr || {}, 'durationMs', 'duration_ms') || 0;
+ if (addonSong(s) && ms > 0) s.durationMs = ms;
 }
 export function metaOf(id) {
  // The host refuses a SoundCloud identity from the page; only a pasted link can queue one.
@@ -109,24 +119,50 @@ function readAppleLikes(raw) {
  for (const [key, rec] of valid.slice(-APPLE_LIKES_MAX)) out[key] = rec;
  return out;
 }
+/* The same for songs found on SoundCloud, keyed by the song's public link: the title, the uploader and the length, so Liked
+   songs can credit and play them after a restart. No picture address is stored. */
+export const scTrackLink = s => s && s.sc ? [s.sc.sound, s.sc.link].find(v => scLink(v) && !v.includes('/sets/')) || null : null;
+function readScLikes(raw) {
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+ const valid = [];
+ for (const [link, rec] of Object.entries(raw)) {
+  if (!scLink(link) || link.includes('/sets/') || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+  const text = v => typeof v === 'string' ? v.slice(0, 256).trim() : '';
+  const title = text(rec.title), artist = text(rec.artist);
+  // Without its uploader the song could not be credited.
+  if (!title || !artist) continue;
+  const ms = Number.isFinite(rec.durationMs) && rec.durationMs > 0 ? Math.min(Math.round(rec.durationMs), 86400000) : 0;
+  const likedAt = Number.isFinite(rec.likedAt) && rec.likedAt > 0 ? Math.min(Math.round(rec.likedAt), Number.MAX_SAFE_INTEGER) : 0;
+  valid.push([link, {title, artist, durationMs: ms, likedAt}]);
+ }
+ valid.sort((a, b) => a[1].likedAt - b[1].likedAt);
+ return Object.fromEntries(valid.slice(-APPLE_LIKES_MAX));
+}
+/* Where the like of a streamed song is kept: the list, its key there and the name its hearts share. Null for a local song,
+   whose like is its page id in store.likes, and for a streamed song without a stable id. */
+export function likeSlot(s) {
+ if (s && s.apple) return s.identity && typeof s.identity.catalog === 'string' ? {list: store.appleLikes, key: s.identity.catalog, name: 'apple:' + s.identity.catalog} : null;
+ const link = scTrackLink(s);
+ return link ? {list: store.scLikes, key: link, name: 'sc:' + link} : null;
+}
 /* Newest-like stamps for Apple likes. Taking the later of now and the latest saved stamp plus one keeps new likes
    strictly increasing even when several likes happen in the same millisecond or the clock moves backwards. */
-export function nextAppleLikeAt() {
+export function nextAppleLikeAt(list = store.appleLikes) {
  let latest = 0;
- for (const rec of Object.values(store.appleLikes)) {
+ for (const rec of Object.values(list)) {
   const t = Number(rec && rec.likedAt);
   if (Number.isFinite(t) && t > latest) latest = Math.floor(t);
  }
  return Math.max(Date.now(), latest + 1);
 }
-export function trimAppleLikes() {
- const keys = Object.keys(store.appleLikes);
+export function trimAppleLikes(list = store.appleLikes) {
+ const keys = Object.keys(list);
  let drop = keys.length - APPLE_LIKES_MAX;
  if (drop <= 0) return;
- keys.sort((a, b) => (Number(store.appleLikes[a] && store.appleLikes[a].likedAt) || 0) - (Number(store.appleLikes[b] && store.appleLikes[b].likedAt) || 0));
+ keys.sort((a, b) => (Number(list[a] && list[a].likedAt) || 0) - (Number(list[b] && list[b].likedAt) || 0));
  for (const key of keys) {
   if (drop-- <= 0) break;
-  delete store.appleLikes[key];
+  delete list[key];
  }
 }
 export function ensureAppleLikeSongs() {
@@ -142,6 +178,17 @@ export function ensureAppleLikeSongs() {
   Lib.byIdent.set(k, id);
  }
 }
+const scLikeId = link => 'scLike:' + link;
+export function ensureScLikeSongs() {
+ for (const [link, rec] of Object.entries(store.scLikes)) {
+  const id = scLikeId(link);
+  if (!Lib.songs.has(id)) Lib.songs.set(id, {id, title: rec.title, artistName: rec.artist, albumName: '', durationMs: rec.durationMs, identity: {soundCloud: link}, transient: true, sc: {link, sound: null}});
+ }
+}
+export function scLikedIds() {
+ ensureScLikeSongs();
+ return Object.keys(store.scLikes).map(scLikeId);
+}
 export function appleLikedIds() {
  ensureAppleLikeSongs();
  const out = [];
@@ -151,12 +198,11 @@ export function appleLikedIds() {
  }
  return out;
 }
-/* Whether a song has a Banana like: local songs use their page id in store.likes as before; Apple search/browse songs
-   use the catalog id in store.appleLikes. */
+/* Whether a song has a Banana like: local songs use their page id in store.likes as before; Apple and SoundCloud songs use
+   their stable id in their own list. */
 export function isLikedSong(id) {
- const s = Lib.songs.get(id);
- if (s && s.apple && s.identity && typeof s.identity.catalog === 'string') return !!store.appleLikes[s.identity.catalog];
- return store.likes.has(id);
+ const slot = likeSlot(Lib.songs.get(id));
+ return slot ? !!slot.list[slot.key] : store.likes.has(id);
 }
 
 export const DEFAULT_SETTINGS = {
@@ -183,6 +229,7 @@ export const store = (() => {
   library: new Set(Array.isArray(s.library) ? s.library : seed.library),
   likes: new Set(Array.isArray(s.likes) ? s.likes : seed.likes),
   appleLikes: readAppleLikes(s.appleLikes),
+  scLikes: readScLikes(s.scLikes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
   recent: Array.isArray(s.recent) ? s.recent : seed.recent.slice(),
   plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
@@ -208,8 +255,9 @@ export const store = (() => {
 export let saveTimer = 0;
 function write() {
  trimAppleLikes();
+ trimAppleLikes(store.scLikes);
  try {
-  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
+  localStorage.setItem(KEY, JSON.stringify({settings: store.settings, library: [...store.library], likes: [...store.likes], appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], recent: store.recent.slice(0, 50), plays: store.plays, songPlays: store.songPlays, plPlayed: store.plPlayed, playlists: store.playlists, plSort: store.plSort, plOrder: persistentOrder(store.plOrder).slice(0, PL_ORDER_MAX), plFolders: store.plFolders, plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed, coverInSidebar: store.coverInSidebar, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth, resume: store.resume}));
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(APPLE_SAVED_KEY, JSON.stringify(store.appleSaved));
  } catch { /* storage full or blocked: settings still apply for this session */ }
 }

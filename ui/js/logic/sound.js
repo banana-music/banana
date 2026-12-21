@@ -15,19 +15,21 @@ export const CROSSFADE_MIN = 1, CROSSFADE_MAX = 12, CROSSFADE_DEFAULT = 6;
 /* What the controls show when the host has not said anything: nothing is applied. */
 export const SOUND_DEFAULTS = {eq: false, eqPreset: 'flat', eqBands: new Array(EQ_BANDS).fill(0), normalization: 'off', crossfade: false, crossfadeSec: CROSSFADE_DEFAULT};
 const SOURCES = ['idle', 'tags', 'soundCheck', 'measured', 'measuring', 'unavailable'];
-const LOCKS = ['apple', 'soundCloud'];
+const LOCKS = ['apple', 'soundCloud', 'addon'];
 
-/* Why the controls are locked. Each is one plain sentence, shown on every locked control. */
+/* Why the controls are locked. Each is one short sentence, shown on every locked control. */
 export const SOUND_NOTES = {
- apple: 'Apple Music plays through its own player, so the equalizer and loudness settings do not apply to it.',
- soundCloud: 'SoundCloud plays through its own player, so the equalizer and loudness settings do not apply to it.',
- demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use the equalizer and loudness settings.'
+ apple: 'Uses the Apple Music player.',
+ soundCloud: '',
+ addon: 'Uses the add-on\'s player.',
+ demo: 'Add a music folder to use sound settings.'
 };
 /* The same three reasons for crossfade, which is about the change between two songs rather than the sound of one. */
 export const CROSSFADE_NOTES = {
- apple: 'Apple Music plays through its own player, so Banana cannot fade its songs into each other.',
- soundCloud: 'SoundCloud plays through its own player, so Banana cannot fade its songs into each other.',
- demo: 'The demo plays no sound, so there is nothing to change. Add a music folder to use crossfade.'
+ apple: 'Uses the Apple Music player.',
+ soundCloud: '',
+ addon: 'Uses the add-on\'s player.',
+ demo: 'Add a music folder to use crossfade.'
 };
 
 const int = v => Number.isInteger(v) ? v : 0;
@@ -60,13 +62,13 @@ export const gainWords = step => gainText(step) + ' decibels';
 export function loudnessLine(sound) {
  if (!sound || sound.normalization === 'off') return '';
  const {source, albumFallback} = sound.loudness;
- const fallback = sound.normalization === 'album' && albumFallback ? ' It has no album value, so its track value is used.' : '';
+ const fallback = sound.normalization === 'album' && albumFallback ? ' No album tag, using track value.' : '';
  switch (source) {
-  case 'tags': return 'This song has ReplayGain tags.' + fallback;
-  case 'soundCheck': return 'This song has an iTunes Sound Check tag.' + fallback;
-  case 'measured': return 'This song has no loudness tags, so Banana measured it.' + fallback;
-  case 'measuring': return 'This song has no loudness tags. Banana is measuring it and plays it at its own level until it is done.';
-  case 'unavailable': return 'This song has no loudness tags and could not be measured, so it plays at its own level.';
+  case 'tags': return 'Using ReplayGain tags.' + fallback;
+  case 'soundCheck': return 'Using Sound Check tag.' + fallback;
+  case 'measured': return 'Measured by Banana.' + fallback;
+  case 'measuring': return 'Measuring now; playing at normal level.';
+  case 'unavailable': return 'Could not measure; playing at normal level.';
   default: return '';
  }
 }
@@ -91,7 +93,7 @@ export function soundValue(sound, k) {
 }
 
 /* Why a sound control cannot be used right now, as {reason, note}, or null when it can.
-   `streaming` is the page's own view of the song playing (apple, soundCloud or null); the host's lock counts too. */
+   `streaming` is the page's own view of the song playing (apple, soundCloud, addon or null); the host's lock counts too. */
 export function soundLock(sound, streaming, live) {
  const reason = (sound && sound.lock) || streaming;
  if (reason) return {reason, note: SOUND_NOTES[reason]};

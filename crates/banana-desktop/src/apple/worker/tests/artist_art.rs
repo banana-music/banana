@@ -68,12 +68,48 @@ fn editorial_artist_extras_deliver_a_banner_and_wordmark_after_the_page() {
 }
 
 #[test]
+fn a_wordmark_too_big_for_a_cover_comes_smaller_in_its_own_shape() {
+    let mut rig = new_rig(&[]).showing();
+    rig.link.0.lock().unwrap().artist_art = Art::Own;
+    rig.link.0.lock().unwrap().artist_editorial = true;
+    *rig.fetcher.big_contains.lock().unwrap() = vec!["/800x240bb.png"];
+    rig.send(artist_request(203, "5765"));
+    rig.until(|seen| {
+        pictures(seen)
+            .iter()
+            .any(|(_, kind, id, _)| *kind == ArtistArtKind::Logo && id == "5765")
+    });
+    let logos: Vec<String> = fetched(&rig)
+        .into_iter()
+        .filter(|url| url.contains("artist-logo"))
+        .collect();
+    assert_eq!(
+        logos,
+        [
+            editorial_url("artist-logo", 533, 160, true),
+            editorial_url("artist-logo", 800, 240, true)
+        ]
+    );
+}
+
+#[test]
 fn refused_editorial_extras_retry_without_extend_and_keep_latest_and_similar() {
+    refused_editorial_retry(Some(403));
+}
+
+#[test]
+fn a_status_less_helper_failure_of_the_editorial_read_also_retries_without_extend() {
+    // MusicKit reports an HTTP error of a read, such as Apple's 400 for `extend=editorialArtwork` on api.music.apple.com, as a
+    // failed read with no status, so the retry must not depend on a 403 or 400.
+    refused_editorial_retry(Some(0));
+}
+
+fn refused_editorial_retry(refusal: Option<u16>) {
     let mut rig = new_rig(&[]).showing();
     {
         let mut a = rig.link.0.lock().unwrap();
         a.artist_editorial = true;
-        a.artist_editorial_status = Some(403);
+        a.artist_editorial_status = refusal;
         a.artist_songs = vec!["201".into()];
         a.artist_albums = vec!["301".into()];
         a.artist_latest = Some("399".into());
@@ -218,7 +254,15 @@ fn editorial_art_templates_that_cannot_derive_a_wide_or_png_rendition_are_refuse
             .expect("valid template");
     assert!(editorial_source(Some(&jpg_only), EDITORIAL_BANNER_BOX, false).is_some());
     assert!(
-        editorial_source(Some(&jpg_only), EDITORIAL_LOGO_BOX, true).is_none(),
-        "a JPEG-only wordmark cannot keep transparency"
+        editorial_source(Some(&jpg_only), EDITORIAL_LOGO_BOX, true)
+            .is_some_and(|url| url.as_str().ends_with("/800x240bb.png")),
+        "a jpg wordmark template is fetched as its transparent png rendition"
+    );
+    let other =
+        ArtworkTemplate::parse("https://is1-ssl.mzstatic.com/image/thumb/Music/x/{w}x{h}bb.webp")
+            .expect("valid template");
+    assert!(
+        editorial_source(Some(&other), EDITORIAL_LOGO_BOX, true).is_none(),
+        "only a jpg or jpeg ending is swapped for png"
     );
 }

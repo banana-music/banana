@@ -1,6 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::{ids::EntryId, session::ResumeState};
+use banana_core::{
+    ids::{EntryId, TrackIdentity},
+    session::ResumeState,
+};
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ListRequest, Listed, Listing, ResolvedLink,
     ResolvedPlaylist, Router, StartupRegistration, resolve_link, resolve_playlist,
@@ -27,7 +30,10 @@ use crate::{
     addons::{AddonEvent, Addons, EventSink},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
-    discord_rpc::{DiscordPresence, presence_from_snapshot},
+    discord_rpc::{
+        DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot, preview_payload,
+        unix_now_ms,
+    },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
@@ -62,6 +68,46 @@ pub trait AppleSide: Send {
 pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide> + Send>;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The Discord card's preview in Settings: the song it shows (the last one played, else a sample), and what the page was
+/// last sent and when.
+#[derive(Default)]
+struct DiscordPreview {
+    kept: Option<Preview>,
+    current: Option<Preview>,
+    shown: Option<(Option<Preview>, Instant)>,
+}
+
+impl DiscordPreview {
+    /// The message for the page when the preview changed since it was last sent.
+    fn due(&mut self, now: Instant) -> Option<Outbound> {
+        let changed = match &self.shown {
+            None => true,
+            Some((shown, at)) => match (&self.current, shown) {
+                (Some(next), Some(before)) => {
+                    let since = now
+                        .saturating_duration_since(*at)
+                        .as_millis()
+                        .try_into()
+                        .unwrap_or(u64::MAX);
+                    next.differs_from(before, since)
+                }
+                (None, None) => false,
+                _ => true,
+            },
+        };
+        if !changed {
+            return None;
+        }
+        self.shown = Some((self.current.clone(), now));
+        Some(Outbound::DiscordPreview(preview_payload(
+            self.current.as_ref(),
+            unix_now_ms(),
+        )))
+    }
+}
+/// The most times add-on commands and reports are passed back and forth in one loop.
+const ADDON_PUMP_ROUNDS: usize = 4;
 
 /// The system's open-at-sign-in entry on its way to the router. Only the shell makes one, so tests never register Banana.
 pub struct StartupControl(pub Box<dyn StartupRegistration>);
@@ -105,6 +151,8 @@ pub enum CoreMsg {
     Addons(Box<Addons>),
     /// From an add-on's reader thread.
     Addon(AddonEvent),
+    /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
+    SignInWindowClosed,
     Stop,
 }
 
@@ -126,7 +174,18 @@ pub enum CoreEvent {
     PickFolder {
         roots: Vec<String>,
     },
+    /// Open an add-on's sign-in link in the user's browser, on the main thread. Sent only after they asked.
+    OpenSignIn(String),
+    /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
+    SignInWindow(Option<SignInWindowInfo>),
     Quit,
+}
+
+/// What the Spotify sign-in window needs to open: the add-on's waiting address and its optional user code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInWindowInfo {
+    pub url: String,
+    pub code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -540,9 +599,58 @@ fn resolve_soundcloud_playlist(
     })
 }
 
+/// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
+/// both are quiet. False when the sink is gone.
+fn pump_addons(
+    router: &mut Router,
+    supervisor: &mut Addons,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+    now: Instant,
+) -> bool {
+    for _ in 0..ADDON_PUMP_ROUNDS {
+        let commands = router.take_addon_commands();
+        for command in &commands {
+            supervisor.player(command, now);
+        }
+        let reports = supervisor.take_reports();
+        if commands.is_empty() && reports.is_empty() {
+            break;
+        }
+        let messages = reports
+            .into_iter()
+            .flat_map(|report| router.report_addon(report))
+            .collect();
+        if !deliver(sink, messages) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Delivers messages to the page. False when the sink is gone.
 fn deliver(sink: &mut impl FnMut(CoreEvent) -> bool, messages: Vec<Outbound>) -> bool {
     messages.is_empty() || sink(CoreEvent::Deliver(messages))
+}
+
+/// Tells the main thread when the Spotify sign-in window should open or close, once per change. False when the sink
+/// is gone.
+pub(crate) fn sync_sign_in_window(
+    next: Option<SignInWindowInfo>,
+    shown: &mut Option<SignInWindowInfo>,
+    sink: &mut impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    if next == *shown {
+        return true;
+    }
+    *shown = next.clone();
+    sink(CoreEvent::SignInWindow(next))
+}
+
+/// The window state the supervisor reports for the official Spotify add-on, if its sign-in is waiting for the user.
+fn sign_in_window_info(supervisor: &Addons) -> Option<SignInWindowInfo> {
+    supervisor
+        .sign_in_window()
+        .map(|(url, code)| SignInWindowInfo { url, code })
 }
 
 /// Tells the host the saved folders changed. A failed write also tells the page, once.
@@ -712,8 +820,12 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    let mut preview = DiscordPreview::default();
+    let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
+    // What the main thread was last told about the Spotify sign-in window.
+    let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
     let mut next_tick = clock + TICK_INTERVAL;
 
@@ -839,12 +951,45 @@ fn run(
                 if !deliver(&mut sink, messages) {
                     break;
                 }
-            }
-            Ok(CoreMsg::Addon(event)) => {
-                if let Some(supervisor) = addons.as_mut()
-                    && !deliver(&mut sink, supervisor.event(event, Instant::now()))
+                if let Some(supervisor) = addons.as_deref()
+                    && !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    )
                 {
                     break;
+                }
+            }
+            Ok(CoreMsg::Addon(event)) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.event(event, Instant::now());
+                    router.allow_addon_tracks(&messages);
+                    if !deliver(&mut sink, messages) {
+                        break;
+                    }
+                    if !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    ) {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SignInWindowClosed) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.cancel_sign_in_window(Instant::now());
+                    if !deliver(&mut sink, messages) {
+                        break;
+                    }
+                    if !sync_sign_in_window(
+                        sign_in_window_info(supervisor),
+                        &mut sign_in_window,
+                        &mut sink,
+                    ) {
+                        break;
+                    }
                 }
             }
             Ok(CoreMsg::Scan(event)) => {
@@ -882,7 +1027,36 @@ fn run(
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
                     let track = if discord_on {
-                        presence_from_snapshot(&router.snapshot())
+                        let artist_picture = |song: &TrackIdentity| match song {
+                            TrackIdentity::SoundCloud(link) => addons
+                                .as_ref()?
+                                .artist_picture(link.as_str())
+                                .map(str::to_owned),
+                            _ => router.artist_picture(song).map(str::to_owned),
+                        };
+                        let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
+                        let card = router.preferences().discord_card;
+                        let snapshot = router.snapshot_with_art();
+                        // Settings shows the card as it is built here; the last song stays in it when nothing plays.
+                        preview.kept = match preview_from_snapshot(
+                            &snapshot,
+                            card,
+                            address_of,
+                            artist_picture,
+                        ) {
+                            Some(next) => Some(next),
+                            None => preview.kept.take().map(|kept| kept.stopped(card)),
+                        };
+                        preview.current = Some(
+                            preview
+                                .kept
+                                .clone()
+                                .unwrap_or_else(|| Preview::sample(card)),
+                        );
+                        if let Some(update) = preview.due(now) {
+                            messages.push(update);
+                        }
+                        presence_from_snapshot(&snapshot, card, address_of, artist_picture)
                     } else {
                         None
                     };
@@ -892,6 +1066,15 @@ fn run(
             }
             next_tick = now + TICK_INTERVAL;
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
+                break;
+            }
+            if let Some(supervisor) = addons.as_deref()
+                && !sync_sign_in_window(
+                    sign_in_window_info(supervisor),
+                    &mut sign_in_window,
+                    &mut sink,
+                )
+            {
                 break;
             }
             if router.quit_requested() {
@@ -921,6 +1104,25 @@ fn run(
             if !deliver(&mut sink, messages) {
                 break;
             }
+            if let Some(link) = supervisor.take_sign_in_link()
+                && !sink(CoreEvent::OpenSignIn(link))
+            {
+                break;
+            }
+        }
+        if let Some(supervisor) = addons.as_deref()
+            && !sync_sign_in_window(
+                sign_in_window_info(supervisor),
+                &mut sign_in_window,
+                &mut sink,
+            )
+        {
+            break;
+        }
+        if let Some(supervisor) = addons.as_mut()
+            && !pump_addons(&mut router, supervisor, &mut sink, now)
+        {
+            break;
         }
         let requests = router.take_apple_requests();
         if let Some(side) = apple.as_mut()

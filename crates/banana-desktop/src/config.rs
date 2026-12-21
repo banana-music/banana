@@ -100,14 +100,36 @@ pub fn is_new_window_allowed(_uri: &str) -> bool {
 pub const SOUNDCLOUD_HOME: &str = "https://soundcloud.com/";
 
 /// A link the page may open in the user's browser (never in a Banana window):
-/// the SoundCloud home page, or a public track or playlist page in the exact
-/// canonical form the host uses. Everything else returns `None`.
+/// the SoundCloud home page, a public track or playlist page in the exact
+/// canonical form the host uses, or the page of one Apple Music or Spotify
+/// song in the exact form the page builds. Everything else returns `None`.
 pub fn external_link(uri: &str) -> Option<&str> {
-    if uri == SOUNDCLOUD_HOME {
+    if uri == SOUNDCLOUD_HOME || is_song_page(uri) {
+        return Some(uri);
+    }
+    if banana_addon::canonical_soundcloud_user(uri).as_deref() == Some(uri) {
         return Some(uri);
     }
     let link = banana_api::soundcloud::Permalink::parse(uri).ok()?;
     (link.as_str() == uri).then_some(uri)
+}
+
+/// `https://music.apple.com/<storefront>/song/<catalog id>` or
+/// `https://open.spotify.com/track/<22-character id>`: the plain ASCII forms a
+/// song's own page uses, with no query, fragment or extra segment.
+fn is_song_page(uri: &str) -> bool {
+    if let Some(rest) = uri.strip_prefix("https://music.apple.com/") {
+        let mut parts = rest.split('/');
+        return matches!(
+            (parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some(storefront), Some("song"), Some(id), None)
+                if storefront.len() == 2
+                    && storefront.bytes().all(|b| b.is_ascii_lowercase())
+                    && banana_ipc::is_apple_path_id(id)
+        );
+    }
+    uri.strip_prefix("https://open.spotify.com/track/")
+        .is_some_and(|id| id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 pub fn browser_arguments() -> String {

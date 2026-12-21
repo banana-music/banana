@@ -4,13 +4,13 @@
 //! changed since then is not started until the user turns it on again.
 
 use crate::catalog::{Official, official};
-use crate::discover::{Discovered, Problem, executable_path, hash_file};
+use crate::discover::{Discovered, Problem, executable_path, folder_digest, hash_file};
 use crate::manifest::{Capability, Kind};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub const ENABLED_FILE: &str = "addons.json";
@@ -24,6 +24,28 @@ pub struct Enabled {
     /// is deleted. Turning one off keeps it here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     sandboxed: BTreeSet<String>,
+    /// What Banana itself installed of each add-on from a signed official release, recorded once the signature, size,
+    /// hash and manifest checks passed. Nothing else writes here, so a folder copied in by hand never has an entry, even
+    /// when it uses an official id. See [`Enabled::is_verified`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    verified: BTreeMap<String, Release>,
+}
+
+/// The record of one signed release as installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// The SHA-256 of its executable, as the signed list names it.
+    pub executable: String,
+    /// The digest of the whole signed file list ([`crate::package_digest`]).
+    pub package: String,
+}
+
+fn is_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 impl Enabled {
@@ -33,16 +55,19 @@ impl Enabled {
             return Self::default();
         }
         let parsed: Self = serde_json::from_slice(bytes).unwrap_or_default();
-        let valid = parsed.enabled.iter().all(|(id, hash)| {
-            crate::manifest::is_addon_id(id)
-                && hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }) && parsed
-            .sandboxed
+        let valid = parsed
+            .enabled
             .iter()
-            .all(|id| crate::manifest::is_addon_id(id));
+            .all(|(id, hash)| crate::manifest::is_addon_id(id) && is_hash(hash))
+            && parsed.verified.iter().all(|(id, release)| {
+                crate::manifest::is_addon_id(id)
+                    && is_hash(&release.executable)
+                    && is_hash(&release.package)
+            })
+            && parsed
+                .sandboxed
+                .iter()
+                .all(|id| crate::manifest::is_addon_id(id));
         if valid { parsed } else { Self::default() }
     }
 
@@ -57,6 +82,28 @@ impl Enabled {
     pub fn turn_on(&mut self, id: &str, hash: String) {
         self.enabled.insert(id.to_owned(), hash);
         self.sandboxed.insert(id.to_owned());
+    }
+
+    /// Records that Banana installed an official release of `id`, after every check on the release passed. Called by the
+    /// installer only, for official ids only.
+    pub fn mark_verified(&mut self, id: &str, release: Release) {
+        self.verified.insert(id.to_owned(), release);
+    }
+
+    /// Whether `id` is on, pinned to the executable that a signed official release delivered, and `folder` holds
+    /// exactly that release's files right now. A folder copied in by hand has no record. A file changed, removed or
+    /// added after the install, such as a library beside the program that Windows would load with it, changes the
+    /// digest. Reads every file, so ask it before starting the add-on.
+    pub fn is_verified(&self, id: &str, folder: &Path) -> bool {
+        let (Some(pin), Some(release)) = (self.enabled.get(id), self.verified.get(id)) else {
+            return false;
+        };
+        *pin == release.executable && folder_digest(folder).as_ref() == Some(&release.package)
+    }
+
+    /// Forgets that `id` was installed from a release. Returns true when something changed.
+    pub fn forget_verified(&mut self, id: &str) -> bool {
+        self.verified.remove(id).is_some()
     }
 
     /// Keeps `id` on but has the user agree again before it next starts, because an update replaced its files: the pin
@@ -79,8 +126,9 @@ impl Enabled {
     /// Forgets every add-on for which `deleted` holds: its pin, and that it had a sandbox. Returns the ids that had a
     /// sandbox, whose AppContainer profile the caller removes. Anything removed at all means the file must be saved.
     pub fn remove_deleted(&mut self, deleted: impl Fn(&str) -> bool) -> Removed {
-        let before = self.enabled.len();
+        let before = self.enabled.len() + self.verified.len();
         self.enabled.retain(|id, _| !deleted(id));
+        self.verified.retain(|id, _| !deleted(id));
         let sandboxes: Vec<String> = self
             .sandboxed
             .iter()
@@ -91,7 +139,7 @@ impl Enabled {
             self.sandboxed.remove(id);
         }
         Removed {
-            changed: before != self.enabled.len() || !sandboxes.is_empty(),
+            changed: before != self.enabled.len() + self.verified.len() || !sandboxes.is_empty(),
             sandboxes,
         }
     }
@@ -179,6 +227,47 @@ pub struct AddonView {
     /// A fixed code about the last request, not a fault: `upToDate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<&'static str>,
+    /// A newer signed release of this official add-on is out, found by the check at launch. The page offers Update.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
+    /// This official add-on runs without a record of having been installed from a signed release. The page offers
+    /// Reinstall.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
+    /// The sign-in state of a running add-on that has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountView>,
+}
+
+/// What the page shows of an add-on's account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    pub state: AccountState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<PlainText>,
+    /// `premium`: the service needs a paid account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<&'static str>,
+    /// The sign-in link and code, while a sign-in waits for the user. The page shows them; only Banana opens the link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// A fixed code for the last thing that did not work: `signInFailed`, `signOutFailed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountState {
+    /// Not answered yet.
+    #[default]
+    Checking,
+    SignedOut,
+    SigningIn,
+    SignedIn,
 }
 
 /// The page's view of `found` in `state`. An add-on whose manifest failed shows its folder name and nothing else.
@@ -204,6 +293,9 @@ pub fn view(
             state,
             problem,
             notice: None,
+            update: false,
+            unverified: false,
+            account: None,
         },
         Err(invalid) => AddonView {
             id: found.id.clone(),
@@ -220,6 +312,9 @@ pub fn view(
             state: AddonState::Invalid,
             problem: Some(problem.unwrap_or(invalid.code())),
             notice: None,
+            update: false,
+            unverified: false,
+            account: None,
         },
     }
 }
@@ -245,5 +340,8 @@ pub fn catalog_view(
         state,
         problem,
         notice: None,
+        update: false,
+        unverified: false,
+        account: None,
     }
 }

@@ -185,8 +185,9 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     if response.title.as_str().is_empty() || response.author_name.as_str().is_empty() {
         return Err(ApiError::Decode);
     }
+    let title = strip_author_suffix(&response.title, response.author_name.as_str());
     Ok(Metadata {
-        title: response.title,
+        title,
         author: response.author_name,
         thumbnail_url: response.thumbnail_url.as_deref().and_then(thumbnail_url),
     })
@@ -196,6 +197,19 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
 /// address passes, so nothing else is ever fetched.
 pub fn public_thumbnail(value: &str) -> Option<String> {
     thumbnail_url(value)
+}
+
+/// SoundCloud oEmbed often returns `"<title> by <author_name>"` while also returning
+/// `author_name` separately. Strip that exact trailing suffix when something remains.
+fn strip_author_suffix(title: &PlainText, author: &str) -> PlainText {
+    let suffix = format!(" by {author}");
+    if let Some(prefix) = title.as_str().strip_suffix(&suffix) {
+        let trimmed = prefix.trim_end();
+        if !trimmed.is_empty() {
+            return PlainText::sanitize(trimmed);
+        }
+    }
+    title.clone()
 }
 
 // Only a public SoundCloud artwork URL is kept. The host fetches it with
@@ -219,9 +233,52 @@ fn thumbnail_url(value: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
+/// The picture to show for a search result, from the artwork address SoundCloud lists on the track: the same host rule as
+/// [`metadata`], and 300 px instead of the 100 px the listed `-large` form holds, which is too small for a result card.
+pub fn cover_url(listed: &str) -> Option<String> {
+    let url = thumbnail_url(listed)?;
+    let larger = ["jpg", "png"].into_iter().find_map(|extension| {
+        let name = url.strip_suffix(&format!("-large.{extension}"))?;
+        Some(format!("{name}-t300x300.{extension}"))
+    });
+    Some(larger.unwrap_or(url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_cover_is_the_300_px_picture_from_sndcdn_only() {
+        for (listed, cover) in [
+            (
+                "https://i1.sndcdn.com/artworks-Bj0-u2GPCg-large.jpg",
+                "https://i1.sndcdn.com/artworks-Bj0-u2GPCg-t300x300.jpg",
+            ),
+            (
+                "https://i1.sndcdn.com/artworks-Xas-TGmd2A-large.png",
+                "https://i1.sndcdn.com/artworks-Xas-TGmd2A-t300x300.png",
+            ),
+            (
+                "https://i1.sndcdn.com/artworks-mix-t500x500.jpg",
+                "https://i1.sndcdn.com/artworks-mix-t500x500.jpg",
+            ),
+        ] {
+            assert_eq!(cover_url(listed).as_deref(), Some(cover));
+        }
+        for refused in [
+            "http://i1.sndcdn.com/artworks-a-large.jpg",
+            "https://evil.test/artworks-a-large.jpg",
+            "https://i1.sndcdn.com.evil.test/artworks-a-large.jpg",
+            "https://cf-media.sndcdn.com/a-large.jpg",
+            "https://i1.sndcdn.com/artworks-a-large.jpg?next=1",
+            "https://user@i1.sndcdn.com/artworks-a-large.jpg",
+            "https://soundcloud.com/images/fb_placeholder.png",
+            "",
+        ] {
+            assert_eq!(cover_url(refused), None, "{refused}");
+        }
+    }
 
     struct Response(Vec<u8>);
     impl OEmbedFetcher for Response {
@@ -249,6 +306,46 @@ mod tests {
                 .thumbnail_url
                 .as_deref(),
             Some("https://i1.sndcdn.com/artworks-mix.jpg")
+        );
+    }
+
+    #[test]
+    fn strips_trailing_by_author_suffix_only_on_exact_author_match() {
+        let permalink = Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap();
+        let repeated =
+            Response(br#"{"title":"Screaming by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&repeated, &permalink).unwrap().title.as_str(),
+            "Screaming"
+        );
+
+        let trailing_space =
+            Response(br#"{"title":"Screaming   by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&trailing_space, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "Screaming"
+        );
+
+        let different_name =
+            Response(br#"{"title":"Screaming by someone else","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&different_name, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "Screaming by someone else"
+        );
+
+        let only_by_author = Response(br#"{"title":"by inoqx","author_name":"inoqx"}"#.to_vec());
+        assert_eq!(
+            metadata(&only_by_author, &permalink)
+                .unwrap()
+                .title
+                .as_str(),
+            "by inoqx"
         );
     }
 

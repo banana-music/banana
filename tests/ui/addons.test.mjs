@@ -5,26 +5,32 @@ import {installEnv} from './env.mjs';
 installEnv();
 const {
  ADDONS,
- addonNoticeText,
- addonStateText,
- addonsGroupHtml,
+ addonRowsHtml,
+ canCatalogSearch,
+ canProviderBrowse,
  canProviderSearch,
- cancelUninstallAddon,
- confirmUninstallAddon,
- installAddon,
  onAddons,
  onProviderSearchResults,
- pendingUninstallId,
- providerSearchPanel,
- requestUninstallAddon,
+ providerArtistState,
+ providerCollectionState,
+ requestProviderArtist,
+ requestProviderCollection,
  resetAddons,
- toggleAddon
+ resetProviderSearch
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
+const {likeableSong, playlistableSong, songMenuItems, toggleLike} = await import('../../ui/js/actions.js');
+const {curSong, metaOf} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
-const {H} = await import('../../ui/js/state.js');
+const {H, Lib, S, isLikedSong, loadLibrary, song, store} = await import('../../ui/js/state.js');
+const {markPlaying} = await import('../../ui/js/player/nowplaying.js');
+const {A} = await import('../../ui/js/host.js');
+const {viewLiked} = await import('../../ui/js/views/library.js');
 const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
-const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+const {SC, onLinkQueued} = await import('../../ui/js/soundcloud.js');
+const {searchAction, selectSource, suggestFocus, viewSearch} = await import('../../ui/js/views/search.js');
+const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
+const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
 async function withBridge(overrides, fn) {
  const bridge = globalThis.window.banana;
@@ -46,10 +52,11 @@ test('with addons empty, Settings and Search stay unchanged', () => {
  resetAddons();
  onBridge({op: 'addons', payload: {addons: []}});
  assert.equal(ADDONS.list.length, 0);
- assert.equal(addonsGroupHtml(), '');
  const accountsHtml = sectionHtml('accounts');
+ // The separate Add-ons section is gone for good; the add-ons live in the Spotify and SoundCloud rows.
  assert.doesNotMatch(accountsHtml, /aria-label="Add-ons"/);
  assert.doesNotMatch(accountsHtml, /<h3>Add-ons<\/h3>/);
+ assert.doesNotMatch(addonRowsHtml(), /data-act="toggleAddon"|class="switch"/);
 
  selectSource('soundcloud');
  const searchHtml = viewSearch('night drive');
@@ -57,142 +64,15 @@ test('with addons empty, Settings and Search stay unchanged', () => {
  selectSource('all');
 });
 
-test('Settings Add-ons group renders escaped metadata, always-visible disclaimers, problem lines, and switch rules', async () => {
- resetAddons();
- const calls = [];
- await withBridge({
-  setAddonEnabled: payload => { calls.push(payload); return 1; }
- }, () => {
-  onBridge({
-   op: 'addons',
-   payload: {
-    addons: [
-     {
-      id: 'soundcloud-web',
-      name: 'SoundCloud <unofficial>',
-      version: '0.1.0',
-      kind: 'provider',
-      source: 'soundcloud',
-      capabilities: ['search'],
-      description: 'Searches SoundCloud <script>alert(1)</script>.',
-      disclaimer: 'Unofficial API use <b>at your own risk</b>.',
-      homepage: 'https://github.com/example/banana-soundcloud-addon',
-      state: 'off'
-     },
-     {
-      id: 'changed-one',
-      name: 'Changed Addon',
-      version: '0.2.0',
-      kind: 'provider',
-      source: 'spotify',
-      capabilities: ['search'],
-      disclaimer: 'Changed disclaimer.',
-      homepage: 'javascript:alert(1)',
-      state: 'changed'
-     },
-     {
-      id: 'broken-folder',
-      name: 'broken-folder',
-      version: '',
-      kind: 'provider',
-      source: '',
-      capabilities: [],
-      disclaimer: null,
-      homepage: null,
-      state: 'invalid',
-      problem: 'newerSchema'
-     },
-     {
-      id: 'second-sc',
-      name: 'Backup SoundCloud',
-      version: '0.1.0',
-      kind: 'provider',
-      source: 'soundcloud',
-      capabilities: ['search'],
-      disclaimer: 'Backup disclaimer.',
-      state: 'failed',
-      problem: 'sourceTaken'
-     },
-     {
-      id: 'crashed-sc',
-      name: '   ',
-      version: '0.1.0',
-      kind: 'provider',
-      source: 'soundcloud',
-      capabilities: ['search'],
-      disclaimer: 'Crashed disclaimer.',
-      state: 'failed',
-      problem: 'stopped'
-     }
-    ]
-   }
-  });
-
-  const html = sectionHtml('accounts');
-  assert.match(html, /aria-label="Add-ons"/);
-  assert.match(html, /SoundCloud &lt;unofficial&gt;/);
-  assert.doesNotMatch(html, /<script>/);
-  assert.doesNotMatch(html, /<b>at your own risk<\/b>/);
-  assert.match(html, /Unofficial API use &lt;b&gt;at your own risk&lt;\/b&gt;\./);
-  assert.doesNotMatch(html, /<details/);
-  assert.match(html, /addonhome">https:\/\/github\.com\/example\/banana-soundcloud-addon<\/div>/);
-  assert.doesNotMatch(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
-  assert.doesNotMatch(html, /javascript:alert/);
-  assert.match(html, /This add-on changed since you turned it on\. Turn it on again to use the new version\./);
-  assert.match(html, /This add-on needs a newer version of Banana\./);
-  assert.match(html, /Another add-on already serves this source\./);
-
-  // Invalid row has disabled switch; toggling it does not send setAddonEnabled.
-  assert.match(html, /data-act="toggleAddon" data-addon="broken-folder" aria-checked="false"[^>]*disabled/);
-  assert.equal(toggleAddon('broken-folder', true), false);
-  assert.equal(calls.length, 0);
-
-  // Every failed row (sourceTaken, stopped, didNotStart) stays checked so the user can turn it off.
-  // Empty name after cleaning falls back to id instead of dropping the row.
-  assert.match(html, /<div class="lt">crashed-sc /);
-  assert.match(html, /data-act="toggleAddon" data-addon="second-sc" aria-checked="true"/);
-  assert.match(html, /data-act="toggleAddon" data-addon="crashed-sc" aria-checked="true"/);
-  assert.equal(toggleAddon('crashed-sc', false), true);
-  assert.equal(toggleAddon('soundcloud-web', true), true);
-  assert.deepEqual(calls, [{id: 'crashed-sc', enabled: false}, {id: 'soundcloud-web', enabled: true}]);
-
-  // An invalid add-on that is still enabled/pinned can be switched off, but never on.
-  onBridge({
-   op: 'addons',
-   payload: {
-    addons: [{
-     id: 'pinned-invalid',
-     name: 'Pinned Broken',
-     state: 'invalid',
-     problem: 'manifest',
-     enabled: true,
-     disclaimer: 'Broken.'
-    }]
-   }
-  });
-  const invalidHtml = sectionHtml('accounts');
-  assert.match(invalidHtml, /data-act="toggleAddon" data-addon="pinned-invalid" aria-checked="true" aria-label="Enable Pinned Broken"><\/button>/);
-  assert.equal(toggleAddon('pinned-invalid', true), false);
-  assert.equal(toggleAddon('pinned-invalid', false), true);
-  assert.deepEqual(calls.at(-1), {id: 'pinned-invalid', enabled: false});
-
-  // Every problem code maps to a plain fixed sentence.
-  for (const problem of ['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']) {
-   const text = addonStateText({state: 'failed', problem});
-   assert.ok(text.length > 10 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
-  }
- });
- resetAddons();
-});
-
-test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and renders credit rows', async () => {
+test('SoundCloud add-on search renders standard search layout, handles loading/empty/error, and plays via addSoundCloudLink', async () => {
  resetAddons();
  setRoute({name: 'search', q: 'night drive'});
  const sent = [];
+ const addedLinks = [];
  let nextId = 10;
  await withBridge({
   providerSearch: payload => { sent.push(payload); return ++nextId; },
-  addSoundCloudLink: () => 99
+  addSoundCloudLink: payload => { addedLinks.push(payload); return 99; }
  }, async () => {
   onAddons({
    addons: [{
@@ -245,13 +125,20 @@ test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and
   assert.equal(canProviderSearch('apple'), false);
   assert.equal(canProviderSearch('local'), false);
   assert.equal(canProviderSearch('soundcloud'), true);
+  sent.length = 0;
   selectSource('soundcloud');
   const loading = viewSearch('night drive');
+  assert.match(loading, /<h1>Results for “night drive”<\/h1>/);
   assert.doesNotMatch(loading, /Banana can't search SoundCloud yet/);
   assert.match(loading, /Searching SoundCloud\.\.\./);
+  // Songs-only variant shows All + Songs tabs and no fake Artists/Playlists/Albums tabs.
+  assert.match(loading, /data-tab="songs"/);
+  assert.doesNotMatch(loading, /data-tab="artists"/);
+  assert.doesNotMatch(loading, /data-tab="albums"/);
 
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.deepEqual(sent, [{source: 'soundcloud', query: 'night drive'}]);
+  const driveId = nextId;
 
   // Stale query_id must be ignored.
   onProviderSearchResults({
@@ -264,337 +151,1003 @@ test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and
    }],
    failed: false
   });
-  assert.match(providerSearchPanel('soundcloud', 'night drive'), /Searching SoundCloud\.\.\./);
+  assert.match(viewSearch('night drive'), /Searching SoundCloud\.\.\./);
 
-  // Matching query_id renders SoundCloud credit rows and escapes HTML.
+  // Matching query_id renders the standard Top result card and numbered Songs rows, each with its uploader and logo.
   onBridge({
    op: 'providerSearchResults',
    payload: {
     source: 'soundcloud',
-    query_id: 11,
-    tracks: [{
-     identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive'},
-     title: 'Night <Drive>',
-     artist: 'DJ & Co'
-    }],
+    query_id: driveId,
+    tracks: [
+     {
+      identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive'},
+      title: 'Night <Drive>',
+      artist: 'DJ & Co',
+      durationMs: 214000
+     },
+     {
+      identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive-2'},
+      title: 'Night Drive Part 2',
+      artist: 'Synth Rider',
+      durationMs: 185000
+     }
+    ],
     failed: false
    }
   });
-  const done = providerSearchPanel('soundcloud', 'night drive');
+  const done = viewSearch('night drive');
+  assert.match(done, /<h2>Top result<\/h2>/);
+  const link = 'https://soundcloud.com/uploader/night-drive', id = 'sc.search.' + link;
+  assert.match(done, /class="findCard findTop song"/);
+  assert.match(done, /class="art scArtFallback"/);
   assert.match(done, /Night &lt;Drive&gt;/);
-  assert.match(done, /Uploaded by DJ &amp; Co/);
-  assert.match(done, /Open on SoundCloud/);
-  assert.match(done, /data-act="scSearchAdd" data-link="https:\/\/soundcloud\.com\/uploader\/night-drive"/);
-  assert.match(done, /Add to queue/);
+  // The uploader once, after the same plain logo as the other sources: no link, no words and no pill the others do not have.
+  const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
+  const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
+  assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
+  assert.match(card, /<\/svg><\/span><span class="ellipsis"><button class="textlink"[^>]* data-artist-name="DJ &amp; Co"[^>]*>DJ &amp; Co<\/button><\/span>/, 'the uploader is named once and carries the artist menu');
+  assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
+  // The same controls as every other song: play, heart and More.
+  assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));
+  assert.ok(card.includes('class="heart findHeart" data-act="like" data-id="' + id + '"'));
+  assert.match(card, /class="iconbtn cardmore" data-act="rowMore"/);
+  // Second track appears in numbered Songs rows with duration.
+  const row = done.slice(done.indexOf('<div class="findRow"'));
+  assert.match(row, /Night Drive Part 2/);
+  assert.ok(row.includes('<span class="findMeta">' + mark(12)));
+  // The uploader is a button that searches for the name and carries the artist menu.
+  assert.match(row, /<\/svg><\/span><span class="ellipsis"><button class="textlink" data-act="findArtist" data-id="Synth Rider" data-artist-name="Synth Rider" aria-label="Search for Synth Rider">Synth Rider<\/button><\/span><\/span>/);
+  assert.match(row, /3:05/);
+  assert.match(row, /class="heart " data-act="like"/);
+  assert.match(row, /class="iconbtn" data-act="rowMore"/);
+
+  // Play asks the host to read the link and play it now; the host starts it, so the page never jumps on its own.
+  const jumped = [];
+  globalThis.window.banana.jump = payload => { jumped.push(payload); return 1; };
+  const before = S.up;
+  S.up = [{key: 3, song: 'sc.3'}];
+  A.playSong(id, {ids: [id], solo: true});
+  assert.deepEqual(addedLinks, [{permalink: link, placement: 'now'}]);
+  assert.match(viewSearch('night drive'), /class="findCard findTop song" aria-busy="true"/);
+  const queued = entry => ({id: entry, track: {identity: {soundCloud: link}}});
+  onLinkQueued([queued(9), queued(3)]);
+  assert.equal(SC.state, 'playing');
+  // Play next only puts it next.
+  A.queueNext([id]);
+  assert.deepEqual(addedLinks[1], {permalink: link});
+  onLinkQueued([queued(12)]);
+  assert.equal(SC.state, 'added');
+  assert.equal(jumped.length, 0);
+  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 4).map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song']);
+  S.up = before;
+  delete globalThis.window.banana.jump;
+
+  // The values of the fields SoundCloud can be asked for are part of what it is asked.
+  assert.doesNotMatch(done, /findFieldTag|Field filters/, 'the results no longer list typed field filters');
+  sent.length = 0;
+  setRoute({name: 'search', q: 'drive artist:"Synth Rider"'});
+  resetProviderSearch();
+  viewSearch('drive artist:"Synth Rider"');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, [{source: 'soundcloud', query: 'drive Synth Rider'}]);
+
+  // Empty results render standard "No results for ..." message.
+  setRoute({name: 'search', q: 'no-match-xyz'});
+  resetProviderSearch();
+  viewSearch('no-match-xyz');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: false}});
+  const empty = viewSearch('no-match-xyz');
+  assert.match(empty, /<h2>No results for “no-match-xyz”<\/h2>/);
+
+  // Failed search renders standard error + Try again button.
+  setRoute({name: 'search', q: 'broken-xyz'});
+  resetProviderSearch();
+  viewSearch('broken-xyz');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: true}});
+  const failed = viewSearch('broken-xyz');
+  assert.match(failed, /Could not reach SoundCloud\./);
+  assert.match(failed, /data-act="providerSearchRetry"/);
  });
+ setRoute({name: 'home'});
  selectSource('all');
  resetAddons();
 });
 
-test('Official add-on cards render Install, progress, Uninstall, install problem codes, and manual label', async () => {
+test('covers of SoundCloud results arrive after them and only from the host art route', async () => {
  resetAddons();
- const installed = [], uninstalled = [];
- await withBridge({
-  installAddon: payload => { installed.push(payload); return 1; },
-  uninstallAddon: payload => { uninstalled.push(payload); return 2; },
-  setAddonEnabled: () => 3
- }, () => {
-  onBridge({
-   op: 'addons',
-   payload: {
-    addons: [
-     {
-      id: 'soundcloud-web',
-      name: 'SoundCloud (unofficial)',
-      source: 'soundcloud',
-      disclaimer: 'Unofficial SoundCloud disclaimer.',
-      official: true,
-      state: 'available'
-     },
-     {
-      id: 'spotify-web',
-      name: 'Spotify (unofficial)',
-      source: 'spotify',
-      disclaimer: 'Unofficial Spotify disclaimer.',
-      official: true,
-      state: 'installing'
-     },
-     {
-      id: 'manual-drop',
-      name: 'Manual Addon',
-      version: '1.0.0',
-      source: 'soundcloud',
-      capabilities: ['search'],
-      disclaimer: 'Manual disclaimer.',
-      official: false,
-      state: 'off'
-     }
-    ]
-   }
-  });
-
-  const html = sectionHtml('accounts');
-  assert.match(html, /data-act="installAddon" data-addon="soundcloud-web">Install<\/button>/);
-  assert.match(html, /Unofficial SoundCloud disclaimer\./);
-  assert.match(html, /data-act="installAddon" data-addon="spotify-web" disabled aria-busy="true">Installing\.\.\.<\/button>/);
-  assert.match(html, /Not from Banana/);
-  assert.match(html, /data-act="uninstallAddon" data-addon="manual-drop" title="Removes this add-on and its saved data">Uninstall<\/button>/);
-
-  assert.equal(installAddon('soundcloud-web'), true);
-  assert.equal(installAddon('spotify-web'), false);
-  assert.equal(installAddon('manual-drop'), false);
-  assert.deepEqual(installed, [{id: 'soundcloud-web'}]);
-
-  // Uninstall requires explicit two-step confirmation; first click arms confirm without calling host.
-  assert.equal(confirmUninstallAddon('manual-drop'), false);
-  assert.equal(uninstalled.length, 0);
-
-  assert.equal(requestUninstallAddon('manual-drop'), true);
-  assert.equal(pendingUninstallId(), 'manual-drop');
-  assert.equal(uninstalled.length, 0);
-  const armedHtml = sectionHtml('accounts');
-  assert.match(armedHtml, /data-act="cancelUninstallAddon" data-addon="manual-drop">Keep<\/button>/);
-  assert.match(armedHtml, /data-act="confirmUninstallAddon" data-addon="manual-drop"[^>]*>Confirm uninstall<\/button>/);
-
-  // Cancelling clears confirm state without calling host.
-  assert.equal(cancelUninstallAddon(), true);
-  assert.equal(pendingUninstallId(), null);
-  assert.equal(uninstalled.length, 0);
-
-  // Confirming after arming calls host uninstallAddon once and clears pending state.
-  assert.equal(requestUninstallAddon('manual-drop'), true);
-  assert.equal(confirmUninstallAddon('manual-drop'), true);
-  assert.equal(pendingUninstallId(), null);
-  assert.deepEqual(uninstalled, [{id: 'manual-drop'}]);
-  assert.equal(requestUninstallAddon('soundcloud-web'), false);
-
-  // A fresh addons update from the host clears any pending uninstall confirmation.
-  assert.equal(requestUninstallAddon('manual-drop'), true);
-  assert.equal(pendingUninstallId(), 'manual-drop');
-  onAddons({addons: [{id: 'manual-drop', name: 'Manual Addon', state: 'off', disclaimer: 'Manual.'}]});
-  assert.equal(pendingUninstallId(), null);
-
-  for (const problem of ['notPublished', 'downloadFailed', 'badSignature', 'badPackage']) {
-   const text = addonStateText({state: 'available', problem});
-   assert.ok(text.length > 8 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
-  }
+ const link = n => 'https://soundcloud.com/uploader/song-' + n, art = n => '/art/' + String(n).repeat(32) + '.jpg';
+ let nextId = 400;
+ await withBridge({providerSearch: () => ++nextId}, async () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  setRoute({name: 'search', q: 'song'});
+  selectSource('soundcloud');
+  viewSearch('song');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const tracks = [1, 2, 3].map(n => ({identity: {soundCloud: link(n)}, title: 'Song ' + n, artist: 'U', durationMs: 1000 * n}));
+  onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed: false}});
+  assert.equal((viewSearch('song').match(/scArtFallback/g) || []).length, 3);
+  const covers = (list, query_id = nextId) => onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id, covers: list}});
+  covers([{index: 0, art_url: art(1)}], nextId - 1);
+  covers([{index: 1, art_url: 'https://i1.sndcdn.com/artworks-a-t300x300.jpg'}, {index: 7, art_url: art(1)}, null]);
+  assert.equal((viewSearch('song').match(/scArtFallback/g) || []).length, 3, 'an older search, a remote address and a place outside the results change nothing');
+  covers([{index: 0, art_url: art(1)}, {index: 2, art_url: art(3)}]);
+  const html = viewSearch('song');
+  assert.equal(song('sc.search.' + link(1)).art, art(1));
+  assert.ok(html.includes('src="' + art(1) + '"') && html.includes('src="' + art(3) + '"'));
+  assert.equal((html.match(/scArtFallback/g) || []).length, 1, 'only the song without a cover keeps the logo');
  });
+ setRoute({name: 'home'});
+ selectSource('all');
  resetAddons();
 });
 
-test('Install and Uninstall buttons stay hidden when host lacks those ops, and onAddons holds refresh while eqDragging', async () => {
+test('SoundCloud artists, albums and playlists from catalogSearch land after the songs and join the search cards', async () => {
  resetAddons();
- await withBridge({
-  installAddon: undefined,
-  uninstallAddon: undefined,
-  setAddonEnabled: () => 1
- }, () => {
-  onAddons({
-   addons: [
-    {id: 'sc-avail', name: 'SoundCloud', source: 'soundcloud', disclaimer: 'Use at own risk.', official: true, state: 'available'},
-    {id: 'sc-inst', name: 'Installed', source: 'soundcloud', disclaimer: 'Use at own risk.', official: false, state: 'off'}
-   ]
-  });
-  const html = sectionHtml('accounts');
-  assert.doesNotMatch(html, /data-act="installAddon"/);
-  assert.doesNotMatch(html, /data-act="uninstallAddon"/);
-  assert.match(html, /data-act="toggleAddon" data-addon="sc-inst"/);
- });
-
- // Simulate dragging an EQ band while Settings is open: onAddons must hold refresh instead of redrawing immediately.
- const savedSettings = H.settings;
- const dlg = globalThis.document.querySelector('#settings');
- const wasOpen = dlg.open;
- const prevHtml = dlg.innerHTML;
- const prevQs = dlg.querySelector;
- await withBridge({setSound: () => 1}, () => {
-  H.settings = {
-   mode: 'local',
-   sound: {available: true, eqOn: true, preset: 'flat', steps: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'off', crossfade: false, crossfadeSec: 4}
-  };
-  dlg.open = true;
-  dlg.innerHTML = '<div class="sentinel">held</div>';
-  dlg.querySelector = () => ({scrollTop: 0});
-  bandInput({
-   dataset: {band: '0'},
-   disabled: false,
-   value: '3',
-   setAttribute() {}
-  });
-  assert.equal(eqDragging(), true);
-  onAddons({addons: [{id: 'sc-inst', name: 'Updated', state: 'on', disclaimer: 'Test.'}]});
-  assert.equal(dlg.innerHTML, '<div class="sentinel">held</div>');
-  bandEnd();
-  assert.equal(eqDragging(), false);
-  assert.notEqual(dlg.innerHTML, '<div class="sentinel">held</div>');
- });
- dlg.querySelector = prevQs;
- dlg.open = wasOpen;
- dlg.innerHTML = prevHtml;
- H.settings = savedSettings;
- resetAddons();
-});
-
-test('Opening or switching to Accounts calls requestSettings even when H.settings is loaded, and uninstall confirm moves focus', async () => {
- resetAddons();
- const savedSettings = H.settings;
- const dlg = globalThis.document.querySelector('#settings');
- const wasOpen = dlg.open;
- const prevHtml = dlg.innerHTML;
- const prevDocQs = globalThis.document.querySelector;
- const requests = [];
- const focused = [];
+ const prevLib = Lib.data;
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ const asked = [];
+ let nextId = 600, songsId = 0, foundId = 0;
+ const addon = capabilities => ({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities, disclaimer: 'x', state: 'on'}]});
+ const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false,
+  tracks: [1, 2, 3, 4, 5].map(n => ({identity: {soundCloud: 'https://soundcloud.com/muggus/inoqx-hit-it-' + n}, title: 'inoqx - HIT IT ' + n, artist: 'muggus', durationMs: 146000 + 10000 * n}))}});
+ const found = () => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, failed: false,
+  artists: [
+   {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx', followersCount: 1200},
+   {id: 'soundcloud:users:8', name: 'Elsewhere', permalink: 'https://evil.example/inoqx'},
+   {id: 'soundcloud:users:9', name: 'inoqx archive', permalink: 'https://soundcloud.com/inoqx-archive'},
+   // Another profile with the same name, and the first one listed twice.
+   {id: 'soundcloud:users:10', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx-sc'},
+   {id: 'soundcloud:users:7', name: 'inoqx', permalink: 'https://soundcloud.com/inoqx'}
+  ],
+  collections: [
+   {id: 'soundcloud:playlists:3', title: 'INOQX LOST FILES', kind: 'album', artist: 'inoqx', permalink: 'https://soundcloud.com/inoqx/sets/lost-files', releaseYear: '2025', trackCount: 8},
+   {id: 'soundcloud:playlists:4', title: 'inoqx favourites', kind: 'playlist', artist: 'zzzm', permalink: 'https://soundcloud.com/zzzm/sets/inoqx-favourites', trackCount: 30},
+   {id: 'soundcloud:playlists:5', title: 'inoqx bad', kind: 'mixtape', artist: 'x', permalink: 'https://soundcloud.com/x/sets/bad'}
+  ]}});
  try {
+  const browsed = [];
   await withBridge({
-   requestSettings: () => { requests.push('requestSettings'); return 1; },
-   uninstallAddon: () => 2
-  }, () => {
-   H.settings = {mode: 'local', keepInTray: true, mediaKeys: true, folders: []};
-   dlg.open = false;
-   openSettingsAt('accounts');
-   assert.equal(requests.length, 1);
-   closeSettings();
-   setSettingsTab('playback');
-   assert.equal(requests.length, 1);
-   setSettingsTab('accounts');
-   assert.equal(requests.length, 2);
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return foundId = ++nextId; },
+   providerArtist: payload => { browsed.push(['artist', payload.ref]); return 900 + browsed.length; },
+   providerCollection: payload => { browsed.push(['collection', payload.ref]); return 900 + browsed.length; }
+  }, async () => {
+   onAddons(addon(['search', 'browse', 'catalogSearch']));
+   selectSource('soundcloud');
+   setRoute({name: 'search', q: 'inoqx'});
+   viewSearch('inoqx');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'both go out at once, the songs first');
+   songs();
+   // The songs are up while the artists are still on their way, and no message says that more is coming.
+   const early = viewSearch('inoqx');
+   assert.match(early, /findTop song/);
+   assert.doesNotMatch(early, /data-sc-ref|data-tab="artists"|Searching SoundCloud/);
+   const rowsOf = page => [...page.matchAll(/class="findRow"[^>]* data-song="([^"]+)"/g)].map(m => m[1]);
+   assert.equal(rowsOf(early).length, 4);
+   found();
+   const html = viewSearch('inoqx');
+   assert.deepEqual(rowsOf(html), rowsOf(early), 'no song row moves when an artist becomes the top result');
+   // The artist named exactly like the query is the top result, and opens Banana's SoundCloud artist page.
+   const top = html.slice(html.indexOf('class="findCard findTop'), html.indexOf('</section>', html.indexOf('findTop')));
+   assert.match(top, /findTop artist" data-accent="[^"]*" data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.match(top, /data-act="go" data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.doesNotMatch(top, /findPlay/, 'a SoundCloud artist card has no play button of its own');
+   assert.match(top, /class="art scArtFallback"/);
+   // Tabs for what SoundCloud found: songs, artists, albums and playlists.
+   for (const t of ['songs', 'artists', 'albums', 'playlists']) assert.match(html, new RegExp('data-tab="' + t + '"[^>]*>[A-Z][a-z]+<span>[1-9]'));
+   // The artist whose page is not on soundcloud.com and the set of an unknown kind are left out.
+   assert.doesNotMatch(html, /Elsewhere|inoqx bad/);
+   assert.match(html, /data-tab="artists"[^>]*>Artists<span>3<\/span>/);
+   searchAction('findTab', {dataset: {tab: 'artists'}});
+   assert.match(viewSearch('inoqx'), /data-route="scArtist" data-id="https:\/\/soundcloud\.com\/inoqx-archive"/);
+   searchAction('findTab', {dataset: {tab: 'all'}});
+   assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/inoqx\/sets\/lost-files"/);
+   assert.match(html, /data-route="scCollection" data-id="https:\/\/soundcloud\.com\/zzzm\/sets\/inoqx-favourites"/);
+   // Two profiles named inoqx are two cards, told apart by their address; the one listed twice is one card.
+   assert.equal((html.match(/data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/g) || []).length, 1);
+   assert.equal((html.match(/data-sc-ref="https:\/\/soundcloud\.com\/inoqx-sc"/g) || []).length, 1);
+   // Following a card opens a SoundCloud page that loads from the add-on.
+   const artistPage = viewScArtist('https://soundcloud.com/inoqx');
+   const setPage = viewScCollection('https://soundcloud.com/inoqx/sets/lost-files');
+   assert.doesNotMatch(artistPage + setPage, /Turn on the SoundCloud add-on/);
+   assert.deepEqual(browsed, [['artist', 'https://soundcloud.com/inoqx'], ['collection', 'https://soundcloud.com/inoqx/sets/lost-files']]);
+   // A picture for the artist replaces the mark on its card, and comes back with the next render.
+   const art = '/art/' + 'c'.repeat(32) + '.jpg';
+   onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: foundId, covers: [{index: 0, art_url: art, of: 'artist'}, {index: 9, art_url: art, of: 'artist'}, {index: 0, art_url: art, of: 'nothing'}]}});
+   const drawn = viewSearch('inoqx');
+   assert.ok(drawn.slice(drawn.indexOf('findTop'), drawn.indexOf('</section>', drawn.indexOf('findTop'))).includes('src="' + art + '"'));
 
-   // Focus moves to Keep when arming uninstall and back to Uninstall when cancelling.
-   onAddons({addons: [{id: 'manual-drop', name: 'Manual', state: 'off', disclaimer: 'Test.'}]});
-   globalThis.document.querySelector = sel => {
-    if (sel.includes('cancelUninstallAddon')) return {disabled: false, focus: () => focused.push('keep')};
-    if (sel.includes('data-act="uninstallAddon"')) return {disabled: false, focus: () => focused.push('uninstall')};
-    return prevDocQs.call(globalThis.document, sel);
-   };
-   assert.equal(requestUninstallAddon('manual-drop'), true);
-   assert.equal(cancelUninstallAddon(), true);
-   assert.deepEqual(focused, ['keep', 'uninstall']);
+   // In All sources, the first SoundCloud profile named like a library artist joins that artist's card; the other
+   // profile with that name keeps a card of its own.
+   loadLibrary({artists: [{id: 'ar1', name: 'inoqx', avatar: ['#2A2620', '#3A352C', '#4A4438']}], albums: [], songs: [], playlists: []});
+   selectSource('all');
+   resetProviderSearch();
+   viewSearch('inoqx');
+   const all = viewSearch('inoqx');
+   assert.deepEqual(asked, ['songs inoqx', 'found inoqx'], 'the kept answer brings its artists back too');
+   assert.match(all, /aria-label="On this computer, SoundCloud"/);
+   assert.doesNotMatch(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx"/);
+   assert.match(all, /data-sc-ref="https:\/\/soundcloud\.com\/inoqx-sc"/);
+
+   // Without browse, Banana can't open SoundCloud pages: no SoundCloud-only cards, but the join still names SoundCloud.
+   onAddons(addon(['search', 'catalogSearch']));
+   setRoute({name: 'search', q: 'inoqx b'});
+   viewSearch('inoqx b');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   songs();
+   found();
+   const noPages = viewSearch('inoqx b');
+   assert.doesNotMatch(noPages, /data-sc-ref|data-route="scArtist"|data-route="scCollection"/);
+   assert.match(noPages, /aria-label="On this computer, SoundCloud"/);
+
+   // An add-on that did not say catalogSearch is only asked for songs.
+   onAddons(addon(['search']));
+   selectSource('soundcloud');
+   setRoute({name: 'search', q: 'inoqx again'});
+   viewSearch('inoqx again');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.equal(asked.at(-1), 'songs inoqx again');
+   songs();
+   found();
+   const plain = viewSearch('inoqx again');
+   assert.doesNotMatch(plain, /data-sc-ref|data-tab="artists"/);
   });
  } finally {
-  globalThis.document.querySelector = prevDocQs;
-  dlg.open = wasOpen;
-  dlg.innerHTML = prevHtml;
-  H.settings = savedSettings;
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
+
+test('artists that land late push nothing down, and only what is missing is asked for again', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({artists: [{id: 'ar1', name: 'late drive', avatar: ['#2A2620', '#3A352C', '#4A4438']}],
+  albums: [{id: 'al1', title: 'Late Drive Live', artistId: 'ar1', cover: ['sunset', '#2A2620', '#3A352C', '#4A4438'], songIds: []}], songs: [], playlists: []});
+ const asked = [], scArtist = n => ({id: 'soundcloud:users:' + n, name: 'late drive ' + n, permalink: 'https://soundcloud.com/late-' + n});
+ let nextId = 700, songsId = 0, foundId = 0;
+ const songs = tracks => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks}});
+ const found = (payload, id = foundId) => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: id, artists: [], collections: [], failed: false, ...payload}});
+ const track = [{identity: {soundCloud: 'https://soundcloud.com/uploader/late-drive'}, title: 'Late Drive', artist: 'uploader', durationMs: 1000}];
+ const typed = async (q, wait = 300) => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); if (wait) await new Promise(resolve => setTimeout(resolve, wait)); };
+ try {
+  await withBridge({
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return foundId = ++nextId; },
+   providerArtist: () => ++nextId,
+   providerCollection: () => ++nextId
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('all');
+   await typed('late drive');
+   songs(track);
+   const q = document.querySelector('#q');
+   const suggested = () => { document.activeElement = q; document.querySelector('#view').contains = () => false; q.value = 'late drive'; suggestFocus(); return document.querySelector('#qSuggest').innerHTML; };
+   const early = viewSearch('late drive');
+   const suggestedEarly = suggested();
+   assert.match(suggestedEarly, /role="option"/, 'the dropdown has its rows');
+   found({artists: [scArtist(1), scArtist(2)], collections: [{id: 'soundcloud:playlists:3', title: 'Late Drive', kind: 'album', artist: 'x', permalink: 'https://soundcloud.com/x/sets/late-drive'}]});
+   const full = viewSearch('late drive');
+   // The one card in the Albums row is still the library's, though SoundCloud's album has the exact name, and the new
+   // Artists section comes after it instead of pushing it down.
+   const mine = full.indexOf('Late Drive Live</strong>');
+   assert.ok(mine > 0 && mine < full.indexOf('data-sc-ref="https://soundcloud.com/late-1"'));
+   assert.doesNotMatch(full, /sets\/late-drive"/);
+   searchAction('findTab', {dataset: {tab: 'albums'}});
+   const albums = viewSearch('late drive');
+   assert.ok(albums.indexOf('Late Drive Live</strong>') < albums.indexOf('data-sc-ref="https://soundcloud.com/x/sets/late-drive"'));
+   searchAction('findTab', {dataset: {tab: 'all'}});
+   assert.equal(suggested(), suggestedEarly, 'the suggestions under the field stay the same');
+
+   // Typed past before the artists landed: the late answer is dropped, and going back shows the songs at once and asks
+   // only for the artists.
+   await typed('late driv');
+   songs(track);
+   const old = foundId;
+   await typed('late dri');
+   found({artists: [scArtist(1)]}, old);
+   asked.length = 0;
+   await typed('late driv', 0);
+   assert.match(viewSearch('late driv'), /late-drive/);
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(asked, ['found late driv']);
+   found({artists: [scArtist(3)]});
+   assert.match(viewSearch('late driv'), /data-sc-ref="https:\/\/soundcloud\.com\/late-3"/);
+
+   // Artists that failed leave the songs where they are. Trying again asks for the artists alone.
+   await typed('late d');
+   songs(track);
+   const before = viewSearch('late d');
+   found({failed: true});
+   const failed = viewSearch('late d'), line = failed.match(/<p class="scmsg".*?<\/p>/)[0];
+   assert.match(line, /Could not load artists and albums from SoundCloud\. <button data-act="providerSearchRetry" data-source="soundcloud">/);
+   assert.equal(failed.replace(line, ''), before, 'the line below the results is all that changed');
+   asked.length = 0;
+   searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+   assert.deepEqual(asked, ['found late d']);
+   assert.equal(viewSearch('late d'), before);
+   found({artists: [scArtist(5)]});
+   assert.match(viewSearch('late d'), /data-sc-ref="https:\/\/soundcloud\.com\/late-5"/);
+
+   // With no songs, "No results" waits until the artists have answered too. Artists can also land first.
+   selectSource('soundcloud');
+   await typed('zzqq');
+   songs([]);
+   assert.match(viewSearch('zzqq'), /Searching SoundCloud/);
+   assert.doesNotMatch(viewSearch('zzqq'), /No results/);
+   found({});
+   assert.match(viewSearch('zzqq'), /No results/);
+   await typed('zzqqx');
+   songs([]);
+   found({failed: true});
+   assert.match(viewSearch('zzqqx'), /Could not reach SoundCloud\. <button data-act="providerSearchRetry"/);
+   assert.doesNotMatch(viewSearch('zzqqx'), /No results/);
+   await typed('late');
+   found({artists: [scArtist(4)]});
+   assert.match(viewSearch('late'), /data-sc-ref="https:\/\/soundcloud\.com\/late-4"[^]*Searching SoundCloud/);
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
+
+test('a request for artists that gets lost ends after a time limit and can be tried again', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ resetAddons();
+ const asked = [];
+ let nextId = 800, songsId = 0, foundId = 0;
+ const songs = tracks => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks}});
+ const track = {identity: {soundCloud: 'https://soundcloud.com/uploader/lost'}, title: 'Lost', artist: 'uploader', durationMs: 1000};
+ try {
+  await withBridge({
+   providerSearch: () => { asked.push('songs'); return songsId = ++nextId; },
+   providerSearchCatalog: () => { asked.push('found'); return foundId = ++nextId; }
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('soundcloud');
+   for (const [q, tracks, message] of [['lost nothing', [], /Could not reach SoundCloud\./], ['lost', [track], /Could not load artists and albums from SoundCloud\./]]) {
+    asked.length = 0;
+    setRoute({name: 'search', q});
+    resetProviderSearch();
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs(tracks);
+    // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
+    t.mock.timers.tick(31999);
+    assert.doesNotMatch(viewSearch(q), /Could not/);
+    t.mock.timers.tick(1);
+    const ended = viewSearch(q), lost = foundId;
+    assert.match(ended, message);
+    assert.doesNotMatch(ended, /Searching SoundCloud|No results/);
+    assert.equal(/data-song=/.test(ended), tracks.length > 0, 'the songs stay');
+    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+    assert.deepEqual(asked, ['songs', 'found', 'found']);
+    // The lost answer turns up after all: it belongs to no request any more.
+    onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: lost, artists: [], collections: [], failed: true}});
+    assert.doesNotMatch(viewSearch(q), /Could not/);
+    onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, artists: [{id: 'soundcloud:users:1', name: 'lost', permalink: 'https://soundcloud.com/lost'}], collections: [], failed: false}});
+    t.mock.timers.tick(32000);
+    assert.match(viewSearch(q), /data-sc-ref="https:\/\/soundcloud\.com\/lost"/);
+    assert.doesNotMatch(viewSearch(q), /Could not/, 'an answered request has no time limit left');
+   }
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
   resetAddons();
  }
 });
 
-test('Installed official add-ons show Check for update, render upToDate notice, clear it on actions/close, and stay unchanged when notice is absent', async () => {
+test('going back to a query without songs says it is searching until its artists are answered', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
  resetAddons();
- const installs = [];
- await withBridge({
-  installAddon: payload => { installs.push(payload); return 1; },
-  setAddonEnabled: () => 2,
-  uninstallAddon: () => 3
- }, () => {
-  // Absent notice field (older host): no notice element rendered.
-  onBridge({
-   op: 'addons',
-   payload: {
-    addons: [
-     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on'},
-     {id: 'manual-drop', name: 'Manual Addon', version: '1.0.0', source: 'soundcloud', disclaimer: 'Manual.', official: false, state: 'off'}
-    ]
+ let nextId = 900, songsId = 0, foundId = 0, asked = 0;
+ const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
+ const found = failed => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, artists: [], collections: [], failed}});
+ try {
+  await withBridge({providerSearch: () => songsId = ++nextId, providerSearchCatalog: () => { asked++; return foundId = ++nextId; }}, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('soundcloud');
+   // Left before the artists were answered, and left after they failed.
+   for (const [q, before] of [['quiet', () => {}], ['quiet too', () => found(true)]]) {
+    asked = 0;
+    setRoute({name: 'search', q});
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs();
+    before();
+    setRoute({name: 'search', q: 'other'});
+    viewSearch('other');
+    setRoute({name: 'search', q});
+    // The first drawing, before the request goes out, and the one after it.
+    for (const wait of [0, 250]) {
+     t.mock.timers.tick(wait);
+     const html = viewSearch(q);
+     assert.match(html, /Searching SoundCloud\.\.\./);
+     assert.doesNotMatch(html, /No results|Could not/);
+    }
+    assert.equal(asked, 2);
+    found(false);
+    const done = viewSearch(q);
+    assert.match(done, /No results/);
+    assert.doesNotMatch(done, /Searching SoundCloud/);
    }
   });
-  const baseHtml = sectionHtml('accounts');
-  assert.doesNotMatch(baseHtml, /addonnotice/);
-  assert.match(baseHtml, /data-act="installAddon" data-addon="soundcloud-web">Check for update<\/button>/);
-  assert.doesNotMatch(baseHtml, /data-act="installAddon" data-addon="manual-drop"/);
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+ }
+});
 
-  // Clicking Check for update sends the existing installAddon op.
-  assert.equal(installAddon('soundcloud-web'), true);
-  assert.deepEqual(installs, [{id: 'soundcloud-web'}]);
-
-  // Host responds with notice: "upToDate": calm inline message shown.
-  onBridge({
-   op: 'addons',
-   payload: {
-    addons: [
-     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on', notice: 'upToDate'}
-    ]
+test('an add-on without catalogSearch (0.2.0) searches as before even on a Banana that can ask for artists', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ resetAddons();
+ const asked = [];
+ let nextId = 950, songsId = 0;
+ const songs = (tracks, failed = false) => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed, tracks}});
+ const track = {identity: {soundCloud: 'https://soundcloud.com/uploader/plain'}, title: 'Plain', artist: 'uploader', durationMs: 1000};
+ try {
+  await withBridge({
+   providerSearch: payload => { asked.push('songs ' + payload.query); return songsId = ++nextId; },
+   providerSearchCatalog: payload => { asked.push('found ' + payload.query); return ++nextId; }
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'resolve', 'browse'], disclaimer: 'x', state: 'on'}]});
+   assert.equal(canCatalogSearch('soundcloud'), false);
+   selectSource('soundcloud');
+   for (const [q, tracks, shown] of [['plain', [track], /data-song=/], ['plain nothing', [], /No results/]]) {
+    setRoute({name: 'search', q});
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs(tracks);
+    // The answer is final at once: nothing more is on its way, and no time limit for artists runs out later.
+    const done = viewSearch(q);
+    assert.match(done, shown);
+    assert.doesNotMatch(done, /Searching SoundCloud|Could not|data-sc-ref=/);
+    t.mock.timers.tick(40000);
+    assert.equal(viewSearch(q), done);
    }
+   // Going back to a kept answer asks for nothing.
+   setRoute({name: 'search', q: 'plain'});
+   t.mock.timers.tick(250);
+   assert.match(viewSearch('plain'), /data-song=/);
+   assert.doesNotMatch(viewSearch('plain'), /Searching SoundCloud/);
+   // A failed search is tried again as a search, as before.
+   setRoute({name: 'search', q: 'plain broken'});
+   viewSearch('plain broken');
+   t.mock.timers.tick(250);
+   songs([], true);
+   assert.match(viewSearch('plain broken'), /Could not reach SoundCloud\./);
+   searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+   t.mock.timers.tick(250);
+   assert.deepEqual(asked, ['songs plain', 'songs plain nothing', 'songs plain broken', 'songs plain broken']);
   });
-  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
-  const noticeHtml = sectionHtml('accounts');
-  assert.match(noticeHtml, /<div class="ld addonnotice" role="status">Already up to date\.<\/div>/);
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+ }
+});
 
-  // Next request clears the notice.
-  assert.equal(installAddon('soundcloud-web'), true);
-  assert.equal(addonNoticeText(ADDONS.list[0]), '');
-  assert.doesNotMatch(sectionHtml('accounts'), /addonnotice/);
-
-  // Switching Settings tabs clears the notice.
-  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
-  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
-  setSettingsTab('accounts');
-  setSettingsTab('playback');
-  assert.equal(addonNoticeText(ADDONS.list[0]), '');
-
-  // Closing Settings clears the notice.
-  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
-  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
-  closeSettings();
-  assert.equal(addonNoticeText(ADDONS.list[0]), '');
-
-  // Switching add-ons (toggling another add-on) clears the notice.
-  onAddons({
-   addons: [
-    {id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'},
-    {id: 'spotify-librespot', name: 'Spotify', official: true, state: 'off', disclaimer: 'Risk.'}
-   ]
-  });
-  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
-  assert.equal(toggleAddon('spotify-librespot', true), true);
-  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+test('going back to a recent SoundCloud query shows its answer at once without asking again', async () => {
+ resetAddons();
+ const link = n => 'https://soundcloud.com/uploader/back-' + n, art = '/art/' + '7'.repeat(32) + '.jpg';
+ const sent = [];
+ let nextId = 500;
+ await withBridge({providerSearch: payload => { sent.push(payload.query); return ++nextId; }}, async () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  selectSource('soundcloud');
+  const answer = (query, tracks, failed = false) => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks, failed}});
+  const typed = async q => { setRoute({name: 'search', q}); resetProviderSearch(); viewSearch(q); await new Promise(resolve => setTimeout(resolve, 300)); };
+  await typed('inoqx');
+  answer('inoqx', [{identity: {soundCloud: link(1)}, title: 'Back One', artist: 'inoqx', durationMs: 1000}]);
+  onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: nextId, covers: [{index: 0, art_url: art}]}});
+  await typed('inoq');
+  answer('inoq', [{identity: {soundCloud: link(2)}, title: 'Back Two', artist: 'x', durationMs: 1000}]);
+  // Deleting the letter and typing it again: the first answer, with its cover, is on screen without a new request.
+  setRoute({name: 'search', q: 'inoqx'});
+  resetProviderSearch();
+  const back = viewSearch('inoqx');
+  assert.deepEqual(sent, ['inoqx', 'inoq']);
+  assert.match(back, /Back One/);
+  assert.doesNotMatch(back, /Searching SoundCloud/);
+  assert.ok(back.includes('src="' + art + '"'), 'the cover that arrived for the first answer comes back with it');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, ['inoqx', 'inoq'], 'no request goes out later either');
+  // A cover that arrives after typing on, before the next search goes out, still reaches the kept answer.
+  const keptId = nextId;
+  await typed('inoqx two');
+  answer('inoqx two', [{identity: {soundCloud: link(3)}, title: 'Back Three', artist: 'x', durationMs: 1000}]);
+  setRoute({name: 'search', q: 'inoqx tw'});
+  resetProviderSearch();
+  viewSearch('inoqx tw');
+  const late = '/art/' + '8'.repeat(32) + '.jpg';
+  onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: keptId + 1, covers: [{index: 0, art_url: late}]}});
+  assert.ok(!viewSearch('inoqx tw').includes(late), 'the page on screen is not touched');
+  setRoute({name: 'search', q: 'inoqx two'});
+  resetProviderSearch();
+  assert.ok(viewSearch('inoqx two').includes('src="' + late + '"'), 'going back shows the cover that came late');
+  sent.length = 0;
+  sent.push('inoqx', 'inoq');
+  // A failed answer is never kept: the same query asks again.
+  await typed('broken');
+  answer('broken', [], true);
+  await typed('broken');
+  assert.deepEqual(sent, ['inoqx', 'inoq', 'broken', 'broken']);
+  // Turning the add-on off forgets every kept answer.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'off'}]});
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.2.0', kind: 'provider', source: 'soundcloud', capabilities: ['search'], disclaimer: 'x', state: 'on'}]});
+  await typed('inoqx');
+  assert.equal(sent.at(-1), 'inoqx');
+  assert.equal(sent.length, 5);
  });
-
- // Check for update stays hidden when host lacks installAddon op.
- await withBridge({installAddon: undefined, setAddonEnabled: () => 1}, () => {
-  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.'}]});
-  assert.doesNotMatch(sectionHtml('accounts'), /Check for update/);
- });
+ setRoute({name: 'home'});
+ selectSource('all');
  resetAddons();
 });
 
-test('Keyboard focus moves to the add-on row while installing and returns to Check for update / Keep when idle', async () => {
+test('a SoundCloud song can be liked: the like is kept by its link and Liked songs credits and plays it', async () => {
  resetAddons();
- const prevDocQs = globalThis.document.querySelector;
- const focused = [];
+ const link = 'https://soundcloud.com/uploader/kept', id = 'sc.search.' + link, likedId = 'scLike:' + link;
+ const sent = [], prevLib = Lib.data;
+ loadLibrary({artists: [], albums: [], songs: [1, 2].map(n => ({id: 's' + n, title: 'Local ' + n, artistName: 'L', durationMs: 1000, identity: {local: 'l.' + String(n).repeat(32)}})), playlists: []});
+ Lib.songs.set(id, {id, transient: true, providerSearch: true, providerSource: 'soundcloud', title: 'Kept', artistName: 'Up & Co', albumName: '', durationMs: 90000, art: '/art/' + 'a'.repeat(32) + '.jpg', identity: {soundCloud: link}, sc: {link, sound: null}});
+ try {
+  await withBridge({addSoundCloudLink: p => { sent.push(['link', p.permalink]); return 1; }, playNow: p => { sent.push(['playNow', p.track.title]); return 1; }, playNext: p => { sent.push(['playNext', p.track.title]); return 1; }}, () => {
+   toggleLike(id);
+   assert.equal(isLikedSong(id), true);
+   assert.deepEqual({...store.scLikes[link], likedAt: 0}, {title: 'Kept', artist: 'Up & Co', durationMs: 90000, likedAt: 0});
+   // The search result goes with the search; the liked song stays, with the cover it had.
+   Lib.songs.delete(id);
+   const html = viewLiked({name: 'liked'});
+   assert.ok(html.includes('data-song="' + likedId + '"'));
+   assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
+   assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span><span data-artist-name="Up &amp; Co" data-artist-source="soundcloud">Up &amp; Co<\/span>/);
+   // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
+   const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
+   A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
+   A.playList([likedId, local[0].id, local[1].id], 0, null);
+   assert.deepEqual(sent, [['link', link], ['playNow', local[0].title], ['playNext', local[1].title]]);
+   onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
+   // The row shows as playing though the queue has its own id for the song.
+   Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});
+   const marks = new Map(), row = song => ({dataset: {song}, classList: {toggle: (c, on) => marks.set(song, on)}});
+   const list = [likedId, 'scLike:https://soundcloud.com/uploader/other'].map(row), all = document.querySelectorAll, cur = S.cur;
+   document.querySelectorAll = sel => sel === '[data-song]' ? list : [];
+   S.cur = {key: 77, song: 'sc.77'};
+   try { markPlaying(); } finally { document.querySelectorAll = all; S.cur = cur; Lib.songs.delete('sc.77'); }
+   assert.deepEqual([...marks.values()], [true, false]);
+   toggleLike(likedId);
+   assert.deepEqual(store.scLikes, {});
+  });
+ } finally { Lib.songs.delete(id); Lib.songs.delete(likedId); delete store.scLikes[link]; if (prevLib) loadLibrary(prevLib); }
+});
+
+test('All sources includes SoundCloud add-on tracks, merges duplicates with both logos, and keeps local results on error', async () => {
+ resetAddons();
+ const prevLib = Lib.data;
+ loadLibrary({
+  artists: [{id: 'ar1', name: 'Synth Rider', avatar: ['#2A2620', '#3A352C', '#4A4438']}],
+  albums: [{id: 'al1', title: 'Midnight', artistId: 'ar1', year: 2024, cover: ['sunset', '#2A2620', '#3A352C', '#4A4438']}],
+  songs: [{id: 's1', title: 'Neon Highway', artistId: 'ar1', albumId: 'al1', durationMs: 200000}],
+  playlists: []
+ });
+ setRoute({name: 'search', q: 'neon'});
+ const sent = [];
+ let nextId = 50;
  try {
   await withBridge({
-   installAddon: () => 1,
-   uninstallAddon: () => 2,
-   setAddonEnabled: () => 3
-  }, () => {
-   onAddons({
-    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]
-   });
-   assert.match(sectionHtml('accounts'), /data-addon-row="soundcloud-web" tabindex="-1"/);
+   providerSearch: payload => { sent.push(payload); return ++nextId; },
+   addSoundCloudLink: () => 1
+  }, async () => {
+   // With no add-on on, All sources sends no providerSearch request.
+   selectSource('all');
+   const withoutAddon = viewSearch('neon');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, []);
+   assert.match(withoutAddon, /Neon Highway/);
 
-   globalThis.document.querySelector = sel => {
-    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
-    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
-    if (sel.includes('data-act="cancelUninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('keep')};
-    return prevDocQs.call(globalThis.document, sel);
-   };
-
-   // Trigger Check for update -> host reports installing -> focus lands on row.
-   assert.equal(installAddon('soundcloud-web'), true);
+   // Turn SoundCloud add-on on and search All sources.
    onAddons({
-    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]
+    addons: [{
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
    });
-   // Host returns to idle with upToDate -> focus returns to Check for update button.
-   onAddons({
-    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]
-   });
-   // Arming uninstall right after moves focus to Keep.
-   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+   sent.length = 0;
+   resetProviderSearch();
+   const loadingAll = viewSearch('neon');
+   // Local results still show while SoundCloud is loading.
+   assert.match(loadingAll, /Neon Highway/);
+   assert.match(loadingAll, /Searching SoundCloud\.\.\./);
 
-   assert.deepEqual(focused, ['row', 'install', 'keep']);
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'soundcloud', query: 'neon'}]);
+
+   // Return one matching song (merges with local s1: same title/artist/duration) and one SoundCloud-only song.
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'soundcloud',
+     query_id: nextId,
+     tracks: [
+      {
+       identity: {soundCloud: 'https://soundcloud.com/synth/neon-highway'},
+       title: 'Neon Highway',
+       artist: 'Synth Rider',
+       durationMs: 201000
+      },
+      {
+       identity: {soundCloud: 'https://soundcloud.com/synth/neon-rain'},
+       title: 'Neon Rain',
+       artist: 'Cloud DJ',
+       durationMs: 180000
+      }
+     ],
+     failed: false
+    }
+   });
+   const merged = viewSearch('neon');
+   // Merged song carries both SoundCloud and local logos in play order, and tab count reflects 2 songs (1 merged + 1 SC-only).
+   assert.match(merged, /Plays from SoundCloud\. Also on this computer/);
+   assert.match(merged, /Neon Rain/);
+   assert.match(merged, /data-tab="songs"[^>]*>Songs<span>2<\/span>/);
+
+   // Provider tracks must not leak into Local-only search.
+   selectSource('local');
+   const localOnly = viewSearch('neon');
+   assert.match(localOnly, /Neon Highway/);
+   assert.doesNotMatch(localOnly, /Neon Rain/);
+
+   // SoundCloud failure in All sources keeps local results visible. ("neon" itself is answered from the recent answers.)
+   selectSource('all');
+   resetProviderSearch();
+   setRoute({name: 'search', q: 'neon high'});
+   viewSearch('neon high');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: true}});
+   const failedAll = viewSearch('neon high');
+   assert.match(failedAll, /Neon Highway/);
+   assert.match(failedAll, /Could not reach SoundCloud\./);
   });
  } finally {
-  globalThis.document.querySelector = prevDocQs;
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+  if (prevLib) loadLibrary(prevLib);
+ }
+});
+
+test('Non-SoundCloud add-on search (Spotify) renders standard results and merges into All sources', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'midnight city'});
+ const sent = [];
+ let nextId = 200;
+ try {
+  await withBridge({
+   providerSearch: payload => { sent.push(payload); return ++nextId; }
+  }, async () => {
+   onAddons({
+    addons: [{
+     id: 'spotify-librespot',
+     name: 'Spotify (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'spotify',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   selectSource('spotify');
+   const loading = viewSearch('midnight city');
+   assert.match(loading, /Searching Spotify\.\.\./);
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight city'}]);
+   const spotifyId = nextId;
+
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'spotify',
+     query_id: spotifyId,
+     tracks: [
+      {
+       identity: {spotify: '4uLU6hMCjMI75M1A2tKUQC'},
+       title: 'Midnight City',
+       artist: 'M83',
+       album: 'Hurry Up',
+       durationMs: 243000
+      },
+      {
+       identity: {spotify: '7GhIk7Il098yCjg4BQjzvb'},
+       title: 'Midnight City (Live)',
+       artist: 'M83',
+       durationMs: 255000
+      }
+     ],
+     failed: false
+    }
+   });
+   const done = viewSearch('midnight city');
+   assert.match(done, /<h2>Top result<\/h2>/);
+   assert.match(done, /Midnight City/);
+   assert.match(done, /M83/);
+   assert.match(done, /Midnight City \(Live\)/);
+   assert.match(done, /4:15/);
+   assert.doesNotMatch(done, /No results for/);
+   assert.doesNotMatch(done, /data-act="like"/);
+
+   // All sources shows the Spotify tracks too, straight from the recent answer to the same query.
+   sent.length = 0;
+   selectSource('all');
+   const allHtml = viewSearch('midnight city');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, []);
+   assert.match(allHtml, /Midnight City/);
+   assert.match(allHtml, /aria-label="Spotify"/);
+   // A new query in All sources asks Spotify.
+   viewSearch('midnight');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   assert.deepEqual(sent, [{source: 'spotify', query: 'midnight'}]);
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'spotify',
+     query_id: nextId,
+     tracks: [{
+      identity: {spotify: '4uLU6hMCjMI75M1A2tKUQC'},
+      title: 'Midnight City',
+      artist: 'M83',
+      durationMs: 243000
+     }],
+     failed: false
+    }
+   });
+   assert.match(viewSearch('midnight'), /Midnight City/);
+  });
+ } finally {
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('Transient provider search songs are evicted on replacement, reset, and library reload without touching queued SoundCloud items', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'alpha'});
+ let nextId = 300;
+ try {
+  await withBridge({
+   providerSearch: () => ++nextId
+  }, async () => {
+   onAddons({
+    addons: [{
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   // Add a real queued SoundCloud item to verify it survives eviction and library reloads.
+   Lib.songs.set('sc.queued-1', {
+    id: 'sc.queued-1',
+    title: 'Queued SC Track',
+    artistName: 'Uploader',
+    sc: {link: 'https://soundcloud.com/u/queued-1', sound: null}
+   });
+
+   selectSource('soundcloud');
+   viewSearch('alpha');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'soundcloud',
+     query_id: nextId,
+     tracks: [{
+      identity: {soundCloud: 'https://soundcloud.com/u/alpha-1'},
+      title: 'Alpha One',
+      artist: 'Artist A',
+      durationMs: 120000
+     }],
+     failed: false
+    }
+   });
+   viewSearch('alpha');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), true);
+
+   // Replacing the search with a new query evicts the old transient search song.
+   setRoute({name: 'search', q: 'beta'});
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/alpha-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({
+    op: 'providerSearchResults',
+    payload: {
+     source: 'soundcloud',
+     query_id: nextId,
+     tracks: [{
+      identity: {soundCloud: 'https://soundcloud.com/u/beta-1'},
+      title: 'Beta One',
+      artist: 'Artist B',
+      durationMs: 130000
+     }],
+     failed: false
+    }
+   });
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), true);
+
+   // loadLibrary() must not preserve transient provider search songs, while keeping queued sc.<entry> items.
+   loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+
+   // Re-populate and verify resetProviderSearch() evicts transient search songs too.
+   viewSearch('beta');
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), true);
+   resetProviderSearch();
+   assert.equal(Lib.songs.has('sc.search.https://soundcloud.com/u/beta-1'), false);
+   assert.equal(Lib.songs.has('sc.queued-1'), true);
+  });
+ } finally {
+  Lib.songs.delete('sc.queued-1');
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('Provider browse receiver handles providerArtist and providerCollection via onBridge', async () => {
+ resetAddons();
+ const sent = [];
+ let nextId = 400;
+ try {
+  await withBridge({
+   providerArtist: payload => { sent.push(['artist', payload]); return ++nextId; },
+   providerCollection: payload => { sent.push(['collection', payload]); return ++nextId; }
+  }, () => {
+   onAddons({
+    addons: [{
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.2',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search', 'resolve', 'browse'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }]
+   });
+
+   assert.equal(canProviderBrowse('soundcloud'), true);
+   assert.equal(canProviderBrowse('apple'), false);
+
+   const artistEntry = requestProviderArtist('soundcloud', 'https://soundcloud.com/uploader');
+   assert.equal(artistEntry.state, 'loading');
+   const artistId = nextId;
+   assert.deepEqual(sent[0], ['artist', {source: 'soundcloud', ref: 'https://soundcloud.com/uploader'}]);
+
+   // Stale query_id is ignored.
+   onBridge({
+    op: 'providerArtist',
+    payload: {
+     source: 'soundcloud',
+     query_id: 999,
+     artist: {id: 'soundcloud:users:1', name: 'Wrong', permalink: 'https://soundcloud.com/wrong'},
+     tracks: [],
+     collections: [],
+     failed: false
+    }
+   });
+   assert.equal(providerArtistState('soundcloud', 'https://soundcloud.com/uploader').state, 'loading');
+
+   onBridge({
+    op: 'providerArtist',
+    payload: {
+     source: 'soundcloud',
+     query_id: artistId,
+     artist: {id: 'soundcloud:users:42', name: 'Uploader', permalink: 'https://soundcloud.com/uploader'},
+     tracks: [{identity: {soundCloud: 'https://soundcloud.com/uploader/song'}, title: 'Song', artist: 'Uploader'}],
+     collections: [{id: 'soundcloud:playlists:7', title: 'EP', kind: 'ep', artist: 'Uploader', permalink: 'https://soundcloud.com/uploader/sets/ep'}],
+     failed: false
+    }
+   });
+   const artistDone = providerArtistState('soundcloud', 'https://soundcloud.com/uploader');
+   assert.equal(artistDone.state, 'done');
+   assert.equal(artistDone.artist.name, 'Uploader');
+   assert.equal(artistDone.tracks.length, 1);
+   assert.equal(artistDone.collections.length, 1);
+
+   const colEntry = requestProviderCollection('soundcloud', 'https://soundcloud.com/uploader/sets/ep');
+   assert.equal(colEntry.state, 'loading');
+   const colId = nextId;
+   onBridge({
+    op: 'providerCollection',
+    payload: {
+     source: 'soundcloud',
+     query_id: colId,
+     collection: {id: 'soundcloud:playlists:7', title: 'EP', kind: 'ep', artist: 'Uploader', permalink: 'https://soundcloud.com/uploader/sets/ep'},
+     tracks: [{identity: {soundCloud: 'https://soundcloud.com/uploader/song'}, title: 'Song', artist: 'Uploader'}],
+     failed: false
+    }
+   });
+   const colDone = providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/ep');
+   assert.equal(colDone.state, 'done');
+   assert.equal(colDone.collection.title, 'EP');
+   assert.equal(colDone.tracks.length, 1);
+
+   const retryCol = requestProviderCollection('soundcloud', 'https://soundcloud.com/uploader/sets/missing');
+   assert.equal(retryCol.state, 'loading');
+   onBridge({
+    op: 'providerCollection',
+    payload: {source: 'soundcloud', query_id: nextId, tracks: [], failed: true}
+   });
+   assert.equal(providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/missing').state, 'failed');
+  });
+ } finally {
+  resetAddons();
+ }
+ assert.equal(providerArtistState('soundcloud', 'https://soundcloud.com/uploader'), null);
+ assert.equal(providerCollectionState('soundcloud', 'https://soundcloud.com/uploader/sets/ep'), null);
+});
+
+test('Add-on songs play and queue from the standard results, and take the length the add-on reports while playing', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'night'});
+ const track = {identity: {addon: {source: 'spotify', id: 'spotify:track:abc'}}, title: 'Night <Drive>', artist: 'Band'};
+ let requestId = 700;
+ try {
+  await withBridge({providerSearch: () => ++requestId}, async () => {
+   onBridge({op: 'addons', payload: {addons: [{
+    id: 'spotify-librespot', name: 'Spotify', version: '0.1.0', source: 'spotify', capabilities: ['search', 'play'], disclaimer: 'Risk.', state: 'on'
+   }]}});
+   selectSource('spotify');
+   viewSearch('night');
+   await new Promise(resolve => setTimeout(resolve, 300));
+   onBridge({op: 'providerSearchResults', payload: {source: 'spotify', query_id: requestId, tracks: [track], failed: false}});
+   const html = viewSearch('night');
+   assert.match(html, /aria-label="Play Night &lt;Drive&gt;"/);
+   assert.match(html, /data-act="rowMore"/);
+   assert.doesNotMatch(html, /data-act="like"/);
+   const id = /data-song="([^"]+)"/.exec(html)[1];
+   assert.deepEqual(metaOf(id).identity, track.identity);
+   assert.equal(likeableSong(id), false);
+   assert.equal(playlistableSong(id), false);
+   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+
+   assert.equal(Lib.songs.get(id).durationMs, 0);
+   onBridge({op: 'snapshot', payload: {state: 'open', playing: true, current: {entry: {id: 'e1', track: {...track, durationMs: 181000}}}}});
+   assert.equal(curSong().id, id);
+   assert.equal(curSong().durationMs, 181000);
+  });
+ } finally {
+  onBridge({op: 'snapshot', payload: {state: 'open'}});
+  selectSource('all');
   resetAddons();
  }
 });

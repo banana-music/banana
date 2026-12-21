@@ -15,11 +15,11 @@
 //! 3. The songs that are left join Up next as one run in playlist order. Each is an entry of its own link, so playing,
 //!    ending and handing over to the next song work exactly as for a single pasted track.
 
-use super::{Router, is_local_art};
+use super::{Router, is_local_art, keep_the_later_choice};
 use banana_api::soundcloud::{self, OEmbedFetcher, Permalink};
 use banana_core::{
     ids::TrackIdentity,
-    session::{Command, Input, SoundCloudSong},
+    session::{Command, SoundCloudPlacement, SoundCloudSong},
     track::{PlainText, TrackMeta},
 };
 use banana_ipc::{
@@ -80,6 +80,15 @@ pub enum Listing {
     },
 }
 
+/// The playlist the shell is listing: what was asked, and what its answer must still match.
+pub(super) struct Waiting {
+    id: u32,
+    epoch: u64,
+    permalink: Permalink,
+    placement: SoundCloudPlacement,
+    plays: u64,
+}
+
 /// What the router does with a [`Listing`].
 #[derive(Debug)]
 pub enum Listed {
@@ -95,6 +104,8 @@ pub enum Listed {
 #[derive(Debug)]
 pub struct PlaylistRequest {
     epoch: u64,
+    placement: SoundCloudPlacement,
+    plays: u64,
     permalink: Permalink,
     total: u32,
     members: Vec<Member>,
@@ -104,6 +115,7 @@ pub struct PlaylistRequest {
 #[derive(Debug)]
 pub struct ResolvedPlaylist {
     epoch: u64,
+    plays: u64,
     command: Option<Command>,
     summary: Outbound,
 }
@@ -132,6 +144,7 @@ impl PlaylistRequest {
         if self.members.is_empty() {
             return ResolvedPlaylist {
                 epoch: self.epoch,
+                plays: self.plays,
                 command: None,
                 summary: Outbound::Error {
                     code: IpcError::SoundCloudLookupFailed,
@@ -222,9 +235,11 @@ impl PlaylistRequest {
         skipped.truncate(MAX_SOUNDCLOUD_SKIPPED);
         ResolvedPlaylist {
             epoch: self.epoch,
+            plays: self.plays,
             command: (!songs.is_empty()).then_some(Command::QueueSoundCloudPlaylist {
                 title: playlist_title,
                 songs,
+                placement: self.placement,
             }),
             summary: Outbound::SoundCloudPlaylist {
                 queued,
@@ -241,11 +256,17 @@ impl Router {
     /// The playlist link the page asked for, once, for the shell to list. The lookup holds the one-link slot until the
     /// playlist is settled.
     pub fn take_soundcloud_list(&mut self) -> Option<ListRequest> {
-        let permalink = self.soundcloud.list_request.take()?;
+        let (permalink, placement, plays) = self.soundcloud.list_request.take()?;
         self.soundcloud.in_flight = true;
         self.soundcloud.last_list = self.soundcloud.last_list.wrapping_add(1).max(1);
         let id = self.soundcloud.last_list;
-        self.soundcloud.listing = Some((id, self.soundcloud.epoch, permalink.clone()));
+        self.soundcloud.listing = Some(Waiting {
+            id,
+            epoch: self.soundcloud.epoch,
+            permalink: permalink.clone(),
+            placement,
+            plays,
+        });
         Some(ListRequest { id, permalink })
     }
 
@@ -263,12 +284,10 @@ impl Router {
         let id = match &listing {
             Listing::Failed { id } | Listing::Members { id, .. } => *id,
         };
-        let Some((waiting, epoch, permalink)) = self.soundcloud.listing.take_if(|l| l.0 == id)
-        else {
+        let Some(waiting) = self.soundcloud.listing.take_if(|waiting| waiting.id == id) else {
             return Listed::Ignore;
         };
-        debug_assert_eq!(waiting, id);
-        if epoch != self.soundcloud.epoch {
+        if waiting.epoch != self.soundcloud.epoch {
             // The page started over (a sign-out): this answer is for nobody.
             self.soundcloud.in_flight = false;
             return Listed::Ignore;
@@ -281,8 +300,10 @@ impl Router {
                 }])
             }
             Listing::Members { total, members, .. } => Listed::Resolve(PlaylistRequest {
-                epoch,
-                permalink,
+                epoch: waiting.epoch,
+                placement: waiting.placement,
+                plays: waiting.plays,
+                permalink: waiting.permalink,
                 total,
                 members,
             }),
@@ -295,13 +316,16 @@ impl Router {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if let Some(command) = result.command {
+        if let Some(mut command) = result.command {
+            if result.plays != self.soundcloud.plays {
+                keep_the_later_choice(&mut command);
+            }
             if self.session.validate(&command).is_err() {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];
             }
-            out.extend(self.apply(Input::Command(command)).0);
+            out.extend(self.queue_resolved_link(command));
         }
         out.push(result.summary);
         out
@@ -379,7 +403,7 @@ mod tests {
     fn listed(router: &mut Router, total: u32, members: Vec<Member>) -> Listed {
         assert!(
             router
-                .relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap()))
+                .relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()))
                 .is_empty()
         );
         assert!(
@@ -466,7 +490,7 @@ mod tests {
         // The slot is free again for the next link.
         assert!(
             router
-                .relay(Inbound::AddSoundCloudLink(link("a/b")))
+                .relay(Inbound::AddSoundCloudLink(link("a/b"), Default::default()))
                 .is_empty()
         );
     }
@@ -579,12 +603,12 @@ mod tests {
     #[test]
     fn only_the_answer_waited_for_counts_and_a_failed_listing_frees_the_slot() {
         let mut router = router();
-        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap()));
+        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()));
         let request = router.take_soundcloud_list().unwrap();
         // Busy while the shell lists it.
         assert!(matches!(
             router
-                .relay(Inbound::AddSoundCloudLink(link("a/b")))
+                .relay(Inbound::AddSoundCloudLink(link("a/b"), Default::default()))
                 .as_slice(),
             [Outbound::Error {
                 code: IpcError::SoundCloudLookupBusy
@@ -610,7 +634,7 @@ mod tests {
         ));
         assert!(
             router
-                .relay(Inbound::AddSoundCloudLink(link("a/b")))
+                .relay(Inbound::AddSoundCloudLink(link("a/b"), Default::default()))
                 .is_empty()
         );
     }
@@ -618,7 +642,7 @@ mod tests {
     #[test]
     fn a_playlist_answer_cannot_cross_a_sign_out() {
         let mut router = router();
-        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap()));
+        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()));
         let request = router.take_soundcloud_list().unwrap();
         router.relay(Inbound::SignOut);
         assert!(matches!(
@@ -660,6 +684,7 @@ mod tests {
                     .relay(Inbound::Command(Command::QueueSoundCloudPlaylist {
                         title: None,
                         songs: vec![song.clone()],
+                        placement: Default::default(),
                     }))
                     .as_slice(),
                 [Outbound::Error {

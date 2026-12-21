@@ -2272,6 +2272,7 @@ fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() 
         Command::QueueSoundCloudPlaylist {
             title: Some(PlainText::sanitize("Mix")),
             songs: (1..=3).map(soundcloud_song).collect(),
+            placement: Default::default(),
         },
     );
     // Playlist order, ahead of the older pick, then the rest of the queue.
@@ -2306,6 +2307,7 @@ fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() 
         Command::QueueSoundCloudPlaylist {
             title: None,
             songs: vec![soundcloud_song(9)],
+            placement: Default::default(),
         },
     );
     assert_eq!(
@@ -2318,7 +2320,39 @@ fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() 
         Command::QueueSoundCloudPlaylist {
             title: None,
             songs: Vec::new(),
+            placement: Default::default(),
         },
     );
     assert_eq!(s.resume_revision(), before);
+    // To the end of the queue: behind everything, in playlist order, and one Undo step.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    let held = titles(&upcoming).len();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (21..=22).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::End,
+        },
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[held..], ["Song 21", "Song 22"]);
+    undo(&mut s, UndoScope::Global);
+    assert_eq!(s.queue.upcoming().count(), held);
+    // Play now: the first starts, the rest go ahead of the queue.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: (31..=33).map(soundcloud_song).collect(),
+            placement: SoundCloudPlacement::Now,
+        },
+    );
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().track.title.as_str(),
+        "Song 31"
+    );
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming)[..2], ["Song 32", "Song 33"]);
+    assert_eq!(upcoming.len(), held + 2);
 }

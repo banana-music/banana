@@ -219,7 +219,7 @@ test('the shortcut sheet opens, refuses a second copy and closes through its dia
  assert.equal(d.open, false);
 });
 
-test('the L shortcut likes Apple catalog songs on this PC and leaves SoundCloud and unresolved entries alone', () => {
+test('the L shortcut likes Apple catalog and SoundCloud songs on this PC and leaves unresolved entries alone', () => {
  const catalog = 'shortcut-like-43', appleId = 'apple:' + catalog, uploadId = 'apple:shortcut-upload-43', scId = 'sc:shortcut-43';
  const oldCur = S.cur;
  try {
@@ -240,7 +240,12 @@ test('the L shortcut likes Apple catalog songs on this PC and leaves SoundCloud 
 
   Lib.songs.set(scId, { id: scId, sc: { link: 'https://soundcloud.com/a/b' }, title: 'SoundCloud item' });
   S.cur = { key: 3, song: scId };
-  assert.equal(likeCurrentShortcut(), false, 'SoundCloud items have no like');
+  assert.equal(likeCurrentShortcut(), true);
+  assert.equal(store.scLikes['https://soundcloud.com/a/b'].title, 'SoundCloud item');
+  assert.equal(likeCurrentShortcut(), true);
+  assert.deepEqual(store.scLikes, {});
+  Lib.songs.set(scId, { id: scId, sc: { link: 'https://soundcloud.com/a/sets/b' }, title: 'SoundCloud playlist' });
+  assert.equal(likeCurrentShortcut(), false, 'a playlist is not a song');
  } finally {
   S.cur = oldCur;
   for (const id of [appleId, uploadId, scId]) Lib.songs.delete(id);

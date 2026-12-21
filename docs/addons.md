@@ -12,7 +12,8 @@ The code is in `crates/banana-addon` (manifest, discovery, saved choices, protoc
     addon.json        the manifest (required)
     <files>           the add-on's own files, for example bin\my-addon.exe
 %LOCALAPPDATA%\Banana\addons.json   which add-ons are on, with the pinned hash of each,
-                                    and which ones were ever on (so they may have a sandbox)
+                                    which ones were ever on (so they may have a sandbox), and the
+                                    hash of each official add-on that Banana installed itself
 ```
 
 - The folder name must equal the manifest's `id`. Loose files and folders without a manifest are ignored.
@@ -29,18 +30,34 @@ Banana has a built-in list of the add-ons it can install:
 | `soundcloud-web` | `banana-music/banana-soundcloud` | `soundcloud` |
 | `spotify-librespot` | `banana-music/banana-spotify` | `spotify` |
 
-The page names an add-on by id only. No repository or address comes from the page. Nothing is fetched until the user asks for an install or update, and there is no background check. One install runs at a time, on its own thread:
+The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts. The only other network use is the update check described below. One install runs at a time, on its own thread:
 
 1. Banana asks GitHub for the newest release of the repository. It says nothing about itself beyond the user agent `Banana`. A repository without a release shows `notPublished`, which is a normal state.
 2. It downloads the file list `banana-addon.json` and its signature, and checks the signature with the key built into Banana before it reads the list.
 3. It stops here when there is nothing to do: every listed file is already installed with the listed content, or the installed version is later than the release's. An install never goes back to an older version.
 4. It downloads each listed file into a temporary folder, checking its size and SHA-256 as it arrives.
-5. It checks that folder like any add-on. The manifest's id, version and source must match the list and Banana's own entry.
+5. It checks that folder like any add-on. The manifest's id, version and source must match the list and Banana's own entry. A manifest that matches the signed list but that this Banana cannot read (a newer schema, a capability or field it does not know) ends in `newerSchema`, shown as "Needs a newer version of Banana", and nothing is replaced.
 6. It stops the add-on if it runs, moves the old folder aside and moves the new one into place. If the move fails, the old folder is put back.
 
 Release files are fetched over HTTPS from the repository's release addresses, with at most 3 redirects, each to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. Banana gives up after 15 seconds without a connection, 60 seconds without data or 10 minutes in all.
 
-A newly installed add-on is off. After any update, an add-on that was on shows `changed` and does not run until the user turns it on again, even when the executable is the same, because other files may have changed. When there was nothing to do, the card gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the card. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+### What an install turns on
+
+Clicking **Install** on an official add-on that is not installed also turns it on, and clicking **Update** on one that was on keeps it on. Banana does this only after the signature, size, SHA-256 and manifest checks above have passed, only for an official id, and only for that click. It pins the new executable's hash in `addons.json` the way turning an add-on on does. An update of an add-on that was off leaves it off. Files that change any other way (edited by hand, replaced by something else) still show `changed` at the next start and do not run until the user turns the add-on on again. A manual add-on, one copied in by hand, is never turned on by an install.
+
+An official id in Banana's list does not prove that a folder is the official add-on, because anyone can copy a folder with that id. So after an install or update passes its checks, Banana saves two hashes from the signed list under `verified` in `addons.json`, whether or not the install turned the add-on on: the executable's, and one digest of every file's path and SHA-256. Uninstall removes them.
+
+Every time the add-on starts, before its process exists, Banana reads every file in its folder again. It counts as installed from a signed release (`Addons::is_verified`) only if that folder held exactly those files, none changed, missing or added, and the pinned hash is the recorded executable's. A library put beside the program is enough to fail, because Windows would load it with the program. So are a file the add-on or anything else wrote into its folder later (the sandbox only lets the add-on read it), a folder copied in by hand, and an add-on installed before Banana kept this record. Such an add-on still starts as long as its executable matches the pin. Files changed while it is running are checked at the next start.
+
+**Reinstall** is how an existing install gets the record; the row offers it for a working official add-on that has none. When the folder holds exactly the newest release's files, and no others, Banana records it without downloading them again and restarts the add-on. Otherwise it replaces the folder with a fresh download. A version on disk later than the newest release is left alone and gets no record. The page still lists a copied official id as official; anything reserved for the official add-on, such as being handed a sign-in session, must ask `is_verified`, not the id.
+
+When there was nothing to do, the add-on gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the add-on. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+
+### Looking for updates
+
+Once per launch, on a thread of its own, Banana looks at the newest release of each installed official add-on. It reads the signed file list and the manifest file the list names, checks both against the list, and goes no further: it downloads no program, installs nothing and starts nothing. When the release is newer than the installed version and its manifest is one this Banana can read, the add-on's entry in `addons` carries `update: true`, and the row shows **Update**. A release that is the same version, older, or needs a newer Banana is not offered, even when the files on disk differ from the same version; **Reinstall** puts the release's files back. It is in the More menu of an official add-on that is off, changed or stopped, and is the main button of one that cannot be loaded. Being offline, rate limited or any other failure is silent; the next launch tries again. Only an installed official add-on is looked up, so with none installed Banana still makes no add-on request.
+
+Debug builds also have a **Check for update** button on the Accounts page. The host tells the page with `can_check_updates: true` on the `addons` message and answers the `checkAddonUpdates` operation only when it is a debug build. This check reports its result on the add-on (`upToDate`, or a problem code). Release builds never send the flag and refuse the operation.
 
 ## Uninstalling
 
@@ -78,17 +95,17 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `version` | 1 to 20 characters of letters, digits, `.`, `+` and `-`. |
 | `kind` | `"provider"`. `"theme"` is reserved for later. |
 | `description` | Optional, at most 300 characters. |
-| `disclaimer` | Required, 1 to 600 characters. Settings always shows it next to the switch. |
+| `disclaimer` | Required, 1 to 600 characters. Settings always shows it on the add-on's row. |
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
-| `provider.capabilities` | One or more of `search`, `resolve`, `play` and `account`. Banana uses only `search` today. |
+| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `play`, `account` and `catalogSearch`. `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). Banana uses all but `resolve` today. |
 
 Banana cleans every text field before the page sees it, and the page draws it as plain text.
 
 ## Turning an add-on on
 
-A newly found add-on is off, and nothing from it runs. When the user turns it on in Settings, Banana checks the manifest, hashes the executable (SHA-256), saves the hash in `addons.json` and starts that file. Before every later start Banana hashes the file again. If it changed, the add-on stays off with the state `changed` until the user turns it on again, which pins the new hash.
+A newly found add-on that was copied in by hand is off, and nothing from it runs. An official add-on is turned on by the user's own Install click instead (see What an install turns on). When the user turns it on in Settings, Banana checks the manifest, hashes the executable (SHA-256), saves the hash in `addons.json` and starts that file. Before every later start Banana hashes the file again. If it changed, the add-on stays off with the state `changed` until the user turns it on again, which pins the new hash.
 
 Turning an add-on off removes its entry and stops its process.
 
@@ -107,7 +124,7 @@ Nothing from an add-on runs in the page. The page only gets tracks and states th
 
 - Banana starts each add-on that is on after the main window's page has loaded, one at a time.
 - Banana sends `hello`. The add-on must answer `hello` within 5 seconds, with `protocol: 1` and capabilities that its manifest also lists. Otherwise Banana stops it, and Settings says it did not start.
-- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an `account` answer), Banana stops it. Banana does not restart it on its own. The user turns it off and on again.
+- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an answer of the wrong kind), Banana stops it. Banana does not restart it on its own. The user turns it off and on again.
 - Banana reads standard error and throws it away.
 - When Banana quits it sends `shutdown`, waits up to one second, then ends the process.
 
@@ -123,9 +140,15 @@ Banana to the add-on:
 |---|---|---|
 | `hello` | `protocol: 1`, `banana` (Banana's version) | `hello` |
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
+| `catalogSearch` | `id`, `query` (1 to 120 bytes); only to an add-on that lists `catalogSearch` | `catalog` or `error` |
+| `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
+| `play` | `id`, `track` (the add-on's track id), `positionMs` | `playback` events, or `error` |
+| `pause`, `resume`, `stop` | `id` | `playback` events |
+| `seek` | `id`, `positionMs` | `playback` events |
+| `volume` | `id`, `percent` (0 to 100) | none |
 | `shutdown` | none | none; exit |
 
-`resolve` and `account` requests, and `play`, are reserved for later add-ons.
+The `resolve` request is reserved for later add-ons.
 
 The add-on to Banana:
 
@@ -133,9 +156,70 @@ The add-on to Banana:
 |---|---|
 | `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters) |
 | `results` | `id`, `tracks` (at most 50) |
+| `catalog` | `id`, `artists` and `collections` (at most 10 each, see below) |
+| `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode` |
+| `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported` or `failed`; optional `retryAfterMs` |
 
-`id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on. A newer search then waits, and replaces an older one that is still waiting. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
+#### Artists and albums of a search (`catalogSearch`)
+
+An add-on whose manifest and `hello` list `catalogSearch` (next to `search`) is asked for the artists and for the albums and playlists of a query in a request of its own. Banana sends it right after the `search` for the tracks, with another `id`:
+
+```json
+{"type": "search", "id": 7, "query": "inoqx"}
+{"type": "catalogSearch", "id": 8, "query": "inoqx"}
+```
+
+```json
+{"type": "catalog", "id": 8,
+ "artists": [
+   {"id": "soundcloud:users:12345", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+    "avatarUrl": "https://i1.sndcdn.com/avatars-abc-large.jpg", "followersCount": 1200, "trackCount": 40,
+    "verified": false}
+ ],
+ "collections": [
+   {"id": "soundcloud:playlists:678", "title": "INOQX LOST FILES 1", "kind": "album", "artist": "inoqx",
+    "permalink": "https://soundcloud.com/inoqx/sets/lost-files-1", "artworkUrl": "https://i1.sndcdn.com/artworks-xyz-large.jpg",
+    "releaseYear": "2025", "trackCount": 8}
+ ]}
+```
+
+- **The tracks never wait for it.** The add-on must work on both requests at the same time and send each answer as soon as it is ready, in either order. It must not hold back `results` to add anything, and `results` carries tracks only.
+- Banana keeps at most one `catalogSearch` out per add-on, in a place of its own next to the 4 other requests. A newer one waits for the answer and replaces an older one that is still waiting. A slow `catalogSearch` never holds up a `search`.
+- Both lists are always present, may be empty, and are at most 10 long, in the add-on's own order of relevance. When only part of it could be found, the add-on sends that part. It answers `error` when nothing could be asked. Banana then keeps the tracks and offers to try the artists and albums again.
+- Each artist has the fields of the `artist` answer's `artist`, and each collection those of its `collections` entries, with the same checks: `id`, `name` or `title`, `kind` (`album`, `ep`, `single` or `playlist`), `artist` and `permalink` are required, the rest optional, and an unknown field breaks the protocol. A SoundCloud `permalink` must be a profile (`https://soundcloud.com/<user>`) or a set (`https://soundcloud.com/<user>/sets/<slug>`); an item that fails a check is left out. Banana does not show `description` or `location` in search.
+- An add-on that does not list `catalogSearch` is never sent one and works as before. A Banana that does not know `catalogSearch` refuses the manifest (Settings says it needs a newer Banana), and its update check never offers such a release.
+- Pictures follow the track covers' rules: only SoundCloud's picture hosts, fetched by Banana, never by the page.
+
+`id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on, not counting one `catalogSearch`, and at most one of them a search. A newer search waits until the one out is answered or times out, and replaces an older one that is still waiting, which is answered as failed. An add-on may work through its searches in turn, so this way a search the user already typed past never holds up the newest one for longer than the search that is already out. A `catalogSearch` is the exception: it runs next to the search, and a `search` must be answered even while a `catalogSearch` is stalled. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
+
+### Accounts and signing in
+
+Banana asks an add-on with the `account` capability for `status` after its `hello`. Settings then shows whether the user is signed in on the service's row, with a Connect or Disconnect button. With no `account` capability the row only says Installed, and no Connect button shows.
+
+A sign-in starts the service's own browser or device step, so the add-on never sees the user's password in Banana:
+
+1. The user clicks Connect and Banana sends `signIn`.
+2. The add-on answers at once, without waiting for the user, with `signedIn: false` and `authUrl`, plus `userCode` if the service shows one.
+3. Settings shows where to finish. For Spotify, whose sign-in Banana opens in a window of its own (below), and for a sign-in that gives neither an address nor a code, the row says "Finish in the Spotify window." (or the service's name; an account with `window: true`, which waits in a window of Banana's own, reads the same) and shows no address or code; it offers only Cancel. For any other add-on the row says "Finish in your browser." and shows the address and the code, and the browser opens only when the user clicks Open link. When the Spotify sign-in window below fails to open (a profile cleanup, window or web view error), Banana opens the waiting address in the system browser straight away. For the official Spotify add-on (`spotify-librespot`), Banana also opens the waiting address on its own in a Spotify sign-in window: a WebView2 window with its own profile folder (`%LOCALAPPDATA%\Banana\WebView2\spotify-signin`), separate from Banana's page and the SoundCloud widget. It loads Spotify's verification page, which already carries the code when the add-on's address includes it; otherwise the code is in the window title. Top-level navigation stays on HTTPS Spotify hosts, downloads are refused, and one popup attempt is allowed for Google, Facebook or Apple sign-in; email and password on Spotify's own page is the supported path when a provider popup stays blank. The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies. Other add-ons keep only the browser link. A Spotify address refused by the window's HTTPS host check never opens the browser automatically.
+4. Banana asks `status` every 3 seconds. While the sign-in still waits, the add-on answers with `authUrl` again. When it worked, `signedIn: true`. An answer with neither means it failed.
+5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in. Closing the Spotify sign-in window by hand cancels the same way: Banana sends `signOut` and deletes the window's profile folder. When the Spotify add-on reports `signedIn: true`, Banana also closes the window and deletes its profile folder. A failed window open other than a refused address removes the folder, logs the reason and opens the waiting address in the system browser instead.
+
+`authUrl` must be `https://`, at most 500 characters of plain URL characters, with a normal host name and no user name in it. `userCode` is 1 to 32 letters, digits, spaces or hyphens, and comes only with `authUrl`. A signed-in answer has neither. Anything else is a malformed frame.
+
+### Playing
+
+An add-on with `play` plays its own tracks through the computer's audio. Banana tells it what to do and shows what it reports.
+
+- `play` starts a track. Its `id` names this play, and every later message about it carries the same `id`. Banana sends `volume` just before it, and again whenever the volume changes.
+- Send `playback` when the state changes, and every second or so while the track plays so the position moves. `durationMs` once is enough. `ended` means the track ran out; `failed`, or an `error` with the play's `id`, means it could not be played.
+- While a track should be playing, 20 seconds without a `playing` event counts as failed. A paused or ended play may stay silent.
+- Events and errors for an earlier play are ignored, so an add-on need not race a `stop`.
+- More than 100 `playback` events in a second stops the add-on.
+
+Only one add-on track plays at a time. The queue shows one that cannot play as unavailable, with Skip and Retry. Add-on tracks are not saved with the queue, liked or added to playlists, and Banana's equalizer, loudness and crossfade do not apply to them.
+
+### Tracks
 
 A track:
 
@@ -148,18 +232,24 @@ A track:
 - `title` and `artist`: required, 1 to 512 bytes. A track without an artist is dropped, so credit is never blank.
 - `album`: optional, at most 512 bytes. A blank or longer album is left out and the track stays. `durationMs`: optional, at most 24 hours.
 - `permalink`: required for `soundcloud`. It must be a public SoundCloud track link, not a playlist.
-- `artworkUrl`: optional. Banana does not use it yet and never fetches it.
+- `artworkUrl`: optional, the cover. For `soundcloud` it must be an `https://` address on SoundCloud's picture hosts (`i1.sndcdn.com` and the same with another number), without a query. Banana downloads the 300 px form of it itself, at most 256 KiB, keeps it in memory only and shows it from its own `/art/` route. Any other address is ignored and the result shows the source's logo instead.
 
-A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. Tracks of other sources are dropped until an add-on can play them.
+A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. A track of any other source is kept only when its add-on has `play`: it is named by the source and `id`, and only that add-on plays it. The page can queue it only from a search result Banana still holds, so the text shown is always what the add-on sent.
 
 ## Page messages
 
-- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it.
+- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities` (the manifest's list, or while the add-on runs what it said in its `hello`, which can be less), `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install or a debug check that found nothing newer. The next add-on request clears it. `update: true` means the launch check found a newer release this Banana can run, and is left out otherwise. The message itself carries `can_check_updates: true` in a debug build and nothing otherwise. A running add-on with an account also has `account`: `state` (`checking`, `signedOut`, `signingIn` or `signedIn`) and optionally `display`, `needs`, `url`, `code` and `problem` (`signInFailed` or `signOutFailed`).
 - An official add-on that is not installed is listed too, with state `available`, or `installing` while it is fetched. Its `version` is empty, its `capabilities` list is empty and it has no `description` or `homepage`.
 - `setAddonEnabled { id, enabled }` from the page turns one on or off. It is ignored while that add-on is being installed.
-- `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
+- `installAddon { id }` installs or updates an official add-on, and turns it on as described under "What an install turns on". Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
+- `checkAddonUpdates {}` asks for a check for newer releases now. Only a debug build answers it; a release build refuses it.
 - `uninstallAddon { id }` removes an installed add-on.
+- `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
+- `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
+- `providerSearchCatalog { source, query }` asks an add-on with `catalogSearch` for the artists, albums and playlists of the same query, in parallel. The answer has the same name: `providerSearchCatalog { source, query_id, artists, collections, failed }`, with an envelope id of its own. An artist has `id`, `name`, `permalink` and optional `followersCount`, `trackCount`, `playlistCount` and `verified`. A collection has `id`, `title`, `kind`, `artist`, `permalink` and optional `releaseYear` and `trackCount`.
+- Search shows the tracks as soon as they are there, and SoundCloud's artists and albums as cards when they land. They are scored by the same rules as every other card and can become the top result. The page keeps still for them: the cards follow the ones from other sources in each section, a section that only they fill goes last, and no song row moves. An artist named exactly like an Apple Music or local artist in the results joins that card.
+- `providerSearchArt { source, query_id, covers }` follows with the covers of either answer as they arrive. Each cover has `index`, the result's place in `tracks`, and `art_url`, a local `/art/` path. A cover from `providerSearchCatalog` also has `of: "artist"` or `of: "collection"`, and `index` is then its place in that list. A newer request of the same kind stops the downloads of the one before.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
 Without the supervisor (outside the desktop app) these page operations are refused.
@@ -171,13 +261,15 @@ These differ from the first design on purpose and will change when the work that
 - When two add-ons serve one source, the one that runs first keeps it. At startup that is the one whose folder name sorts first. There is no setting to choose yet.
 - `LOCALAPPDATA`, `TEMP` and `TMP` are set for the add-on, pointing inside its own AppContainer folder, because Windows does not start an AppContainer process without them. Banana's own values are never passed on.
 - The official SoundCloud search does not yet take precedence over a SoundCloud add-on. That rule comes with the official search, so neither replaces the other today.
-- `resolve`, `play` and `account` can be declared in the manifest and `hello`, but Banana does not send those requests yet.
+- `resolve` can be declared in the manifest and `hello`, but Banana does not send that request yet.
 
 ## Writing an add-on
 
 - A folder with `addon.json` as above, including your own disclaimer.
 - A Windows x64 `.exe` that speaks the protocol on standard input and output: answer `hello` within 5 seconds, serve what it declared, and exit on `shutdown` or when its input ends.
 - It must work inside an AppContainer with only internet access. It cannot read user files, so keep state in `BANANA_ADDON_DATA`.
+- An add-on with `account` answers `signIn` straight away and finishes the sign-in in the background.
+- An add-on with `play` answers controls quickly and reports the position from its player, not from a timer of its own.
 - A SoundCloud add-on sends every track with a public `permalink`, a title and the uploader. Banana plays it through the widget.
 
 ## Publishing a release

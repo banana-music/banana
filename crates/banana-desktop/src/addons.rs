@@ -5,19 +5,30 @@
 //! from standard output and hands them to the core thread as [`AddonEvent`]s, and one reads and throws away its standard
 //! error so a chatty add-on never blocks. Nothing an add-on sends reaches the page or the log as is: answers become
 //! `providerSearchResults` with tracks checked by `banana_addon::to_track_meta`, and a broken add-on is just stopped.
+//! An add-on with an account is asked for its state, and a sign-in that waits for the user's browser is followed by
+//! asking again until it ends. An add-on with `play` plays the tracks it found ([`playback`]).
 //!
 //! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
 //! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use banana_addon::{
-    AddonMessage, AddonState, CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled,
-    FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL, catalog_view, discover, executable_path,
-    hash_file, official, to_track_meta, view, write_message,
+    AccountAction, AccountNeed, AccountState, AccountView, AddonArtist, AddonCollection,
+    AddonCollectionSummary, AddonMessage, AddonState, CATALOG, Capability, Check, Discovered,
+    ENABLED_FILE, Enabled, FrameReader, HostMessage, MAX_IN_FLIGHT, PROTOCOL, PlaybackState,
+    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, catalog_view,
+    discover, executable_path, hash_file, official, to_artist_view, to_collection_summary_view,
+    to_collection_view, to_track_meta, view, write_message,
 };
+use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::player::{
+    PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
+};
+use banana_core::track::PlainText;
 use banana_host::AddonRequest;
-use banana_ipc::Outbound;
+use banana_ipc::{CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
+use covers::Covers;
 use install::{Failure, Installer, Prepared};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -29,9 +40,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod covers;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+mod playback;
 
 /// An add-on must answer `hello` within this time after it starts.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,6 +56,12 @@ pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 pub const ADDONS_DIR: &str = "addons";
 /// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
 pub const MAX_LATE: usize = 64;
+/// Artists whose picture address is remembered. Past this the memory starts over.
+const MAX_ARTIST_PICTURES: usize = 256;
+/// How often an add-on is asked whether a waiting sign-in went through.
+pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
+/// The longest a sign-in waits for the user.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// What the page is told when an add-on stopped (`problem` codes; the page owns the sentences).
 const DID_NOT_START: &str = "didNotStart";
@@ -50,6 +69,11 @@ const DID_NOT_START: &str = "didNotStart";
 const UP_TO_DATE: &str = "upToDate";
 const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
+/// Account `problem` codes.
+const SIGN_IN_FAILED: &str = "signInFailed";
+const SIGN_OUT_FAILED: &str = "signOutFailed";
+/// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
+pub const SPOTIFY_ADDON: &str = "spotify-librespot";
 
 /// A started add-on process, as the supervisor needs it.
 pub trait AddonProcess: Send {
@@ -97,6 +121,12 @@ enum EventKind {
     Ended,
     /// The install thread is done with this id.
     Installed(Result<Prepared, Failure>),
+    /// The update check read this id's newest release: the version this Banana can run that is newer, if any.
+    Checked(Result<Option<String>, Failure>),
+    /// The update check has been through every add-on. The id is empty.
+    CheckDone,
+    /// A cover of a search result is here.
+    Cover(covers::Arrived),
 }
 
 /// The way an add-on's reader thread reaches the core thread. False when the core thread is gone.
@@ -115,12 +145,33 @@ pub struct Addons {
     banana: String,
     /// Without one (tests of the rest) an install fails at once.
     installer: Option<Installer>,
+    /// Without them results keep their placeholders.
+    covers: Option<Covers>,
     /// Official add-ons waiting to be installed. The first one is being fetched.
     installing: VecDeque<String>,
     /// Why the last install of an add-on failed, until it is tried or switched again.
     install_problems: BTreeMap<String, &'static str>,
     /// Add-ons an install found nothing to do for, until the next request about add-ons.
     up_to_date: BTreeSet<String>,
+    /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
+    /// one that was on. Decided at the click, for that click only.
+    start_on: BTreeSet<String>,
+    /// Installed official add-ons for which the last check found a newer release this Banana can run.
+    updates: BTreeSet<String>,
+    /// A check for newer releases is running on its thread.
+    checking: bool,
+    /// The running check was asked for with the debug button, so its answers are shown, errors included.
+    manual_check: bool,
+    /// A sign-in link the user asked to open, for the shell to take.
+    open_link: Option<String>,
+    /// The track an add-on plays now.
+    play: Option<playback::Play>,
+    /// The volume each play starts with, 0 to 100, and 0 while muted.
+    volume: u8,
+    /// Playback reports for the router, for the core thread to take.
+    reports: Vec<PlayerReport>,
+    /// The picture address of each artist an add-on described, by profile link, for the Discord card.
+    artist_pictures: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -162,6 +213,9 @@ impl SlotState {
 struct Running {
     run: u64,
     source: String,
+    /// True when the add-on folder was exactly the signed official release that Banana installed, as the process started
+    /// ([`Enabled::is_verified`]). False for a folder copied in by hand, even one with an official id.
+    verified: bool,
     allowed: Vec<Capability>,
     /// What the add-on said in its `hello`. Empty until then.
     capabilities: Vec<Capability>,
@@ -176,16 +230,218 @@ struct Running {
     late: BTreeSet<u32>,
     /// The newest search that did not fit in the requests out at once: page query id and query.
     waiting: Option<(u32, String)>,
+    /// The same for the newest request for artists, albums and playlists, which has a place of its own.
+    waiting_catalog: Option<(u32, String)>,
+    /// Set once an add-on with an account answered `hello`.
+    account: Option<Account>,
+    /// Ids of recent plays: what an add-on still says about an old one is ignored.
+    plays: BTreeSet<u32>,
+    /// Playback events counted in the second that started at the instant.
+    events: (Instant, u32),
 }
 
 struct Pending {
-    query_id: u32,
+    request: Request,
     until: Instant,
+}
+
+/// What a request that is out asked for.
+#[derive(Clone, Copy)]
+enum Request {
+    /// A search, with the page's query id.
+    Search(u32),
+    /// A request for the artists, albums and playlists of a search, with the page's query id.
+    Catalog(u32),
+    /// An artist page request, with the page's query id.
+    Artist(u32),
+    /// An album or playlist page request, with the page's query id.
+    Collection(u32),
+    /// An account request. Its answer counts only while `epoch` is still the account's.
+    Account { action: AccountAction, epoch: u32 },
+}
+
+#[derive(Default)]
+struct Account {
+    view: AccountView,
+    /// Moves on with every sign-in or sign-out, so a late answer to an older question changes nothing.
+    epoch: u32,
+    /// Set while a sign-in waits for the user.
+    wait: Option<Wait>,
+}
+
+#[derive(Clone, Copy)]
+struct Wait {
+    next_poll: Instant,
+    give_up: Instant,
+}
+
+impl Account {
+    fn end_wait(&mut self) {
+        self.wait = None;
+        self.view.url = None;
+        self.view.code = None;
+    }
+
+    fn signed_out(&mut self, problem: Option<&'static str>) {
+        self.end_wait();
+        self.view.state = AccountState::SignedOut;
+        self.view.display = None;
+        if problem.is_some() {
+            self.view.problem = problem;
+        }
+    }
+
+    /// An `account` answer to `action`.
+    fn answered(
+        &mut self,
+        action: AccountAction,
+        signed_in: bool,
+        display: Option<&str>,
+        needs: Option<AccountNeed>,
+        link: Option<(String, Option<String>)>,
+        now: Instant,
+    ) {
+        self.view.needs = needs.map(|AccountNeed::Premium| "premium");
+        if signed_in {
+            self.end_wait();
+            self.view.state = AccountState::SignedIn;
+            self.view.display = display
+                .map(PlainText::sanitize)
+                .filter(|name| !name.as_str().is_empty());
+            self.view.problem = None;
+        } else if let Some((url, code)) = link.filter(|_| action != AccountAction::SignOut) {
+            self.view.state = AccountState::SigningIn;
+            self.view.display = None;
+            self.view.url = Some(url);
+            self.view.code = code;
+            self.wait.get_or_insert(Wait {
+                next_poll: now + SIGN_IN_POLL,
+                give_up: now + SIGN_IN_TIMEOUT,
+            });
+        } else {
+            // A sign-in that ends without an account did not work.
+            let failed = action == AccountAction::SignIn || self.wait.is_some();
+            self.signed_out(failed.then_some(SIGN_IN_FAILED));
+        }
+    }
+
+    /// An `error` answer to `action`, or no answer in time.
+    fn failed(&mut self, action: AccountAction) {
+        match action {
+            // A question that failed while the user signs in is asked again at the next poll.
+            AccountAction::Status if self.wait.is_some() => {}
+            AccountAction::Status => {
+                if self.view.state == AccountState::Checking {
+                    self.view.state = AccountState::SignedOut;
+                }
+            }
+            AccountAction::SignIn => self.signed_out(Some(SIGN_IN_FAILED)),
+            AccountAction::SignOut => self.view.problem = Some(SIGN_OUT_FAILED),
+        }
+    }
 }
 
 impl Running {
     fn ready(&self) -> bool {
         self.hello_by.is_none()
+    }
+
+    /// A request for a catalog is left out: it has a place of its own, so it never takes one from a search or a page.
+    fn searches_out(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| {
+                matches!(
+                    pending.request,
+                    Request::Search(_) | Request::Artist(_) | Request::Collection(_)
+                )
+            })
+            .count()
+    }
+
+    /// Whether a new search may go out now. Only one search is out at a time: add-ons answer in turn, so a search the
+    /// user already typed past would only hold up the newest one. A newer search waits instead (see `waiting`).
+    fn can_search(&self) -> bool {
+        self.searches_out() < MAX_IN_FLIGHT
+            && !self
+                .pending
+                .values()
+                .any(|pending| matches!(pending.request, Request::Search(_)))
+    }
+
+    /// Whether a request for artists, albums and playlists may go out now. As with searches, one is out at a time and
+    /// the newest waits. Searches do not count, so neither ever holds up the other.
+    fn can_ask_catalog(&self) -> bool {
+        !self
+            .pending
+            .values()
+            .any(|pending| matches!(pending.request, Request::Catalog(_)))
+    }
+
+    fn take_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn new_play_id(&mut self) -> u32 {
+        let id = self.take_id();
+        self.plays.insert(id);
+        if self.plays.len() > MAX_LATE {
+            self.plays.pop_first();
+        }
+        id
+    }
+
+    /// Takes the next request id and sends the message built with it. The request is then pending.
+    fn send(
+        &mut self,
+        request: Request,
+        message: impl FnOnce(u32) -> HostMessage,
+        now: Instant,
+    ) -> bool {
+        let id = self.take_id();
+        if self.writer.send(message(id)).is_err() {
+            return false;
+        }
+        self.pending.insert(
+            id,
+            Pending {
+                request,
+                until: now + REQUEST_TIMEOUT,
+            },
+        );
+        true
+    }
+
+    /// Asks the add-on about its account. A sign-in or sign-out starts a new epoch; a status question keeps it.
+    fn ask_account(&mut self, action: AccountAction, now: Instant) {
+        let Some(account) = &mut self.account else {
+            return;
+        };
+        if action != AccountAction::Status {
+            account.epoch = account.epoch.wrapping_add(1);
+            account.view.problem = None;
+        }
+        let epoch = account.epoch;
+        let sent = self.send(
+            Request::Account { action, epoch },
+            |id| HostMessage::Account { id, action },
+            now,
+        );
+        if !sent && let Some(account) = &mut self.account {
+            account.failed(action);
+        }
+    }
+
+    /// Whether an account question of the current epoch is out.
+    fn asking_account(&self) -> bool {
+        let Some(account) = &self.account else {
+            return false;
+        };
+        self.pending.values().any(
+            |pending| matches!(pending.request, Request::Account { epoch, .. } if epoch == account.epoch),
+        )
     }
 }
 
@@ -193,6 +449,37 @@ fn failed_search(source: &str, query_id: u32) -> Outbound {
     Outbound::ProviderSearchResults {
         source: source.to_owned(),
         query_id,
+        tracks: Vec::new(),
+        failed: true,
+    }
+}
+
+fn failed_catalog(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderSearchCatalog {
+        source: source.to_owned(),
+        query_id,
+        artists: Vec::new(),
+        collections: Vec::new(),
+        failed: true,
+    }
+}
+
+fn failed_artist(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderArtist {
+        source: source.to_owned(),
+        query_id,
+        artist: None,
+        tracks: Vec::new(),
+        collections: Vec::new(),
+        failed: true,
+    }
+}
+
+fn failed_collection(source: &str, query_id: u32) -> Outbound {
+    Outbound::ProviderCollection {
+        source: source.to_owned(),
+        query_id,
+        collection: None,
         tracks: Vec::new(),
         failed: true,
     }
@@ -220,6 +507,23 @@ impl Addons {
         self
     }
 
+    /// The picture address of the artist whose profile the SoundCloud song at `link` belongs to, when their page was opened.
+    pub fn artist_picture(&self, link: &str) -> Option<&str> {
+        let owner = link
+            .strip_prefix("https://soundcloud.com/")?
+            .split('/')
+            .next()?;
+        self.artist_pictures
+            .get(&format!("https://soundcloud.com/{owner}"))
+            .map(String::as_str)
+    }
+
+    /// Where the covers of search results come from.
+    pub fn with_covers(mut self, covers: Covers) -> Self {
+        self.covers = Some(covers);
+        self
+    }
+
     pub fn with_store(
         dir: PathBuf,
         store: Box<dyn PrefsBackend + Send>,
@@ -237,9 +541,19 @@ impl Addons {
             next_run: 0,
             banana: env!("CARGO_PKG_VERSION").to_owned(),
             installer: None,
+            covers: None,
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
+            start_on: BTreeSet::new(),
+            updates: BTreeSet::new(),
+            checking: false,
+            manual_check: false,
+            open_link: None,
+            play: None,
+            volume: 100,
+            reports: Vec::new(),
+            artist_pictures: BTreeMap::new(),
         }
     }
 
@@ -254,16 +568,93 @@ impl Addons {
         };
         let mut out = self.refresh();
         self.start_ready(now);
+        // Once per launch, on a thread of its own: nothing here waits for the network.
+        self.check_updates(false);
         if !self.found.is_empty() {
             out.extend(self.views());
         }
         out
     }
 
+    /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
+    /// It reads each newest release's signed file list and nothing else: it never installs, and an add-on is told
+    /// about only when the release is newer than the installed one and this Banana can run it. Offline or rate limited
+    /// is no news, except for a check the debug button asked for.
+    fn check_updates(&mut self, manual: bool) {
+        let Some(installer) = self.installer.clone() else {
+            return;
+        };
+        let listed: Vec<_> = self
+            .found
+            .iter()
+            .filter(|one| !self.installing.iter().any(|id| *id == one.id))
+            .filter_map(|one| official(&one.id))
+            .collect();
+        if listed.is_empty() || self.checking {
+            return;
+        }
+        self.checking = true;
+        self.manual_check = manual;
+        let (dir, sink) = (self.dir.clone(), Arc::clone(&self.sink));
+        let started = thread::Builder::new()
+            .name("banana-addon-check".into())
+            .spawn(move || {
+                for one in listed {
+                    let result = installer.check(one, &dir);
+                    sink(AddonEvent {
+                        id: one.id.to_owned(),
+                        run: 0,
+                        kind: EventKind::Checked(result),
+                    });
+                }
+                sink(AddonEvent {
+                    id: String::new(),
+                    run: 0,
+                    kind: EventKind::CheckDone,
+                });
+            })
+            .is_ok();
+        if !started {
+            self.checking = false;
+        }
+    }
+
+    /// The update check read one add-on's newest release.
+    fn checked(&mut self, id: &str, result: Result<Option<String>, Failure>) -> Vec<Outbound> {
+        let installed = self.found.iter().any(|one| one.id == id)
+            && !self.installing.iter().any(|one| one == id);
+        if !installed {
+            return Vec::new();
+        }
+        let manual = self.manual_check;
+        let changed = match result {
+            Ok(Some(_)) => self.updates.insert(id.to_owned()),
+            Ok(None) => {
+                let had = self.updates.remove(id);
+                if manual {
+                    self.up_to_date.insert(id.to_owned());
+                }
+                had || manual
+            }
+            Err(failure) if manual => {
+                self.install_problems.insert(id.to_owned(), failure.code());
+                true
+            }
+            Err(_) => false,
+        };
+        if changed { self.views() } else { Vec::new() }
+    }
+
     /// One page request the router queued.
     pub fn request(&mut self, request: AddonRequest, now: Instant) -> Vec<Outbound> {
         // A notice answers one request about add-ons; the next one clears it.
-        if !matches!(request, AddonRequest::Search { .. }) {
+        if !matches!(
+            request,
+            AddonRequest::Search { .. }
+                | AddonRequest::SearchCatalog { .. }
+                | AddonRequest::Artist { .. }
+                | AddonRequest::Collection { .. }
+        ) {
             self.up_to_date.clear();
         }
         match request {
@@ -272,23 +663,148 @@ impl Addons {
                 source,
                 query,
             } => self.search(query_id, &source, query, now),
+            AddonRequest::SearchCatalog {
+                query_id,
+                source,
+                query,
+            } => self.search_catalog(query_id, &source, query, now),
+            AddonRequest::Artist {
+                query_id,
+                source,
+                target,
+            } => self.artist(query_id, &source, target, now),
+            AddonRequest::Collection {
+                query_id,
+                source,
+                target,
+            } => self.collection(query_id, &source, target, now),
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
+            // Only a debug build has the button, and only a debug build answers it.
+            AddonRequest::CheckUpdates => {
+                let mut out = self.refresh();
+                if cfg!(debug_assertions) {
+                    self.check_updates(true);
+                }
+                out.extend(self.views());
+                out
+            }
             AddonRequest::Refresh => {
                 let mut out = self.refresh();
                 out.extend(self.views());
                 out
             }
+            AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
+            AddonRequest::OpenSignIn { id } => {
+                self.open_link = self
+                    .slots
+                    .get(&id)
+                    .and_then(|slot| slot.running.as_ref())
+                    .and_then(|running| running.account.as_ref())
+                    .and_then(|account| account.view.url.clone());
+                Vec::new()
+            }
         }
+    }
+
+    /// Whether add-on `id` is running the executable that Banana installed from a signed official release. This is the
+    /// proof that a feature reserved for an official add-on, such as handing it a sign-in session, may use. The add-on's
+    /// id is not: any folder copied in by hand can claim an official id.
+    pub fn is_verified(&self, id: &str) -> bool {
+        self.slots
+            .get(id)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(|running| running.verified)
+    }
+
+    /// The sign-in link to open in the user's browser, once, after they asked for it.
+    pub fn take_sign_in_link(&mut self) -> Option<String> {
+        self.open_link.take()
+    }
+
+    /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
+    /// Spotify add-on's device-code sign-in uses this window; every other add-on keeps the browser link flow.
+    pub fn sign_in_window(&self) -> Option<(String, Option<String>)> {
+        let account = self
+            .slots
+            .get(SPOTIFY_ADDON)?
+            .running
+            .as_ref()?
+            .account
+            .as_ref()?;
+        if account.view.state != AccountState::SigningIn {
+            return None;
+        }
+        Some((account.view.url.clone()?, account.view.code.clone()))
+    }
+
+    /// The Spotify sign-in window was closed by the user: cancels a still waiting Spotify sign-in, exactly like the
+    /// page's Cancel. A sign-in that already finished is left signed in.
+    pub fn cancel_sign_in_window(&mut self, now: Instant) -> Vec<Outbound> {
+        if self.sign_in_window().is_none() {
+            return Vec::new();
+        }
+        self.request(
+            AddonRequest::Account {
+                id: SPOTIFY_ADDON.to_owned(),
+                sign_in: false,
+            },
+            now,
+        )
+    }
+
+    /// The user's sign-in or sign-out. Signing out while a sign-in waits cancels it.
+    fn account(&mut self, id: &str, sign_in: bool, now: Instant) -> Vec<Outbound> {
+        let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
+            return self.views();
+        };
+        let busy = running.asking_account();
+        let Some(account) = &mut running.account else {
+            return self.views();
+        };
+        if sign_in {
+            if !busy && account.view.state == AccountState::SignedOut {
+                running.ask_account(AccountAction::SignIn, now);
+            }
+        } else if account.wait.is_some() || account.view.state == AccountState::SignedIn {
+            if account.wait.is_some() {
+                account.signed_out(None);
+            }
+            running.ask_account(AccountAction::SignOut, now);
+        }
+        self.views()
     }
 
     /// Something an add-on's reader thread saw. Events of a run that was stopped since are dropped.
     pub fn event(&mut self, event: AddonEvent, now: Instant) -> Vec<Outbound> {
         let AddonEvent { id, run, kind } = event;
-        if let EventKind::Installed(result) = kind {
-            return self.installed(&id, result, now);
+        match kind {
+            EventKind::Installed(result) => self.installed(&id, result, now),
+            EventKind::Checked(result) => self.checked(&id, result),
+            EventKind::CheckDone => {
+                self.checking = false;
+                Vec::new()
+            }
+            EventKind::Cover(arrived) => {
+                let covers = self.covers.as_ref();
+                covers
+                    .and_then(|covers| covers.arrived(arrived))
+                    .into_iter()
+                    .collect()
+            }
+            kind => self.running_event(id, run, kind, now),
         }
+    }
+
+    /// Something a running add-on's reader thread saw.
+    fn running_event(
+        &mut self,
+        id: String,
+        run: u64,
+        kind: EventKind,
+        now: Instant,
+    ) -> Vec<Outbound> {
         let Some(running) = self
             .slots
             .get_mut(&id)
@@ -307,8 +823,11 @@ impl Addons {
                 };
                 return self.stop_failed(&id, problem, now);
             }
-            // Handled above.
-            EventKind::Installed(_) => return Vec::new(),
+            // Handled in `event`.
+            EventKind::Installed(_)
+            | EventKind::Checked(_)
+            | EventKind::CheckDone
+            | EventKind::Cover(_) => return Vec::new(),
         };
         match message {
             AddonMessage::Hello {
@@ -326,22 +845,90 @@ impl Addons {
                 }
                 running.hello_by = None;
                 running.capabilities = capabilities;
+                if running.capabilities.contains(&Capability::Account) {
+                    running.account = Some(Account::default());
+                    running.ask_account(AccountAction::Status, now);
+                }
                 self.views()
             }
             _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
             AddonMessage::Results {
                 id: request,
                 tracks,
-            } => self.answer(&id, request, Some(&tracks), now),
-            AddonMessage::Error { id: request, .. } => self.answer(&id, request, None, now),
-            // Banana never asks about an account yet, so any such answer is to a question it did not ask.
-            AddonMessage::Account { .. } => self.stop_failed(&id, STOPPED, now),
+            } => self.answer(&id, request, Reply::Tracks(&tracks), now),
+            AddonMessage::Catalog {
+                id: request,
+                artists,
+                collections,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Catalog {
+                    artists: &artists,
+                    collections: &collections,
+                },
+                now,
+            ),
+            AddonMessage::Artist {
+                id: request,
+                artist,
+                tracks,
+                collections,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Artist {
+                    artist: &artist,
+                    tracks: &tracks,
+                    collections: &collections,
+                },
+                now,
+            ),
+            AddonMessage::Collection {
+                id: request,
+                collection,
+                tracks,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Collection {
+                    collection: &collection,
+                    tracks: &tracks,
+                },
+                now,
+            ),
+            AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
+            AddonMessage::Error { id: request, .. } => self.answer(&id, request, Reply::Error, now),
+            AddonMessage::Playback {
+                id: request,
+                state,
+                position_ms,
+                duration_ms,
+            } => self.playback(&id, request, state, position_ms, duration_ms, now),
+            AddonMessage::Account {
+                id: request,
+                signed_in,
+                display,
+                needs,
+                auth_url,
+                user_code,
+            } => {
+                let reply = Reply::Account {
+                    signed_in,
+                    display: display.as_deref(),
+                    needs,
+                    link: auth_url.map(|url| (url, user_code)),
+                };
+                self.answer(&id, request, reply, now)
+            }
         }
     }
 
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
+        self.tick_play(now);
         let mut out = Vec::new();
+        let mut changed = false;
         let ids: Vec<String> = self.slots.keys().cloned().collect();
         for id in ids {
             let Some(running) = self.slots.get_mut(&id).and_then(|s| s.running.as_mut()) else {
@@ -366,16 +953,62 @@ impl Addons {
                 .filter(|(_, pending)| now >= pending.until)
                 .map(|(&request, _)| request)
                 .collect();
+            let before = running.account.as_ref().map(|account| account.view.clone());
             for request in late {
-                if let Some(pending) = running.pending.remove(&request) {
-                    out.push(failed_search(&running.source, pending.query_id));
-                    running.late.insert(request);
-                    if running.late.len() > MAX_LATE {
-                        running.late.pop_first();
+                let Some(pending) = running.pending.remove(&request) else {
+                    continue;
+                };
+                match pending.request {
+                    Request::Search(query_id) => {
+                        out.push(failed_search(&running.source, query_id));
                     }
+                    Request::Catalog(query_id) => {
+                        out.push(failed_catalog(&running.source, query_id));
+                    }
+                    Request::Artist(query_id) => {
+                        out.push(failed_artist(&running.source, query_id));
+                    }
+                    Request::Collection(query_id) => {
+                        out.push(failed_collection(&running.source, query_id));
+                    }
+                    Request::Account { action, epoch } => {
+                        if let Some(account) = &mut running.account
+                            && account.epoch == epoch
+                        {
+                            account.failed(action);
+                        }
+                    }
+                }
+                running.late.insert(request);
+                if running.late.len() > MAX_LATE {
+                    running.late.pop_first();
                 }
             }
             out.extend(Self::send_waiting(running, now));
+            out.extend(Self::send_waiting_catalog(running, now));
+            let asking = running.asking_account();
+            if let Some(account) = &mut running.account
+                && let Some(wait) = account.wait
+            {
+                if now >= wait.give_up {
+                    account.signed_out(Some(SIGN_IN_FAILED));
+                    // Tells the add-on to drop its side of the sign-in.
+                    running.ask_account(AccountAction::SignOut, now);
+                    if let Some(account) = &mut running.account {
+                        account.view.problem = Some(SIGN_IN_FAILED);
+                    }
+                } else if now >= wait.next_poll && !asking {
+                    account.wait = Some(Wait {
+                        next_poll: now + SIGN_IN_POLL,
+                        ..wait
+                    });
+                    running.ask_account(AccountAction::Status, now);
+                }
+            }
+            changed |= before != running.account.as_ref().map(|account| account.view.clone());
+        }
+        if changed {
+            out.extend(self.views());
         }
         out
     }
@@ -500,6 +1133,23 @@ impl Addons {
                 let enabled = self.enabled.pinned(&one.id).is_some();
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
+                addon.update = self.updates.contains(&one.id) && state != AddonState::Installing;
+                // A running official add-on with no record of a signed install. The page offers Reinstall for it.
+                addon.unverified = addon.official
+                    && matches!(state, AddonState::On | AddonState::Starting)
+                    && slot
+                        .and_then(|slot| slot.running.as_ref())
+                        .is_some_and(|running| !running.verified);
+                // A running add-on shows what it said in its `hello`, not what its manifest allows. The manifest is only
+                // the most it may say, and an add-on can offer less (the official SoundCloud add-on leaves out
+                // `account` unless Banana offers its sign-in window). Showing the manifest's list made the page wait for an
+                // account that never came. Before the hello, and while it is off, the page gets no account.
+                if state == AddonState::On
+                    && let Some(running) = slot.and_then(|slot| slot.running.as_ref())
+                {
+                    addon.capabilities.clone_from(&running.capabilities);
+                    addon.account = running.account.as_ref().map(|account| account.view.clone());
+                }
                 addon
             })
             .collect();
@@ -517,14 +1167,25 @@ impl Addons {
                     catalog_view(listed, state, problem)
                 }),
         );
-        vec![Outbound::Addons { addons }]
+        vec![Outbound::Addons {
+            addons,
+            can_check_updates: cfg!(debug_assertions) && self.installer.is_some(),
+        }]
     }
 
-    /// Queues the install, or update, of official add-on `id`.
+    /// Queues the install, or update, of official add-on `id`. The click is also the user's yes to running it: a new
+    /// install ends on, and so does an update of one that was on, once every check has passed. An update of one that was
+    /// off, or one that changed by itself, stays as it is.
     fn install(&mut self, id: &str) -> Vec<Outbound> {
         let mut out = self.refresh();
         if official(id).is_some() && !self.installing.iter().any(|one| one == id) {
             self.install_problems.remove(id);
+            let installed = self.found.iter().any(|one| one.id == id);
+            if !installed || self.enabled.pinned(id).is_some() {
+                self.start_on.insert(id.to_owned());
+            } else {
+                self.start_on.remove(id);
+            }
             self.installing.push_back(id.to_owned());
             if self.installing.len() == 1 {
                 self.fetch_next();
@@ -558,13 +1219,16 @@ impl Addons {
             if started {
                 return;
             }
+            self.start_on.remove(&id);
             self.install_problems.insert(id, Failure::Download.code());
             self.installing.pop_front();
         }
     }
 
-    /// The install thread is done: moves a new folder into place and starts the next install. A new add-on stays off. An
-    /// updated one that was on shows `changed`, so the user agrees to the new program before it runs.
+    /// The install thread is done: moves a new folder into place and starts the next install. The folder passed every
+    /// check by now (the signature, each file's size and hash, the manifest), so when the click that asked for it was
+    /// also the user's yes to running it ([`Addons::install`]), the add-on is turned on for the program that was just
+    /// installed. Otherwise it stays off, or, when an update replaced one that is on without that yes, shows `changed`.
     fn installed(
         &mut self,
         id: &str,
@@ -576,14 +1240,36 @@ impl Addons {
         }
         // Forgets a deleted folder's old choice first, so a fresh copy can never start on it.
         let mut out = self.refresh();
+        let turn_on = self.start_on.remove(id);
         match result {
             Err(failure) => {
                 self.install_problems.insert(id.to_owned(), failure.code());
             }
-            Ok(Prepared::UpToDate) => {
+            Ok(Prepared::UpToDate { signed }) => {
+                self.updates.remove(id);
                 self.up_to_date.insert(id.to_owned());
+                // The folder was just found to be exactly the signed release, so it gets the record an install would
+                // have made. That is how an add-on installed before Banana kept it becomes verified.
+                if let Some(release) = signed {
+                    self.enabled.mark_verified(id, release);
+                    out.extend(self.save());
+                    // A process that started without the record starts again as the signed release.
+                    let stale = self.enabled.is_verified(id, &self.dir.join(id))
+                        && self
+                            .slots
+                            .get(id)
+                            .and_then(|slot| slot.running.as_ref())
+                            .is_some_and(|running| !running.verified);
+                    if stale {
+                        out.extend(self.stop_now(id));
+                        self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+                    }
+                }
             }
-            Ok(Prepared::Staged(staged)) => {
+            Ok(Prepared::Staged {
+                folder: staged,
+                release,
+            }) => {
                 out.extend(self.stop_now(id));
                 // An update is new code even when the executable is the same, so an add-on that is on waits for the
                 // user again. That is saved before the files move, so a crash in between cannot start them unasked.
@@ -594,7 +1280,8 @@ impl Addons {
                     saved = failed.is_empty();
                     out.extend(failed);
                 }
-                if !saved || install::swap_in(&self.dir, id, &staged).is_err() {
+                let swapped = saved && install::swap_in(&self.dir, id, &staged).is_ok();
+                if !swapped {
                     let _ = fs::remove_dir_all(&staged);
                     self.install_problems
                         .insert(id.to_owned(), Failure::Download.code());
@@ -606,6 +1293,17 @@ impl Addons {
                 // Checked again from the start, whatever it was before.
                 self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
                 out.extend(self.refresh());
+                if swapped {
+                    self.updates.remove(id);
+                    // Recorded only here, after the release passed every check and its files are in place, and for
+                    // what the signed list vouched for. It is what makes the add-on count as official.
+                    self.enabled.mark_verified(id, release);
+                    if turn_on {
+                        out.extend(self.pin_installed(id));
+                    } else {
+                        out.extend(self.save());
+                    }
+                }
             }
         }
         self.installing.pop_front();
@@ -615,14 +1313,37 @@ impl Addons {
         out
     }
 
+    /// Turns on the add-on that was just installed, pinned to the executable now in its folder. `start_ready` starts it.
+    fn pin_installed(&mut self, id: &str) -> Vec<Outbound> {
+        let hashed = self
+            .found
+            .iter()
+            .find(|one| one.id == id)
+            .and_then(|found| {
+                let manifest = found.manifest.as_ref().ok()?;
+                let exe = executable_path(&found.folder, manifest).ok()?;
+                hash_file(&exe).ok()
+            });
+        match hashed {
+            Some(hash) => {
+                self.enabled.turn_on(id, hash);
+                self.save()
+            }
+            None => Vec::new(),
+        }
+    }
+
     /// Removes an installed add-on: its process, its saved choice, its folder and its sandbox with the data in it.
     fn uninstall(&mut self, id: &str, now: Instant) -> Vec<Outbound> {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
         if installed && !self.installing.iter().any(|one| one == id) {
             self.install_problems.remove(id);
+            self.updates.remove(id);
             out.extend(self.stop_now(id));
-            if self.enabled.turn_off(id) {
+            // The release record goes with the folder, so a copy put there later starts with no claim to be official.
+            let forgot = self.enabled.forget_verified(id);
+            if self.enabled.turn_off(id) || forgot {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
@@ -728,6 +1449,8 @@ impl Addons {
         source: String,
         now: Instant,
     ) -> Option<Running> {
+        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
+        let verified = self.enabled.is_verified(&found.id, &found.folder);
         let allowed = found
             .manifest
             .as_ref()
@@ -769,6 +1492,7 @@ impl Addons {
         Some(Running {
             run,
             source,
+            verified,
             allowed,
             capabilities: Vec::new(),
             writer,
@@ -778,6 +1502,10 @@ impl Addons {
             pending: BTreeMap::new(),
             late: BTreeSet::new(),
             waiting: None,
+            waiting_catalog: None,
+            account: None,
+            plays: BTreeSet::new(),
+            events: (now, 0),
         })
     }
 
@@ -860,6 +1588,12 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
+        // Only SoundCloud results have covers, and a search of all sources asks every add-on.
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect(query_id);
+        }
         let Some(running) = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {
                 running.source == source
@@ -869,15 +1603,100 @@ impl Addons {
         }) else {
             return vec![failed_search(source, query_id)];
         };
-        if running.pending.len() < MAX_IN_FLIGHT {
+        if running.can_search() {
             return Self::send_search(running, query_id, query, now);
         }
-        // Full: this search waits for a free place, and replaces (fails) an older one that was waiting.
+        // A search is out or the add-on is full: this search waits, and replaces (fails) an older one that was waiting.
         let replaced = running.waiting.replace((query_id, query));
         replaced
             .map(|(old, _)| failed_search(source, old))
             .into_iter()
             .collect()
+    }
+
+    fn search_catalog(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        query: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        if source == "soundcloud"
+            && let Some(covers) = &self.covers
+        {
+            covers.expect_catalog(query_id);
+        }
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::CatalogSearch)
+            })
+        }) else {
+            return vec![failed_catalog(source, query_id)];
+        };
+        // As in `search`: this one waits its turn, and replaces (fails) an older one that was waiting.
+        let replaced = running.waiting_catalog.replace((query_id, query));
+        let mut out: Vec<_> = replaced
+            .map(|(old, _)| failed_catalog(source, old))
+            .into_iter()
+            .collect();
+        out.extend(Self::send_waiting_catalog(running, now));
+        out
+    }
+
+    fn artist(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Browse)
+            })
+        }) else {
+            return vec![failed_artist(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_artist(source, query_id)];
+        }
+        let message = |id| HostMessage::Artist { id, target };
+        if running.send(Request::Artist(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_artist(source, query_id)]
+        }
+    }
+
+    fn collection(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        target: String,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Browse)
+            })
+        }) else {
+            return vec![failed_collection(source, query_id)];
+        };
+        if running.searches_out() >= MAX_IN_FLIGHT {
+            return vec![failed_collection(source, query_id)];
+        }
+        let message = |id| HostMessage::Collection { id, target };
+        if running.send(Request::Collection(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_collection(source, query_id)]
+        }
     }
 
     fn send_search(
@@ -886,27 +1705,16 @@ impl Addons {
         query: String,
         now: Instant,
     ) -> Vec<Outbound> {
-        let request = running.next_id;
-        running.next_id = running.next_id.wrapping_add(1).max(1);
-        if running
-            .writer
-            .send(HostMessage::Search { id: request, query })
-            .is_err()
-        {
-            return vec![failed_search(&running.source, query_id)];
+        let message = |id| HostMessage::Search { id, query };
+        if running.send(Request::Search(query_id), message, now) {
+            Vec::new()
+        } else {
+            vec![failed_search(&running.source, query_id)]
         }
-        running.pending.insert(
-            request,
-            Pending {
-                query_id,
-                until: now + REQUEST_TIMEOUT,
-            },
-        );
-        Vec::new()
     }
 
     fn send_waiting(running: &mut Running, now: Instant) -> Vec<Outbound> {
-        if running.pending.len() >= MAX_IN_FLIGHT {
+        if !running.can_search() {
             return Vec::new();
         }
         match running.waiting.take() {
@@ -915,18 +1723,22 @@ impl Addons {
         }
     }
 
-    /// An answer to request `request`: tracks, or `None` for an `error`.
-    fn answer(
-        &mut self,
-        id: &str,
-        request: u32,
-        tracks: Option<&[banana_addon::AddonTrack]>,
-        now: Instant,
-    ) -> Vec<Outbound> {
+    fn send_waiting_catalog(running: &mut Running, now: Instant) -> Option<Outbound> {
+        if !running.can_ask_catalog() {
+            return None;
+        }
+        let (query_id, query) = running.waiting_catalog.take()?;
+        let message = |id| HostMessage::CatalogSearch { id, query };
+        (!running.send(Request::Catalog(query_id), message, now))
+            .then(|| failed_catalog(&running.source, query_id))
+    }
+
+    /// An answer to request `request`.
+    fn answer(&mut self, id: &str, request: u32, reply: Reply, now: Instant) -> Vec<Outbound> {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return Vec::new();
         };
-        let Some(pending) = running.pending.remove(&request) else {
+        let Some(asked) = running.pending.get(&request).map(|pending| pending.request) else {
             // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
             // never sent) breaks the protocol.
             if running.late.remove(&request) {
@@ -934,21 +1746,196 @@ impl Addons {
             }
             return self.stop_failed(id, STOPPED, now);
         };
+        let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
-        let mut out = vec![match tracks {
-            Some(tracks) => fit_results(
-                source.clone(),
-                pending.query_id,
-                tracks
+        let plays = running.capabilities.contains(&Capability::Play);
+        let mut out = Vec::new();
+        match (asked, reply) {
+            (Request::Search(query_id), Reply::Tracks(tracks)) => {
+                let (tracks, pictures): (Vec<_>, Vec<_>) = tracks
                     .iter()
-                    .filter_map(|track| to_track_meta(&source, track))
-                    .collect(),
-            ),
-            None => failed_search(&source, pending.query_id),
-        }];
+                    .filter_map(|track| {
+                        Some((
+                            to_track_meta(&source, track, plays)?,
+                            track.artwork_url.clone(),
+                        ))
+                    })
+                    .unzip();
+                let results = fit_results(source.clone(), query_id, tracks);
+                let shown = match &results {
+                    Outbound::ProviderSearchResults { tracks, .. } => tracks.len(),
+                    _ => 0,
+                };
+                out.push(results);
+                // SoundCloud's picture hosts are the only ones Banana knows for an add-on source.
+                if source == "soundcloud"
+                    && let Some(covers) = &self.covers
+                {
+                    let wanted = wanted_covers(None, pictures, shown);
+                    out.extend(covers.start(&source, query_id, &wanted, &self.sink));
+                }
+            }
+            (Request::Search(query_id), Reply::Error) => {
+                out.push(failed_search(&source, query_id));
+            }
+            (
+                Request::Catalog(query_id),
+                Reply::Catalog {
+                    artists,
+                    collections,
+                },
+            ) => {
+                let (artists, avatars): (Vec<_>, Vec<_>) = artists
+                    .iter()
+                    .filter_map(|artist| {
+                        let mut view = to_artist_view(&source, artist)?;
+                        // A result card shows no profile text.
+                        view.description = None;
+                        view.location = None;
+                        Some((view, artist.avatar_url.clone()))
+                    })
+                    .unzip();
+                let (collections, artworks): (Vec<_>, Vec<_>) = collections
+                    .iter()
+                    .filter_map(|item| {
+                        Some((
+                            to_collection_summary_view(&source, item)?,
+                            item.artwork_url.clone(),
+                        ))
+                    })
+                    .unzip();
+                let results = fit_catalog(&source, query_id, artists, collections);
+                let shown = match &results {
+                    Outbound::ProviderSearchCatalog {
+                        artists,
+                        collections,
+                        ..
+                    } => (artists.len(), collections.len()),
+                    _ => (0, 0),
+                };
+                out.push(results);
+                if source == "soundcloud"
+                    && let Some(covers) = &self.covers
+                {
+                    let mut wanted = wanted_covers(Some(CoverOf::Artist), avatars, shown.0);
+                    wanted.extend(wanted_covers(Some(CoverOf::Collection), artworks, shown.1));
+                    out.extend(covers.start(&source, query_id, &wanted, &self.sink));
+                }
+            }
+            (Request::Catalog(query_id), Reply::Error) => {
+                out.push(failed_catalog(&source, query_id));
+            }
+            (
+                Request::Artist(query_id),
+                Reply::Artist {
+                    artist,
+                    tracks,
+                    collections,
+                },
+            ) => {
+                let picture = artist.avatar_url.clone();
+                if let Some(artist) = to_artist_view(&source, artist) {
+                    if let Some(picture) = picture {
+                        if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
+                            self.artist_pictures.clear();
+                        }
+                        self.artist_pictures
+                            .insert(artist.permalink.clone(), picture);
+                    }
+                    let tracks = tracks
+                        .iter()
+                        .filter_map(|track| to_track_meta(&source, track, plays))
+                        .collect();
+                    let collections = collections
+                        .iter()
+                        .filter_map(|item| to_collection_summary_view(&source, item))
+                        .collect();
+                    out.push(fit_artist(
+                        source.clone(),
+                        query_id,
+                        artist,
+                        tracks,
+                        collections,
+                    ));
+                } else {
+                    out.push(failed_artist(&source, query_id));
+                }
+            }
+            (Request::Artist(query_id), Reply::Error) => {
+                out.push(failed_artist(&source, query_id));
+            }
+            (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
+                if let Some(collection) = to_collection_view(&source, collection) {
+                    let tracks = tracks
+                        .iter()
+                        .filter_map(|track| to_track_meta(&source, track, plays))
+                        .collect();
+                    out.push(fit_collection(source.clone(), query_id, collection, tracks));
+                } else {
+                    out.push(failed_collection(&source, query_id));
+                }
+            }
+            (Request::Collection(query_id), Reply::Error) => {
+                out.push(failed_collection(&source, query_id));
+            }
+            (
+                Request::Account { action, epoch },
+                Reply::Account {
+                    signed_in,
+                    display,
+                    needs,
+                    link,
+                },
+            ) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    account.answered(action, signed_in, display, needs, link, now);
+                }
+            }
+            (Request::Account { action, epoch }, Reply::Error) => {
+                if let Some(account) = &mut running.account
+                    && account.epoch == epoch
+                {
+                    account.failed(action);
+                }
+            }
+            // An answer of the wrong kind breaks the protocol.
+            _ => return self.stop_failed(id, STOPPED, now),
+        }
+        running.pending.remove(&request);
         out.extend(Self::send_waiting(running, now));
+        out.extend(Self::send_waiting_catalog(running, now));
+        if before != running.account.as_ref().map(|account| account.view.clone()) {
+            out.extend(self.views());
+        }
         out
     }
+}
+
+/// What an add-on sent back for a request.
+enum Reply<'a> {
+    Tracks(&'a [banana_addon::AddonTrack]),
+    Catalog {
+        artists: &'a [AddonArtist],
+        collections: &'a [AddonCollectionSummary],
+    },
+    Artist {
+        artist: &'a AddonArtist,
+        tracks: &'a [banana_addon::AddonTrack],
+        collections: &'a [AddonCollectionSummary],
+    },
+    Collection {
+        collection: &'a AddonCollection,
+        tracks: &'a [banana_addon::AddonTrack],
+    },
+    Account {
+        signed_in: bool,
+        display: Option<&'a str>,
+        needs: Option<AccountNeed>,
+        link: Option<(String, Option<String>)>,
+    },
+    Error,
 }
 
 /// A successful `providerSearchResults`, with tracks left out from the end until the page message fits in
@@ -984,6 +1971,116 @@ fn fit_results(
     message(tracks)
 }
 
+/// The pictures of the first `shown` results of one list, by place.
+fn wanted_covers(
+    of: Option<CoverOf>,
+    pictures: Vec<Option<String>>,
+    shown: usize,
+) -> Vec<(Option<CoverOf>, u32, String)> {
+    (0..)
+        .zip(pictures)
+        .take(shown)
+        .filter_map(|(index, picture)| Some((of, index, picture?)))
+        .collect()
+}
+
+/// A successful `providerSearchCatalog`. Ten of each fit in one page message; should very long text ever make them too
+/// large, collections and then artists are left out from the end.
+fn fit_catalog(
+    source: &str,
+    query_id: u32,
+    mut artists: Vec<ProviderArtistView>,
+    mut collections: Vec<ProviderCollectionSummaryView>,
+) -> Outbound {
+    loop {
+        let message = Outbound::ProviderSearchCatalog {
+            source: source.to_owned(),
+            query_id,
+            artists: artists.clone(),
+            collections: collections.clone(),
+            failed: false,
+        };
+        if banana_ipc::encode(&message).is_ok()
+            || (collections.pop().is_none() && artists.pop().is_none())
+        {
+            return message;
+        }
+    }
+}
+
+fn fit_artist(
+    source: String,
+    query_id: u32,
+    artist: ProviderArtistView,
+    mut tracks: Vec<banana_core::track::TrackMeta>,
+    mut collections: Vec<ProviderCollectionSummaryView>,
+) -> Outbound {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>,
+                collections: Vec<ProviderCollectionSummaryView>| {
+        Outbound::ProviderArtist {
+            source: source.clone(),
+            query_id,
+            artist: Some(artist.clone()),
+            tracks,
+            collections,
+            failed: false,
+        }
+    };
+    if banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_ok() {
+        return make(tracks, collections);
+    }
+    while !collections.is_empty()
+        && banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_err()
+    {
+        collections.pop();
+    }
+    while !tracks.is_empty()
+        && banana_ipc::encode(&make(tracks.clone(), collections.clone())).is_err()
+    {
+        tracks.pop();
+    }
+    let out = make(tracks, collections);
+    if banana_ipc::encode(&out).is_ok() {
+        out
+    } else {
+        failed_artist(&source, query_id)
+    }
+}
+
+fn fit_collection(
+    source: String,
+    query_id: u32,
+    collection: ProviderCollectionView,
+    mut tracks: Vec<banana_core::track::TrackMeta>,
+) -> Outbound {
+    let make = |tracks: Vec<banana_core::track::TrackMeta>| Outbound::ProviderCollection {
+        source: source.clone(),
+        query_id,
+        collection: Some(collection.clone()),
+        tracks,
+        failed: false,
+    };
+    if banana_ipc::encode(&make(tracks.clone())).is_ok() {
+        return make(tracks);
+    }
+    let (mut low, mut high) = (0, tracks.len());
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if banana_ipc::encode(&make(tracks[..middle].to_vec())).is_ok() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    tracks.truncate(low);
+    let out = make(tracks);
+    if banana_ipc::encode(&out).is_ok() {
+        out
+    } else {
+        failed_collection(&source, query_id)
+    }
+}
+
 impl Drop for Addons {
     fn drop(&mut self) {
         self.shutdown();
@@ -995,13 +2092,25 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
     let source = running.source.clone();
     let mut out: Vec<Outbound> = std::mem::take(&mut running.pending)
         .into_values()
-        .map(|pending| failed_search(&source, pending.query_id))
+        .filter_map(|pending| match pending.request {
+            Request::Search(query_id) => Some(failed_search(&source, query_id)),
+            Request::Catalog(query_id) => Some(failed_catalog(&source, query_id)),
+            Request::Artist(query_id) => Some(failed_artist(&source, query_id)),
+            Request::Collection(query_id) => Some(failed_collection(&source, query_id)),
+            Request::Account { .. } => None,
+        })
         .collect();
     out.extend(
         running
             .waiting
             .take()
             .map(|(query_id, _)| failed_search(&source, query_id)),
+    );
+    out.extend(
+        running
+            .waiting_catalog
+            .take()
+            .map(|(query_id, _)| failed_catalog(&source, query_id)),
     );
     out
 }

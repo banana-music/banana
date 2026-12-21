@@ -112,6 +112,7 @@
    dark shell and the black one on the light shell, as its guidelines ask (light on dark, dark on light). */
 .sclogo{display:inline-flex;align-items:center;flex:none;padding:5px 6px;border-radius:6px;transition:background var(--t-fast)}
 .sclogo:hover{background:var(--hover2)}
+.sclogo.sclogo-static{pointer-events:none}
 .sclogo img{display:block;height:12px;width:auto}
 .sclogo .logo-light,:root.light .sclogo .logo-dark{display:none}
 :root.light .sclogo .logo-light{display:block}

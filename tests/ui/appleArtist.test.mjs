@@ -222,7 +222,7 @@ test('a hostile artist name is text, and the link of a library or SoundCloud son
   assert.ok(html.includes(ESCAPED) && !html.includes(BAD));
   assert.equal(artistLinkHtml({ apple: true, appleArtists: one, artistName: '' }), '', 'no name, no link');
   assert.equal(artistLinkHtml({ apple: true, artistName: 'Plain' }), 'Plain');
-  assert.equal(artistLinkHtml({ sc: {}, appleArtists: one, artistName: 'Uploader' }), 'Uploader', 'only an Apple song links an Apple artist');
+  assert.equal(artistLinkHtml({ sc: {}, appleArtists: one, artistName: 'Uploader' }), '<span data-artist-name="Uploader" data-artist-source="soundcloud">Uploader</span>', 'only an Apple song links an Apple artist; a SoundCloud uploader is a menu target, not a link');
   assert.equal(artistLinkHtml(null), '');
   LOCAL();
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.one', size: 2 }]) });
@@ -368,6 +368,25 @@ test('editorial banner and wordmark replace the header visuals, keep the heading
  });
  assert.equal(artistData.appleArtistOf('5765').banner, ART_A);
  assert.equal(artistData.appleArtistOf('5765').logo, ART_B);
+});
+
+test('a banner and a wordmark that finish downloading after the page was drawn show at once', () => {
+ reset();
+ const { request } = open('5765');
+ withTimers(() => page(request));
+ const token = role => tokenOf([request, role, '5765'].join(' '));
+ withTimers(t => {
+  onBridge({ op: 'appleArtPage', payload: { generation: 7, page: { kind: 'artist', request }, items: ['banner', 'logo'].map(role => ({ slot: { kind: 'picture', role, id: '5765' }, art: { token: token(role), revision: 1, state: 'registered' } })) } });
+  fire(t);
+ });
+ assert.doesNotMatch(view(), /artistbanner|wordmark/);
+ for (const [role, url, drawn] of [['banner', ART_A, /class="art artistbanner"/], ['logo', ART_B, /class="wordmark"/]]) {
+  withTimers(t => {
+   onBridge({ op: 'appleArtState', payload: { generation: 7, items: [{ token: token(role), revision: 1, state: 'ready', artUrl: url }] } });
+   fire(t);
+  });
+  assert.match(view(), drawn);
+ }
 });
 
 test('a broken wordmark or banner falls back to the visible artist name and the plain header', () => {

@@ -63,8 +63,8 @@ pub struct IssuedToken {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenError;
 
-/// Mints developer tokens. Called on the supervisor thread, so it should return promptly; a minting failure is final until
-/// the user retries.
+/// Mints the host's own developer tokens. Called on the supervisor thread, so it should return promptly. The helper prefers the
+/// token of Apple's web player, so a minting failure only means that there is no fallback for it.
 pub trait TokenSource: Send + 'static {
     fn mint(&mut self) -> Result<IssuedToken, TokenError>;
 }
@@ -931,12 +931,13 @@ impl<T: TokenSource> Core<T> {
     }
 
     fn configure(&mut self) -> Input {
-        let Ok(issued) = self.tokens.mint() else {
-            return Input::TokenFailed;
+        let (developer_token, expires_in) = match self.tokens.mint() {
+            Ok(issued) => (Some(issued.token), Some(issued.expires_in)),
+            Err(TokenError) => (None, None),
         };
         let id = self.internal_id();
         let command = Command::Configure {
-            developer_token: issued.token,
+            developer_token,
             app_name: self.config.app_name.clone(),
             app_build: self.config.app_build.clone(),
         };
@@ -945,9 +946,9 @@ impl<T: TokenSource> Core<T> {
         };
         drop(command);
         match self.process.as_ref().map(|p| p.send(encoded)) {
-            Some(Ok(())) => Input::TokenIssued {
-                expires_in: issued.expires_in,
-            },
+            Some(Ok(())) => {
+                expires_in.map_or(Input::Tick, |expires_in| Input::TokenIssued { expires_in })
+            }
             // A process that is gone is reported by its exit; a full queue means it is stuck, which the deadline handles.
             Some(Err(SendError::Closed)) | None => Input::Tick,
             Some(Err(SendError::Busy)) => Input::TokenFailed,
