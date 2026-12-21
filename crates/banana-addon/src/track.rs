@@ -32,7 +32,7 @@ pub struct AddonTrack {
     /// The track's public page. Required for SoundCloud.
     #[serde(default)]
     pub permalink: Option<String>,
-    /// Not used yet: a picture is only ever fetched through the host's own checked routes.
+    /// The track's cover. Only an address on a host the desktop allows for the source is ever fetched.
     #[serde(default)]
     pub artwork_url: Option<String>,
 }

@@ -1,7 +1,8 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {S, albumTitle, artistName, isLikedSong, isLocal, song, store, totalMs} from '../state.js';
+import {scMark} from '../soundcloud.js';
+import {S, albumTitle, artistName, isLikedSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
@@ -10,17 +11,17 @@ import {artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
 
 /* ---------- Rendering: shared pieces ---------- */
-/* The one like rule for every surface: Banana can like local songs and Apple catalog songs (saved on this PC), never a
-   SoundCloud item or an Apple upload without a catalog id. */
-export const likeableSong = s => !!s && !s.sc && !s.providerSearch && (!s.apple || !!(s.identity && typeof s.identity.catalog === 'string'));
+/* The one like rule for every surface: Banana can like local songs, Apple catalog songs and SoundCloud songs (saved on this
+   PC), never a SoundCloud playlist, an Apple upload without a catalog id or a result of a source it cannot play yet. */
+export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && !s.providerSearch));
 export function heartBtn(id, extra = '') {
  const s = song(id);
  if (!likeableSong(s)) return '';
  const on = isLikedSong(id);
- const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
- const key = catalog ? ' data-like-key="apple:' + esc(catalog) + '"' : '';
- // Local songs keep their existing wording. Apple search likes are Banana-owned on this PC, never Apple Music Favorites.
- const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
+ const slot = likeSlot(s);
+ const key = slot ? ' data-like-key="' + esc(slot.name) + '"' : '';
+ // Local songs keep their existing wording. Likes of streamed songs are Banana-owned on this PC, never the service's own.
+ const label = slot ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
  return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
 export function overflowBtn(label, extra = '', attrs = '') {
@@ -44,13 +45,13 @@ export function trackTable(ids, ctx, opts = {}) {
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
   const service = serviceName(rawService) ? rawService : null;
   const disconnected = Array.isArray(opts.unavailable) && opts.unavailable.includes(id);
-  const mark = opts.serviceLogos && service ? '<span class="tr-svc">' + serviceIcon(service, 'sm') + '<span class="sr">' + esc(serviceName(service)) + '</span></span>' : '';
+  const mark = s.sc ? scMark(s) : opts.serviceLogos && service ? '<span class="tr-svc">' + serviceIcon(service, 'sm') + '<span class="sr">' + esc(serviceName(service)) + '</span></span>' : '';
   const artist = artistLinkHtml(s);
   const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
   const sub = mark + artist + hint;
   const rowClass = [playingRow ? 'playing' : '', disconnected ? 'off' : ''].filter(Boolean).join(' ');
   const like = opts.likes === false ? '' : heartBtn(id);
-  const more = s.sc ? '' : overflowBtn(s.title);
+  const more = overflowBtn(s.title);
   const slot = edit ? (editSlots.get(id)?.shift() ?? -1) : -1;
   const remove = edit ? '<button class="rowremove" data-act="removeFromPlaylist" data-id="' + esc(id) + '" data-playlist="' + esc(edit.id) + '" data-index="' + slot + '" aria-label="Remove ' + esc(s.title) + ' from ' + esc(edit.title) + '" title="Remove from playlist">' + icon('x', 2) + '</button>' : '';
   const acts = edit ? '<div class="rowacts">' + like + more + remove + '</div>' : (like || more ? '<span class="lkacts">' + like + more + '</span>' : '');

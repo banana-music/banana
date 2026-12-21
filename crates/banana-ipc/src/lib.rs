@@ -495,6 +495,12 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         failed: bool,
     },
+    /// Covers of a `providerSearchResults` sent before, as they arrive. Each names its track by its place in `tracks`.
+    ProviderSearchArt {
+        source: String,
+        query_id: u32,
+        covers: Vec<ProviderCover>,
+    },
     Player(banana_core::player::PlayerCommand),
     Error {
         code: IpcError,
@@ -776,6 +782,15 @@ fn is_art_key_text(text: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid Apple browse art key")]
 pub struct AppleBrowseArtKeyError;
+
+/// The cover of one add-on search result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCover {
+    /// The track's place in the results.
+    pub index: u32,
+    /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
+    pub art_url: String,
+}
 
 /// Opaque host and worker issued handle for one browse item's cover: 1 to 64 ASCII bytes from `[A-Za-z0-9_-]`. It is
 /// never a URL, path or raw Apple id, and serializes as a plain JSON string.

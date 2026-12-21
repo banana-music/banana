@@ -166,7 +166,7 @@ A track:
 - `title` and `artist`: required, 1 to 512 bytes. A track without an artist is dropped, so credit is never blank.
 - `album`: optional, at most 512 bytes. A blank or longer album is left out and the track stays. `durationMs`: optional, at most 24 hours.
 - `permalink`: required for `soundcloud`. It must be a public SoundCloud track link, not a playlist.
-- `artworkUrl`: optional. Banana does not use it yet and never fetches it.
+- `artworkUrl`: optional, the cover. For `soundcloud` it must be an `https://` address on SoundCloud's picture hosts (`i1.sndcdn.com` and the same with another number), without a query. Banana downloads the 300 px form of it itself, at most 256 KiB, keeps it in memory only and shows it from its own `/art/` route. Any other address is ignored and the result shows the source's logo instead.
 
 A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays through SoundCloud's official widget with the uploader's credit and SoundCloud's mark, exactly like a pasted link. Tracks of other sources are dropped until an add-on can play them.
 
@@ -180,6 +180,7 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 - `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
 - `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
+- `providerSearchArt { source, query_id, covers }` follows with the covers of those results as they arrive. Each cover has `index`, the track's place in `tracks`, and `art_url`, a local `/art/` path. A newer search stops the downloads of the one before.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
 Without the supervisor (outside the desktop app) these page operations are refused.

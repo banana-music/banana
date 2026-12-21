@@ -1,10 +1,11 @@
 import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
-import {scLink} from './soundcloud.js';
+import {artPath, scLink} from './logic/clean.js';
 import {Lib} from './state.js';
-import {$, esc} from './ui/dom.js';
-import {renderView} from './views/index.js';
+import {artArrived, artHtml, songCover} from './ui/art.js';
+import {$, $$, esc} from './ui/dom.js';
+import {renderView, watchCover} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
@@ -518,10 +519,39 @@ export function onProviderSearchResults(payload) {
  clearTimeout(entry.timer);
  entry.timer = 0;
  entry.request = null;
+ entry.answered = payload.query_id;
+ entry.art = [];
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (route.name === 'search') renderView({keepFocus: true});
+}
+
+/* The page's id of a SoundCloud search result. */
+export const scSearchId = link => 'sc.search.' + link;
+
+/* Covers of the results shown, as the host gets them. Only the picture of a row or card changes, so the pointer, the focus
+   and a drag stay as they are. A song that is not drawn now takes its cover from the entry when it is. */
+export function onProviderSearchArt(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ const entry = providerSearches.get(payload.source);
+ if (!entry || entry.state !== 'done' || payload.query_id !== entry.answered) return;
+ for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
+  const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
+  if (!path || !track) continue;
+  entry.art[cover.index] = path;
+  artArrived(path);
+  const id = scSearchId(track.identity?.soundCloud), s = Lib.songs.get(id);
+  if (!s) continue;
+  s.art = path;
+  for (const el of $$('#view .findRow, #view .findTop')) {
+   if (el.dataset?.song !== id) continue;
+   const art = el.querySelector?.('.art');
+   if (!art) continue;
+   art.outerHTML = artHtml(songCover(id));
+   watchCover(el.querySelector('.art img'));
+  }
+ }
 }
 
 export function providerSearchTracks(source, raw) {
@@ -529,7 +559,7 @@ export function providerSearchTracks(source, raw) {
  const entry = providerSearches.get(source);
  if (!entry || entry.term !== term || entry.state !== 'done') return [];
  if (source === 'soundcloud') {
-  return entry.tracks.flatMap(track => {
+  return entry.tracks.flatMap((track, index) => {
    const link = scLink(track?.identity?.soundCloud);
    const title = typeof track?.title === 'string' ? track.title.trim() : '';
    const artist = typeof track?.artist === 'string' ? track.artist.trim() : '';
@@ -537,7 +567,7 @@ export function providerSearchTracks(source, raw) {
    const album = typeof track.album === 'string' ? track.album.trim() : '';
    const rawMs = +(track.durationMs ?? track.duration_ms);
    const durationMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(Math.round(rawMs), 604800000) : 0;
-   return [{link, title, artist, album, durationMs}];
+   return [{link, title, artist, album, durationMs, art: entry.art?.[index] || null}];
   });
  }
  return entry.tracks.flatMap((track, index) => {

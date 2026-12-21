@@ -627,7 +627,7 @@ test('every hover rule of a surface lists its .hv twin, so an early hover looks 
   // on purpose: text links and controls that are not hover surfaces (no early hover), the player and sidebar
   // cover arrows (the cover enlargement), the sidebar rows (the slingshot draws them) and row-level hovers of the table.
   const noTwin = new Set(['.navitem:hover', '.plrow:hover', '.pllist::-webkit-scrollbar-thumb:hover', '.uplist::-webkit-scrollbar-thumb:hover', '.card button.t:hover', '.card .s button:hover', '.cardmore:hover',
-    '.linkbtn:hover', 'button.byline:hover', '.textlink:hover', '.latest button.t:hover', '.tt tbody tr:hover td', '.sclogo:hover', '.toast button:hover', '.plsyncbtn:hover',
+    '.linkbtn:hover', 'button.byline:hover', '.textlink:hover', '.latest button.t:hover', '.tt tbody tr:hover td', '.sclogo:hover', '.scmk:hover', '.tt .ar .scmk:hover', '.toast button:hover', '.plsyncbtn:hover',
     '.plsyncbtn.primary:hover', '.plconnectbtn:hover', '.plfilterx:hover', '.upbtn:hover .tl', '.menu [role^="menuitem"]:hover',
     '.tt tr:hover .n .num', '.tt tr:hover .n .rowplay', '.tt tr.playing:hover .n .bn-np', '.tt tr:hover .lk .iconbtn', '.tt tbody tr.off:hover .n .rowplay', '.tt tbody tr.off:hover .n .num',
     '.sling-on .navitem:hover:not([aria-current])', '.sling-on .plrow:hover:not([aria-current])', '.plrow:hover .svc-stack .svc-dot', '.barcover:hover>.coverarrow', '.sidecover:hover>.coverarrow',

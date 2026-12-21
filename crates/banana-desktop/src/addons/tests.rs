@@ -1007,3 +1007,141 @@ fn an_answer_of_the_wrong_kind_stops_the_add_on() {
     );
     assert_eq!(account_of(&out, "soundcloud-web"), None);
 }
+
+/// Three tracks: one with a cover SoundCloud hosts, one that is left out, and one whose cover is hosted elsewhere, then
+/// one more with a cover.
+fn with_covers(message: &Value) -> Vec<Value> {
+    let track = |n: u32, artist: &str, cover: &str| {
+        json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": artist,
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"), "artworkUrl": cover})
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            track(0, "Uploader", "https://i1.sndcdn.com/artworks-a-large.jpg"),
+            track(1, " ", "https://i1.sndcdn.com/artworks-b-large.jpg"),
+            track(2, "Uploader", "https://evil.test/artworks-c-large.jpg"),
+            track(3, "Uploader", "https://i1.sndcdn.com/artworks-d-large.png"),
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+/// The covers told to the page for `query`, by place in the results.
+fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchArt {
+                query_id, covers, ..
+            } if *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+fn picture(url: &str) -> banana_api::soundcloud::Artwork {
+    banana_api::soundcloud::Artwork {
+        kind: banana_api::soundcloud::ArtworkKind::Jpeg,
+        bytes: url.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn covers_follow_the_results_from_soundcloud_hosts_only_and_are_downloaded_once() {
+    let mut harness = Harness::new("covers", &[("covers", "soundcloud", with_covers)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.until(|out| covers_of(out, 1).len() == 2);
+    // The results do not wait for a cover, and the places are those of the tracks the page got.
+    assert_eq!(results(&out), [(1, false, 3)]);
+    assert!(matches!(
+        out.first(),
+        Some(Outbound::ProviderSearchResults { .. })
+    ));
+    let covers = covers_of(&out, 1);
+    assert_eq!(covers.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    assert!(covers.values().all(|path| art.holds(path)));
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "https://i1.sndcdn.com/artworks-a-t300x300.jpg",
+            "https://i1.sndcdn.com/artworks-d-t300x300.png",
+        ]
+    );
+
+    // The same search again: the covers held come with the results, and nothing is downloaded.
+    harness.search(2, "q");
+    let out = harness.until(|out| !covers_of(out, 2).is_empty());
+    assert_eq!(covers_of(&out, 2), covers);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    // They are not Apple's, so signing out of Apple Music leaves them.
+    art.clear_thumbs();
+    assert!(covers.values().all(|path| art.holds(path)));
+}
+
+#[test]
+fn a_newer_search_drops_the_covers_of_the_one_before() {
+    let mut harness = Harness::new("covers-old", &[("covers", "soundcloud", with_covers)]);
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            // Every download waits for the test.
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+    harness.search(1, "old");
+    harness.until(|out| !results(out).is_empty());
+    harness.search(2, "new");
+    drop(go);
+    let out = harness.until(|out| covers_of(out, 2).len() == 2);
+    assert!(covers_of(&out, 1).is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_cover_that_fails_or_is_too_large_leaves_the_placeholder() {
+    let mut harness = Harness::new("covers-bad", &[("covers", "soundcloud", with_covers)]);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| {
+            if url.contains("artworks-a") {
+                return Err(banana_api::ApiError::Offline);
+            }
+            let mut large = picture(url);
+            large.bytes = vec![0; 256 * 1024 + 1];
+            Ok(large)
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+    harness.search(1, "q");
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(1, false, 3)]);
+    // No cover event comes: the download threads end without one.
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+}

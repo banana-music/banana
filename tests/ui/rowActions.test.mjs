@@ -106,7 +106,11 @@ test('song menu omits options that cannot work and keeps Apple local likes hones
  assert.equal(labelsOf(songMenuItems(upload)).includes('Like song'), false, 'an upload without a catalog id has no stable like');
  const sc = { id: 'sc.menu', transient: true, sc: { link: 'https://soundcloud.com/a/b' } };
  Lib.songs.set(sc.id, sc);
- assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share'], 'a SoundCloud item offers info, copy including its real link, and share but no playback or library writes');
+ assert.deepEqual(labelsOf(songMenuItems(sc.id)), ['Play now', 'Play next', 'Like song', 'Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Copy SoundCloud link', 'Share'], 'a SoundCloud song offers what the host can do with one link, its like, info, copy including its real link, and share, but no library writes');
+ const playlist = { id: 'sc.set', transient: true, sc: { link: 'https://soundcloud.com/a/sets/b' } };
+ Lib.songs.set(playlist.id, playlist);
+ assert.equal(labelsOf(songMenuItems(playlist.id)).includes('Like song'), false, 'a playlist is not a song');
+ Lib.songs.delete(playlist.id);
  Lib.songs.delete(sc.id);
 });
 

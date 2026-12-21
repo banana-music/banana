@@ -73,7 +73,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.ok(!np.includes('<img src=x'), 'host text never becomes markup');
   assert.ok(np.includes('>Open on SoundCloud</a>'), 'a plain link to the original page');
   assert.ok(np.includes('src="' + ART + '"'), 'artwork comes from the local art route');
-  assert.ok(!np.includes('data-act="like"'), 'no like for an item outside the library');
+  assert.ok(!np.includes('data-act="like"'), 'the panel has no heart for any song; the bar has it');
   for (const a of links(np)) {
     assert.match(a, / target="_blank" rel="noopener noreferrer"/, a);
     assert.match(a, /href="https:\/\/soundcloud\.com\/(?:artist\/track|curator\/song)"/, a);
@@ -87,7 +87,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.deepEqual(hrefs(bar), [TRACK], 'the bar links the logo to the work');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
 });
 
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
@@ -99,7 +99,7 @@ test('SoundCloud credit markup reuses no layout class', () => {
   const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'upend', 'upside', 'upgrip', 'upact', 'nptitle', 'sub', 'bigart', 'npwarn', 'open', 'barcover', 'coverarrow', 'up', 'sleepbtn', 'sleepon', 'sleepleft']);
   const markup = [env.el('#np').innerHTML, nowHtml(song(S.cur.song)), sc.linkPanel(TRACK)].join('');
   const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/)).filter(Boolean));
-  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'nphbtns', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
+  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'nphbtns', 'iconbtn', 'blank', 'npblank', 'heart', 'hburst'].includes(c));
   assert.deepEqual(odd, []);
   assert.ok(!used.has('bar') && !used.has('row'), 'no player-bar or row class on credit markup');
 });
