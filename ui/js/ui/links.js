@@ -12,6 +12,8 @@ export function artistLinkHtml(s) {
  if (s.artistId) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>';
  const credits = appleCredits(s);
  if (credits.length && artistName(s)) return creditSegments(artistName(s), credits).map(p => p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
+ // A SoundCloud uploader has no page here, so the name is marked as a menu target: right-click copies it or searches for it.
+ if (s.sc && artistName(s)) return '<span data-artist-name="' + esc(artistName(s)) + '" data-artist-source="soundcloud">' + esc(artistName(s)) + '</span>';
  return esc(artistName(s));
 }
 

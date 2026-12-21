@@ -31,7 +31,13 @@ export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
 
+/* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
+   link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
+   commands that start a song count, the same ones the host counts. */
+const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
+export const songStarts = {n: 0};
 export function send(op, payload) {
+ if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
