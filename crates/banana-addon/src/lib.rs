@@ -42,8 +42,9 @@ pub use manifest::{
 };
 pub use protocol::{
     AccountAction, AccountNeed, AddonMessage, ErrorCode, FrameError, FrameReader, HostMessage,
-    MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS,
-    MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState, encode_frame, is_sign_in_url, write_message,
+    MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_SEARCH_ARTISTS,
+    MAX_SEARCH_COLLECTIONS, MAX_TO_ADDON, MAX_TRACKS, MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState,
+    encode_frame, is_sign_in_url, write_message,
 };
 pub use store::{
     AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,
