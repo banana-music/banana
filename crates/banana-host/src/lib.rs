@@ -1073,6 +1073,13 @@ impl Router {
                     track: self.prepare_track(track)?,
                 }
             }
+            Command::InsertBefore { tracks, before } => Command::InsertBefore {
+                tracks: tracks
+                    .into_iter()
+                    .map(|track| self.prepare_track(track))
+                    .collect::<Result<_, _>>()?,
+                before,
+            },
             Command::AddToEnd { track } => Command::AddToEnd {
                 track: self.prepare_track(track)?,
             },
