@@ -10,14 +10,16 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
-import {copySongField, openSongInfo, shareSong, songInfo} from './songInfo.js';
+import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
+import {canAdd, playLink, playNextLink, queueLink, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
    Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
    action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
-   do work, and a SoundCloud transient item keeps only Song info, copy and share (no play, like or library writes). */
+   do work. A SoundCloud item plays through the host's link path (Play now, Play next, Add to queue) and offers Song info,
+   copy, share and Open on SoundCloud, never like, library, local playlists or radio. */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
 const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
 export function songMenuItems(id, opts = {}) {
@@ -27,7 +29,12 @@ export function songMenuItems(id, opts = {}) {
  const apple = !!s.apple;
  const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- if (!s.sc) {
+ const scUrl = s.sc ? scLink(s.sc.link) : null;
+ if (s.sc) {
+  // A SoundCloud track plays through the host's own link path, so the three play items only show where that path
+  // exists (the desktop app). They need a canonical link; Like, library, local playlists and radio never apply.
+  if (playable && scUrl && canAdd()) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+ } else {
   if (playable) {
    items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
    // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
@@ -68,22 +75,29 @@ export function songMenuItems(id, opts = {}) {
   addBlock(items, editItems);
  }
  const model = songInfo(id, s);
- const extra = [
-  {id: 'info', label: 'Song info and credits', icon: icon('info')},
-  {id: 'copyInfo', label: 'Copy song info', icon: icon('copy')},
-  {id: 'copyTitle', label: 'Copy title', icon: icon('copy')},
-  {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')}
- ];
+ const extra = [{id: 'info', label: 'Song info and credits', icon: icon('info')}];
+ // The info dialog has its own Copy song info button, so a SoundCloud menu keeps to the shorter list.
+ if (!s.sc) extra.push({id: 'copyInfo', label: 'Copy song info', icon: icon('copy')});
+ extra.push({id: 'copyTitle', label: 'Copy title', icon: icon('copy')}, {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')});
  if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
  if (model.link) extra.push({id: 'copyLink', label: 'Copy ' + model.link.service + ' link', icon: icon('copy')});
  extra.push({id: 'share', label: 'Share', icon: icon('share')});
  addBlock(items, extra);
+ // SoundCloud, Apple Music and Spotify songs open their own page in the default browser, never inside Banana.
+ if (model.link) addBlock(items, [{id: 'open', label: 'Open on ' + model.link.service, icon: icon('external')}]);
  return items;
 }
 export function runSongPick(id, pick, opts = {}) {
  const s = song(id);
  if (!s) return false;
  if (pick === 'radio') { if (opts.playable === false) return false; return startRadio(id); }
+ if (s.sc && (pick === 'play' || pick === 'next' || pick === 'queue')) {
+  const link = scLink(s.sc.link);
+  if (!link || opts.playable === false) return false;
+  (pick === 'play' ? playLink : pick === 'next' ? playNextLink : queueLink)(link);
+  return true;
+ }
+ if (pick === 'open') return openProviderLink(id);
  if (pick === 'info') return openSongInfo(id);
  if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath' || pick === 'copyLink') { copySongField(id, pick); return true; }
  if (pick === 'share') { shareSong(id); return true; }

@@ -1,5 +1,6 @@
 use super::*;
 use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_core::session::SoundCloudPlacement;
 use serde_json::json;
 
 #[test]
@@ -1421,9 +1422,33 @@ fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
     let good = json!({"permalink": "https://www.soundcloud.com/artist/sets/playlist/"});
     assert!(matches!(
         decode(&request("ui", good.clone()), Sender::Ui),
-        Ok((_, Inbound::AddSoundCloudLink(link)))
+        Ok((_, Inbound::AddSoundCloudLink(link, SoundCloudPlacement::Next)))
             if link.as_str() == "https://soundcloud.com/artist/sets/playlist"
     ));
+    // Where the track goes is the page's choice; anything but next, end or now is refused.
+    for (name, placement) in [
+        ("next", SoundCloudPlacement::Next),
+        ("end", SoundCloudPlacement::End),
+        ("now", SoundCloudPlacement::Now),
+    ] {
+        let payload =
+            json!({"permalink": "https://soundcloud.com/artist/track", "placement": name});
+        assert!(matches!(
+            decode(&request("ui", payload), Sender::Ui),
+            Ok((_, Inbound::AddSoundCloudLink(_, got))) if got == placement
+        ));
+    }
+    assert_eq!(
+        decode(
+            &request(
+                "ui",
+                json!({"permalink": "https://soundcloud.com/artist/track", "placement": "front"})
+            ),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
     assert_eq!(
         decode(&request("shell", good), Sender::Shell).unwrap_err(),
         IpcError::NotAllowed

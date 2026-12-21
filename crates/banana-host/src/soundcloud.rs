@@ -6,7 +6,7 @@ use banana_api::{
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
-    session::{Command, Input},
+    session::{Command, Input, SoundCloudPlacement},
     track::TrackMeta,
 };
 use banana_ipc::{IpcError, Outbound};
@@ -15,6 +15,7 @@ use banana_ipc::{IpcError, Outbound};
 pub struct LinkRequest {
     epoch: u64,
     pub permalink: Permalink,
+    placement: SoundCloudPlacement,
 }
 
 #[derive(Debug)]
@@ -69,6 +70,7 @@ impl LinkRequest {
                 .as_deref()
                 .and_then(store_art)
                 .filter(|path| is_local_art(path)),
+            placement: self.placement,
         });
         ResolvedLink {
             epoch: self.epoch,
@@ -82,7 +84,7 @@ pub(super) struct SoundCloud {
     pub(super) enabled: bool,
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
-    request: Option<Permalink>,
+    request: Option<(Permalink, SoundCloudPlacement)>,
     in_flight: bool,
     epoch: u64,
 }
@@ -93,11 +95,12 @@ impl Router {
     }
 
     pub fn take_soundcloud_link(&mut self) -> Option<LinkRequest> {
-        let permalink = self.soundcloud.request.take()?;
+        let (permalink, placement) = self.soundcloud.request.take()?;
         self.soundcloud.in_flight = true;
         Some(LinkRequest {
             epoch: self.soundcloud.epoch,
             permalink,
+            placement,
         })
     }
 
@@ -113,7 +116,19 @@ impl Router {
                         code: IpcError::NotAllowed,
                     }]
                 },
-                |()| self.apply(Input::Command(command)).0,
+                |()| {
+                    // A track that starts now ends any artist play still filling the queue, like any other play now.
+                    if matches!(
+                        command,
+                        Command::QueueSoundCloud {
+                            placement: SoundCloudPlacement::Now,
+                            ..
+                        }
+                    ) {
+                        self.cancel_artist_play();
+                    }
+                    self.apply(Input::Command(command)).0
+                },
             ),
             Err(_) => vec![Outbound::Error {
                 code: IpcError::SoundCloudLookupFailed,
@@ -160,7 +175,11 @@ impl SoundCloud {
         self.request = None;
     }
 
-    pub(super) fn request_link(&mut self, permalink: Permalink) -> Vec<Outbound> {
+    pub(super) fn request_link(
+        &mut self,
+        permalink: Permalink,
+        placement: SoundCloudPlacement,
+    ) -> Vec<Outbound> {
         // A playlist's member credit only arrives from the widget after that
         // member has started playing, so a playlist could play with the
         // playlist's or the previous member's credit. Until a member's credit
@@ -176,7 +195,7 @@ impl SoundCloud {
                 code: IpcError::SoundCloudLookupBusy,
             }];
         }
-        self.request = Some(permalink);
+        self.request = Some((permalink, placement));
         Vec::new()
     }
 
@@ -260,7 +279,11 @@ mod tests {
 
     fn request(router: &mut Router) -> LinkRequest {
         let link = Permalink::parse("https://soundcloud.com/uploader/mix").unwrap();
-        assert!(router.relay(Inbound::AddSoundCloudLink(link)).is_empty());
+        assert!(
+            router
+                .relay(Inbound::AddSoundCloudLink(link, Default::default()))
+                .is_empty()
+        );
         router.take_soundcloud_link().unwrap()
     }
 
@@ -281,7 +304,7 @@ mod tests {
             let playlist = Permalink::parse("https://soundcloud.com/curator/sets/mix").unwrap();
             assert!(matches!(
                 router
-                    .relay(Inbound::AddSoundCloudLink(playlist))
+                    .relay(Inbound::AddSoundCloudLink(playlist, Default::default()))
                     .as_slice(),
                 [Outbound::Error {
                     code: IpcError::NotAllowed
@@ -300,7 +323,8 @@ mod tests {
             assert!(
                 router
                     .relay(Inbound::AddSoundCloudLink(
-                        Permalink::parse("https://soundcloud.com/artist/song").unwrap()
+                        Permalink::parse("https://soundcloud.com/artist/song").unwrap(),
+                        Default::default()
                     ))
                     .is_empty()
             );
@@ -320,7 +344,11 @@ mod tests {
         ];
         for (link, author) in credits {
             let link = Permalink::parse(link).unwrap();
-            assert!(router.relay(Inbound::AddSoundCloudLink(link)).is_empty());
+            assert!(
+                router
+                    .relay(Inbound::AddSoundCloudLink(link, Default::default()))
+                    .is_empty()
+            );
             let pending = router.take_soundcloud_link().unwrap();
             router.finish_soundcloud_link(pending.resolve(
                 Ok(soundcloud::Metadata {
@@ -472,6 +500,7 @@ mod tests {
         let pending = LinkRequest {
             epoch: router.soundcloud.epoch,
             permalink: Permalink::parse("https://soundcloud.com/uploader/sets/mix").unwrap(),
+            placement: SoundCloudPlacement::Next,
         };
         router.finish_soundcloud_link(resolve(pending));
         router.relay(Inbound::Command(Command::TogglePlay));
@@ -546,7 +575,7 @@ mod tests {
         let link = Permalink::parse("https://soundcloud.com/artist/song").unwrap();
         assert!(matches!(
             router
-                .relay(Inbound::AddSoundCloudLink(link.clone()))
+                .relay(Inbound::AddSoundCloudLink(link.clone(), Default::default()))
                 .as_slice(),
             [Outbound::Error {
                 code: IpcError::NotAllowed
@@ -556,7 +585,9 @@ mod tests {
         router.enable_soundcloud();
         let pending = request(&mut router);
         assert!(matches!(
-            router.relay(Inbound::AddSoundCloudLink(link)).as_slice(),
+            router
+                .relay(Inbound::AddSoundCloudLink(link, Default::default()))
+                .as_slice(),
             [Outbound::Error {
                 code: IpcError::SoundCloudLookupBusy
             }]
@@ -587,6 +618,7 @@ mod tests {
                 banana_core::queue::Origin::SoundCloud {
                     thumbnail_url: Some(path),
                     sound_url: None,
+                    queued: false,
                 } if path == LOCAL_ART
             ));
             assert!(router.take_soundcloud_commands().is_empty());
@@ -649,7 +681,11 @@ mod tests {
 mod handoff_tests {
     use super::*;
     use crate::HostMode;
-    use banana_core::{ids::CatalogId, queue::Origin, session::QueueSnapshot};
+    use banana_core::{
+        ids::CatalogId,
+        queue::Origin,
+        session::{QueueSnapshot, SoundCloudPlacement},
+    };
     use banana_ipc::Inbound;
 
     fn track(name: &str) -> TrackMeta {
@@ -661,6 +697,104 @@ mod handoff_tests {
             album: None,
             duration_ms: Some(10_000),
         }
+    }
+
+    /// Resolves one link the way the shell does and applies it.
+    fn queue_link(router: &mut Router, placement: SoundCloudPlacement) {
+        let permalink = Permalink::parse("https://soundcloud.com/artist/track").unwrap();
+        assert!(
+            router
+                .relay(Inbound::AddSoundCloudLink(permalink, placement))
+                .is_empty()
+        );
+        let request = router.take_soundcloud_link().unwrap();
+        router.finish_soundcloud_link(request.resolve(
+            Ok(soundcloud::Metadata {
+                title: "Widget track".to_owned().into(),
+                author: "Artist".to_owned().into(),
+                thumbnail_url: None,
+            }),
+            |_| None,
+        ));
+    }
+
+    fn titles(views: &[banana_core::session::EntryView]) -> Vec<&str> {
+        views
+            .iter()
+            .map(|view| view.entry.track.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_link_lands_where_the_page_asked_for() {
+        let setup = || {
+            let mut router = Router::new(HostMode::Demo);
+            router.enable_soundcloud();
+            router.relay(Inbound::Command(Command::PlayNow {
+                track: track("playing"),
+                origin: Origin::Pick,
+            }));
+            router.relay(Inbound::Command(Command::PlayNext {
+                track: track("pick"),
+            }));
+            router.relay(Inbound::Command(Command::AddToEnd {
+                track: track("queued"),
+            }));
+            router
+        };
+        let open = |router: &Router| match router.snapshot() {
+            QueueSnapshot::Open {
+                current,
+                picks,
+                tail,
+                ..
+            } => (current.expect("something plays"), picks, tail),
+            QueueSnapshot::Locked { .. } => panic!("open queue"),
+        };
+
+        // Play next: in front of the picks already waiting.
+        let mut router = setup();
+        queue_link(&mut router, SoundCloudPlacement::Next);
+        let (current, picks, tail) = open(&router);
+        assert_eq!(current.entry.track.title.as_str(), "playing");
+        assert_eq!(titles(&picks), ["Widget track", "pick"]);
+        assert_eq!(titles(&tail), ["queued"]);
+
+        // Add to queue: the last song, after everything else, and still a SoundCloud entry with its credit data.
+        let mut router = setup();
+        queue_link(&mut router, SoundCloudPlacement::End);
+        let (current, picks, tail) = open(&router);
+        assert_eq!(current.entry.track.title.as_str(), "playing");
+        assert_eq!(titles(&picks), ["pick"]);
+        assert_eq!(titles(&tail), ["queued", "Widget track"]);
+        assert!(matches!(
+            tail[1].entry.origin,
+            Origin::SoundCloud { queued: true, .. }
+        ));
+
+        // Play now: it starts at once, the song that played goes to history, and the queue is untouched.
+        let mut router = setup();
+        queue_link(&mut router, SoundCloudPlacement::Now);
+        let (current, picks, tail) = open(&router);
+        assert_eq!(current.entry.track.title.as_str(), "Widget track");
+        assert!(matches!(
+            current.entry.origin,
+            Origin::SoundCloud { queued: false, .. }
+        ));
+        assert_eq!(titles(&picks), ["pick"]);
+        assert_eq!(titles(&tail), ["queued"]);
+        let QueueSnapshot::Open {
+            playing,
+            has_history,
+            ..
+        } = router.snapshot()
+        else {
+            panic!("open queue")
+        };
+        assert!(has_history);
+        // The widget starts it: until then the page is told it is not playing yet.
+        assert!(!playing);
+        assert_eq!(router.take_soundcloud_commands().len(), 1);
     }
 
     #[test]
@@ -687,7 +821,7 @@ mod handoff_tests {
         );
 
         let permalink = Permalink::parse("https://soundcloud.com/artist/track").unwrap();
-        router.relay(Inbound::AddSoundCloudLink(permalink));
+        router.relay(Inbound::AddSoundCloudLink(permalink, Default::default()));
         let request = router.take_soundcloud_link().unwrap();
         router.finish_soundcloud_link(request.resolve(
             Ok(soundcloud::Metadata {

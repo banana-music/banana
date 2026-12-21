@@ -33,7 +33,27 @@ export function providerLink(s) {
    return {service: 'Apple Music', url: 'https://music.apple.com/' + storefront + '/song/' + catalog};
   }
  }
+ // A Spotify add-on song names its track as spotify:track:<id>, or by its open.spotify.com page; both give the same page.
+ const spotify = spotifyTrackId(s);
+ if (spotify) return {service: 'Spotify', url: 'https://open.spotify.com/track/' + spotify};
  return null;
+}
+const SPOTIFY_TRACK = /^(?:spotify:track:|https:\/\/open\.spotify\.com\/track\/)([A-Za-z0-9]{22})$/;
+function spotifyTrackId(s) {
+ const own = s.identity && typeof s.identity === 'object' && typeof s.identity.spotify === 'string' ? s.identity.spotify : s.service === 'spotify' && typeof s.serviceId === 'string' ? s.serviceId : '';
+ const m = SPOTIFY_TRACK.exec(own.trim());
+ return m ? m[1] : null;
+}
+/* Opens the song's page at its provider (SoundCloud, Apple Music, Spotify) in the browser. The desktop app turns a
+   new-window request for these exact page forms into the default browser and refuses every other address. */
+export function openProviderLink(id) {
+ const m = songInfo(id);
+ if (!m || !m.link || typeof document === 'undefined') return false;
+ const a = document.createElement('a');
+ if (!a || typeof a.click !== 'function') return false;
+ a.href = m.link.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+ a.click();
+ return true;
 }
 
 function creditedArtists(s) {
@@ -55,6 +75,7 @@ function localYear(s) {
 
 function sourceName(s) {
  if (s.sc) return 'SoundCloud';
+ if (s.service === 'spotify' || (s.identity && typeof s.identity.spotify === 'string')) return 'Spotify';
  if (s.apple || s.service === 'apple' || (s.identity && s.identity.catalog !== undefined)) return 'Apple Music';
  if (s.identity && s.identity.local !== undefined) return 'Local file';
  return 'Library';
@@ -120,7 +141,7 @@ export function songInfoHtml(id, s = song(id)) {
   '<p class="infoStatus" id="songInfoStatus" role="status" aria-live="polite" hidden></p>' +
   '<dl class="infoRows" aria-label="Song details">' +
   textRow('Title', m.title) + textRow('Artists', m.artists) + textRow('Album', m.album) + textRow('Year', m.year) + textRow('Duration', m.duration) + textRow('Source', m.source) +
-  ((m.apple || m.sc) ? row('Link', linkValue) : '') + '</dl>' +
+  ((m.apple || m.sc || m.link) ? row('Link', linkValue) : '') + '</dl>' +
   '<h3>Credits</h3><dl class="infoRows" aria-label="Credits">' +
   textRow('Label', m.label) + textRow('Writers', m.writers) + textRow('Producers', m.producers) + textRow('Composers', m.composers) + '</dl>';
  if (m.apple && !m.label && !m.writers && !m.producers && !m.composers) html += '<p class="infoNote">Apple Music\'s helper does not send label, writer, producer or composer credits to Banana, so these fields stay Not provided rather than guessed.</p>';

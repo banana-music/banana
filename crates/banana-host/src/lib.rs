@@ -734,8 +734,10 @@ impl Router {
                 self.soundcloud.invalidate_links();
                 (Input::Account(AccountEvent::SignedOut), true)
             }
-            Inbound::AddSoundCloudLink(permalink) if embedded && self.soundcloud.enabled => {
-                return self.soundcloud.request_link(permalink);
+            Inbound::AddSoundCloudLink(permalink, placement)
+                if embedded && self.soundcloud.enabled =>
+            {
+                return self.soundcloud.request_link(permalink, placement);
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
@@ -857,7 +859,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
-            | Inbound::AddSoundCloudLink(_)
+            | Inbound::AddSoundCloudLink(..)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
             | Inbound::Rescan

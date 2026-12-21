@@ -52,7 +52,7 @@ export function applySnapshot(p) {
  // that changes the song (those default to Next).
  if (open && prevKey != null && prevSongId && S.cur && S.cur.song !== prevSongId && S.up.some(e => e.key === prevKey)) hintSongDirection('prev');
  const queueArtChanged = endQueueArt(), artChanged = settleQueueArt() || queueArtChanged;
- if (open) onLinkQueued([p.current].concat(p.picks || []).map(v => v && v.entry));
+ if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  S.playPending = open && !!field(p, 'playPending', 'play_pending');
  const now = performance.now();
