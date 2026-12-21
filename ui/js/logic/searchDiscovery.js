@@ -102,7 +102,7 @@ function textFields(kind, item, field) {
  return [];
 }
 
-function tagMatches(kind, item, tag) {
+export function tagMatches(kind, item, tag) {
  if (tag.field === 'year') {
   const range = parseYearFilter(tag.value);
   if (!range) return false;
