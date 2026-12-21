@@ -24,6 +24,9 @@ const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
+/* Answers kept for going back to a query (deleting a letter, picking a recent search): how many, and for how long. */
+const SEARCH_CACHE_SIZE = 16;
+const SEARCH_CACHE_MS = 5 * 60 * 1000;
 const SAFE_HTTPS = /^https:\/\/[^\s<>"]{1,192}$/;
 const ACCOUNT_STATES = new Set(['checking', 'signedOut', 'signingIn', 'signedIn']);
 const ACCOUNT_ACTS = ['addonOpenSignIn', 'addonSignIn', 'addonSignOut', 'turnOnAddon', 'installAddon', 'addonMore'];
@@ -125,6 +128,7 @@ export function resetAddons() {
  postUninstallFocusId = null;
  addonNotices.clear();
  resetProviderSearch();
+ searchCache.clear();
  resetProviderBrowse();
 }
 
@@ -220,6 +224,7 @@ export function onAddons(payload) {
    evictProviderSearchSongs(src);
   }
  }
+ for (const key of [...searchCache.keys()]) if (!canProviderSearch(key.split('\u0000')[0])) searchCache.delete(key);
  for (const [key, entry] of [...providerArtists.entries()]) {
   if (!canProviderBrowse(entry.source)) {
    clearProviderEntry(entry);
@@ -649,9 +654,31 @@ export function resetProviderSearch() {
  evictProviderSearchSongs();
 }
 
-function startProviderSearch(source, term) {
+/* Recent answers by source and query, newest last. Only answers that worked are kept. Their covers keep filling in,
+   because a cached answer shares its `art` list with the search that got it. */
+const searchCache = new Map();
+const cacheKey = (source, term) => source + '\u0000' + term;
+function cachedSearch(source, term) {
+ const key = cacheKey(source, term), hit = searchCache.get(key);
+ if (!hit) return null;
+ if (Date.now() - hit.at > SEARCH_CACHE_MS) { searchCache.delete(key); return null; }
+ return hit;
+}
+function cacheSearch(entry) {
+ const key = cacheKey(entry.source, entry.term);
+ searchCache.delete(key);
+ searchCache.set(key, {tracks: entry.tracks, art: entry.art, answered: entry.answered, at: Date.now()});
+ while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
+}
+
+function startProviderSearch(source, term, fresh = false) {
  clearProviderEntry(providerSearches.get(source));
  evictProviderSearchSongs(source);
+ const hit = fresh ? null : cachedSearch(source, term);
+ if (hit) {
+  providerSearches.set(source, {source, term, request: null, tracks: hit.tracks, art: hit.art, answered: hit.answered, state: 'done', timer: 0});
+  return;
+ }
  const entry = {source, term, request: null, tracks: [], state: 'loading', timer: 0};
  providerSearches.set(source, entry);
  entry.timer = setTimeout(() => {
@@ -687,7 +714,7 @@ export function retryProviderSearch(source) {
   const entry = providerSearches.get(src);
   if (!entry || !entry.term || !canProviderSearch(src)) continue;
   if (!source && entry.state !== 'failed') continue;
-  startProviderSearch(src, entry.term);
+  startProviderSearch(src, entry.term, true);
   retried = true;
  }
  if (retried && route.name === 'search') renderView({keepFocus: true});
@@ -705,6 +732,7 @@ export function onProviderSearchResults(payload) {
  evictProviderSearchSongs(payload.source);
  entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
  entry.state = payload.failed === true ? 'failed' : 'done';
+ if (entry.state === 'done') cacheSearch(entry);
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -715,13 +743,19 @@ export const scSearchId = link => 'sc.search.' + link;
    and a drag stay as they are. A song that is not drawn now takes its cover from the entry when it is. */
 export function onProviderSearchArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- const entry = providerSearches.get(payload.source);
- if (!entry || entry.state !== 'done' || payload.query_id !== entry.answered) return;
+ const current = providerSearches.get(payload.source);
+ const shown = current && current.state === 'done' && payload.query_id === current.answered ? current : null;
+ // A cover can arrive after the user typed on, before the next search went out: it still belongs to the kept answer, so
+ // going back to that query shows it. Only the answer on screen changes the page.
+ const entry = shown || [...searchCache.entries()]
+  .find(([key, kept]) => key.startsWith(payload.source + '\u0000') && kept.answered === payload.query_id)?.[1];
+ if (!entry) return;
  for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
   const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
   if (!path || !track) continue;
   entry.art[cover.index] = path;
   artArrived(path);
+  if (!shown) continue;
   const id = scSearchId(track.identity?.soundCloud), s = Lib.songs.get(id);
   if (!s) continue;
   s.art = path;
