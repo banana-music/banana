@@ -586,6 +586,9 @@ impl Addons {
                 needs,
                 auth_url,
                 user_code,
+                // The sign-in window flow is wired in the next step; until then it stays the link flow's absence of a
+                // link, which the host treats like any other sign-in that ended without an account.
+                sign_in_window: _,
             } => {
                 let reply = Reply::Account {
                     signed_in,
