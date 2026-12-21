@@ -2,6 +2,7 @@ import {hasOp, send} from './host.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, scLink} from './logic/clean.js';
+import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {artArrived, artHtml, songCover} from './ui/art.js';
@@ -18,7 +19,7 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account', 'catalogSearch']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -301,6 +302,10 @@ export function browseAddonFor(source) {
 }
 
 export const canProviderBrowse = source => hasOp('providerArtist') && hasOp('providerCollection') && !!browseAddonFor(source);
+
+/* Whether the running add-on of `source` lists all of an artist's tracks a page at a time. One that does not (an older
+   release) keeps the artist page to the tracks its artist answer held. */
+export const canBrowseTracks = source => hasOp('providerArtistTracks') && !!browseAddonFor(source)?.capabilities.includes('browseTracks');
 
 export function activeSearchProviderSources() {
  if (!hasOp('providerSearch')) return [];
@@ -658,6 +663,7 @@ export function evictProviderSearchSongs(source = null, keepIds = null) {
 
 function clearProviderEntry(entry) {
  if (entry && entry.timer) clearTimeout(entry.timer);
+ if (entry?.feed?.timer) clearTimeout(entry.feed.timer);
  // Only a search has `found`, with a time limit of its own.
  if (entry?.found?.timer) clearTimeout(entry.found.timer);
 }
@@ -1013,6 +1019,68 @@ export function requestProviderCollection(source, rawRef, force = false) {
  return entry;
 }
 
+/* All of an artist's tracks, newest first, a page at a time. Each page is asked for with the cursor the one before named, so a big
+   catalog never loads at once. A page keeps its own pictures, which the host numbers from 1 like any artist page. */
+const MAX_FEED_PAGES = 40;
+
+export function providerFeedState(source, ref) {
+ return providerArtists.get(browseKey(source, ref))?.feed || null;
+}
+
+/* The feed names another page and the page limit has not been reached. A list that names one beyond the limit is cut short
+   on purpose, and says so, instead of offering a button that would do nothing. */
+export const feedHasMore = feed => !!feed && !!feed.next && feed.pages.length < MAX_FEED_PAGES;
+export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= MAX_FEED_PAGES;
+
+export function requestProviderArtistTracks(source, rawRef) {
+ const ref = String(rawRef || '').trim();
+ const entry = providerArtists.get(browseKey(source, ref));
+ if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
+ const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
+ if (feed.state === 'loading') return feed;
+ // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
+ if (feed.pages.length && !feedHasMore(feed)) return feed;
+ const cursor = feed.pages.length ? feed.next : null;
+ const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
+ feed.request = request;
+ feed.state = request === null ? 'failed' : 'loading';
+ if (request !== null) {
+  feed.timer = setTimeout(() => {
+   if (entry.feed !== feed || feed.request !== request) return;
+   feed.request = null;
+   feed.state = 'failed';
+   if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
+   runBus.wake();
+  }, SEARCH_TIMEOUT_MS);
+ }
+ return feed;
+}
+
+export function onProviderArtistTracks(payload) {
+ if (!payload || typeof payload !== 'object') return;
+ const entry = [...providerArtists.values()].find(
+  e => e.source === payload.source && e.feed && e.feed.request !== null && e.feed.request === payload.query_id
+ );
+ if (!entry) return;
+ const feed = entry.feed;
+ if (feed.timer) clearTimeout(feed.timer);
+ feed.timer = 0;
+ feed.request = null;
+ const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+ if (payload.failed === true || !Array.isArray(payload.tracks)) {
+  feed.state = 'failed';
+ } else {
+  feed.pages.push({answered: payload.query_id, tracks, art: []});
+  // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
+  feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  // Some tracks were left out (the add-on could not list them, or they did not fit one message): the list says so at its end.
+  if (payload.partial === true) feed.partial = true;
+  feed.state = 'ready';
+ }
+ if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
+ runBus.wake();
+}
+
 export function onProviderArtist(payload) {
  if (!payload || typeof payload !== 'object') return;
  const entry = [...providerArtists.values()].find(
@@ -1031,6 +1099,8 @@ export function onProviderArtist(payload) {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
+  entry.answered = payload.query_id;
+  entry.art = [];
   entry.state = 'done';
  }
  if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
@@ -1052,7 +1122,55 @@ export function onProviderCollection(payload) {
  } else {
   entry.collection = payload.collection;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
+  entry.answered = payload.query_id;
+  entry.art = [];
   entry.state = 'done';
  }
  if (route.name === 'scCollection' && route.id === entry.ref) renderView({keepFocus: true});
+}
+
+/* The pictures of one page of an artist's tracks: `index` 1 is its first track, and each place on the page is named `p<query>.<index>`. */
+function feedArt(entry, page, covers) {
+ const shown = route.name === 'scArtist' && route.id === entry.ref;
+ for (const cover of covers.slice(0, 1 + MAX_RESULTS)) {
+  const path = artPath(cover?.art_url), index = cover?.index;
+  if (!path || !Number.isInteger(index) || index < 1) continue;
+  page.art[index] = path;
+  artArrived(path);
+  const link = scLink(page.tracks[index - 1]?.identity?.soundCloud);
+  const song = link && Lib.songs.get('sc.browse.' + link);
+  if (song) song.art = path;
+  if (!shown) continue;
+  for (const art of $$('#view [data-scart="p' + page.answered + '.' + index + '"] > .art')) {
+   art.innerHTML = '<img alt="" src="' + esc(path) + '" data-tint-src>';
+   watchCover(art.querySelector('img'));
+  }
+ }
+}
+
+/* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
+   then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
+export function onProviderBrowseArt(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ const page = [...providerArtists.values()].flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
+ if (page) return feedArt(page.e, page.p, payload.covers);
+ const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;
+ const artist = [...providerArtists.values()].find(holds);
+ const entry = artist || [...providerCollections.values()].find(holds);
+ if (!entry) return;
+ const shown = route.name === (artist ? 'scArtist' : 'scCollection') && route.id === entry.ref;
+ for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS)) {
+  const path = artPath(cover?.art_url), index = cover?.index;
+  if (!path || !Number.isInteger(index) || index < 0) continue;
+  entry.art[index] = path;
+  artArrived(path);
+  const link = scLink(entry.tracks[index - 1]?.identity?.soundCloud);
+  const song = link && Lib.songs.get('sc.browse.' + link);
+  if (song) song.art = path;
+  if (!shown) continue;
+  for (const art of $$('#view [data-scart="' + index + '"] > .art')) {
+   art.innerHTML = '<img alt="" src="' + esc(path) + '" data-tint-src>';
+   watchCover(art.querySelector('img'));
+  }
+ }
 }
