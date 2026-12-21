@@ -234,3 +234,147 @@ test("SoundCloud reports an early finish and a silent play failure as unavailabl
   host.advance(12000);
   assert.deepEqual(host.messages.at(-1), { type: "error", loadId: 2, reason: "widgetTimeout" });
 });
+
+const track = "https://soundcloud.com/artist/track";
+const sound = (link, title, user, extra = {}) => ({ permalink_url: link, title, user: { username: user }, ...extra });
+// Time passes in small steps, as the page's own timers run.
+const settle = host => { for (let i = 0; i < 40; i++) host.advance(400); };
+
+test("SoundCloud reads a playlist's songs in a hidden widget of its own as bounded literal data", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "load", loadId: 1, permalink: track, volume: 10 });
+  const [playing] = host.widgets;
+  playing.emit("READY");
+  const before = host.messages.length;
+  host.send({ type: "list", listId: 3, permalink });
+  const reader = host.widgets[1];
+  const url = new URL(reader.frame.src);
+  assert.equal(url.origin + url.pathname, "https://w.soundcloud.com/player/");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { url: permalink, auto_play: "false", show_artwork: "false", show_user: "false" });
+  reader.getSounds = callback => callback([
+    sound("http://soundcloud.com/a/one", " <b>One</b> ", "Ann", { artwork_url: "https://i1.sndcdn.com/x-large.jpg", access: "playable" }),
+    sound("https://soundcloud.com/a/two?secret_token=s", "Two", "Bo", { policy: "SNIP" }),
+    { id: 5 },
+    sound("https://soundcloud.com/c/gone", "Gone", "Cy", { access: "blocked" }),
+    sound("https://soundcloud.com/d/long", "t".repeat(300), "u".repeat(300), { artwork_url: "https://i1.sndcdn.com/" + "x".repeat(600) }),
+    null,
+  ]);
+  reader.emit("READY");
+  // Some of these songs have no details (the widget fills them in a little later), so it waits for them to the limit.
+  assert.equal(host.messages.length, before, "not yet");
+  settle(host);
+  const [answer] = host.messages.slice(before);
+  assert.equal(host.messages.length, before + 1);
+  assert.deepEqual(answer.members.slice(0, 4), [
+    { permalink: "https://soundcloud.com/a/one", title: "<b>One</b>", uploader: "Ann", artwork: "https://i1.sndcdn.com/x-large.jpg", access: "playable" },
+    { permalink: null, title: "Two", uploader: "Bo", artwork: null, access: "preview" },
+    { permalink: null, title: "", uploader: "", artwork: null, access: "playable" },
+    { permalink: "https://soundcloud.com/c/gone", title: "Gone", uploader: "Cy", artwork: null, access: "blocked" },
+  ]);
+  assert.deepEqual([answer.type, answer.listId, answer.total, answer.members.length], ["members", 3, 6, 6]);
+  assert.equal(answer.members[4].title.length, 120, "text is cut to 120 characters");
+  assert.equal(answer.members[4].artwork, null, "a long address is dropped");
+  assert.deepEqual(answer.members[5], { permalink: null, title: "", uploader: "", artwork: null, access: "playable" });
+  // The song that was loaded is untouched: its widget stays, and the reader goes.
+  assert.equal(playing.frame.removed, undefined);
+  assert.equal(reader.frame.removed, true);
+  reader.emit("READY");
+  assert.equal(host.messages.length, before + 1, "one answer for each reading");
+});
+
+test("SoundCloud gives at most 200 songs of a playlist, and says how many it has", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "list", listId: 1, permalink });
+  const [reader] = host.widgets;
+  reader.getSounds = callback => callback(Array.from({ length: 250 }, (_, n) => sound(`https://soundcloud.com/a/s${n}`, `S${n}`, "Ann")));
+  reader.emit("READY");
+  const answer = host.messages.at(-1);
+  assert.deepEqual([answer.total, answer.members.length, answer.members[199].title], [250, 200, "S199"]);
+});
+
+test("SoundCloud ends a playlist reading as failed when it cannot be read, once", () => {
+  const unreadable = [
+    ["an empty answer", reader => { reader.getSounds = callback => callback([]); reader.emit("READY"); }],
+    ["no answer list", reader => { reader.getSounds = callback => callback(undefined); reader.emit("READY"); }],
+    ["a widget error", reader => reader.emit("ERROR")],
+  ];
+  for (const [name, act] of unreadable) {
+    const host = page();
+    host.ready();
+    host.send({ type: "list", listId: 7, permalink });
+    const before = host.messages.length;
+    act(host.widgets[0]);
+    settle(host);
+    assert.deepEqual(host.messages.slice(before), [{ type: "listFailed", listId: 7 }], name);
+    assert.equal(host.widgets[0].frame.removed, true, name);
+    host.advance(60_000);
+    assert.equal(host.messages.length, before + 1, name + ": nothing more after it");
+  }
+  const silent = page();
+  silent.ready();
+  silent.send({ type: "list", listId: 8, permalink });
+  silent.advance(14_999);
+  assert.equal(silent.messages.some(m => m.type === "listFailed"), false);
+  silent.advance(2);
+  assert.deepEqual(silent.messages.at(-1), { type: "listFailed", listId: 8 });
+  const noWidget = page({ widgetAvailable: false });
+  noWidget.ready();
+  noWidget.send({ type: "list", listId: 9, permalink });
+  assert.deepEqual(noWidget.messages.at(-1), { type: "listFailed", listId: 9 });
+});
+
+test("SoundCloud waits for the widget to fill in a playlist's songs before it reports them, and reports what is left at the limit", () => {
+  const stub = (id, extra = {}) => ({ id, kind: "track", policy: "ALLOW", playable: true, ...extra });
+  const host = page();
+  host.ready();
+  host.send({ type: "list", listId: 1, permalink });
+  const [reader] = host.widgets;
+  let reads = 0;
+  reader.getSounds = callback => {
+    reads++;
+    callback(reads < 4
+      ? [sound("https://soundcloud.com/a/one", "One", "Ann"), stub(2), stub(3)]
+      : [sound("https://soundcloud.com/a/one", "One", "Ann"), sound("https://soundcloud.com/a/two", "Two", "Bo"), sound("https://soundcloud.com/a/three", "Three", "Cy")]);
+  };
+  reader.emit("READY");
+  host.advance(400);
+  host.advance(400);
+  assert.equal(host.messages.some(m => m.type === "members"), false, "not while songs lack details");
+  host.advance(400);
+  const answer = host.messages.at(-1);
+  assert.equal(reads, 4);
+  assert.deepEqual(answer.members.map(m => m.title), ["One", "Two", "Three"]);
+  assert.equal(reader.frame.removed, true);
+  // Songs that never fill in go as they are after the limit, with what the widget said about them.
+  const stuck = page();
+  stuck.ready();
+  stuck.send({ type: "list", listId: 2, permalink });
+  const [slow] = stuck.widgets;
+  slow.getSounds = callback => callback([stub(1, { policy: "SNIP" }), stub(2, { playable: false }), stub(3, { policy: "BLOCK" }), stub(4)]);
+  slow.emit("READY");
+  stuck.advance(9_999);
+  assert.equal(stuck.messages.some(m => m.type === "members"), false);
+  settle(stuck);
+  const done = stuck.messages.at(-1);
+  assert.deepEqual(done.members.map(m => [m.title, m.permalink, m.access]), [["", null, "preview"], ["", null, "blocked"], ["", null, "blocked"], ["", null, "playable"]]);
+  assert.equal(done.total, 4);
+  // Nothing in a reading plays or skips: only getSounds is ever called on the reader.
+  assert.deepEqual(slow.calls, []);
+});
+
+test("SoundCloud drops an unfinished playlist reading when another starts, without a report for it", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "list", listId: 1, permalink });
+  host.send({ type: "list", listId: 2, permalink });
+  const [first, second] = host.widgets;
+  assert.equal(first.frame.removed, true);
+  first.emit("READY");
+  second.getSounds = callback => callback([sound("https://soundcloud.com/a/one", "One", "Ann")]);
+  second.emit("READY");
+  assert.deepEqual(host.messages.slice(1).map(m => [m.type, m.listId]), [["members", 2]]);
+  host.advance(60_000);
+  assert.equal(host.messages.length, 2);
+});

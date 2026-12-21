@@ -12,7 +12,7 @@ const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { viewSearch } = await import('../../ui/js/views/search.js');
 const sc = await import('../../ui/js/soundcloud.js');
-const { SC, addLink, parseLink, looksLikeSoundCloud, MESSAGES, LOOKUP_TIMEOUT_MS } = sc;
+const { SC, addLink, parseLink, looksLikeSoundCloud, MESSAGES, LOOKUP_TIMEOUT_MS, PLAYLIST_TIMEOUT_MS } = sc;
 const { esc } = await import('../../ui/js/ui/dom.js');
 // Messages appear in markup, so apostrophes arrive escaped.
 const M = Object.fromEntries(Object.entries(MESSAGES).map(([k, v]) => [k, esc(v)]));
@@ -38,10 +38,10 @@ test('pasted links become the canonical public permalink or a named problem', ()
     ['soundcloud.com/artist/track#t=1:00', TRACK],
     ['https://m.soundcloud.com/curator/song', SONG],
     ['http://soundcloud.com/artist/track?in=curator/sets/mix', TRACK],
+    [MIX, MIX],
+    ['https://m.soundcloud.com/curator/sets/mix/?si=1', MIX],
   ]) assert.deepEqual(parseLink(text), { link }, text);
   for (const [text, error] of [
-    [MIX, 'playlist'],
-    ['https://m.soundcloud.com/curator/sets/mix/?si=1', 'playlist'],
     ['https://on.soundcloud.com/AbCd', 'short'],
     ['https://soundcloud.com/artist/track/s-AbC123', 'private'],
     ['https://soundcloud.com/curator/sets/mix/s-AbC123', 'private'],
@@ -126,14 +126,67 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   assert.match(bar, /data-act="retryU" data-key="14">Retry/);
 });
 
-test('a playlist link is refused with a clear message and never reaches the host', () => {
+test('a playlist link goes to the host once, and the answer says what was added and what was left out', () => {
   sc.resetLink(); env.take();
-  const html = viewSearch(MIX);
-  assert.ok(html.includes(M.playlist));
-  assert.match(html, /data-act="scAdd" disabled>/);
+  assert.match(viewSearch(MIX + '?si=abc'), /data-act="scAdd">Add to queue</);
   addLink(MIX + '?si=abc');
-  assert.deepEqual(env.take(), []);
+  assert.deepEqual(env.take(), [['addSoundCloudLink', { permalink: MIX }]]);
+  assert.ok(viewSearch(MIX).includes(M.addingPlaylist));
+  // The songs reaching Up next do not end the wait: only the host's playlist answer does.
+  snapshot(null, [entry(21, SONG)]);
+  assert.equal(SC.state, 'adding');
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 3, total: 130, skipped: [{ position: 2, title: BAD, reason: 'preview' }, { position: 5, reason: 'credit' }], omitted: 1, capped: true } });
+  assert.equal(SC.state, 'added');
+  const html = viewSearch(MIX);
+  assert.ok(html.includes('Added 3 songs to Up next. 3 songs were left out. The playlist has 130 songs, and only the first 6 were taken.'));
+  assert.ok(html.includes('<li>Song 2, ' + ESCAPED + ': SoundCloud only plays a preview of it.</li>'));
+  assert.ok(html.includes('<li>Song 5: its uploader could not be confirmed.</li>'));
+  assert.ok(html.includes('<li>1 more song was left out for the same kinds of reasons.</li>'));
+  assert.ok(!html.includes('<img src=x'), 'a skipped song title is escaped');
+  assert.doesNotMatch(html, /scmsg warn/, 'songs added is not a warning');
+  assert.ok(!viewSearch(SONG).includes('scskips'), 'the list belongs to that link only');
+});
+
+test('a playlist with no usable song says so, and an answer nobody waits for is ignored', () => {
+  sc.resetLink(); env.take();
+  addLink(MIX); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 0, total: 2, skipped: [{ position: 1, title: 'A', reason: 'unavailable' }, { position: 2, reason: 'not-a-reason' }], omitted: 0, capped: false } });
   assert.equal(SC.state, 'failed');
+  const html = viewSearch(MIX);
+  assert.ok(html.includes(M.none));
+  assert.ok(html.includes('<li>Song 1, A: private, removed, or not available here.</li>'));
+  assert.ok(html.includes('<li>Song 2: private, removed, or not available here.</li>'), 'an unknown reason reads as the plain one');
+  assert.match(html, /scmsg warn/);
+  // Nothing waits: the answer changes nothing.
+  sc.resetLink();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 1, total: 1, skipped: [], omitted: 0, capped: false } });
+  assert.equal(SC.state, 'idle');
+  // A single track's lookup is not ended by a playlist answer.
+  addLink(TRACK); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 1, total: 1, skipped: [], omitted: 0, capped: false } });
+  assert.equal(SC.state, 'adding');
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  // Junk in the answer reads as zeros and plain text.
+  addLink(MIX); env.take();
+  onBridge({ op: 'soundCloudPlaylist', payload: { queued: 'x', total: -4, skipped: 'no', omitted: null, capped: 'yes' } });
+  assert.equal(SC.state, 'failed');
+  assert.deepEqual(SC.result, { queued: 0, total: 0, skipped: [], omitted: 0, capped: false });
+});
+
+test('a playlist is given longer than a track to answer', () => {
+  const timers = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+  try {
+    sc.resetLink();
+    addLink(MIX);
+    assert.ok(PLAYLIST_TIMEOUT_MS > LOOKUP_TIMEOUT_MS);
+    const [f] = timers.find(([, ms]) => ms === PLAYLIST_TIMEOUT_MS);
+    assert.ok(!timers.some(([, ms]) => ms === LOOKUP_TIMEOUT_MS), 'not the track window');
+    f();
+    assert.equal(SC.state, 'failed');
+    assert.ok(viewSearch(MIX).includes(M.timeout));
+  } finally { globalThis.setTimeout = real; env.take(); }
 });
 
 test('remote artwork and malformed links from a snapshot never reach markup', () => {

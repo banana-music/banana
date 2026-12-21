@@ -24,6 +24,14 @@ pub struct SessionConfig {
     pub shuffle_seed: u64,         // injected; tests use a constant
 }
 
+/// One song of a SoundCloud playlist: its own track, credited to its own uploader, and the local art path it is served under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SoundCloudSong {
+    pub track: TrackMeta,
+    pub thumbnail_url: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "type")]
 pub enum Command {
@@ -51,6 +59,13 @@ pub enum Command {
     QueueSoundCloud {
         track: TrackMeta,
         thumbnail_url: Option<String>,
+    },
+    /// The songs of a SoundCloud playlist link, each already credited to its own uploader by the native host. They join
+    /// Up next as one run, in playlist order, ahead of older picks. No UI payload can construct this command.
+    QueueSoundCloudPlaylist {
+        /// The playlist's own title, for the notice. `None` when SoundCloud gave none.
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
     },
     PlayNow {
         track: TrackMeta,
@@ -675,6 +690,9 @@ impl Session {
                     changes,
                 );
             }
+            Command::QueueSoundCloudPlaylist { title, songs } => {
+                self.queue_soundcloud_playlist(title, songs, changes);
+            }
             Command::PlayNow { track, origin } => {
                 let first = self
                     .queue
@@ -1144,6 +1162,50 @@ impl Session {
         );
         self.queue.picks.insert(at, entry);
         self.run_tail = Some(id);
+        changes.load();
+        changes.say(NoticeKind::Added { title, then }, undo);
+    }
+
+    /// A playlist's songs go to the front of the picks in playlist order, as one run, with one notice and one Undo step.
+    /// Each is an ordinary SoundCloud entry of its own link, so it plays, ends and hands over to the next like any other.
+    fn queue_soundcloud_playlist(
+        &mut self,
+        title: Option<PlainText>,
+        songs: Vec<SoundCloudSong>,
+        changes: &mut Changes,
+    ) {
+        let Some(first) = songs.first().map(|song| song.track.title.clone()) else {
+            return;
+        };
+        let then = self
+            .queue
+            .upcoming()
+            .next()
+            .map(|entry| entry.track.title.clone());
+        let entries: Vec<Entry> = songs
+            .into_iter()
+            .map(|song| {
+                self.new_entry(
+                    song.track,
+                    Origin::SoundCloud {
+                        thumbnail_url: song.thumbnail_url,
+                        sound_url: None,
+                    },
+                )
+            })
+            .collect();
+        let title = title.unwrap_or(first);
+        let undo = self.record(
+            UndoLabel::PlayNext {
+                title: title.clone(),
+            },
+            UndoAction::RemoveInserted {
+                entries: entries.iter().map(|entry| entry.id).collect(),
+            },
+        );
+        for (at, entry) in entries.into_iter().enumerate() {
+            self.queue.picks.insert(at, entry);
+        }
         changes.load();
         changes.say(NoticeKind::Added { title, then }, undo);
     }

@@ -26,7 +26,7 @@ flowchart LR
     shell -.-> apple
 ```
 
-Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. The Apple Music helper is a separate Electron process. Its code is complete and tested, but two switches keep it off in every build (see [apple-music.md](apple-music.md)).
+Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. A playlist link is read in that view first (`crates/banana-host/src/soundcloud/playlist.rs`), then queued as one entry for each song, each credited to its own uploader before it can play. The Apple Music helper is a separate Electron process. Its code is complete and tested, but two switches keep it off in every build (see [apple-music.md](apple-music.md)).
 
 ## Crates
 

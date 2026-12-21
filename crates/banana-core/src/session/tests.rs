@@ -2170,3 +2170,83 @@ fn the_resume_revision_moves_with_every_change_and_not_without_one() {
     assert!(s.has_queue());
     assert!(!session().has_queue());
 }
+
+fn soundcloud_song(n: u8) -> SoundCloudSong {
+    SoundCloudSong {
+        track: TrackMeta {
+            identity: TrackIdentity::SoundCloud(
+                crate::soundcloud::Permalink::parse(&format!(
+                    "https://soundcloud.com/up{n}/song{n}"
+                ))
+                .unwrap(),
+            ),
+            library_id: None,
+            title: PlainText::sanitize(&format!("Song {n}")),
+            artist: PlainText::sanitize(&format!("Uploader {n}")),
+            album: None,
+            duration_ms: None,
+        },
+        thumbnail_url: None,
+    }
+}
+
+#[test]
+fn a_soundcloud_playlist_joins_up_next_in_order_as_one_run_with_one_undo_step() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    pick(&mut s, "OldPick");
+    let effects = command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: Some(PlainText::sanitize("Mix")),
+            songs: (1..=3).map(soundcloud_song).collect(),
+        },
+    );
+    // Playlist order, ahead of the older pick, then the rest of the queue.
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(
+        titles(&upcoming),
+        ["Song 1", "Song 2", "Song 3", "OldPick", "B"]
+    );
+    // Each song is its own SoundCloud entry credited to its own uploader.
+    for (n, entry) in upcoming.iter().take(3).enumerate() {
+        assert_eq!(entry.track.artist.as_str(), format!("Uploader {}", n + 1));
+        assert!(matches!(
+            entry.origin,
+            Origin::SoundCloud {
+                sound_url: None,
+                ..
+            }
+        ));
+    }
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Notice(notice) if matches!(&notice.kind, NoticeKind::Added { title, then }
+            if title.as_str() == "Mix" && then.as_ref().is_some_and(|t| t.as_str() == "OldPick"))
+    )));
+    // One Undo step takes the whole run back out.
+    undo(&mut s, UndoScope::Global);
+    let upcoming: Vec<_> = s.queue.upcoming().cloned().collect();
+    assert_eq!(titles(&upcoming), ["OldPick", "B"]);
+    // Without a title the notice names the first song; with no songs nothing changes.
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: vec![soundcloud_song(9)],
+        },
+    );
+    assert_eq!(
+        s.queue.upcoming().next().unwrap().track.title.as_str(),
+        "Song 9"
+    );
+    let before = s.resume_revision();
+    command(
+        &mut s,
+        Command::QueueSoundCloudPlaylist {
+            title: None,
+            songs: Vec::new(),
+        },
+    );
+    assert_eq!(s.resume_revision(), before);
+}

@@ -1,3 +1,10 @@
+mod playlist;
+
+pub use playlist::{
+    Access, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS, Member,
+    PlaylistRequest, ResolvedPlaylist, resolve_playlist,
+};
+
 use super::Router;
 use banana_api::{
     ApiError,
@@ -83,6 +90,11 @@ pub(super) struct SoundCloud {
     pub(super) active: Option<EntryId>,
     commands: Vec<PlayerCommand>,
     request: Option<Permalink>,
+    /// A playlist link waiting for the shell to list it (see [`playlist`]).
+    list_request: Option<Permalink>,
+    /// The playlist the shell is listing: its request id, the epoch it began in, and its link.
+    listing: Option<(u32, u64, Permalink)>,
+    last_list: u32,
     in_flight: bool,
     epoch: u64,
 }
@@ -158,25 +170,22 @@ impl SoundCloud {
     pub(super) fn invalidate_links(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.request = None;
+        self.list_request = None;
     }
 
     pub(super) fn request_link(&mut self, permalink: Permalink) -> Vec<Outbound> {
-        // A playlist's member credit only arrives from the widget after that
-        // member has started playing, so a playlist could play with the
-        // playlist's or the previous member's credit. Until a member's credit
-        // can be resolved before its audio starts, only single tracks are
-        // accepted: their credit comes from oEmbed before they are queued.
-        if permalink.is_playlist() {
-            return vec![Outbound::Error {
-                code: IpcError::NotAllowed,
-            }];
-        }
-        if self.in_flight || self.request.is_some() {
+        if self.in_flight || self.request.is_some() || self.list_request.is_some() {
             return vec![Outbound::Error {
                 code: IpcError::SoundCloudLookupBusy,
             }];
         }
-        self.request = Some(permalink);
+        // A track is looked up as it is. A playlist is listed by the shell and settled song by song, so each song is
+        // credited to its own uploader before it is queued (see [`playlist`]).
+        if permalink.is_playlist() {
+            self.list_request = Some(permalink);
+        } else {
+            self.request = Some(permalink);
+        }
         Vec::new()
     }
 
@@ -270,40 +279,6 @@ mod tests {
                 current, playing, ..
             } => current.map(|view| (view, playing)),
             QueueSnapshot::Locked { .. } => None,
-        }
-    }
-
-    #[test]
-    fn playlist_links_are_refused_until_member_credit_can_precede_playback() {
-        for mode in [HostMode::Demo, HostMode::Local] {
-            let mut router = Router::new(mode);
-            router.enable_soundcloud();
-            let playlist = Permalink::parse("https://soundcloud.com/curator/sets/mix").unwrap();
-            assert!(matches!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(playlist))
-                    .as_slice(),
-                [Outbound::Error {
-                    code: IpcError::NotAllowed
-                }]
-            ));
-            assert!(router.take_soundcloud_link().is_none(), "no lookup starts");
-            assert!(
-                matches!(router.snapshot(), QueueSnapshot::Open { current: None, ref picks, .. } if picks.is_empty())
-            );
-            router.relay(Inbound::Command(Command::TogglePlay));
-            assert!(
-                router.take_soundcloud_commands().is_empty(),
-                "nothing loads"
-            );
-            // A refused playlist does not hold the one-at-a-time slot.
-            assert!(
-                router
-                    .relay(Inbound::AddSoundCloudLink(
-                        Permalink::parse("https://soundcloud.com/artist/song").unwrap()
-                    ))
-                    .is_empty()
-            );
         }
     }
 

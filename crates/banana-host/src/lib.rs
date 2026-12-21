@@ -28,7 +28,10 @@ mod startup;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
-pub use soundcloud::{LinkRequest, ResolvedLink, resolve_link};
+pub use soundcloud::{
+    Access, LinkRequest, ListRequest, Listed, Listing, MAX_LISTED_SONGS, MAX_PLAYLIST_SONGS,
+    Member, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
+};
 pub use startup::StartupRegistration;
 
 /// Maximum number of results for a Demo search.
@@ -891,7 +894,9 @@ impl Router {
     /// collections from its library or catalog because the decoder leaves them empty.
     fn prepare(&mut self, command: Command) -> Result<Command, IpcError> {
         Ok(match command {
-            Command::QueueSoundCloud { .. } => return Err(IpcError::NotAllowed),
+            Command::QueueSoundCloud { .. } | Command::QueueSoundCloudPlaylist { .. } => {
+                return Err(IpcError::NotAllowed);
+            }
             Command::PlayNow { track, .. } => Command::PlayNow {
                 track: self.prepare_track(track)?,
                 origin: Origin::Pick,

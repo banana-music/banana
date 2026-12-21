@@ -8,8 +8,11 @@ import {renderView} from './views/index.js';
 
 /* ---------- SoundCloud links and credit ----------
    A pasted track link goes to the host, which reads its title, uploader and artwork from
-   SoundCloud and queues it. Every SoundCloud item shows its uploader, the SoundCloud logo linked to the
-   work and a link to the original page wherever it can be played: Up next, Now playing and the bar. */
+   SoundCloud and queues it. A pasted playlist link goes the same way: the host reads the songs of the
+   playlist, settles each one's own uploader, and queues them as ordinary songs in playlist order. The ones
+   it cannot credit or that do not play in full are left out, and the answer says which and why. Every
+   SoundCloud item shows its uploader, the SoundCloud logo linked to the work and a link to the original
+   page wherever it can be played: Up next, Now playing and the bar. */
 
 // The one public link form the host accepts and returns: https://soundcloud.com/<owner>/<track> or
 // https://soundcloud.com/<owner>/sets/<playlist>, no query, no fragment.
@@ -38,54 +41,95 @@ export function parseLink(text) {
  if (secret || url.searchParams.has('secret_token')) return {error: 'private'};
  const shape = parts.length === 2 ? !RESERVED_TRACKS.has(parts[1]) : parts.length === 3 && parts[1] === 'sets';
  if (!shape || RESERVED_OWNERS.has(parts[0])) return {error: 'notTrack'};
- // A playlist's own credit would show while its tracks play, so only single tracks are added for now.
- // The host refuses playlist links as well.
- if (parts[1] === 'sets') return {error: 'playlist'};
  const link = 'https://soundcloud.com/' + parts.join('/');
  return SC_LINK.test(link) ? {link} : {error: 'notTrack'};
 }
+export const isPlaylistLink = link => typeof link === 'string' && link.includes('/sets/');
 
 export const MESSAGES = {
  adding: 'Getting the details from SoundCloud.',
+ addingPlaylist: 'Reading the playlist from SoundCloud. A long one takes a moment.',
  added: 'Added to Up next.',
- lookup: 'Couldn\'t open that link. Check that the track is public, then try again.',
+ lookup: 'Couldn\'t open that link. Check that it is public, then try again.',
  busy: 'Another SoundCloud link is still loading. Try again in a moment.',
  timeout: 'SoundCloud didn\'t answer. Try again in a moment.',
  unavailable: 'SoundCloud isn\'t available right now.',
  desktop: 'SoundCloud links play in the Banana desktop app.',
  short: 'Short links don\'t work here. Open the link in your browser, then copy the full address.',
- private: 'Private links can\'t play here. Use a public track.',
- playlist: 'Playlists can\'t be added yet. Open a track from the playlist on SoundCloud and paste its link.',
- notTrack: 'That isn\'t a SoundCloud track link. Open the track on SoundCloud and copy its address.'
+ private: 'Private links can\'t play here. Use a public track or playlist.',
+ none: 'None of the songs in that playlist could be added.',
+ notTrack: 'That isn\'t a SoundCloud track or playlist link. Open it on SoundCloud and copy its address.'
+};
+/* Why a playlist song was left out, as the host names it. */
+export const SKIP_REASONS = {
+ unavailable: 'private, removed, or not available here',
+ preview: 'SoundCloud only plays a preview of it',
+ credit: 'its uploader could not be confirmed'
 };
 export const LOOKUP_TIMEOUT_MS = 15000;
+/* A playlist is read first and then settled song by song, so it is given longer. */
+export const PLAYLIST_TIMEOUT_MS = 45000;
+/* The most songs the host names when it leaves some out. */
+export const MAX_SKIPPED_SHOWN = 8;
 
-/* One link at a time: the host also refuses a second while one resolves. */
-export const SC = {state: 'idle', link: null, error: null, timer: 0};
+/* One link at a time: the host also refuses a second while one resolves. `result` is the host's answer for a
+   playlist: how many songs joined Up next and which were left out. */
+export const SC = {state: 'idle', link: null, error: null, timer: 0, result: null};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
-function settle(state, error = null) { clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error; rerender(); }
+function settle(state, error = null, result = null) { clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error; SC.result = result; rerender(); }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 
 export function addLink(text) {
  if (SC.state === 'adding') return;
  const parsed = parseLink(text);
  SC.link = parsed.link || null;
+ SC.result = null;
  if (parsed.error) { settle('failed', parsed.error); return; }
  if (!canAdd()) { settle('failed', 'desktop'); return; }
  send('addSoundCloudLink', {permalink: parsed.link});
  clearTimeout(SC.timer);
  SC.state = 'adding'; SC.error = null;
- SC.timer = setTimeout(() => { if (SC.state === 'adding') settle('failed', 'timeout'); }, LOOKUP_TIMEOUT_MS);
+ SC.timer = setTimeout(() => { if (SC.state === 'adding') settle('failed', 'timeout'); }, isPlaylistLink(parsed.link) ? PLAYLIST_TIMEOUT_MS : LOOKUP_TIMEOUT_MS);
  rerender();
 }
 /* A new query starts over. */
-export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; } }
+export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.result = null; } }
 
 /* The host's answer to a pending link. True when the error was ours, so no generic toast shows. */
 export function onLinkError(code) {
  if (SC.state !== 'adding') return false;
  settle('failed', code === 'soundCloudLookupBusy' ? 'busy' : code === 'notAllowed' ? 'unavailable' : 'lookup');
  return true;
+}
+/* The host's answer to a playlist link: what joined Up next and which songs were left out. Its numbers and text are
+   bounded and read as plain data; nothing from it becomes markup but through esc(). */
+const count = v => Number.isFinite(+v) && +v >= 0 ? Math.min(Math.round(+v), 100000) : 0;
+export function onPlaylistResult(p) {
+ if (SC.state !== 'adding' || !isPlaylistLink(SC.link)) return false;
+ const o = p && typeof p === 'object' ? p : {};
+ const skipped = (Array.isArray(o.skipped) ? o.skipped : []).slice(0, MAX_SKIPPED_SHOWN).map(s => {
+  const x = s && typeof s === 'object' ? s : {};
+  return {position: count(x.position), title: typeof x.title === 'string' ? x.title : '', reason: SKIP_REASONS[x.reason] ? x.reason : 'unavailable'};
+ });
+ const result = {queued: count(o.queued), total: count(o.total), skipped, omitted: count(o.omitted), capped: o.capped === true};
+ if (result.queued > 0) settle('added', null, result); else settle('failed', 'none', result);
+ return true;
+}
+const songs = n => n + (n === 1 ? ' song' : ' songs');
+/* The line for a finished playlist: what was added, how many were left out, and a long playlist's limit. */
+export function playlistMessage(r) {
+ const left = r.skipped.length + r.omitted;
+ let msg = r.queued ? 'Added ' + songs(r.queued) + ' to Up next.' : MESSAGES.none;
+ if (r.queued && left) msg += ' ' + (left === 1 ? '1 song was' : songs(left) + ' were') + ' left out.';
+ if (r.capped) msg += ' The playlist has ' + songs(r.total) + ', and only the first ' + (r.queued + left) + ' were taken.';
+ return msg;
+}
+/* The songs that were left out, each with its place in the playlist and why. */
+function skippedList(r) {
+ if (!r || (!r.skipped.length && !r.omitted)) return '';
+ const rows = r.skipped.map(s => '<li>Song ' + s.position + (s.title ? ', ' + esc(s.title) : '') + ': ' + esc(SKIP_REASONS[s.reason]) + '.</li>');
+ if (r.omitted) rows.push('<li>' + (r.omitted === 1 ? '1 more song was' : songs(r.omitted) + ' more were') + ' left out for the same kinds of reasons.</li>');
+ return '<ul class="scskips" aria-label="Songs left out">' + rows.join('') + '</ul>';
 }
 export function onLinkQueued(entries) {
  if (SC.state !== 'adding' || !SC.link) return;
@@ -130,12 +174,13 @@ export function linkPanel(q) {
  const shown = parsed.link || String(q).trim();
  const problem = parsed.error || (!canAdd() ? 'desktop' : null);
  // What is wrong with the text itself comes first; a host answer only shows for the link it was about.
- const msg = adding ? MESSAGES.adding : problem ? MESSAGES[problem] : SC.link !== parsed.link ? '' : SC.state === 'added' ? MESSAGES.added : SC.state === 'failed' && SC.error ? MESSAGES[SC.error] : '';
- const warn = !adding && !!msg && msg !== MESSAGES.added;
+ const mine = !adding && !problem && SC.link === parsed.link;
+ const msg = adding ? (isPlaylistLink(parsed.link) ? MESSAGES.addingPlaylist : MESSAGES.adding) : problem ? MESSAGES[problem] : !mine ? '' : SC.state === 'added' ? (SC.result ? playlistMessage(SC.result) : MESSAGES.added) : SC.state === 'failed' && SC.error ? MESSAGES[SC.error] : '';
+ const warn = !adding && !!msg && !(mine && SC.state === 'added');
  return '<div class="pagehead"><div><h1>SoundCloud link</h1></div></div>' +
   '<section class="sec scadd" aria-labelledby="scaddh"><h2 class="sr" id="scaddh">Add from SoundCloud</h2>' +
   '<div class="scbox"><span class="scurl ellipsis">' + esc(shown) + '</span>' +
   '<button class="btn primary" data-act="scAdd"' + (adding || problem ? ' disabled' : '') + (adding ? ' aria-busy="true"' : '') + '>' + (adding ? 'Adding' : 'Add to queue') + '</button></div>' +
-  '<p class="scmsg' + (warn ? ' warn' : '') + '" role="status">' + esc(msg) + '</p>' +
-  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track.</span></p></section>';
+  '<p class="scmsg' + (warn ? ' warn' : '') + '" role="status">' + esc(msg) + '</p>' + (mine ? skippedList(SC.result) : '') +
+  '<p class="scnote">' + scLogo(SC_HOME, 'Open SoundCloud') + '<span>Plays through SoundCloud\'s own player. Search inside SoundCloud isn\'t available, so paste a link to a public track or playlist.</span></p></section>';
 }

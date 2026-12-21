@@ -40,6 +40,12 @@ pub enum WidgetCommand {
         percent: u8,
     },
     Clear,
+    /// Reads the songs of a playlist in a hidden widget of its own, so a song that is playing is not disturbed. Answered
+    /// by exactly one `Members` or `ListFailed` event with the same `list_id`.
+    List {
+        list_id: u32,
+        permalink: Permalink,
+    },
 }
 
 impl WidgetCommand {
@@ -107,6 +113,36 @@ pub enum WidgetEvent {
         #[serde(deserialize_with = "public_permalink")]
         permalink: Option<Permalink>,
     },
+    /// The songs a playlist lists, in order, at most [`MAX_LISTED_SONGS`] of them. `total` is how many it has.
+    Members {
+        list_id: u32,
+        total: u32,
+        members: Vec<WidgetMember>,
+    },
+    /// The playlist could not be read.
+    ListFailed {
+        list_id: u32,
+    },
+}
+
+/// One song as the widget lists it. Text is literal, and a link that is not a canonical public permalink becomes `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetMember {
+    #[serde(deserialize_with = "public_permalink")]
+    pub permalink: Option<Permalink>,
+    pub title: String,
+    pub uploader: String,
+    pub artwork: Option<String>,
+    pub access: WidgetAccess,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetAccess {
+    Playable,
+    Preview,
+    Blocked,
 }
 
 fn public_permalink<'de, D: serde::Deserializer<'de>>(
@@ -119,12 +155,16 @@ fn public_permalink<'de, D: serde::Deserializer<'de>>(
 /// Control events are small. Only a sound credit carries text.
 const MAX_EVENT_BYTES: usize = 256;
 const MAX_SOUND_EVENT_BYTES: usize = 2048;
+/// A playlist's songs come in one event: up to [`MAX_LISTED_SONGS`] songs of text a few hundred bytes each.
+const MAX_MEMBERS_EVENT_BYTES: usize = 192 * 1024;
 const MAX_CREDIT_BYTES: usize = 512;
+const MAX_ARTWORK_BYTES: usize = 512;
+pub use banana_host::MAX_LISTED_SONGS;
 
 impl WidgetEvent {
     pub fn load_id(&self) -> Option<u32> {
         match *self {
-            Self::BridgeReady {} => None,
+            Self::BridgeReady {} | Self::Members { .. } | Self::ListFailed { .. } => None,
             Self::Ready { load_id }
             | Self::Play { load_id }
             | Self::Pause { load_id }
@@ -136,8 +176,16 @@ impl WidgetEvent {
         }
     }
 
+    /// The playlist reading an event answers, for the events that answer one.
+    pub fn list_id(&self) -> Option<u32> {
+        match *self {
+            Self::Members { list_id, .. } | Self::ListFailed { list_id } => Some(list_id),
+            _ => None,
+        }
+    }
+
     pub fn decode(source: &str, body: &str) -> Option<Self> {
-        if source != PLAYER_URL || body.len() > MAX_SOUND_EVENT_BYTES {
+        if source != PLAYER_URL || body.len() > MAX_MEMBERS_EVENT_BYTES {
             return None;
         }
         let event = serde_json::from_str::<Self>(body).ok()?;
@@ -148,10 +196,35 @@ impl WidgetEvent {
                     .is_empty()
         };
         match &event {
+            Self::Members {
+                list_id,
+                total,
+                members,
+            } => {
+                // A song may have no text yet (the host then asks SoundCloud for it), but text is bounded.
+                let bounded = members.iter().all(|member| {
+                    member.title.len() <= MAX_CREDIT_BYTES
+                        && member.uploader.len() <= MAX_CREDIT_BYTES
+                        && member
+                            .artwork
+                            .as_ref()
+                            .is_none_or(|art| art.len() <= MAX_ARTWORK_BYTES)
+                });
+                if *list_id == 0
+                    || members.len() > MAX_LISTED_SONGS
+                    || (*total as usize) < members.len()
+                    || !bounded
+                {
+                    return None;
+                }
+                return Some(event);
+            }
+            _ if body.len() > MAX_SOUND_EVENT_BYTES => return None,
             Self::Sound {
                 title, uploader, ..
             } if !credit(title) || !credit(uploader) => return None,
             Self::Sound { .. } => {}
+            Self::ListFailed { list_id } if *list_id == 0 => return None,
             _ if body.len() > MAX_EVENT_BYTES => return None,
             Self::Duration { duration_ms, .. } if *duration_ms > MAX_TIME_MS => return None,
             Self::Progress { position_ms, .. } if *position_ms > MAX_TIME_MS => return None,
@@ -429,6 +502,97 @@ mod tests {
         ] {
             assert_eq!(WidgetEvent::decode(PLAYER_URL, &body), None, "{body}");
         }
+    }
+
+    #[test]
+    fn a_playlist_listing_is_bounded_literal_data_for_one_reading() {
+        let song = |link: &str, access: &str| {
+            format!(
+                r#"{{"permalink":{link},"title":"<b>One</b>","uploader":"A","artwork":null,"access":"{access}"}}"#
+            )
+        };
+        let body = |list_id: u32, total: u32, songs: &str| {
+            format!(
+                r#"{{"type":"members","listId":{list_id},"total":{total},"members":[{songs}]}}"#
+            )
+        };
+        let one = song("\"https://soundcloud.com/a/one\"", "playable");
+        let Some(WidgetEvent::Members {
+            list_id,
+            total,
+            members,
+        }) = WidgetEvent::decode(
+            PLAYER_URL,
+            &body(2, 5, &format!("{one},{}", song("null", "preview"))),
+        )
+        else {
+            panic!("a listing decodes");
+        };
+        assert_eq!((list_id, total, members.len()), (2, 5, 2));
+        assert_eq!(members[0].title, "<b>One</b>");
+        assert_eq!(members[0].access, WidgetAccess::Playable);
+        assert_eq!(members[1].permalink, None);
+        assert_eq!(members[1].access, WidgetAccess::Preview);
+        // A page that is not a canonical public one is kept as no page at all.
+        let odd = song(
+            "\"https://soundcloud.com/a/one?secret_token=s\"",
+            "playable",
+        );
+        assert!(matches!(
+            WidgetEvent::decode(PLAYER_URL, &body(2, 1, &odd)),
+            Some(WidgetEvent::Members { members, .. }) if members[0].permalink.is_none()
+        ));
+        let long = "x".repeat(MAX_CREDIT_BYTES + 1);
+        let many = vec![one.as_str(); MAX_LISTED_SONGS + 1].join(",");
+        let overlong = one.replace("<b>One</b>", &long);
+        for bad in [
+            body(0, 1, &one),
+            body(2, 0, &one),
+            body(2, 1, &song("null", "free")),
+            body(2, 1, &one.replace("}", r#","html":"x"}"#)),
+            body(2, 1, &overlong),
+            body(2, 1000, &many),
+            body(2, 1, &one).replace(r#""listId":2"#, r#""listId":"2""#),
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, &bad), None, "{bad}");
+        }
+        assert_eq!(
+            WidgetEvent::decode("https://w.soundcloud.com/player/", &body(2, 1, &one)),
+            None
+        );
+        let huge = body(
+            2,
+            1,
+            &format!("{one}{}", " ".repeat(MAX_MEMBERS_EVENT_BYTES)),
+        );
+        assert_eq!(WidgetEvent::decode(PLAYER_URL, &huge), None);
+        // A listing names no load, only its own reading.
+        let listing = WidgetEvent::decode(PLAYER_URL, &body(2, 1, &one)).unwrap();
+        assert_eq!((listing.load_id(), listing.list_id()), (None, Some(2)));
+        let failed = r#"{"type":"listFailed","listId":4}"#;
+        assert_eq!(
+            WidgetEvent::decode(PLAYER_URL, failed),
+            Some(WidgetEvent::ListFailed { list_id: 4 })
+        );
+        for body in [
+            r#"{"type":"listFailed","listId":0}"#,
+            r#"{"type":"listFailed","listId":4,"reason":"x"}"#,
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, body), None, "{body}");
+        }
+        // The command carries only a typed id and a canonical link.
+        let command = WidgetCommand::List {
+            list_id: 9,
+            permalink: Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(&command).unwrap(),
+            serde_json::json!({
+                "type": "list",
+                "listId": 9,
+                "permalink": "https://soundcloud.com/artist/sets/list",
+            })
+        );
     }
 
     #[test]

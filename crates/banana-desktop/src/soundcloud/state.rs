@@ -6,6 +6,9 @@ pub(super) struct BridgeState {
     ready: bool,
     last_load_id: u32,
     current: Option<u32>,
+    last_list_id: u32,
+    /// The playlist reading that may still be answered. It is answered once.
+    listing: Option<u32>,
 }
 
 impl BridgeState {
@@ -21,6 +24,7 @@ impl BridgeState {
                 }
                 WidgetCommand::Play | WidgetCommand::Pause => self.current.is_some(),
                 WidgetCommand::Clear => true,
+                WidgetCommand::List { list_id, .. } => *list_id > self.last_list_id,
             }
     }
 
@@ -31,6 +35,10 @@ impl BridgeState {
                 self.current = Some(*load_id);
             }
             WidgetCommand::Clear => self.current = None,
+            WidgetCommand::List { list_id, .. } => {
+                self.last_list_id = *list_id;
+                self.listing = Some(*list_id);
+            }
             _ => {}
         }
     }
@@ -38,6 +46,9 @@ impl BridgeState {
     pub(super) fn admits_event(&mut self, event: &WidgetEvent) -> bool {
         if *event == (WidgetEvent::BridgeReady {}) {
             return !std::mem::replace(&mut self.ready, true);
+        }
+        if let Some(id) = event.list_id() {
+            return self.listing.take_if(|listing| *listing == id).is_some();
         }
         event.load_id().is_some_and(|id| self.current == Some(id))
     }
@@ -73,5 +84,47 @@ mod tests {
         state.sent(&WidgetCommand::Clear);
         assert!(!state.admits_command(&WidgetCommand::Pause));
         assert!(!state.admits_event(&WidgetEvent::Finish { load_id: 2 }));
+    }
+
+    #[test]
+    fn a_playlist_reading_is_answered_once_and_only_by_its_own_id() {
+        let mut state = BridgeState::default();
+        let list = |list_id| WidgetCommand::List {
+            list_id,
+            permalink: Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap(),
+        };
+        let failed = |list_id| WidgetEvent::ListFailed { list_id };
+        let members = |list_id| WidgetEvent::Members {
+            list_id,
+            total: 0,
+            members: Vec::new(),
+        };
+        assert!(
+            !state.admits_command(&list(1)),
+            "not before the bridge is ready"
+        );
+        state.admits_event(&WidgetEvent::BridgeReady {});
+        assert!(!state.admits_event(&failed(1)), "nothing was asked yet");
+        assert!(state.admits_command(&list(1)));
+        state.sent(&list(1));
+        assert!(!state.admits_command(&list(1)), "ids only go up");
+        assert!(!state.admits_event(&members(2)), "another reading's answer");
+        assert!(state.admits_event(&members(1)));
+        assert!(
+            !state.admits_event(&members(1)),
+            "one answer for each reading"
+        );
+        assert!(!state.admits_event(&failed(1)));
+        // A reading does not disturb the song that plays, and a song's events are not a listing's.
+        let load = WidgetCommand::Load {
+            load_id: 1,
+            permalink: Permalink::parse("https://soundcloud.com/artist/track").unwrap(),
+            volume: 0,
+        };
+        state.sent(&load);
+        state.sent(&list(2));
+        assert!(state.admits_event(&WidgetEvent::Ready { load_id: 1 }));
+        assert!(state.admits_event(&failed(2)));
+        assert!(state.admits_command(&WidgetCommand::Play));
     }
 }

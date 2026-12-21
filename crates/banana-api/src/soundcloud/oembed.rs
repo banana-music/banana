@@ -192,6 +192,12 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
     })
 }
 
+/// The same artwork check for a picture the official widget names for a playlist song: only a public `i<n>.sndcdn.com`
+/// address passes, so nothing else is ever fetched.
+pub fn public_thumbnail(value: &str) -> Option<String> {
+    thumbnail_url(value)
+}
+
 // Only a public SoundCloud artwork URL is kept. The host fetches it with
 // [`artwork`] for the local art route; the page never sees a remote URL, and no
 // embed markup is forwarded.

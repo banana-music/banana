@@ -1,10 +1,12 @@
-use super::{WidgetCommand, WidgetEvent, windows::WidgetView};
+use super::{WidgetAccess, WidgetCommand, WidgetEvent, WidgetMember, windows::WidgetView};
+use banana_api::soundcloud::public_thumbnail;
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     player::{PlayerCommand, PlayerReport, UnavailableReason, WindowRev},
     soundcloud::Permalink,
     track::PlainText,
 };
+use banana_host::{Access, ListRequest, Listing, Member};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -12,6 +14,32 @@ use std::{
 use tao::event_loop::EventLoopWindowTarget;
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a playlist may take to be read. The page gives up sooner; this only covers a page that goes silent.
+const LIST_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// A playlist being read.
+#[derive(Debug)]
+struct ListLoad {
+    id: u32,
+    permalink: Permalink,
+    sent: bool,
+    deadline: Instant,
+}
+
+/// A song as the widget listed it, for the host: text cleaned, a picture only when it is a public SoundCloud one.
+fn member(member: &WidgetMember) -> Member {
+    Member {
+        permalink: member.permalink.clone(),
+        title: PlainText::sanitize(&member.title),
+        uploader: PlainText::sanitize(&member.uploader),
+        artwork: member.artwork.as_deref().and_then(public_thumbnail),
+        access: match member.access {
+            WidgetAccess::Playable => Access::Playable,
+            WidgetAccess::Preview => Access::Preview,
+            WidgetAccess::Blocked => Access::Blocked,
+        },
+    }
+}
 
 #[derive(Debug)]
 struct Load {
@@ -33,6 +61,9 @@ pub struct WidgetTransport {
     current: Option<Load>,
     failed_entry: Option<EntryId>,
     volume: u8,
+    /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
+    listing: Option<ListLoad>,
+    listed: Option<Listing>,
 }
 
 impl WidgetTransport {
@@ -127,11 +158,74 @@ impl WidgetTransport {
         None
     }
 
+    /// Starts reading a playlist's songs. The answer comes from [`Self::take_listing`], exactly once for each request.
+    pub fn list<T>(
+        &mut self,
+        request: ListRequest,
+        target: &EventLoopWindowTarget<T>,
+        app_data: &Path,
+        deliver: impl Fn(WidgetEvent) + 'static,
+    ) {
+        // The router asks for one playlist at a time. An older one that is somehow still open is given up.
+        self.give_up_listing();
+        self.listing = Some(ListLoad {
+            id: request.id,
+            permalink: request.permalink,
+            sent: false,
+            deadline: Instant::now() + LIST_TIMEOUT,
+        });
+        if self.view.is_none() {
+            let Ok(view) = WidgetView::new(target, app_data, deliver) else {
+                self.give_up_listing();
+                return;
+            };
+            self.view = Some(view);
+            self.bridge_deadline = Some(Instant::now() + BRIDGE_TIMEOUT);
+            return;
+        }
+        self.send_list();
+    }
+
+    /// The answer to the playlist being read, once it is in.
+    pub fn take_listing(&mut self) -> Option<Listing> {
+        self.listed.take()
+    }
+
     pub fn event(&mut self, event: WidgetEvent) -> Option<PlayerReport> {
         if event == (WidgetEvent::BridgeReady {}) {
             self.bridge_ready = true;
             self.bridge_deadline = None;
+            self.send_list();
             return self.send_load();
+        }
+        match &event {
+            WidgetEvent::Members {
+                list_id,
+                total,
+                members,
+            } if self
+                .listing
+                .as_ref()
+                .is_some_and(|list| list.id == *list_id) =>
+            {
+                self.listing = None;
+                self.listed = Some(Listing::Members {
+                    id: *list_id,
+                    total: *total,
+                    members: members.iter().map(member).collect(),
+                });
+                return None;
+            }
+            WidgetEvent::ListFailed { list_id }
+                if self
+                    .listing
+                    .as_ref()
+                    .is_some_and(|list| list.id == *list_id) =>
+            {
+                self.give_up_listing();
+                return None;
+            }
+            _ => {}
         }
         let load = self.current.as_mut()?;
         if event.load_id() != Some(load.id) {
@@ -184,10 +278,44 @@ impl WidgetTransport {
     }
 
     pub fn tick(&mut self, now: Instant) -> Option<PlayerReport> {
+        if self
+            .listing
+            .as_ref()
+            .is_some_and(|list| now >= list.deadline)
+        {
+            self.give_up_listing();
+        }
         if self.bridge_deadline.is_some_and(|deadline| now >= deadline) {
             self.fail()
         } else {
             None
+        }
+    }
+
+    /// Ends the playlist reading as failed, so the router is told and its one-link slot frees.
+    fn give_up_listing(&mut self) {
+        if let Some(list) = self.listing.take() {
+            self.listed = Some(Listing::Failed { id: list.id });
+        }
+    }
+
+    fn send_list(&mut self) {
+        let Some(list) = self.listing.as_ref() else {
+            return;
+        };
+        if !self.bridge_ready || list.sent {
+            return;
+        }
+        let sent = self.send(&WidgetCommand::List {
+            list_id: list.id,
+            permalink: list.permalink.clone(),
+        });
+        if sent {
+            if let Some(list) = self.listing.as_mut() {
+                list.sent = true;
+            }
+        } else {
+            self.give_up_listing();
         }
     }
 
@@ -219,6 +347,8 @@ impl WidgetTransport {
     }
 
     fn drop_view(&mut self) {
+        // A playlist being read lives in the page that is going away.
+        self.give_up_listing();
         self.view = None;
         self.bridge_deadline = None;
         self.bridge_ready = false;

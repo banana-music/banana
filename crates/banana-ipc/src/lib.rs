@@ -431,6 +431,17 @@ pub enum Outbound {
     Error {
         code: IpcError,
     }, // serialize the variant name only
+    /// How a SoundCloud playlist link ended: `queued` songs joined Up next, in playlist order, each credited to its own
+    /// uploader. `total` is the playlist's song count as SoundCloud gave it. `skipped` names at most
+    /// [`MAX_SOUNDCLOUD_SKIPPED`] songs that were left out, with the reason; `omitted` counts the others left out.
+    /// `capped` is true when the playlist had more songs than the host takes from one link.
+    SoundCloudPlaylist {
+        queued: u32,
+        total: u32,
+        skipped: Vec<SoundCloudSkipped>,
+        omitted: u32,
+        capped: bool,
+    },
     /// Apple Music's state for the Settings card. `click` is present only while a Sign in button may render: the page sends
     /// it back with `appleSignIn`, once, as a render proof.
     AppleStatus {
@@ -1051,6 +1062,30 @@ pub enum AppleArtistFailure {
     /// The host no longer holds this artist: it was forgotten after the cap or with a sign out. Searching for a song of the
     /// artist names it again.
     NotListed,
+}
+
+/// The most skipped playlist songs one `soundCloudPlaylist` message names. The rest are only counted.
+pub const MAX_SOUNDCLOUD_SKIPPED: usize = 8;
+
+/// A playlist song that was left out: its place in the playlist (from 1), its title when SoundCloud gave one, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SoundCloudSkipped {
+    pub position: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<banana_core::track::PlainText>,
+    pub reason: SoundCloudSkipReason,
+}
+
+/// Why a playlist song was left out. A song is never queued with a missing or borrowed uploader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SoundCloudSkipReason {
+    /// Private, removed, blocked in this region or otherwise not public.
+    Unavailable,
+    /// SoundCloud offers only a preview of it.
+    Preview,
+    /// Its uploader could not be confirmed.
+    Credit,
 }
 
 /// Why a Banana-built Similar artists mix could not be given. Wire names as in [`IpcError`], plus `empty`.
