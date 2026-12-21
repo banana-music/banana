@@ -271,7 +271,8 @@ impl fmt::Debug for ArtRegistry {
     }
 }
 
-/// The same square cover at another side, or `None` when the address is not a square Apple rendition.
+/// The same picture as it is where a square cover has this side, or `None` when the address is not an Apple rendition. A
+/// banner or a wordmark is not square: it shrinks by as much as a cover does and keeps its shape.
 fn at_edge(url: &ArtworkUrl, edge: u16) -> Option<ArtworkUrl> {
     let text = url.as_str();
     let path_end = text.find(['?', '#']).unwrap_or(text.len());
@@ -283,11 +284,18 @@ fn at_edge(url: &ArtworkUrl, edge: u16) -> Option<ArtworkUrl> {
     let width = file.find(|c: char| !c.is_ascii_digit())?;
     let rest = file[width..].strip_prefix('x')?;
     let height = rest.find(|c: char| !c.is_ascii_digit())?;
-    if width == 0 || file[..width] != rest[..height] {
+    let (wide, high): (u32, u32) = (file[..width].parse().ok()?, rest[..height].parse().ok()?);
+    let (wide, high) = if wide == high {
+        (u32::from(edge), u32::from(edge))
+    } else {
+        let side = |side: u32| Some(side.checked_mul(edge.into())? / u32::from(COVER_EDGES[0]));
+        (side(wide)?, side(high)?)
+    };
+    if wide == 0 || high == 0 {
         return None;
     }
     ArtworkUrl::parse(&format!(
-        "{directories}/{edge}x{edge}{}{suffix}",
+        "{directories}/{wide}x{high}{}{suffix}",
         &rest[height..]
     ))
 }
