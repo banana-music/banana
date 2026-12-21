@@ -119,9 +119,9 @@ fn artwork_templates_resolve_to_a_concrete_https_url() {
     let jpg_fixed =
         ArtworkTemplate::parse("https://a1.mzstatic.com/x/{w}x{h}bb.jpg").expect("valid");
     assert_eq!(
-        jpg_fixed.resolve_editorial(800, 240, true),
-        None,
-        "no PNG can be derived from a jpg-only template"
+        jpg_fixed.resolve_editorial(800, 240, true).as_deref(),
+        Some("https://a1.mzstatic.com/x/800x240bb.png"),
+        "a jpg wordmark template is asked for as the transparent png rendition"
     );
     assert_eq!(
         jpg_fixed.resolve_editorial(1200, 420, false).as_deref(),

@@ -72,6 +72,8 @@ pub enum OpName {
     /// The page's current light/dark theme, for painting the native window frame. Local to the shell; no host reply.
     WindowTheme,
     WindowMode,
+    /// The full screen player opened (`on`) or closed: the host sends audio levels only while it is open.
+    WatchLevels,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -88,6 +90,7 @@ pub enum OpName {
     AppleArtDemand,
     AppleArtMiss,
     ProviderSearch,
+    ProviderSearchCatalog,
     ProviderArtist,
     ProviderCollection,
     SetAddonEnabled,
@@ -142,6 +145,8 @@ pub enum Inbound {
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
+    /// What the Discord card shows.
+    SetDiscordCard(DiscordCardChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -159,6 +164,10 @@ pub enum Inbound {
     WindowMode {
         mini: bool,
         on_top: bool,
+    },
+    /// The full screen player opened (`on: true`) or closed. The host sends `audioLevels` only while it is open.
+    WatchLevels {
+        on: bool,
     },
     AddFolder,
     RemoveFolder {
@@ -209,6 +218,12 @@ pub enum Inbound {
     AppleArtMiss(AppleArtMiss),
     /// A search of one source (such as `soundcloud`) that an add-on serves. Answered by `providerSearchResults`.
     ProviderSearch {
+        source: String,
+        query: String,
+    },
+    /// The artists, albums and playlists of a search, from an add-on with `catalogSearch`. Answered by
+    /// `providerSearchCatalog`. A request of its own, so the tracks never wait for it.
+    ProviderSearchCatalog {
         source: String,
         query: String,
     },
@@ -272,6 +287,7 @@ impl fmt::Debug for Inbound {
             Self::SetOutputQuality(change) => {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
+            Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -287,6 +303,7 @@ impl fmt::Debug for Inbound {
                 .field("mini", mini)
                 .field("on_top", on_top)
                 .finish(),
+            Self::WatchLevels { on } => f.debug_struct("WatchLevels").field("on", on).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -335,6 +352,11 @@ impl fmt::Debug for Inbound {
             Self::AppleArtMiss(_) => f.write_str("AppleArtMiss"),
             Self::ProviderSearch { source, query } => f
                 .debug_struct("ProviderSearch")
+                .field("source", source)
+                .field("query_len", &query.len())
+                .finish(),
+            Self::ProviderSearchCatalog { source, query } => f
+                .debug_struct("ProviderSearchCatalog")
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
@@ -505,6 +527,13 @@ pub enum Outbound {
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// What Settings shows of the Discord card: the activities the desktop would send to Discord for the current or last
+    /// song, built by the code that sends them, or null without a song. Sent only while Discord is on, when it changes.
+    DiscordPreview(serde_json::Value),
+    /// How loud the local song playing now is, for the full screen player's motion. Sent when it changes, a few times a
+    /// second at most; `null` once no local song plays (paused, stopped, or a streaming source, whose audio Banana does
+    /// not hear).
+    AudioLevels(Option<banana_core::sound::AudioLevels>),
     Snapshot(banana_core::session::QueueSnapshot),
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -527,7 +556,17 @@ pub enum Outbound {
         tracks: Vec<banana_core::track::TrackMeta>,
         failed: bool,
     },
-    /// Covers of a `providerSearchResults` sent before, as they arrive. Each names its track by its place in `tracks`.
+    /// The answer to `providerSearchCatalog`. `failed` is true when the source could not be asked; both lists are then
+    /// empty.
+    ProviderSearchCatalog {
+        source: String,
+        query_id: u32,
+        artists: Vec<banana_addon::ProviderArtistView>,
+        collections: Vec<banana_addon::ProviderCollectionSummaryView>,
+        failed: bool,
+    },
+    /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
+    /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
     ProviderSearchArt {
         source: String,
         query_id: u32,
@@ -837,10 +876,23 @@ pub struct AppleBrowseArtKeyError;
 /// The cover of one add-on search result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProviderCover {
-    /// The track's place in the results.
+    /// The result's place in its list: `tracks`, unless `of` names another.
     pub index: u32,
     /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
     pub art_url: String,
+    /// Left out for a track's cover.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<CoverOf>,
+}
+
+/// Which list of a `providerSearchCatalog` a cover belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverOf {
+    /// An artist's picture.
+    Artist,
+    /// An album's or playlist's cover.
+    Collection,
 }
 
 /// Opaque host and worker issued handle for one browse item's cover: 1 to 64 ASCII bytes from `[A-Za-z0-9_-]`. It is
@@ -1329,6 +1381,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | SetSound
                 | WindowTheme
                 | WindowMode
+                | WatchLevels
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -1345,6 +1398,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtDemand
                 | AppleArtMiss
                 | ProviderSearch
+                | ProviderSearchCatalog
                 | ProviderArtist
                 | ProviderCollection
                 | SetAddonEnabled
@@ -1467,6 +1521,12 @@ struct WindowThemePayload {
 struct WindowModePayload {
     mini: bool,
     on_top: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchLevelsPayload {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -1624,7 +1684,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             miss.validate()?;
             Inbound::AppleArtMiss(miss)
         }
-        ProviderSearch => {
+        ProviderSearch | ProviderSearchCatalog => {
             let ProviderSearchPayload { source, query } = parse(payload)?;
             if !banana_addon::is_source(&source) {
                 return Err(IpcError::Bounds);
@@ -1633,9 +1693,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             if query.is_empty() || query.len() > banana_addon::MAX_QUERY_BYTES {
                 return Err(IpcError::Bounds);
             }
-            Inbound::ProviderSearch {
-                source,
-                query: query.to_owned(),
+            let query = query.to_owned();
+            if op == ProviderSearch {
+                Inbound::ProviderSearch { source, query }
+            } else {
+                Inbound::ProviderSearchCatalog { source, query }
             }
         }
         ProviderArtist | ProviderCollection => {
@@ -1779,6 +1841,19 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             };
             Inbound::SetOutputQuality(change)
         }
+        SetSetting
+            if payload.get("key").and_then(Value::as_str) == Some(settings::DISCORD_CARD_KEY) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct CardPayload {
+                #[serde(rename = "key")]
+                _key: String,
+                value: DiscordCardChange,
+            }
+            let CardPayload { value, .. } = parse(payload)?;
+            Inbound::SetDiscordCard(value)
+        }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1820,6 +1895,10 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         WindowMode => {
             let WindowModePayload { mini, on_top } = parse(payload)?;
             Inbound::WindowMode { mini, on_top }
+        }
+        WatchLevels => {
+            let WatchLevelsPayload { on } = parse(payload)?;
+            Inbound::WatchLevels { on }
         }
         AddFolder | Rescan | ClearArtCache => {
             match payload {

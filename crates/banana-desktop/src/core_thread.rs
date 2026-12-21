@@ -1,6 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::{ids::EntryId, session::ResumeState};
+use banana_core::{
+    ids::{EntryId, TrackIdentity},
+    session::ResumeState,
+};
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, StartupRegistration,
     resolve_link,
@@ -27,7 +30,10 @@ use crate::{
     addons::{AddonEvent, Addons, EventSink},
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
-    discord_rpc::{DiscordPresence, presence_from_snapshot},
+    discord_rpc::{
+        DiscordPresence, Preview, presence_from_snapshot, preview_from_snapshot, preview_payload,
+        unix_now_ms,
+    },
     library_host::{self, LibraryRequest},
     library_worker::{LibraryRuntime, LibrarySetup, RootsOutcome, ScanResult, WorkerEvent},
 };
@@ -62,6 +68,44 @@ pub trait AppleSide: Send {
 pub type AppleStart = Box<dyn FnOnce(mpsc::Sender<CoreMsg>) -> Box<dyn AppleSide> + Send>;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The Discord card's preview in Settings: the song it shows (the last one played, else a sample), and what the page was
+/// last sent and when.
+#[derive(Default)]
+struct DiscordPreview {
+    kept: Option<Preview>,
+    current: Option<Preview>,
+    shown: Option<(Option<Preview>, Instant)>,
+}
+
+impl DiscordPreview {
+    /// The message for the page when the preview changed since it was last sent.
+    fn due(&mut self, now: Instant) -> Option<Outbound> {
+        let changed = match &self.shown {
+            None => true,
+            Some((shown, at)) => match (&self.current, shown) {
+                (Some(next), Some(before)) => {
+                    let since = now
+                        .saturating_duration_since(*at)
+                        .as_millis()
+                        .try_into()
+                        .unwrap_or(u64::MAX);
+                    next.differs_from(before, since)
+                }
+                (None, None) => false,
+                _ => true,
+            },
+        };
+        if !changed {
+            return None;
+        }
+        self.shown = Some((self.current.clone(), now));
+        Some(Outbound::DiscordPreview(preview_payload(
+            self.current.as_ref(),
+            unix_now_ms(),
+        )))
+    }
+}
 /// The most times add-on commands and reports are passed back and forth in one loop.
 const ADDON_PUMP_ROUNDS: usize = 4;
 
@@ -753,6 +797,8 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    let mut preview = DiscordPreview::default();
+    let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
     // What the main thread was last told about the Spotify sign-in window.
@@ -920,7 +966,36 @@ fn run(
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
                     let track = if discord_on {
-                        presence_from_snapshot(&router.snapshot())
+                        let artist_picture = |song: &TrackIdentity| match song {
+                            TrackIdentity::SoundCloud(link) => addons
+                                .as_ref()?
+                                .artist_picture(link.as_str())
+                                .map(str::to_owned),
+                            _ => router.artist_picture(song).map(str::to_owned),
+                        };
+                        let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
+                        let card = router.preferences().discord_card;
+                        let snapshot = router.snapshot_with_art();
+                        // Settings shows the card as it is built here; the last song stays in it when nothing plays.
+                        preview.kept = match preview_from_snapshot(
+                            &snapshot,
+                            card,
+                            address_of,
+                            artist_picture,
+                        ) {
+                            Some(next) => Some(next),
+                            None => preview.kept.take().map(|kept| kept.stopped(card)),
+                        };
+                        preview.current = Some(
+                            preview
+                                .kept
+                                .clone()
+                                .unwrap_or_else(|| Preview::sample(card)),
+                        );
+                        if let Some(update) = preview.due(now) {
+                            messages.push(update);
+                        }
+                        presence_from_snapshot(&snapshot, card, address_of, artist_picture)
                     } else {
                         None
                     };

@@ -3,6 +3,7 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, scLink} from './logic/clean.js';
 import {Lib} from './state.js';
+import {scSetLink, scUserLink} from './soundcloud.js';
 import {artArrived, artHtml, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -17,13 +18,20 @@ const PROBLEMS = new Set([
  'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account', 'catalogSearch']);
+/* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
+const MAX_SEARCH_ARTISTS = 10;
+const MAX_SEARCH_COLLECTIONS = 10;
+const COLLECTION_KINDS = new Set(['album', 'ep', 'single', 'playlist']);
 const MAX_ADDONS = 32;
 const MAX_RESULTS = 50;
 const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
+/* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
+   then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
+const CATALOG_TIMEOUT_MS = 2 * SEARCH_TIMEOUT_MS + 2000;
 /* Answers kept for going back to a query (deleting a letter, picking a recent search): how many, and for how long. */
 const SEARCH_CACHE_SIZE = 16;
 const SEARCH_CACHE_MS = 5 * 60 * 1000;
@@ -282,6 +290,10 @@ export function searchAddonFor(source) {
 }
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
+
+/* Whether `source` can also be asked for artists, albums and playlists. */
+export const canCatalogSearch = source => hasOp('providerSearchCatalog') && canProviderSearch(source)
+ && searchAddonFor(source).capabilities.includes('catalogSearch');
 
 export function browseAddonFor(source) {
  if (typeof source !== 'string' || !source || OFFICIAL_SOURCES.has(source)) return null;
@@ -646,6 +658,8 @@ export function evictProviderSearchSongs(source = null, keepIds = null) {
 
 function clearProviderEntry(entry) {
  if (entry && entry.timer) clearTimeout(entry.timer);
+ // Only a search has `found`, with a time limit of its own.
+ if (entry?.found?.timer) clearTimeout(entry.found.timer);
 }
 
 export function resetProviderSearch() {
@@ -667,8 +681,28 @@ function cachedSearch(source, term) {
 function cacheSearch(entry) {
  const key = cacheKey(entry.source, entry.term);
  searchCache.delete(key);
- searchCache.set(key, {tracks: entry.tracks, art: entry.art, answered: entry.answered, at: Date.now()});
+ searchCache.set(key, {tracks: entry.tracks, art: entry.art, found: entry.found, answered: entry.answered, at: Date.now()});
  while (searchCache.size > SEARCH_CACHE_SIZE) searchCache.delete(searchCache.keys().next().value);
+}
+
+/* The artists, albums and playlists of a search. They have a request and an answer of their own, so the songs never wait
+   for them. A kept answer shares this object with its search, so what lands after the songs is kept too. */
+const newFound = () => ({state: 'idle', request: null, answered: null, artists: [], collections: [], timer: 0});
+function askCatalog(entry) {
+ const found = entry.found;
+ if (!canCatalogSearch(entry.source)) { found.state = 'idle'; return; }
+ const failed = () => {
+  found.timer = 0;
+  found.request = null;
+  found.state = 'failed';
+  if (route.name === 'search') renderView({keepFocus: true});
+ };
+ clearTimeout(found.timer);
+ found.request = send('providerSearchCatalog', {source: entry.source, query: entry.term});
+ if (found.request === null) return failed();
+ found.state = 'loading';
+ // The bridge drops a request without a word when there are too many at once, so the page has a time limit too.
+ found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, CATALOG_TIMEOUT_MS);
 }
 
 function startProviderSearch(source, term, fresh = false) {
@@ -676,10 +710,16 @@ function startProviderSearch(source, term, fresh = false) {
  evictProviderSearchSongs(source);
  const hit = fresh ? null : cachedSearch(source, term);
  if (hit) {
-  providerSearches.set(source, {source, term, request: null, tracks: hit.tracks, art: hit.art, answered: hit.answered, state: 'done', timer: 0});
+  // The user typed on before the artists landed, or they failed: the kept songs show at once and only those are asked for.
+  const ask = hit.found.state !== 'done' && canCatalogSearch(source);
+  // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
+  if (ask) hit.found = {...newFound(), state: 'loading'};
+  const kept = {source, term, request: null, tracks: hit.tracks, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
+  providerSearches.set(source, kept);
+  if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);
   return;
  }
- const entry = {source, term, request: null, tracks: [], state: 'loading', timer: 0};
+ const entry = {source, term, request: null, tracks: [], found: newFound(), state: 'loading', timer: 0};
  providerSearches.set(source, entry);
  entry.timer = setTimeout(() => {
   if (providerSearches.get(source) !== entry) return;
@@ -689,6 +729,7 @@ function startProviderSearch(source, term, fresh = false) {
    if (route.name === 'search') renderView({keepFocus: true});
    return;
   }
+  askCatalog(entry);
   entry.timer = setTimeout(() => {
    if (providerSearches.get(source) !== entry) return;
    entry.request = null;
@@ -713,8 +754,11 @@ export function retryProviderSearch(source) {
  for (const src of targets) {
   const entry = providerSearches.get(src);
   if (!entry || !entry.term || !canProviderSearch(src)) continue;
-  if (!source && entry.state !== 'failed') continue;
-  startProviderSearch(src, entry.term, true);
+  // The songs are there and only the artists and albums failed: the songs stay, and only the rest is asked for again.
+  const foundFailed = entry.state === 'done' && entry.found.state === 'failed' && canCatalogSearch(src);
+  if (!source && entry.state !== 'failed' && !foundFailed) continue;
+  if (foundFailed) askCatalog(entry);
+  else startProviderSearch(src, entry.term, true);
   retried = true;
  }
  if (retried && route.name === 'search') renderView({keepFocus: true});
@@ -736,6 +780,56 @@ export function onProviderSearchResults(payload) {
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
+/* The artists, albums and playlists of the search on screen. An answer to a search the user typed past is dropped: its
+   covers are not coming either, so going back to that query asks again. */
+export function onProviderSearchCatalog(payload) {
+ if (!payload || typeof payload !== 'object') return;
+ const entry = providerSearches.get(payload.source), found = entry?.found;
+ if (!found || found.request === null || payload.query_id !== found.request) return;
+ clearTimeout(found.timer);
+ found.timer = 0;
+ found.request = null;
+ found.answered = payload.query_id;
+ found.state = payload.failed === true ? 'failed' : 'done';
+ // The host checked them, and the page checks them again.
+ found.artists = cleanSearchArtists(payload.source, payload.artists);
+ found.collections = cleanSearchCollections(payload.source, payload.collections);
+ // Nothing found changes nothing on screen, unless "Searching SoundCloud..." is waiting for this answer.
+ const changed = found.state === 'failed' || found.artists.length || found.collections.length || !entry.tracks.length;
+ if (changed && route.name === 'search') renderView({keepFocus: true});
+}
+
+const text = (v, max = 512) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+/* A SoundCloud profile or set must be a canonical soundcloud.com address; another source's must be plain HTTPS. */
+const pageLink = (source, raw, kind) => {
+ if (source === 'soundcloud') return kind === 'artist' ? scUserLink(raw) : scSetLink(raw);
+ return typeof raw === 'string' && SAFE_HTTPS.test(raw) ? raw : null;
+};
+function cleanSearchArtists(source, raw) {
+ if (!Array.isArray(raw)) return [];
+ return raw.slice(0, MAX_SEARCH_ARTISTS).flatMap(a => {
+  const name = text(a?.name), permalink = pageLink(source, a?.permalink, 'artist');
+  if (!name || !permalink) return [];
+  return [{name, permalink, followers: count(a.followersCount), tracks: count(a.trackCount), verified: a.verified === true, art: null}];
+ });
+}
+function cleanSearchCollections(source, raw) {
+ if (!Array.isArray(raw)) return [];
+ return raw.slice(0, MAX_SEARCH_COLLECTIONS).flatMap(c => {
+  const title = text(c?.title), artist = text(c?.artist), permalink = pageLink(source, c?.permalink, 'collection');
+  if (!title || !artist || !permalink || !COLLECTION_KINDS.has(c.kind)) return [];
+  const year = typeof c.releaseYear === 'string' && /^\d{4}$/.test(c.releaseYear) ? c.releaseYear : '';
+  return [{title, artist, kind: c.kind, permalink, year, total: count(c.trackCount), art: null}];
+ });
+}
+
+/* The artists, albums and playlists found for `raw` so far, with the covers that arrived. */
+export function providerSearchCatalog(source, raw) {
+ const entry = providerSearches.get(source);
+ return entry && entry.term === String(raw || '').trim() ? entry.found : newFound();
+}
+
 /* The page's id of a SoundCloud search result. */
 export const scSearchId = link => 'sc.search.' + link;
 
@@ -744,13 +838,33 @@ export const scSearchId = link => 'sc.search.' + link;
 export function onProviderSearchArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
  const current = providerSearches.get(payload.source);
- const shown = current && current.state === 'done' && payload.query_id === current.answered ? current : null;
+ const mine = kept => kept.answered === payload.query_id || kept.found.answered === payload.query_id;
+ const shown = current && mine(current) ? current : null;
  // A cover can arrive after the user typed on, before the next search went out: it still belongs to the kept answer, so
  // going back to that query shows it. Only the answer on screen changes the page.
  const entry = shown || [...searchCache.entries()]
-  .find(([key, kept]) => key.startsWith(payload.source + '\u0000') && kept.answered === payload.query_id)?.[1];
+  .find(([key, kept]) => key.startsWith(payload.source + '\u0000') && mine(kept))?.[1];
  if (!entry) return;
+ // Songs and the rest are two answers with an id each: a cover only ever fills in the answer it names.
+ const songs = entry.answered === payload.query_id;
  for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
+  // An artist's picture or an album's cover: only the picture of its card changes, as for songs.
+  if (!songs) {
+   const list = cover?.of === 'artist' ? entry.found.artists : cover?.of === 'collection' ? entry.found.collections : [];
+   const path = artPath(cover?.art_url), item = list[cover?.index];
+   if (!path || !item) continue;
+   item.art = path;
+   artArrived(path);
+   if (!shown) continue;
+   for (const el of $$('#view .findCard')) {
+    if (el.dataset?.scRef !== item.permalink) continue;
+    const art = el.querySelector?.('.art');
+    if (!art) continue;
+    art.outerHTML = artHtml({art: path});
+    watchCover(el.querySelector('.art img'));
+   }
+   continue;
+  }
   const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
   if (!path || !track) continue;
   entry.art[cover.index] = path;
@@ -809,9 +923,14 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
  }
  const entry = providerSearches.get(source);
  if (!entry || entry.term !== term) return '';
- if (entry.state === 'loading') return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
- if (entry.state === 'failed') {
-  return '<p class="scmsg" role="status">Could not reach ' + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
+ // With no songs, artists or albums may still come: it is too early to say that nothing was found.
+ const more = entry.state === 'done' && !entry.tracks.length && entry.found.state === 'loading';
+ if (entry.state === 'loading' || more) return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
+ const partly = entry.state === 'done' && entry.found.state === 'failed';
+ if (entry.state === 'failed' || partly) {
+  // This line is below the results, so it moves none of them.
+  const what = partly && entry.tracks.length ? 'Could not load artists and albums from ' : 'Could not reach ';
+  return '<p class="scmsg" role="status">' + what + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
  }
  return '';
 }

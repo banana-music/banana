@@ -242,6 +242,15 @@ pub enum LoudnessSource {
     Unavailable,
 }
 
+/// How loud the local song playing now is, and in five frequency bands from low to high, each from 0 (silent, or
+/// 60 dB below full scale) to 255 (full scale). Measured about ten times a second for the fullscreen player's motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioLevels {
+    pub rms: u8,
+    pub bands: [u8; 5],
+}
+
 /// Loudness state of the song playing now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
