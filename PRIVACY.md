@@ -2,14 +2,14 @@
 
 Last updated: December 21, 2026
 
-This policy explains what the Banana app does with information. It describes the code in the public Banana repository as of the date above. It does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
+This policy explains what the Banana app does with information. It describes the Banana source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
 
 ## The short version
 
 - Banana has no Banana accounts, no servers of its own, no analytics, no advertising and no crash or diagnostic uploads. It does not upload your music files or your listening history to the Banana project.
-- Most information stays on your PC in `%LOCALAPPDATA%\Banana`.
+- Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. Its window also uses browser web storage while it runs.
 - Banana talks to other services only for features you use. The main ones are SoundCloud for public links and artwork, GitHub for optional add-ons, and services you reach through an add-on you installed.
-- Discord sharing is off by default. Add-ons are optional. Nothing from them runs unless you install or turn one on.
+- Discord sharing is off by default. Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
 
@@ -21,38 +21,45 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `library.json` | The music folder paths you added, up to 16. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
-| `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, shuffle and repeat. It is removed when you turn Resume off or clear the queue. |
+| `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window, with times and fixed event words for slow responses, window rebuilds and WebView2 failures. Banana does not upload it. |
-| `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed official releases. |
-| `WebView2\` | Browser profiles for the interface and embedded players. |
+| `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
+| `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary Spotify sign-in window. The interface and SoundCloud widget run WebView2 in InPrivate mode. |
 
-The interface uses browser `localStorage` in its WebView2 profile (`%LOCALAPPDATA%\Banana\WebView2\ui`) under the key `banana.ui.v1`. It can hold:
+While the interface is open, the page uses browser web storage: `localStorage` and `sessionStorage`. The interface runs WebView2 in InPrivate mode, so treat these keys as web storage used while the view runs. Whether any of it survives a full quit has not been measured here, and Banana does not promise that it does.
 
-- page settings such as theme, accent, zoom, layout and playback preferences;
-- liked local song IDs;
-- Apple and SoundCloud like records you created, including a catalogue ID or public link, title, artist, album, duration and when you liked it;
-- followed artists, recently played items, play counts and per-song play counts;
-- local playlists, playlist folders, sort order and sidebar state;
-- the saved resume hint used by the page.
+- `localStorage` key `banana.ui.v1` can hold page settings such as theme, accent, zoom, layout and playback preferences; liked local song IDs; Apple like records you created (catalogue ID, title, artist, album, duration and when you liked it); SoundCloud like records you created (public link, title, uploader, duration and when you liked it, with no album); followed artists; recently played items; play counts and per-song play counts; local playlists, playlist folders, sort order and sidebar state; and the saved resume hint used by the page.
+- `localStorage` key `banana.sleepTimer.v1` holds a sleep timer while one is active, so the page can restore it while its web storage remains. Banana removes it when the timer ends or is cancelled.
+- `sessionStorage` key `banana.appleSaved.v1` holds Apple playlists you saved for the current app window and is cleared when that window closes.
 
-A second key, `banana.sleepTimer.v1`, holds a sleep timer while one is active, so an active timer can survive a reload or restart. Banana removes it when the timer ends or is cancelled. A session storage entry holds Apple playlists you saved for the current app session only and is cleared when the app closes.
+The profile folder is removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 keeps there goes with it.
 
 If you turn on **Open Banana when Windows starts**, Banana writes its executable path to the per-user Windows registry value `Banana` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Turning the switch off deletes that value. Banana records it nowhere else.
 
-If you install an add-on, the add-on gets its own Windows AppContainer data folder under `%LOCALAPPDATA%\Packages`. Banana exposes the folder to the add-on as `BANANA_ADDON_DATA`. The add-on may keep its own settings or sign-in there.
+If you install an add-on, the add-on gets its own Windows AppContainer named `Banana.Addon.<id>`, with a data folder under `%LOCALAPPDATA%\Packages`. Banana exposes the folder to the add-on as `BANANA_ADDON_DATA`. The add-on may keep its own settings or sign-in there.
 
 Banana only reads your music files. It does not edit them.
 
+### Windows media controls
+
+Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them. Banana makes no internet request for this.
+
 ## How to delete this information
 
-1. Quit Banana.
-2. If you turned on **Open Banana when Windows starts**, turn that switch off first, so Windows does not open Banana again at your next sign-in.
-3. Delete `%LOCALAPPDATA%\Banana`.
-4. For each add-on, use **Uninstall** in Settings, or remove its AppContainer data under `%LOCALAPPDATA%\Packages`. Uninstall stops the add-on, deletes its folder and removes its sandbox data, including any sign-in it stored.
+1. While Banana is open, turn off **Open Banana when Windows starts** if it is on, so Windows does not open Banana again at your next sign-in.
+2. While Banana is open, use **Uninstall** in Settings for each add-on you want removed. Uninstall stops the add-on and attempts to delete its add-on folder and its AppContainer sandbox data. Either step can fail and leave files behind.
+3. Use **Clear cache** if you want cached artwork removed now, and turn off **Discord** and **Resume** if you want those stopped. Turning off Resume asks Banana to delete `playback.json`.
+4. Quit Banana, then delete `%LOCALAPPDATA%\Banana`.
+5. Check for leftovers:
+   - If the startup switch was on and the value `Banana` is still under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, delete it there.
+   - Check `%LOCALAPPDATA%\Banana\addons` and `%LOCALAPPDATA%\Packages` for an add-on folder or `Banana.Addon.<id>` package data that Uninstall could not remove.
+   - If Spotify sign-in failed or Banana crashed during it, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` can remain. Delete it after Banana has quit.
+   - If anyone ran `banana-musickit-token`, remove the Apple developer token it stored in Windows Credential Manager with `banana-musickit-token --remove` or through Windows Credential Manager.
+   - If a failed Spotify sign-in window opened in your default browser instead, its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
-Inside the app you can also use **Clear cache** to delete cached artwork, **Disconnect** or **Uninstall** for add-ons, and the **Resume** and **Discord** switches. Turning off Resume deletes `playback.json`.
+If you only need to remove one thing, **Clear cache** deletes cached artwork, **Disconnect** or **Uninstall** handles an add-on, and the **Resume** and **Discord** switches stop those features. If removing `playback.json` fails when you turn Resume off, delete it with the data folder after quitting.
 
-Banana has no server copy of this information, so deleting it on your PC removes it from Banana. Records held by other services, such as GitHub, SoundCloud, Spotify or Discord, are not deleted by this and need to be handled through those services.
+Banana has no server copy of this information, so deleting it on your PC removes it from Banana. Records held by other services, such as GitHub, SoundCloud, Spotify or Discord, are not deleted by this and need to be handled through those services. Separate credentials or browser data are covered by the leftover checks above.
 
 ## Who Banana contacts
 
@@ -64,34 +71,34 @@ Banana contacts SoundCloud when you use a public SoundCloud link:
 - When SoundCloud search results come through an installed add-on, Banana downloads their covers from the same picture server. The covers stay in memory only.
 - When you play a SoundCloud link, a hidden SoundCloud player runs in its own WebView2 window. It loads SoundCloud's player script and player page from `w.soundcloud.com` and passes the public track or playlist link. SoundCloud then handles the stream, and it receives normal web request information such as your IP address, browser details and the link you played. SoundCloud's own policies apply to that.
 
-The separate SoundCloud widget profile is `%LOCALAPPDATA%\Banana\WebView2\soundcloud`. Banana has no SoundCloud account sign-in in this code.
+The separate SoundCloud widget profile is `%LOCALAPPDATA%\Banana\WebView2\soundcloud`, and the widget runs WebView2 in InPrivate mode. Banana has no SoundCloud account sign-in in this code.
 
 ### GitHub
 
-Banana contacts GitHub for optional official add-ons only:
+Banana contacts GitHub for the optional add-ons listed in its catalog only:
 
-- When you click **Install** or **Update** for an add-on listed in Settings, Banana asks GitHub for that add-on's newest release and downloads the signed file list and files. The repositories are fixed in Banana: `banana-music/banana-soundcloud` and `banana-music/banana-spotify`.
-- Once per launch, if an official add-on is installed, Banana checks GitHub for its newest release and reads its signed file list and manifest. It does not download or install the add-on from that check, and it does not start anything.
+- When you click **Install** or **Update** for a listed add-on in Settings, Banana asks GitHub for that add-on's newest release and downloads the signed file list and files. The repositories are fixed in Banana: `banana-music/banana-soundcloud` and `banana-music/banana-spotify`.
+- Once per launch, Banana looks for a newer release of each installed add-on folder whose id matches its catalog, such as `soundcloud-web` or `spotify-librespot`. This includes a matching folder even if the add-on is turned off or was copied in by hand. Banana reads the newest release and signed file list. Only when the newest version is newer than the installed one and this Banana can read its manifest does Banana also download that one manifest file. It does not download the add-on files, install anything or start anything from this check.
 
-Banana sends the request with the user agent `Banana`. It does not send a GitHub account token or information about your library. GitHub receives normal request details such as your IP address, the time and the requested address. With no official add-on installed, Banana makes no add-on update request.
+Banana sends these requests with the user agent `Banana`, without a GitHub account token and without information about your library. GitHub receives normal request details such as your IP address, the time and the requested address. With no installed add-on folder matching a catalog id, Banana makes no add-on update request.
 
 Banana does not have an automatic update check for Banana itself in this code. The **Check for updates automatically** switch is locked off.
 
 ### Add-ons you choose to install
 
-An add-on is a separate program. Banana only connects to one when you install it (or copy its folder into Banana's add-ons folder) and turn it on. Official add-ons are downloaded from their GitHub releases. Other add-ons are not installed by Banana, and Banana does not vouch for them.
+An add-on is a separate program. Banana lists two add-ons it can download from their GitHub releases, and the app labels both **Unofficial**: SoundCloud (use at your own risk) and Spotify (needs Premium). Clicking **Install** on one of them also turns it on once its checks pass. An **Update** of an add-on that was already on keeps it on; an update of one that was off leaves it off. You can also copy another add-on's folder into Banana's add-ons folder by hand. Banana does not install or vouch for copied add-ons.
 
-While an add-on is on, Banana sends it what it needs for the task: search text you type, artist or collection requests, track IDs and playback controls, or account status and sign-in requests. The add-on answers with results and status. The add-on runs in its own AppContainer with internet access and one writable folder, so it can contact its own service and keep its own data there.
+Enabled add-ons start automatically on later launches after the main window has loaded. While an add-on is on, Banana sends it what it needs for the task: search text you type, artist or collection requests, track IDs and playback controls, or account status and sign-in requests. A search across all sources sends your typed search text to every enabled add-on that offers search. The add-on answers with results and status. It runs in its own AppContainer with internet access and one writable folder, so it can contact its own service and keep its own data there.
 
-An add-on's network activity is between that add-on and the service it talks to. The official SoundCloud and Spotify add-ons are marked **Unofficial** in the app, and each add-on shows its own disclaimer. Read an add-on's own information before using it. Spotify sign-in has one extra feature described next.
+An add-on's network activity is between that add-on and the service it talks to. Each add-on shows its own disclaimer in Settings. Read an add-on's own information before using it. Spotify sign-in has one extra feature described next.
 
 ### Spotify and the sign-in window
 
-Spotify is available only through the optional official `spotify-librespot` add-on, which the app labels **Spotify (unofficial)**. If you install it, turn it on and choose **Connect**, the add-on starts Spotify's device sign-in flow.
+Spotify is available only through the optional add-on whose catalog id is `spotify-librespot`, listed in Settings as **Spotify (unofficial)**. Its listing says it needs Spotify Premium. If the add-on is installed and on, choosing **Connect** starts Spotify's device sign-in flow. Banana opens its own sign-in window for the add-on with this id; it selects that window by the id, not by checking the add-on's signature again at that point.
 
-For that add-on, Banana opens Spotify's verification page in a separate WebView2 window with its own temporary profile folder, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin`. The window loads only HTTPS pages on Spotify hosts. It allows one popup attempt for Google, Facebook or Apple sign-in, so that provider's page would load there if you choose that route. Banana's window has no connection to Banana's page and does not read or keep what you type, your password or page cookies. When sign-in finishes, is cancelled, times out or the window is closed, Banana clears the window data and deletes that profile folder. If the window fails to open, Banana may open the same waiting Spotify address in your default browser instead.
+For that add-on, Banana opens Spotify's verification page in a separate WebView2 window with its own temporary profile folder, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin`. Top-level pages in that window are limited to HTTPS Spotify hosts. The window may open one popup without checking where the popup goes, so a third-party sign-in page (for example Google, Facebook or Apple) may load there. This temporary WebView does not run in InPrivate mode and can hold page cookies while it is open. Banana does not read the page's content, your password or its cookies. When sign-in finishes, is cancelled, times out or the window is closed, Banana clears the browsing data and attempts to delete that profile folder. Cleanup can fail, and a crash can leave the profile behind; if `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` remains after Banana quits, delete it. If the window fails to open, Banana may open the same waiting Spotify address in your default browser instead; that browser then uses its own profile, cookies and site data.
 
-The add-on, not Banana, completes the sign-in and keeps the resulting Spotify sign-in in its own AppContainer folder. **Disconnect** asks the add-on to sign out. **Uninstall** removes the add-on's sandbox data. Spotify, and any sign-in provider you choose, receive normal web request data and handle the account under their own policies.
+The add-on, not Banana, completes the sign-in and keeps the resulting Spotify sign-in in its own AppContainer folder. **Disconnect** asks the add-on to sign out. **Uninstall** stops the add-on and attempts to delete its folder and sandbox data; the leftover checks above cover files that remain. Spotify, and any sign-in provider you choose, receive normal web request data and handle the account under their own policies.
 
 ### Discord
 
@@ -103,7 +110,7 @@ Discord receives that information on your PC and may share it according to your 
 
 ### Microsoft Edge WebView2
 
-Banana displays its interface, the SoundCloud widget and the Spotify sign-in window using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
+Banana displays its interface, the SoundCloud widget and the Spotify sign-in window using the Microsoft Edge WebView2 Runtime, which is part of Microsoft's software. The interface and SoundCloud widget run in InPrivate mode; the Spotify sign-in window uses its own temporary profile. Banana has no Microsoft integration that sends your information. Microsoft's runtime is Microsoft software and may handle its own updates or diagnostics under Microsoft's privacy statement.
 
 ### Apple Music is switched off
 
@@ -122,7 +129,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 - **Spotify:** only through the optional Spotify add-on and its sign-in window described above. The add-on holds any sign-in it stores.
 - **Apple Music:** switched off, as described above. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
-- **GitHub:** no sign-in. Add-on downloads and update checks are anonymous.
+- **GitHub:** no sign-in. Add-on downloads and update checks send no GitHub account token.
 
 ## What Banana does not do
 
@@ -135,7 +142,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 Depending on where you live, you may have rights over personal data about you. These can include asking for access, correction, deletion, a copy, information about who it is shared with, and the ability to withdraw consent or object to certain uses. In Brazil, the LGPD (Law 13.709/2018) gives people rights such as confirmation of processing, access, correction, anonymization, blocking or deletion of unnecessary or excessive data, portability where applicable, deletion of data processed with consent, information about sharing, and the right to petition the ANPD.
 
-This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Most information Banana keeps is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For anything you need to raise with the Banana project, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
+This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For anything you need to raise with the Banana project, use the GitHub Issues page linked below. Issues are public, so do not post private information there. The repository does not list a private privacy contact yet.
 
 ## Other services' policies
 

@@ -2,7 +2,7 @@
 
 Last updated: December 21, 2026
 
-Banana is a free, open-source Windows music player. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana.
+Banana is a free, open-source Windows music player. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover the Banana app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
@@ -24,7 +24,7 @@ You agree not to use Banana to break the law or to interfere with a service or a
 
 ## Add-ons
 
-Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+Add-ons are optional. Banana can list and install two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
 
 You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
 
@@ -38,7 +38,7 @@ Banana is provided "as is" and "as available", without warranties of any kind, w
 
 ## Limitation of liability
 
-To the extent permitted by law, the contributors and maintainers of Banana are not liable for any damages, including direct, indirect, special, incidental or consequential damages, arising from your use of or inability to use Banana or any add-on. This follows the limitation of liability in the Apache-2.0 license.
+To the extent permitted by law, the contributors and maintainers of Banana are not liable for any damages, including direct, indirect, special, incidental or consequential damages, arising from your use of or inability to use Banana or any add-on.
 
 Nothing in these terms limits liability that cannot be limited by applicable law, or limits your rights under that law.
 
