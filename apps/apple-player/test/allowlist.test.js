@@ -1,6 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const A = require('../lib/allowlist');
 
 const req = (url, resourceType = 'xhr', fromPage = true) => A.decideRequest({ url, resourceType, fromPage });
@@ -45,6 +47,51 @@ test('confirm-p1 candidates are enabled but flagged, and wildcard matching is st
   assert.equal(req('https://is1-ssl.mzstatic.com/image/a.jpg', 'script').allow, false);
   assert.equal(req('https://authorize.music.apple.com/woa?x=1', 'mainFrame').allow, true);
   assert.equal(req('https://idmsa.apple.com/appleauth/auth', 'subFrame').allow, true);
+});
+
+test('the web player origin is only for the player window\'s own requests to Apple API and licence hosts, never a navigation', () => {
+  const want = (url, type, fromPlayer) => A.wantsWebOrigin(url, type, fromPlayer);
+  // Yes: the player page fetching from the API and licence hosts.
+  assert.equal(want('https://api.music.apple.com/v1/catalog/us/search', 'xhr', true), true);
+  assert.equal(want('https://amp-api.music.apple.com/v1/x', 'xhr', true), true);
+  assert.equal(want('https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/x', 'xhr', true), true);
+  assert.equal(want('https://play.itunes.apple.com/x', 'other', true), true);
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/x', 'xhr', true), true, 'a player fetch is still a player fetch');
+  // No: the sign in popup (not the player) on a matching host, as a page or as a fetch.
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'mainFrame', false), false);
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'subFrame', false), false);
+  assert.equal(want('https://p50-buy.itunes.apple.com/x', 'xhr', false), false);
+  assert.equal(want('https://api.music.apple.com/v1/x', 'xhr', false), false);
+  // No: a frame navigation is never rewritten, even when it would come from the player.
+  assert.equal(want('https://p50-buy.itunes.apple.com/commerce/account/validateMusicKitToken', 'mainFrame', true), false);
+  assert.equal(want('https://api.music.apple.com/x', 'subFrame', true), false);
+  // No: fail closed when the caller could not say it is the player, or the type is missing.
+  for (const flag of [undefined, null, 0, 1, 'true', {}]) assert.equal(want('https://api.music.apple.com/x', 'xhr', flag), false, String(flag));
+  for (const type of [undefined, null, 5, {}]) assert.equal(want('https://api.music.apple.com/x', type, true), false, String(type));
+  // No: other hosts, schemes, userinfo, ports, and lookalikes.
+  for (const url of [
+    'https://example.com/', 'https://music.apple.com/', 'https://authorize.music.apple.com/x', 'https://idmsa.apple.com/x',
+    'https://api.music.apple.com.evil.example/x', 'https://evilapi.music.apple.com/x', 'https://itunes.apple.com/x',
+    'http://api.music.apple.com/x', 'wss://api.music.apple.com/x', 'banana-apple://player/x', 'https://u:p@api.music.apple.com/x',
+    'https://api.music.apple.com:8443/x', 'not a url', '',
+  ]) {
+    assert.equal(want(url, 'xhr', true), false, url);
+  }
+});
+
+test('both header listeners decide with the one guard, and the guard checks the player window\'s web contents id', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const body = /function installWebOrigin\(s\) \{[^]*?\n\}\n/.exec(src);
+  assert.ok(body, 'installWebOrigin exists');
+  assert.equal((body[0].match(/s\.webRequest\.on(BeforeSendHeaders|HeadersReceived)\(/g) || []).length, 2);
+  assert.equal((body[0].match(/if \(!rewriteWebOrigin\(details\)\) return callback\(/g) || []).length, 2, 'each listener starts with the same guard');
+  assert.doesNotMatch(body[0], /wantsWebOrigin|WEB_ORIGIN_HOSTS|hostMatches/, 'no second, looser check inside the listeners');
+  const guard = /function isPlayerRequest\(details\) \{[^]*?\n\}\n/.exec(src);
+  assert.ok(guard, 'isPlayerRequest exists');
+  assert.match(guard[0], /playerWin\b[^]*isDestroyed\(\)/, 'the player window exists and is alive');
+  assert.match(guard[0], /Number\.isInteger\(details\.webContentsId\)/, 'a missing id fails closed');
+  assert.match(guard[0], /details\.webContentsId === playerWin\.webContents\.id/, 'the id is the player window\'s');
+  assert.match(src, /function rewriteWebOrigin\(details\) \{\s*return policy\.wantsWebOrigin\(details\.url, details\.resourceType, isPlayerRequest\(details\)\);/);
 });
 
 test('component updater hosts are only for browser-process requests, never for the page', () => {

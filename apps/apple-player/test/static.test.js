@@ -49,7 +49,7 @@ test('main process wires every guard', () => {
   for (const needle of [
     'setWindowOpenHandler', 'lockNavigation(wc, \'player\')', 'lockNavigation(cwc, \'popup\')', 'setPermissionRequestHandler', 'setPermissionCheckHandler',
     'onBeforeRequest', 'cancel: true', "'disable-breakpad'", 'senderIsPlayer', 'registerSchemesAsPrivileged', 'standard: true', 'secure: true',
-    'requestSingleInstanceLock', 'waitForCdm',
+    'requestSingleInstanceLock', 'waitForCdm', 'installWebOrigin(s)', 'watchTokenRefusals(s)', 'policy.decideTokenRequest(',
   ]) assert.ok(main.includes(needle), needle);
   // Navigation events are registered only through lib/guard.js, which reads details.url (Electron 45.5.0 event shape).
   assert.ok(!/['"]will-(navigate|redirect|frame-navigate)['"]/.test(main), 'navigation events go through lib/guard.js');
@@ -66,6 +66,17 @@ test('a rate limited command is refused with its own id, read without parsing th
   const main = read('main.js').replace(/\/\/.*$/gm, '');
   assert.match(main, /limiter\.take\(Date\.now\(\)\)\)\s*return emitError\('rate-limited', 'too many commands', proto\.peekCommandId\(line\)\)/);
   assert.ok(main.indexOf("emitError('rate-limited'") < main.indexOf('proto.parseCommand(line)'), 'the refusal comes before the parse');
+});
+
+test('a configure only reaches the page through the token keeper, and a sign out ends the sign in of the other token too', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /if \(cmd\.op === 'configure'\) \{\s*configurePlayer\(cmd\)/);
+  assert.ok(main.indexOf("cmd.op === 'configure'") < main.indexOf('payload: cmd.payload }'), 'configure never takes the plain way');
+  const body = /async function configurePlayer\(cmd\) \{[^]*?\n\}\n/.exec(main)[0];
+  assert.ok(body.indexOf('seq !== configureSeq') < body.indexOf('webContents.send'), 'a page that went away gets nothing');
+  assert.ok(body.indexOf("emit('token'") < body.indexOf('webContents.send'), 'the host knows the token source before the answer');
+  assert.match(main, /state === 'signedOut'\) forgetOtherSignIns\(\)/);
+  assert.match(main, /clearStorageData\(\{ origin: policy\.PLAYER_ORIGIN, storages: \['localstorage'\] \}\)/);
 });
 
 test('preload exposes exactly send and onCommand', () => {

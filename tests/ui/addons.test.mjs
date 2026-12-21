@@ -186,7 +186,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   const mark = size => '<span class="findLogos" role="img" aria-label="SoundCloud"><svg viewBox="0 0 24 24" width="' + size + '"';
   const card = done.slice(done.indexOf('class="findCard findTop'), done.indexOf('<h2>Songs</h2>'));
   assert.ok(card.includes('<span class="findMeta"><b>Song</b>' + mark(13)));
-  assert.match(card, /<\/svg><\/span><span class="ellipsis" data-artist-name="DJ &amp; Co">DJ &amp; Co<\/span><\/span>/, 'the uploader is named once and carries the artist menu');
+  assert.match(card, /<\/svg><\/span><span class="ellipsis"><button class="textlink"[^>]* data-artist-name="DJ &amp; Co"[^>]*>DJ &amp; Co<\/button><\/span>/, 'the uploader is named once and carries the artist menu');
   assert.doesNotMatch(done, /Uploaded by|Open on SoundCloud|Add to queue|btn ghost|<a /);
   // The same controls as every other song: play, heart and More.
   assert.ok(card.includes('data-act="playTop" data-ctx="search" data-id="' + id + '"'));

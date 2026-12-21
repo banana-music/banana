@@ -29,6 +29,8 @@ test('every START-HERE command parses with a valid payload', () => {
 test('configure applies defaults and keeps only known fields', () => {
   const r = P.parseCommand(cmd('configure', { developerToken: TOKEN }));
   assert.deepEqual(r.payload, { developerToken: TOKEN, appName: 'Banana', appBuild: '0' });
+  // The host may have no token of its own: the web player's is used then.
+  assert.deepEqual(P.parseCommand(cmd('configure', {})).payload, { appName: 'Banana', appBuild: '0' });
 });
 
 test('envelope is strict: unknown keys, wrong version, bad id, unknown op', () => {
@@ -226,6 +228,7 @@ test('every START-HERE event encodes, and unknown ops do not', () => {
   const samples = {
     ready: { cdm: 'ready', helperVersion: '0.1.0', electron: '45.5.0', musickit: 'loaded', cdmVersion: '4.10.3112.0', musickitVersion: '3.2646.0' },
     authStatus: { configured: true, state: 'signedIn' },
+    token: { source: 'web', expiresInS: 4567000 },
     state: { playback: 'playing', volume: 0.5, index: 2 },
     nowPlaying: { id: '1', title: 'T', artist: 'A', album: 'B', durationMs: 1000, artworkUrl: 'https://is1-ssl.mzstatic.com/image/x/300x300.jpg' },
     time: { s: 1.5, durationS: 200 },
@@ -312,6 +315,7 @@ test('page events: allowed ops only, strict envelope, ready is main-only', () =>
   const ev = (o) => JSON.stringify(o);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {} })).ok, true);
   assert.equal(P.parsePageEvent(ev({ op: 'ready', payload: {} })).ok, false);
+  assert.equal(P.parsePageEvent(ev({ op: 'token', payload: { source: 'web' } })).ok, false);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, v: 1 })).ok, false);
   assert.equal(P.parsePageEvent(ev({ op: 'state', payload: {}, replyTo: 'x' })).ok, false);
   assert.equal(P.parsePageEvent('{').code, 'bad-json');
