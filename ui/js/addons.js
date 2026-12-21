@@ -380,7 +380,7 @@ export function addonSignOut(id) {
 export function openAddonSignIn(id, trusted) {
  if (trusted !== true || !hasOp('openAddonSignIn')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (!addon?.account?.url) return false;
+ if (!addon?.account?.url && addon?.account?.window !== true) return false;
  send('openAddonSignIn', {id: addon.id});
  return true;
 }
@@ -516,7 +516,9 @@ function signingInPart(addon, label) {
   if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
  }
  let main = '';
- if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
+ // Banana's own SoundCloud window can end up behind other windows: the same message brings it forward.
+ if (account.window === true && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Show window', addon.id);
+ else if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
  main += rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')});
  return {status, lines, main};
 }
