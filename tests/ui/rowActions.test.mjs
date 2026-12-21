@@ -375,6 +375,15 @@ function searchFixture(appleId) {
  };
 }
 
+test('the top result links the artist outside the play button and keeps the year separate', () => {
+ resetDemo();
+ const data = searchFixture('apple:9101');
+ data.songs[0].year = '2019';
+ const card = resultsHtml('harbor', data, 4).split('class="findCard findTop song"')[1].split('</section>')[0];
+ assert.match(card, /class="findOpen">[\s\S]*?Harbor<\/strong>\s*<\/button><span class="findMeta">/);
+ assert.ok(card.includes('<button class="textlink" data-act="go" data-route="artist" data-id="ar.north-hall">North Hall</button> · 2019'));
+});
+
 test('redesigned search song rows and top song card show hearts and open working menus', () => {
  resetDemo();
  for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
