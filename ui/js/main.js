@@ -232,7 +232,9 @@ document.addEventListener('click', e => {
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
   case 'scBrowseQueue': {
    const col = providerCollectionState('soundcloud', id);
-   const links = (col?.tracks || []).map(t => scLink(t?.identity?.soundCloud)).filter(Boolean);
+   // The songs the page holds: the ones of the answer, then the pages of the song list that have come, each song once.
+   const held = [...(col?.tracks || []), ...(col?.feed?.pages || []).flatMap(page => page.tracks || [])];
+   const links = [...new Set(held.map(t => scLink(t?.identity?.soundCloud)).filter(Boolean))];
    if (links.length) queueLinks(links);
    break;
   }
