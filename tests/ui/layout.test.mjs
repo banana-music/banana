@@ -75,8 +75,6 @@ test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () 
   assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
   assert.equal(find('.now .sclogo-bar img', 'height'), '10px');
   assert.equal(find('.now .sclogo-bar:focus-visible', 'outline-offset'), '-2px', 'the ring is not clipped by the column');
-  assert.equal(find('.sccredit .scby', 'white-space'), 'normal');
-  assert.equal(find('.sccredit .scby', 'overflow-wrap'), 'anywhere');
   // No SoundCloud rule may restyle the shared layout classes, and the logo has no rule as a grid.
   for (const [, sels, body] of all) {
     if (!sels.some(s => /\.sc|sclogo/.test(s))) continue;

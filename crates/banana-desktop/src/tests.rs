@@ -105,7 +105,7 @@ fn t_soundcloud_gate_ships_with_the_attribution_ui() {
         "soundcloud-logo-black.png",
         "target=\"_blank\"",
         "Open on SoundCloud",
-        "uploaded by ",
+        "logoLabel",
     ] {
         assert!(credit.contains(needle), "{needle}");
     }

@@ -68,8 +68,6 @@
 .sccredit{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px;line-height:18px;color:var(--text2)}
 .sclinks{display:flex;align-items:center;gap:8px;margin-left:-6px}
 .sclinks .textlink{font-size:13px;color:var(--text2)}
-/* The credit sentence wraps; a long uploader name breaks rather than being cut off. */
-.sccredit .scby{white-space:normal;overflow-wrap:anywhere}
 /* The linked SoundCloud credit stays visible beside the duration and remove control. */
 .uprow .sclogo-row{padding:2px;border-radius:5px;color:var(--text2)}
 .uprow .scmark{display:block;width:16px;height:16px}
