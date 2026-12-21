@@ -8,7 +8,7 @@ const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
-const {onLinkError, onLinkQueued, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
+const {onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
@@ -221,6 +221,52 @@ test('Collection Add to queue queues every playable SoundCloud track in collecti
     {id: 2, track: {identity: {soundCloud: links[2]}}}
    ]);
    assert.equal(queued.length, 3);
+  });
+ } finally {
+  resetLink();
+  resetAddons();
+ }
+});
+
+test('A single-track Play now during an in-progress collection batch runs next and resumes the remaining collection tracks', async () => {
+ resetAddons();
+ resetLink();
+ const queued = [];
+ try {
+  await withBridge({
+   addSoundCloudLink: payload => { queued.push(payload); return queued.length; }
+  }, () => {
+   const links = [
+    'https://soundcloud.com/uploader/col-1',
+    'https://soundcloud.com/uploader/col-2',
+    'https://soundcloud.com/uploader/col-3'
+   ];
+   const solo = 'https://soundcloud.com/other/play-now';
+   assert.equal(queueLinks(links), true);
+   assert.deepEqual(queued, [{permalink: links[0], placement: 'end'}]);
+
+   // Intervening Play now while track 1 is still resolving runs next without dropping tracks 2 and 3.
+   playLink(solo);
+   onLinkQueued([{id: 10, track: {identity: {soundCloud: links[0]}}}]);
+   assert.deepEqual(queued, [
+    {permalink: links[0], placement: 'end'},
+    {permalink: solo, placement: 'now'}
+   ]);
+
+   // Once Play now settles, the remaining collection tracks resume in order.
+   onLinkQueued([
+    {id: 11, track: {identity: {soundCloud: solo}}},
+    {id: 10, track: {identity: {soundCloud: links[0]}}}
+   ]);
+   assert.deepEqual(queued[2], {permalink: links[1], placement: 'end'});
+
+   onLinkQueued([
+    {id: 11, track: {identity: {soundCloud: solo}}},
+    {id: 10, track: {identity: {soundCloud: links[0]}}},
+    {id: 12, track: {identity: {soundCloud: links[1]}}}
+   ]);
+   assert.deepEqual(queued[3], {permalink: links[2], placement: 'end'});
+   assert.equal(queued.length, 4);
   });
  } finally {
   resetLink();

@@ -121,8 +121,8 @@ function settle(state, error = null) {
  if (state === 'failed' && error && !later && !nextBatch && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
  rerender();
  // A Play now that waited is no longer the listener's latest word when they started another song since they asked.
- if (later) addLinkInternal(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
- else if (nextBatch) addLinkInternal(nextBatch, 'end');
+ if (later) addLink(later.text, later.placement === 'now' && later.starts !== songStarts.n ? 'next' : later.placement);
+ else if (nextBatch) addLink(nextBatch, 'end');
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
@@ -130,11 +130,6 @@ export const canAdd = () => live && hasOp('addSoundCloudLink');
 const entriesWith = link => new Set([S.cur, ...S.up].filter(e => e && song(e.song) && song(e.song).sc && song(e.song).sc.link === link).map(e => e.key));
 
 export function addLink(text, placement = 'next') {
- SC.batch.length = 0;
- addLinkInternal(text, placement);
-}
-
-function addLinkInternal(text, placement = 'next') {
  if (!PLACEMENTS[placement]) placement = 'next';
  const parsed = parseLink(text);
  if (SC.state === 'adding') {
@@ -163,8 +158,14 @@ export const queueLink = text => addLink(text, 'end');
 export function queueLinks(links) {
  const valid = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean).slice(0, 50);
  if (!valid.length) return false;
- SC.batch = valid.slice(1);
- addLinkInternal(valid[0], 'end');
+ if (SC.state === 'adding') {
+  const room = Math.max(0, 50 - SC.batch.length);
+  if (room > 0) SC.batch.push(...valid.slice(0, room));
+  return true;
+ }
+ const room = Math.max(0, 50 - SC.batch.length);
+ if (room > 0) SC.batch.push(...valid.slice(1, 1 + room));
+ addLink(valid[0], 'end');
  return true;
 }
 /* A new query starts over. */
