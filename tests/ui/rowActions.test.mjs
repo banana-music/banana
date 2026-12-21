@@ -908,3 +908,76 @@ test('Apple album and artist cards open working menus from their More buttons an
   assert.equal(isNativeContextTarget(title), true);
  } finally { onBridge({ op: 'appleStatus', payload: { state: 'signedOut' } }); closeMenu(); }
 });
+
+test('artist top songs, Apple artist circles and Home playlist cards show More and open their existing menus', async () => {
+ resetDemo();
+ const { viewArtist } = await import('../../ui/js/views/artist.js');
+ const { viewHome } = await import('../../ui/js/views/home.js');
+ menu.offsetWidth = 208; menu.offsetHeight = 220;
+ // Local artist top songs: every big row gets a focusable More beside it that carries the song and opens the shared song menu.
+ Lib.artists.set('ar.mae-ellis', {id: 'ar.mae-ellis', name: 'Mae Ellis', avatar: ['#2C4A60', '#C7D6E2', '#142330']});
+ const artistHtml = viewArtist('ar.mae-ellis');
+ assert.match(artistHtml, /<div class="toprow" role="listitem"><button class="bigrow[^"]*" data-act="playTop" data-ctx="[^"]+" data-id="[^"]+" data-song="([^"]+)"/);
+ const topSong = /<span class="topacts"><button class="iconbtn topmore" data-act="rowMore" data-song="([^"]+)" aria-haspopup="menu" aria-expanded="false" aria-label="More options for [^"]+">/.exec(artistHtml)[1];
+ const topMore = fakeRow(topSong, { dataset: { act: 'rowMore', song: topSong }, classList: { contains: () => false } });
+ topMore.setAttribute = () => {}; topMore.getAttribute = () => null;
+ const moreTap = (dataset, closest) => ({ dataset, closest, setAttribute() {}, getAttribute() { return null; }, focus() {}, getBoundingClientRect: () => ({ left: 100, top: 100, right: 128, bottom: 128, width: 28, height: 28 }) });
+ const realContains = document.body.contains;
+ document.body.contains = () => true;
+ try {
+  closeMenu(); env.take();
+  assert.equal(openContextMenuFor(topMore, null, { btn: topMore, returnTo: topMore }), true);
+  assert.equal(menu.hidden, false);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'artist top song More'), songMenuItems(topSong, { playable: true }).filter(x => x !== '-' && !x.heading).map(x => x.id));
+  closeMenu();
+  // Home playlist cards: the More button beside the card button opens the local playlist menu.
+  const home = viewHome();
+  assert.match(home, /<div class="plcardwrap"><button class="plcard" data-act="go" data-route="playlist" data-id="([^"]+)">/);
+  const plId = /<div class="plcardwrap"><button class="plcard" data-act="go" data-route="playlist" data-id="([^"]+)"/.exec(home)[1];
+  assert.match(home, new RegExp('data-id="' + plId + '">[\\s\\S]*?</button><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for '));
+  const inner = { dataset: { id: plId, act: 'go', route: 'playlist' } };
+  const wrap = { querySelector(sel) { return sel === '.plcard[data-act="go"][data-route="playlist"]' ? inner : null; } };
+  const plMore = moreTap({ act: 'rowMore' }, sel => sel === '.plcardwrap' ? wrap : null);
+  assert.equal(openContextMenuFor(plMore, null, { btn: plMore, returnTo: plMore }), true);
+  assert.equal(menu.hidden, false);
+  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
+  menu._onPick('open');
+  assert.deepEqual(router.route, { name: 'playlist', id: plId });
+  closeMenu();
+  // Apple artist circles: an Apple library artist opens its albums list, the same page a click on the circle opens.
+  onBridge({ op: 'appleStatus', payload: { state: 'connected' } });
+  onBridge({ op: 'appleBrowseState', payload: { provider: 'appleMusic', generation: 13, enabled: { libraryArtists: true, artistAlbums: true } } });
+  const item = { kind: 'card', ref: { provider: 'appleMusic', namespace: 'library', kind: 'artist', id: 'lib7' }, title: 'Library Artist' };
+  const token = appleReg({ item, entry: null });
+  const openBtn = { dataset: { ai: token } };
+  const circ = {
+   classList: { contains: () => false },
+   closest(sel) { return sel === '.circ' ? circ : sel === '.plcardwrap' ? null : null; },
+   querySelector(sel) { return sel === '[data-ai]' ? openBtn : null; }
+  };
+  const circleMore = moreTap({ act: 'rowMore' }, sel => sel === '.circ' ? circ : sel === '.plcardwrap' ? null : null);
+  assert.equal(openContextMenuFor(circleMore, null, { btn: circleMore, returnTo: circleMore }), true);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple library artist circle'), ['open']);
+  menu._onPick('open');
+  assert.equal(router.route.name, 'appleList');
+  assert.equal(router.route.view, 'artistAlbums');
+  assert.equal(router.route.ref.id, 'lib7');
+  setRoute({ name: 'home' }); closeMenu();
+  // Fans also like circles go to the artist page through the existing artist menu action.
+  const goBtn = { dataset: { act: 'go', route: 'appleArtist', id: '8004' } };
+  const fans = {
+   classList: { contains: () => false },
+   closest(sel) { return sel === '.circ' ? fans : null; },
+   querySelector(sel) { return sel === '[data-act="go"][data-route="appleArtist"]' ? goBtn : null; }
+  };
+  const fansMore = moreTap({ act: 'rowMore' }, sel => sel === '.circ' ? fans : null);
+  assert.equal(openContextMenuFor(fansMore, null, { btn: fansMore, returnTo: fansMore }), true);
+  assert.deepEqual(assertMenuIcons(menu.innerHTML, 'Apple fans circle'), ['open']);
+  menu._onPick('open');
+  assert.deepEqual(router.route, { name: 'appleArtist', id: '8004' });
+ } finally {
+  document.body.contains = realContains;
+  onBridge({ op: 'appleStatus', payload: { state: 'signedOut' } });
+  closeMenu();
+ }
+});

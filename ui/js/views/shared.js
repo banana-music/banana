@@ -23,8 +23,8 @@ export function heartBtn(id, extra = '') {
  const label = catalog ? (on ? 'Unlike ' : 'Like ') + esc(s.title || '') + ' in Banana' : (on ? 'Remove ' : 'Like ') + esc(s ? s.title : '') + (on ? ' from liked songs' : '');
  return '<button class="heart ' + extra + '" data-act="like" data-id="' + esc(id) + '"' + key + ' aria-pressed="' + on + '" aria-label="' + label + '">' + heartInner() + '</button>';
 }
-export function overflowBtn(label, extra = '') {
- return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';
+export function overflowBtn(label, extra = '', attrs = '') {
+ return '<button class="iconbtn' + (extra ? ' ' + extra : '') + '" data-act="rowMore"' + attrs + ' aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(label) + '">' + icon('more') + '</button>';
 }
 export function trackTable(ids, ctx, opts = {}) {
  const covers = opts.covers !== false, showAlbum = opts.album !== false;
