@@ -8,17 +8,21 @@ const {
  addonStateText,
  addonsGroupHtml,
  canProviderSearch,
+ cancelUninstallAddon,
+ confirmUninstallAddon,
  installAddon,
  onAddons,
  onProviderSearchResults,
+ pendingUninstallId,
  providerSearchPanel,
+ requestUninstallAddon,
  resetAddons,
- toggleAddon,
- uninstallAddon
+ toggleAddon
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {setRoute} = await import('../../ui/js/router.js');
-const {sectionHtml} = await import('../../ui/js/views/settings.js');
+const {H} = await import('../../ui/js/state.js');
+const {bandEnd, bandInput, eqDragging, sectionHtml} = await import('../../ui/js/views/settings.js');
 const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
 
 async function withBridge(overrides, fn) {
@@ -144,11 +148,32 @@ test('Settings Add-ons group renders escaped metadata, always-visible disclaimer
 
   // Every failed row (sourceTaken, stopped, didNotStart) stays checked so the user can turn it off.
   // Empty name after cleaning falls back to id instead of dropping the row.
+  assert.match(html, /<div class="lt">crashed-sc /);
   assert.match(html, /data-act="toggleAddon" data-addon="second-sc" aria-checked="true"/);
   assert.match(html, /data-act="toggleAddon" data-addon="crashed-sc" aria-checked="true"/);
   assert.equal(toggleAddon('crashed-sc', false), true);
   assert.equal(toggleAddon('soundcloud-web', true), true);
   assert.deepEqual(calls, [{id: 'crashed-sc', enabled: false}, {id: 'soundcloud-web', enabled: true}]);
+
+  // An invalid add-on that is still enabled/pinned can be switched off, but never on.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [{
+     id: 'pinned-invalid',
+     name: 'Pinned Broken',
+     state: 'invalid',
+     problem: 'manifest',
+     enabled: true,
+     disclaimer: 'Broken.'
+    }]
+   }
+  });
+  const invalidHtml = sectionHtml('accounts');
+  assert.match(invalidHtml, /data-act="toggleAddon" data-addon="pinned-invalid" aria-checked="true" aria-label="Enable Pinned Broken"><\/button>/);
+  assert.equal(toggleAddon('pinned-invalid', true), false);
+  assert.equal(toggleAddon('pinned-invalid', false), true);
+  assert.deepEqual(calls.at(-1), {id: 'pinned-invalid', enabled: false});
 
   // Every problem code maps to a plain fixed sentence.
   for (const problem of ['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']) {
@@ -319,14 +344,92 @@ test('Official add-on cards render Install, progress, Uninstall, install problem
   assert.equal(installAddon('manual-drop'), false);
   assert.deepEqual(installed, [{id: 'soundcloud-web'}]);
 
-  assert.equal(uninstallAddon('manual-drop'), true);
-  assert.equal(uninstallAddon('soundcloud-web'), false);
+  // Uninstall requires explicit two-step confirmation; first click arms confirm without calling host.
+  assert.equal(confirmUninstallAddon('manual-drop'), false);
+  assert.equal(uninstalled.length, 0);
+
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), 'manual-drop');
+  assert.equal(uninstalled.length, 0);
+  const armedHtml = sectionHtml('accounts');
+  assert.match(armedHtml, /data-act="cancelUninstallAddon" data-addon="manual-drop">Keep<\/button>/);
+  assert.match(armedHtml, /data-act="confirmUninstallAddon" data-addon="manual-drop"[^>]*>Confirm uninstall<\/button>/);
+
+  // Cancelling clears confirm state without calling host.
+  assert.equal(cancelUninstallAddon(), true);
+  assert.equal(pendingUninstallId(), null);
+  assert.equal(uninstalled.length, 0);
+
+  // Confirming after arming calls host uninstallAddon once and clears pending state.
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(confirmUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), null);
   assert.deepEqual(uninstalled, [{id: 'manual-drop'}]);
+  assert.equal(requestUninstallAddon('soundcloud-web'), false);
+
+  // A fresh addons update from the host clears any pending uninstall confirmation.
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), 'manual-drop');
+  onAddons({addons: [{id: 'manual-drop', name: 'Manual Addon', state: 'off', disclaimer: 'Manual.'}]});
+  assert.equal(pendingUninstallId(), null);
 
   for (const problem of ['notPublished', 'downloadFailed', 'badSignature', 'badPackage']) {
    const text = addonStateText({state: 'available', problem});
    assert.ok(text.length > 8 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
   }
  });
+ resetAddons();
+});
+
+test('Install and Uninstall buttons stay hidden when host lacks those ops, and onAddons holds refresh while eqDragging', async () => {
+ resetAddons();
+ await withBridge({
+  installAddon: undefined,
+  uninstallAddon: undefined,
+  setAddonEnabled: () => 1
+ }, () => {
+  onAddons({
+   addons: [
+    {id: 'sc-avail', name: 'SoundCloud', source: 'soundcloud', disclaimer: 'Use at own risk.', official: true, state: 'available'},
+    {id: 'sc-inst', name: 'Installed', source: 'soundcloud', disclaimer: 'Use at own risk.', official: false, state: 'off'}
+   ]
+  });
+  const html = sectionHtml('accounts');
+  assert.doesNotMatch(html, /data-act="installAddon"/);
+  assert.doesNotMatch(html, /data-act="uninstallAddon"/);
+  assert.match(html, /data-act="toggleAddon" data-addon="sc-inst"/);
+ });
+
+ // Simulate dragging an EQ band while Settings is open: onAddons must hold refresh instead of redrawing immediately.
+ const savedSettings = H.settings;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open;
+ const prevHtml = dlg.innerHTML;
+ const prevQs = dlg.querySelector;
+ await withBridge({setSound: () => 1}, () => {
+  H.settings = {
+   mode: 'local',
+   sound: {available: true, eqOn: true, preset: 'flat', steps: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'off', crossfade: false, crossfadeSec: 4}
+  };
+  dlg.open = true;
+  dlg.innerHTML = '<div class="sentinel">held</div>';
+  dlg.querySelector = () => ({scrollTop: 0});
+  bandInput({
+   dataset: {band: '0'},
+   disabled: false,
+   value: '3',
+   setAttribute() {}
+  });
+  assert.equal(eqDragging(), true);
+  onAddons({addons: [{id: 'sc-inst', name: 'Updated', state: 'on', disclaimer: 'Test.'}]});
+  assert.equal(dlg.innerHTML, '<div class="sentinel">held</div>');
+  bandEnd();
+  assert.equal(eqDragging(), false);
+  assert.notEqual(dlg.innerHTML, '<div class="sentinel">held</div>');
+ });
+ dlg.querySelector = prevQs;
+ dlg.open = wasOpen;
+ dlg.innerHTML = prevHtml;
+ H.settings = savedSettings;
  resetAddons();
 });

@@ -36,6 +36,7 @@ const PROBLEM_TEXT = {
 
 export const ADDONS = {list: []};
 const searchState = {source: '', term: '', request: null, tracks: [], state: '', timer: 0};
+let pendingUninstall = null;
 
 function cleanText(value, max) {
  return typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -64,22 +65,37 @@ function cleanAddon(raw) {
  const homepage = cleanHomepage(raw.homepage);
  const problem = PROBLEMS.has(raw.problem) ? raw.problem : null;
  const official = typeof raw.official === 'boolean' ? raw.official : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, official};
+ const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, official, enabled};
 }
 
 export function resetAddons() {
  ADDONS.list = [];
+ pendingUninstall = null;
  resetProviderSearch();
 }
 
-export function onAddons(payload) {
- if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
- ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+export function clearUninstallConfirm() {
+ pendingUninstall = null;
+}
+
+export function pendingUninstallId() {
+ return pendingUninstall;
+}
+
+function refreshSettingsSafe() {
  const dlg = $('#settings');
  if (dlg && dlg.open) {
   if (eqDragging()) holdRefresh();
   else refreshSettings();
  }
+}
+
+export function onAddons(payload) {
+ if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
+ ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ pendingUninstall = null;
+ refreshSettingsSafe();
  if (route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -106,13 +122,15 @@ export function addonStateText(addon) {
 
 export function isAddonSwitchOn(addon) {
  if (!addon) return false;
+ if (addon.state === 'invalid') return addon.enabled === true;
  return addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed';
 }
 
 export function toggleAddon(id, enabled) {
  if (!hasOp('setAddonEnabled') || typeof id !== 'string' || !id) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (!addon || addon.state === 'invalid' || addon.state === 'available' || addon.state === 'installing') return false;
+ if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
+ if (addon.state === 'invalid' && enabled !== false) return false;
  send('setAddonEnabled', {id: addon.id, enabled: enabled === true});
  return true;
 }
@@ -125,12 +143,38 @@ export function installAddon(id) {
  return true;
 }
 
-export function uninstallAddon(id) {
+export function requestUninstallAddon(id) {
  if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id) return false;
  const addon = ADDONS.list.find(a => a.id === id);
  if (!addon || addon.state === 'available' || addon.state === 'installing') return false;
- send('uninstallAddon', {id: addon.id});
+ pendingUninstall = addon.id;
+ refreshSettingsSafe();
  return true;
+}
+
+export function cancelUninstallAddon() {
+ if (pendingUninstall === null) return false;
+ pendingUninstall = null;
+ refreshSettingsSafe();
+ return true;
+}
+
+export function confirmUninstallAddon(id) {
+ if (!hasOp('uninstallAddon') || typeof id !== 'string' || !id || pendingUninstall !== id) return false;
+ const addon = ADDONS.list.find(a => a.id === id);
+ pendingUninstall = null;
+ if (!addon || addon.state === 'available' || addon.state === 'installing') {
+  refreshSettingsSafe();
+  return false;
+ }
+ send('uninstallAddon', {id: addon.id});
+ refreshSettingsSafe();
+ return true;
+}
+
+export function uninstallAddon(id) {
+ if (pendingUninstall !== id) return requestUninstallAddon(id) ? false : false;
+ return confirmUninstallAddon(id);
 }
 
 function sourceInfo(sourceId) {
@@ -169,11 +213,13 @@ export function addonsGroupHtml() {
     : '';
   } else {
    const checked = isAddonSwitchOn(addon);
-   const disabled = addon.state === 'invalid' || !canToggle;
+   const disabled = (addon.state === 'invalid' && !checked) || !canToggle;
    const switchBtn = '<button class="switch" role="switch" data-act="toggleAddon" data-addon="' + esc(addon.id) + '" aria-checked="' + checked + '" aria-label="' + esc('Enable ' + addon.name) + '"' + (disabled ? ' disabled' : '') + '></button>';
-   const uninstallBtn = canUninstall
-    ? '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>'
-    : '';
+   const uninstallBtn = !canUninstall
+    ? ''
+    : pendingUninstall === addon.id
+     ? '<button class="btn ghost" data-act="cancelUninstallAddon" data-addon="' + esc(addon.id) + '">Keep</button><button class="btn ghost" data-act="confirmUninstallAddon" data-addon="' + esc(addon.id) + '" title="Deletes this add-on and its saved data">Confirm uninstall</button>'
+     : '<button class="btn ghost" data-act="uninstallAddon" data-addon="' + esc(addon.id) + '" title="Removes this add-on and its saved data">Uninstall</button>';
    controls = '<div class="addonacts">' + uninstallBtn + switchBtn + '</div>';
   }
   return '<div class="srow addonrow"><div class="l"><div class="lt">' + title + '</div>' + desc + stateLine + disclaimer + homepage + '</div>' + controls + '</div>';
