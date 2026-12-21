@@ -933,6 +933,7 @@ test('artist top songs, Apple artist circles and Home playlist cards show More a
   // Home playlist cards: the More button beside the card button opens the local playlist menu.
   const home = viewHome();
   assert.match(home, /<div class="plcardwrap"><button class="plcard" data-act="go" data-route="playlist" data-id="([^"]+)">/);
+  assert.match(read('ui/styles/collections.css'), /\.plcardwrap>\.plcard\{width:100%;padding-right:48px\}/, 'the card keeps room for More, so a long title does not run under the button');
   const plId = /<div class="plcardwrap"><button class="plcard" data-act="go" data-route="playlist" data-id="([^"]+)"/.exec(home)[1];
   assert.match(home, new RegExp('data-id="' + plId + '">[\\s\\S]*?</button><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for '));
   const inner = { dataset: { id: plId, act: 'go', route: 'playlist' } };
