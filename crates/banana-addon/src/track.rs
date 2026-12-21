@@ -1,0 +1,89 @@
+//! An add-on's track, and how it becomes a Banana [`TrackMeta`].
+//!
+//! Identities stay provider-qualified. A SoundCloud track becomes `TrackIdentity::SoundCloud(Permalink)`: the same
+//! identity as a pasted link or an official search result, so the same song is the same song whichever path found it,
+//! and it plays through the official Widget with SoundCloud's own credit. Other sources get their own identity when the
+//! first add-on that can play them lands; until then their tracks are left out, so nothing unplayable reaches the page.
+
+use banana_core::{
+    ids::TrackIdentity,
+    soundcloud::Permalink,
+    track::{PlainText, TrackMeta},
+};
+use serde::Deserialize;
+
+/// Text fields, in bytes.
+const MAX_TEXT_BYTES: usize = 512;
+const MAX_ID_BYTES: usize = 200;
+const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
+
+/// A track as an add-on sends it. Nothing in it is trusted until [`to_track_meta`] checked it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddonTrack {
+    /// The add-on's own id for the track, such as `spotify:track:...`.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+    /// The track's public page. Required for SoundCloud.
+    #[serde(default)]
+    pub permalink: Option<String>,
+    /// Not used yet: a picture is only ever fetched through the host's own checked routes.
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+}
+
+fn text(value: &str) -> Option<PlainText> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    let clean = PlainText::sanitize(value);
+    (!clean.as_str().is_empty()).then_some(clean)
+}
+
+fn track_id(value: &str) -> bool {
+    (1..=MAX_ID_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'/' | b'-'))
+}
+
+/// The Banana track for an add-on's track of `source`, or `None` when it fails a check or Banana cannot play tracks of
+/// that source yet. A track never gets a blank artist: credit is required.
+pub fn to_track_meta(source: &str, track: &AddonTrack) -> Option<TrackMeta> {
+    if !track_id(&track.id) {
+        return None;
+    }
+    let title = text(&track.title)?;
+    let artist = text(&track.artist)?;
+    let album = match track.album.as_deref() {
+        Some(album) => Some(text(album)?),
+        None => None,
+    };
+    let duration_ms = track
+        .duration_ms
+        .filter(|ms| (1..=MAX_DURATION_MS).contains(ms));
+    let identity = match source {
+        "soundcloud" => {
+            let link = Permalink::parse(track.permalink.as_deref()?).ok()?;
+            if link.is_playlist() {
+                return None;
+            }
+            TrackIdentity::SoundCloud(link)
+        }
+        _ => return None,
+    };
+    Some(TrackMeta {
+        identity,
+        library_id: None,
+        title,
+        artist,
+        album,
+        duration_ms,
+    })
+}

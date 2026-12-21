@@ -136,6 +136,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "banana-addon"
+version = "0.0.0"
+dependencies = [
+ "banana-core",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "banana-api"
 version = "0.0.0"
 dependencies = [

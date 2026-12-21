@@ -1,0 +1,191 @@
+//! `addon.json`: what an add-on says about itself. Every field is checked here; an add-on whose manifest fails any
+//! check is listed as invalid and never started.
+
+use banana_core::track::PlainText;
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+pub const MANIFEST_FILE: &str = "addon.json";
+pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+/// The manifest schema this Banana reads. A higher one needs a newer Banana.
+pub const SCHEMA: u32 = 1;
+
+/// What kind of add-on it is. Only providers exist now. A theme (data only: CSS custom properties and pictures, no
+/// executable) is reserved: it would get its own variant with a `theme` object instead of `provider`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Provider,
+}
+
+/// What a provider add-on can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Capability {
+    /// Serves the search source named by `source`.
+    Search,
+    /// Turns a pasted link of its source into tracks.
+    Resolve,
+    /// Plays its own tracks (wired with the first add-on that needs it).
+    Play,
+    /// Has a sign-in state Settings can show and change.
+    Account,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    schema: u32,
+    id: String,
+    name: String,
+    version: String,
+    kind: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    disclaimer: Option<String>,
+    #[serde(default)]
+    homepage: Option<String>,
+    #[serde(default)]
+    provider: Option<RawProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProvider {
+    source: String,
+    executable: String,
+    capabilities: Vec<Capability>,
+}
+
+/// A manifest that passed every check. Text is cleaned for the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub id: String,
+    pub name: PlainText,
+    pub version: String,
+    pub kind: Kind,
+    pub description: Option<PlainText>,
+    pub disclaimer: PlainText,
+    pub homepage: Option<String>,
+    pub provider: Provider,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provider {
+    pub source: String,
+    /// Relative to the add-on folder, normal components only.
+    pub executable: PathBuf,
+    /// Sorted, without repeats.
+    pub capabilities: Vec<Capability>,
+}
+
+/// Why a manifest was refused. Fixed words, so nothing from the file reaches a log or the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestError {
+    /// Not readable JSON of the right shape, or a field out of bounds.
+    Invalid,
+    /// Written for a newer schema.
+    NewerSchema,
+}
+
+pub fn is_addon_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (1..=40).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase() | bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+pub fn is_source(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    (2..=24).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn text(value: &str, max_chars: usize) -> Option<PlainText> {
+    let value = value.trim();
+    let count = value.chars().count();
+    (1..=max_chars)
+        .contains(&count)
+        .then(|| PlainText::sanitize(value))
+}
+
+fn executable(value: &str) -> Option<PathBuf> {
+    if value.len() > 200 || !value.to_ascii_lowercase().ends_with(".exe") || value.contains(':') {
+        return None;
+    }
+    let path = Path::new(value);
+    let normal = path.components().all(|c| matches!(c, Component::Normal(_)));
+    (normal && path.components().next().is_some()).then(|| path.to_path_buf())
+}
+
+fn homepage(value: &str) -> Option<String> {
+    let ok = value.len() <= 200
+        && value.starts_with("https://")
+        && value.len() > "https://".len()
+        && value.chars().all(|c| c.is_ascii_graphic());
+    ok.then(|| value.to_owned())
+}
+
+/// Reads and checks a manifest. `folder_name` is the name of the folder it was found in, which must equal the id.
+pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, ManifestError> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::Invalid);
+    }
+    // Look at the schema first, so a newer manifest says so instead of failing on fields this Banana does not know.
+    let schema = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("schema").and_then(serde_json::Value::as_u64));
+    if schema.is_some_and(|schema| schema > u64::from(SCHEMA)) {
+        return Err(ManifestError::NewerSchema);
+    }
+    let raw: RawManifest = serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid)?;
+    let bad = ManifestError::Invalid;
+    if raw.schema != SCHEMA || !is_addon_id(&raw.id) || raw.id != folder_name {
+        return Err(bad);
+    }
+    let name = text(&raw.name, 60).ok_or(bad)?;
+    let version_ok = (1..=20).contains(&raw.version.len())
+        && raw
+            .version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
+    if !version_ok || raw.kind != "provider" {
+        return Err(bad);
+    }
+    let description = match raw.description.as_deref() {
+        Some(value) => Some(text(value, 300).ok_or(bad)?),
+        None => None,
+    };
+    let disclaimer = text(raw.disclaimer.as_deref().ok_or(bad)?, 600).ok_or(bad)?;
+    let homepage = match raw.homepage.as_deref() {
+        Some(value) => Some(homepage(value).ok_or(bad)?),
+        None => None,
+    };
+    let provider = raw.provider.ok_or(bad)?;
+    if !is_source(&provider.source) || provider.capabilities.is_empty() {
+        return Err(bad);
+    }
+    let mut capabilities = provider.capabilities;
+    capabilities.sort();
+    capabilities.dedup();
+    Ok(Manifest {
+        id: raw.id,
+        name,
+        version: raw.version,
+        kind: Kind::Provider,
+        description,
+        disclaimer,
+        homepage,
+        provider: Provider {
+            source: provider.source,
+            executable: executable(&provider.executable).ok_or(bad)?,
+            capabilities,
+        },
+    })
+}
