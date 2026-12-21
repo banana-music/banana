@@ -1,0 +1,600 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+installEnv();
+const {
+ ADDONS,
+ addonNoticeText,
+ addonStateText,
+ addonsGroupHtml,
+ canProviderSearch,
+ cancelUninstallAddon,
+ confirmUninstallAddon,
+ installAddon,
+ onAddons,
+ onProviderSearchResults,
+ pendingUninstallId,
+ providerSearchPanel,
+ requestUninstallAddon,
+ resetAddons,
+ toggleAddon
+} = await import('../../ui/js/addons.js');
+const {onBridge} = await import('../../ui/js/host.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {H} = await import('../../ui/js/state.js');
+const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
+const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+
+async function withBridge(overrides, fn) {
+ const bridge = globalThis.window.banana;
+ const saved = new Map();
+ for (const [k, v] of Object.entries(overrides)) {
+  saved.set(k, {had: Object.prototype.hasOwnProperty.call(bridge, k), value: bridge[k]});
+  bridge[k] = v;
+ }
+ try {
+  return await fn();
+ } finally {
+  for (const [k, {had, value}] of saved) {
+   if (had) bridge[k] = value; else delete bridge[k];
+  }
+ }
+}
+
+test('with addons empty, Settings and Search stay unchanged', () => {
+ resetAddons();
+ onBridge({op: 'addons', payload: {addons: []}});
+ assert.equal(ADDONS.list.length, 0);
+ assert.equal(addonsGroupHtml(), '');
+ const accountsHtml = sectionHtml('accounts');
+ assert.doesNotMatch(accountsHtml, /aria-label="Add-ons"/);
+ assert.doesNotMatch(accountsHtml, /<h3>Add-ons<\/h3>/);
+
+ selectSource('soundcloud');
+ const searchHtml = viewSearch('night drive');
+ assert.match(searchHtml, /Banana can't search SoundCloud yet\./);
+ selectSource('all');
+});
+
+test('Settings Add-ons group renders escaped metadata, always-visible disclaimers, problem lines, and switch rules', async () => {
+ resetAddons();
+ const calls = [];
+ await withBridge({
+  setAddonEnabled: payload => { calls.push(payload); return 1; }
+ }, () => {
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {
+      id: 'soundcloud-web',
+      name: 'SoundCloud <unofficial>',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      description: 'Searches SoundCloud <script>alert(1)</script>.',
+      disclaimer: 'Unofficial API use <b>at your own risk</b>.',
+      homepage: 'https://github.com/example/banana-soundcloud-addon',
+      state: 'off'
+     },
+     {
+      id: 'changed-one',
+      name: 'Changed Addon',
+      version: '0.2.0',
+      kind: 'provider',
+      source: 'spotify',
+      capabilities: ['search'],
+      disclaimer: 'Changed disclaimer.',
+      homepage: 'javascript:alert(1)',
+      state: 'changed'
+     },
+     {
+      id: 'broken-folder',
+      name: 'broken-folder',
+      version: '',
+      kind: 'provider',
+      source: '',
+      capabilities: [],
+      disclaimer: null,
+      homepage: null,
+      state: 'invalid',
+      problem: 'newerSchema'
+     },
+     {
+      id: 'second-sc',
+      name: 'Backup SoundCloud',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Backup disclaimer.',
+      state: 'failed',
+      problem: 'sourceTaken'
+     },
+     {
+      id: 'crashed-sc',
+      name: '   ',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Crashed disclaimer.',
+      state: 'failed',
+      problem: 'stopped'
+     }
+    ]
+   }
+  });
+
+  const html = sectionHtml('accounts');
+  assert.match(html, /aria-label="Add-ons"/);
+  assert.match(html, /SoundCloud &lt;unofficial&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /<b>at your own risk<\/b>/);
+  assert.match(html, /Unofficial API use &lt;b&gt;at your own risk&lt;\/b&gt;\./);
+  assert.doesNotMatch(html, /<details/);
+  assert.match(html, /addonhome">https:\/\/github\.com\/example\/banana-soundcloud-addon<\/div>/);
+  assert.doesNotMatch(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
+  assert.doesNotMatch(html, /javascript:alert/);
+  assert.match(html, /This add-on changed since you turned it on\. Turn it on again to use the new version\./);
+  assert.match(html, /This add-on needs a newer version of Banana\./);
+  assert.match(html, /Another add-on already serves this source\./);
+
+  // Invalid row has disabled switch; toggling it does not send setAddonEnabled.
+  assert.match(html, /data-act="toggleAddon" data-addon="broken-folder" aria-checked="false"[^>]*disabled/);
+  assert.equal(toggleAddon('broken-folder', true), false);
+  assert.equal(calls.length, 0);
+
+  // Every failed row (sourceTaken, stopped, didNotStart) stays checked so the user can turn it off.
+  // Empty name after cleaning falls back to id instead of dropping the row.
+  assert.match(html, /<div class="lt">crashed-sc /);
+  assert.match(html, /data-act="toggleAddon" data-addon="second-sc" aria-checked="true"/);
+  assert.match(html, /data-act="toggleAddon" data-addon="crashed-sc" aria-checked="true"/);
+  assert.equal(toggleAddon('crashed-sc', false), true);
+  assert.equal(toggleAddon('soundcloud-web', true), true);
+  assert.deepEqual(calls, [{id: 'crashed-sc', enabled: false}, {id: 'soundcloud-web', enabled: true}]);
+
+  // An invalid add-on that is still enabled/pinned can be switched off, but never on.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [{
+     id: 'pinned-invalid',
+     name: 'Pinned Broken',
+     state: 'invalid',
+     problem: 'manifest',
+     enabled: true,
+     disclaimer: 'Broken.'
+    }]
+   }
+  });
+  const invalidHtml = sectionHtml('accounts');
+  assert.match(invalidHtml, /data-act="toggleAddon" data-addon="pinned-invalid" aria-checked="true" aria-label="Enable Pinned Broken"><\/button>/);
+  assert.equal(toggleAddon('pinned-invalid', true), false);
+  assert.equal(toggleAddon('pinned-invalid', false), true);
+  assert.deepEqual(calls.at(-1), {id: 'pinned-invalid', enabled: false});
+
+  // Every problem code maps to a plain fixed sentence.
+  for (const problem of ['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']) {
+   const text = addonStateText({state: 'failed', problem});
+   assert.ok(text.length > 10 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
+  }
+ });
+ resetAddons();
+});
+
+test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and renders credit rows', async () => {
+ resetAddons();
+ setRoute({name: 'search', q: 'night drive'});
+ const sent = [];
+ let nextId = 10;
+ await withBridge({
+  providerSearch: payload => { sent.push(payload); return ++nextId; },
+  addSoundCloudLink: () => 99
+ }, async () => {
+  onAddons({
+   addons: [{
+    id: 'soundcloud-web',
+    name: 'SoundCloud (unofficial)',
+    version: '0.1.0',
+    kind: 'provider',
+    source: 'soundcloud',
+    capabilities: ['search'],
+    disclaimer: 'Use at your own risk.',
+    state: 'on'
+   }]
+  });
+
+  assert.equal(canProviderSearch('soundcloud'), true);
+  assert.equal(canProviderSearch('apple'), false);
+  assert.equal(canProviderSearch('local'), false);
+
+  // Add-ons declaring official source names must never take over Apple Music or Local search tabs.
+  onAddons({
+   addons: [
+    {
+     id: 'spoof-apple',
+     name: 'Fake Apple',
+     source: 'apple',
+     capabilities: ['search'],
+     disclaimer: 'Test.',
+     state: 'on'
+    },
+    {
+     id: 'spoof-local',
+     name: 'Fake Local',
+     source: 'local',
+     capabilities: ['search'],
+     disclaimer: 'Test.',
+     state: 'on'
+    },
+    {
+     id: 'soundcloud-web',
+     name: 'SoundCloud (unofficial)',
+     version: '0.1.0',
+     kind: 'provider',
+     source: 'soundcloud',
+     capabilities: ['search'],
+     disclaimer: 'Use at your own risk.',
+     state: 'on'
+    }
+   ]
+  });
+  assert.equal(canProviderSearch('apple'), false);
+  assert.equal(canProviderSearch('local'), false);
+  assert.equal(canProviderSearch('soundcloud'), true);
+  selectSource('soundcloud');
+  const loading = viewSearch('night drive');
+  assert.doesNotMatch(loading, /Banana can't search SoundCloud yet/);
+  assert.match(loading, /Searching SoundCloud\.\.\./);
+
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, [{source: 'soundcloud', query: 'night drive'}]);
+
+  // Stale query_id must be ignored.
+  onProviderSearchResults({
+   source: 'soundcloud',
+   query_id: 999,
+   tracks: [{
+    identity: {soundCloud: 'https://soundcloud.com/other/stale'},
+    title: 'Stale Track',
+    artist: 'Stale Artist'
+   }],
+   failed: false
+  });
+  assert.match(providerSearchPanel('soundcloud', 'night drive'), /Searching SoundCloud\.\.\./);
+
+  // Matching query_id renders SoundCloud credit rows and escapes HTML.
+  onBridge({
+   op: 'providerSearchResults',
+   payload: {
+    source: 'soundcloud',
+    query_id: 11,
+    tracks: [{
+     identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive'},
+     title: 'Night <Drive>',
+     artist: 'DJ & Co'
+    }],
+    failed: false
+   }
+  });
+  const done = providerSearchPanel('soundcloud', 'night drive');
+  assert.match(done, /Night &lt;Drive&gt;/);
+  assert.match(done, /Uploaded by DJ &amp; Co/);
+  assert.match(done, /Open on SoundCloud/);
+  assert.match(done, /data-act="scSearchAdd" data-link="https:\/\/soundcloud\.com\/uploader\/night-drive"/);
+  assert.match(done, /Add to queue/);
+ });
+ selectSource('all');
+ resetAddons();
+});
+
+test('Official add-on cards render Install, progress, Uninstall, install problem codes, and manual label', async () => {
+ resetAddons();
+ const installed = [], uninstalled = [];
+ await withBridge({
+  installAddon: payload => { installed.push(payload); return 1; },
+  uninstallAddon: payload => { uninstalled.push(payload); return 2; },
+  setAddonEnabled: () => 3
+ }, () => {
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {
+      id: 'soundcloud-web',
+      name: 'SoundCloud (unofficial)',
+      source: 'soundcloud',
+      disclaimer: 'Unofficial SoundCloud disclaimer.',
+      official: true,
+      state: 'available'
+     },
+     {
+      id: 'spotify-web',
+      name: 'Spotify (unofficial)',
+      source: 'spotify',
+      disclaimer: 'Unofficial Spotify disclaimer.',
+      official: true,
+      state: 'installing'
+     },
+     {
+      id: 'manual-drop',
+      name: 'Manual Addon',
+      version: '1.0.0',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Manual disclaimer.',
+      official: false,
+      state: 'off'
+     }
+    ]
+   }
+  });
+
+  const html = sectionHtml('accounts');
+  assert.match(html, /data-act="installAddon" data-addon="soundcloud-web">Install<\/button>/);
+  assert.match(html, /Unofficial SoundCloud disclaimer\./);
+  assert.match(html, /data-act="installAddon" data-addon="spotify-web" disabled aria-busy="true">Installing\.\.\.<\/button>/);
+  assert.match(html, /Not from Banana/);
+  assert.match(html, /data-act="uninstallAddon" data-addon="manual-drop" title="Removes this add-on and its saved data">Uninstall<\/button>/);
+
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.equal(installAddon('spotify-web'), false);
+  assert.equal(installAddon('manual-drop'), false);
+  assert.deepEqual(installed, [{id: 'soundcloud-web'}]);
+
+  // Uninstall requires explicit two-step confirmation; first click arms confirm without calling host.
+  assert.equal(confirmUninstallAddon('manual-drop'), false);
+  assert.equal(uninstalled.length, 0);
+
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), 'manual-drop');
+  assert.equal(uninstalled.length, 0);
+  const armedHtml = sectionHtml('accounts');
+  assert.match(armedHtml, /data-act="cancelUninstallAddon" data-addon="manual-drop">Keep<\/button>/);
+  assert.match(armedHtml, /data-act="confirmUninstallAddon" data-addon="manual-drop"[^>]*>Confirm uninstall<\/button>/);
+
+  // Cancelling clears confirm state without calling host.
+  assert.equal(cancelUninstallAddon(), true);
+  assert.equal(pendingUninstallId(), null);
+  assert.equal(uninstalled.length, 0);
+
+  // Confirming after arming calls host uninstallAddon once and clears pending state.
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(confirmUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), null);
+  assert.deepEqual(uninstalled, [{id: 'manual-drop'}]);
+  assert.equal(requestUninstallAddon('soundcloud-web'), false);
+
+  // A fresh addons update from the host clears any pending uninstall confirmation.
+  assert.equal(requestUninstallAddon('manual-drop'), true);
+  assert.equal(pendingUninstallId(), 'manual-drop');
+  onAddons({addons: [{id: 'manual-drop', name: 'Manual Addon', state: 'off', disclaimer: 'Manual.'}]});
+  assert.equal(pendingUninstallId(), null);
+
+  for (const problem of ['notPublished', 'downloadFailed', 'badSignature', 'badPackage']) {
+   const text = addonStateText({state: 'available', problem});
+   assert.ok(text.length > 8 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
+  }
+ });
+ resetAddons();
+});
+
+test('Install and Uninstall buttons stay hidden when host lacks those ops, and onAddons holds refresh while eqDragging', async () => {
+ resetAddons();
+ await withBridge({
+  installAddon: undefined,
+  uninstallAddon: undefined,
+  setAddonEnabled: () => 1
+ }, () => {
+  onAddons({
+   addons: [
+    {id: 'sc-avail', name: 'SoundCloud', source: 'soundcloud', disclaimer: 'Use at own risk.', official: true, state: 'available'},
+    {id: 'sc-inst', name: 'Installed', source: 'soundcloud', disclaimer: 'Use at own risk.', official: false, state: 'off'}
+   ]
+  });
+  const html = sectionHtml('accounts');
+  assert.doesNotMatch(html, /data-act="installAddon"/);
+  assert.doesNotMatch(html, /data-act="uninstallAddon"/);
+  assert.match(html, /data-act="toggleAddon" data-addon="sc-inst"/);
+ });
+
+ // Simulate dragging an EQ band while Settings is open: onAddons must hold refresh instead of redrawing immediately.
+ const savedSettings = H.settings;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open;
+ const prevHtml = dlg.innerHTML;
+ const prevQs = dlg.querySelector;
+ await withBridge({setSound: () => 1}, () => {
+  H.settings = {
+   mode: 'local',
+   sound: {available: true, eqOn: true, preset: 'flat', steps: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], normalization: 'off', crossfade: false, crossfadeSec: 4}
+  };
+  dlg.open = true;
+  dlg.innerHTML = '<div class="sentinel">held</div>';
+  dlg.querySelector = () => ({scrollTop: 0});
+  bandInput({
+   dataset: {band: '0'},
+   disabled: false,
+   value: '3',
+   setAttribute() {}
+  });
+  assert.equal(eqDragging(), true);
+  onAddons({addons: [{id: 'sc-inst', name: 'Updated', state: 'on', disclaimer: 'Test.'}]});
+  assert.equal(dlg.innerHTML, '<div class="sentinel">held</div>');
+  bandEnd();
+  assert.equal(eqDragging(), false);
+  assert.notEqual(dlg.innerHTML, '<div class="sentinel">held</div>');
+ });
+ dlg.querySelector = prevQs;
+ dlg.open = wasOpen;
+ dlg.innerHTML = prevHtml;
+ H.settings = savedSettings;
+ resetAddons();
+});
+
+test('Opening or switching to Accounts calls requestSettings even when H.settings is loaded, and uninstall confirm moves focus', async () => {
+ resetAddons();
+ const savedSettings = H.settings;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open;
+ const prevHtml = dlg.innerHTML;
+ const prevDocQs = globalThis.document.querySelector;
+ const requests = [];
+ const focused = [];
+ try {
+  await withBridge({
+   requestSettings: () => { requests.push('requestSettings'); return 1; },
+   uninstallAddon: () => 2
+  }, () => {
+   H.settings = {mode: 'local', keepInTray: true, mediaKeys: true, folders: []};
+   dlg.open = false;
+   openSettingsAt('accounts');
+   assert.equal(requests.length, 1);
+   closeSettings();
+   setSettingsTab('playback');
+   assert.equal(requests.length, 1);
+   setSettingsTab('accounts');
+   assert.equal(requests.length, 2);
+
+   // Focus moves to Keep when arming uninstall and back to Uninstall when cancelling.
+   onAddons({addons: [{id: 'manual-drop', name: 'Manual', state: 'off', disclaimer: 'Test.'}]});
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('cancelUninstallAddon')) return {disabled: false, focus: () => focused.push('keep')};
+    if (sel.includes('data-act="uninstallAddon"')) return {disabled: false, focus: () => focused.push('uninstall')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+   assert.equal(requestUninstallAddon('manual-drop'), true);
+   assert.equal(cancelUninstallAddon(), true);
+   assert.deepEqual(focused, ['keep', 'uninstall']);
+  });
+ } finally {
+  globalThis.document.querySelector = prevDocQs;
+  dlg.open = wasOpen;
+  dlg.innerHTML = prevHtml;
+  H.settings = savedSettings;
+  resetAddons();
+ }
+});
+
+test('Installed official add-ons show Check for update, render upToDate notice, clear it on actions/close, and stay unchanged when notice is absent', async () => {
+ resetAddons();
+ const installs = [];
+ await withBridge({
+  installAddon: payload => { installs.push(payload); return 1; },
+  setAddonEnabled: () => 2,
+  uninstallAddon: () => 3
+ }, () => {
+  // Absent notice field (older host): no notice element rendered.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on'},
+     {id: 'manual-drop', name: 'Manual Addon', version: '1.0.0', source: 'soundcloud', disclaimer: 'Manual.', official: false, state: 'off'}
+    ]
+   }
+  });
+  const baseHtml = sectionHtml('accounts');
+  assert.doesNotMatch(baseHtml, /addonnotice/);
+  assert.match(baseHtml, /data-act="installAddon" data-addon="soundcloud-web">Check for update<\/button>/);
+  assert.doesNotMatch(baseHtml, /data-act="installAddon" data-addon="manual-drop"/);
+
+  // Clicking Check for update sends the existing installAddon op.
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.deepEqual(installs, [{id: 'soundcloud-web'}]);
+
+  // Host responds with notice: "upToDate": calm inline message shown.
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {id: 'soundcloud-web', name: 'SoundCloud (unofficial)', version: '0.1.0', source: 'soundcloud', disclaimer: 'Use at your own risk.', official: true, state: 'on', notice: 'upToDate'}
+    ]
+   }
+  });
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  const noticeHtml = sectionHtml('accounts');
+  assert.match(noticeHtml, /<div class="ld addonnotice" role="status">Already up to date\.<\/div>/);
+
+  // Next request clears the notice.
+  assert.equal(installAddon('soundcloud-web'), true);
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+  assert.doesNotMatch(sectionHtml('accounts'), /addonnotice/);
+
+  // Switching Settings tabs clears the notice.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  setSettingsTab('accounts');
+  setSettingsTab('playback');
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+
+  // Closing Settings clears the notice.
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'}]});
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  closeSettings();
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+
+  // Switching add-ons (toggling another add-on) clears the notice.
+  onAddons({
+   addons: [
+    {id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.', notice: 'upToDate'},
+    {id: 'spotify-librespot', name: 'Spotify', official: true, state: 'off', disclaimer: 'Risk.'}
+   ]
+  });
+  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
+  assert.equal(toggleAddon('spotify-librespot', true), true);
+  assert.equal(addonNoticeText(ADDONS.list[0]), '');
+ });
+
+ // Check for update stays hidden when host lacks installAddon op.
+ await withBridge({installAddon: undefined, setAddonEnabled: () => 1}, () => {
+  onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', official: true, state: 'on', disclaimer: 'Risk.'}]});
+  assert.doesNotMatch(sectionHtml('accounts'), /Check for update/);
+ });
+ resetAddons();
+});
+
+test('Keyboard focus moves to the add-on row while installing and returns to Check for update / Keep when idle', async () => {
+ resetAddons();
+ const prevDocQs = globalThis.document.querySelector;
+ const focused = [];
+ try {
+  await withBridge({
+   installAddon: () => 1,
+   uninstallAddon: () => 2,
+   setAddonEnabled: () => 3
+  }, () => {
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', disclaimer: 'Risk.'}]
+   });
+   assert.match(sectionHtml('accounts'), /data-addon-row="soundcloud-web" tabindex="-1"/);
+
+   globalThis.document.querySelector = sel => {
+    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
+    if (sel.includes('data-act="installAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('install')};
+    if (sel.includes('data-act="cancelUninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('keep')};
+    return prevDocQs.call(globalThis.document, sel);
+   };
+
+   // Trigger Check for update -> host reports installing -> focus lands on row.
+   assert.equal(installAddon('soundcloud-web'), true);
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'installing', disclaimer: 'Risk.'}]
+   });
+   // Host returns to idle with upToDate -> focus returns to Check for update button.
+   onAddons({
+    addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.1.0', official: true, state: 'on', notice: 'upToDate', disclaimer: 'Risk.'}]
+   });
+   // Arming uninstall right after moves focus to Keep.
+   assert.equal(requestUninstallAddon('soundcloud-web'), true);
+
+   assert.deepEqual(focused, ['row', 'install', 'keep']);
+  });
+ } finally {
+  globalThis.document.querySelector = prevDocQs;
+  resetAddons();
+ }
+});

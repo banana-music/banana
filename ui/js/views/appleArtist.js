@@ -10,7 +10,7 @@ import {artBroken, artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleCard} from './appleBrowse.js';
-import {circleCols, ctxs, heartBtn, likeableSong, setTint, shelfCols} from './shared.js';
+import {circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
    Drawn from the entry in appleArtist.js for the artist on screen, never from another one. Every state has a heading, so the
@@ -48,9 +48,11 @@ function topRow(sid, ctx, years) {
  const sub = [s.albumName, year].filter(Boolean).join(' · ') || s.artistName || '';
  const playing = S.cur && S.cur.song === sid;
  const heart = likeableSong(s) ? heartBtn(sid, 'topheart') : '';
- return '<div class="toprow" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
+ // The More button carries the song id itself: it sits beside the row button, so it can open the same song menu.
+ const more = overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"');
+ return '<div class="toprow' + (heart ? ' hearted' : '') + '" role="listitem"><button class="bigrow' + (playing ? ' playing' : '') + '" data-act="playTop" data-ctx="' + esc(ctx.key) + '" data-id="' + esc(sid) + '" data-song="' + esc(sid) + '" aria-label="Play ' + esc(s.title) + '">' +
   '<span class="bcov">' + artHtml({cover: fallbackCover(s.albumName || s.title || sid), art: s.art, token: s.artToken}) + '<span class="bplay" aria-hidden="true">' + icon('play') + '</span></span>' +
-  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button>' + heart + '</div>';
+  '<span class="tx"><span class="tl ellipsis db">' + esc(s.title) + '</span><span class="ar ellipsis db">' + esc(sub) + '</span></span><span class="tm">' + fmt(s.durationMs) + '</span></button><span class="topacts">' + heart + more + '</span></div>';
 }
 
 /* An album of this page as the card item the Apple browse cards use, so its Open, Play and More work as they do on Home. */
@@ -127,7 +129,7 @@ export function viewAppleArtist(id) {
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.
  const fans = e.similar.slice(0, circleCols);
  if (fans.length) {
-  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art, token: o.artToken}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span></div>').join('');
+  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art, token: o.artToken}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span>' + overflowBtn(o.name, 'cardmore') + '</div>').join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.fans) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.fans) + '</h2></div><div class="shelf" data-cols="' + circleCols + '">' + circles + '</div></section>';
  }
  return html;

@@ -1,0 +1,139 @@
+//! Finding add-ons: one folder per add-on under Banana's `addons` folder, each with an `addon.json`.
+
+use crate::manifest::{
+    MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, ManifestError, is_addon_id, parse_manifest,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// The most add-on folders read. Any more are listed as invalid.
+pub const MAX_ADDONS: usize = 16;
+pub const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Why an add-on cannot be used. Fixed codes; the page turns each into a fixed sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The manifest is missing a field, has a bad value or is not valid JSON.
+    Manifest,
+    /// The manifest is for a newer Banana.
+    NewerSchema,
+    /// The executable is missing, too big, or not inside the add-on's folder.
+    Executable,
+    /// More add-ons are installed than Banana reads.
+    TooMany,
+}
+
+impl Problem {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Manifest => "manifest",
+            Self::NewerSchema => "newerSchema",
+            Self::Executable => "executable",
+            Self::TooMany => "tooMany",
+        }
+    }
+}
+
+/// One add-on folder as found on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discovered {
+    /// The folder name, which is a valid add-on id.
+    pub id: String,
+    pub folder: PathBuf,
+    pub manifest: Result<Manifest, Problem>,
+}
+
+/// The add-ons in `addons_dir`, sorted by id. A missing folder is no add-ons. Folders whose name is not a valid id, and
+/// folders without a manifest, are not add-ons and are left out.
+pub fn discover(addons_dir: &Path) -> Vec<Discovered> {
+    let Ok(entries) = fs::read_dir(addons_dir) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let path = entry.path();
+            (is_addon_id(&name) && path.join(MANIFEST_FILE).is_file()).then_some((name, path))
+        })
+        .collect();
+    folders.sort();
+    folders
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, folder))| {
+            let manifest = if index >= MAX_ADDONS {
+                Err(Problem::TooMany)
+            } else {
+                read_manifest(&folder, &id)
+            };
+            Discovered {
+                id,
+                folder,
+                manifest,
+            }
+        })
+        .collect()
+}
+
+fn read_manifest(folder: &Path, id: &str) -> Result<Manifest, Problem> {
+    let path = folder.join(MANIFEST_FILE);
+    let size = fs::metadata(&path).map_err(|_| Problem::Manifest)?.len();
+    if size > MAX_MANIFEST_BYTES as u64 {
+        return Err(Problem::Manifest);
+    }
+    let bytes = fs::read(&path).map_err(|_| Problem::Manifest)?;
+    let manifest = parse_manifest(&bytes, id).map_err(|error| match error {
+        ManifestError::NewerSchema => Problem::NewerSchema,
+        ManifestError::Invalid => Problem::Manifest,
+    })?;
+    executable_path(folder, &manifest)?;
+    Ok(manifest)
+}
+
+/// The executable's full path, checked: after following links it is still a regular file inside the add-on's folder,
+/// and not too big. Called at discovery and again right before every start.
+pub fn executable_path(folder: &Path, manifest: &Manifest) -> Result<PathBuf, Problem> {
+    let root = fs::canonicalize(folder).map_err(|_| Problem::Executable)?;
+    let path = fs::canonicalize(folder.join(&manifest.provider.executable))
+        .map_err(|_| Problem::Executable)?;
+    let meta = fs::metadata(&path).map_err(|_| Problem::Executable)?;
+    if path == root
+        || !path.starts_with(&root)
+        || !meta.is_file()
+        || meta.len() > MAX_EXECUTABLE_BYTES
+    {
+        return Err(Problem::Executable);
+    }
+    Ok(path)
+}
+
+/// The SHA-256 of a file, as lowercase hex. Reads at most [`MAX_EXECUTABLE_BYTES`].
+pub fn hash_file(path: &Path) -> std::io::Result<String> {
+    let file = fs::File::open(path)?;
+    let mut reader = file.take(MAX_EXECUTABLE_BYTES + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    if total > MAX_EXECUTABLE_BYTES {
+        return Err(std::io::Error::other("executable too big"));
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}

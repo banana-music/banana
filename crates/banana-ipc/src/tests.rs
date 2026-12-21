@@ -708,6 +708,10 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleHiResArt,
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
+        OpName::ProviderSearch,
+        OpName::SetAddonEnabled,
+        OpName::InstallAddon,
+        OpName::UninstallAddon,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -3163,5 +3167,119 @@ fn a_soundcloud_playlist_answer_names_what_was_queued_and_what_was_left_out() {
     assert_eq!(
         serde_json::to_value(SoundCloudSkipReason::Unavailable).unwrap(),
         json!("unavailable")
+    );
+}
+
+#[test]
+fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
+    let run = |op: &str, payload: Value| decode(&input(&envelope("ui", op, payload)), Sender::Ui);
+
+    let (_, message) = run(
+        "providerSearch",
+        json!({"source": "soundcloud", "query": "  night drive  "}),
+    )
+    .unwrap();
+    match message {
+        Inbound::ProviderSearch { source, query } => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(query, "night drive");
+        }
+        other => panic!("expected ProviderSearch, got {other:?}"),
+    }
+    for bad in [
+        json!({"source": "SoundCloud", "query": "a"}),
+        json!({"source": "s", "query": "a"}),
+        json!({"source": "soundcloud", "query": "   "}),
+        json!({"source": "soundcloud", "query": "a".repeat(121)}),
+    ] {
+        assert_eq!(run("providerSearch", bad).unwrap_err(), IpcError::Bounds);
+    }
+    assert_eq!(
+        run(
+            "providerSearch",
+            json!({"source": "soundcloud", "query": "a", "extra": 1})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+
+    let (_, message) = run(
+        "setAddonEnabled",
+        json!({"id": "soundcloud-web", "enabled": true}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::SetAddonEnabled { ref id, enabled: true } if id == "soundcloud-web"
+    ));
+    for bad in ["../x", "Upper", "-lead", ""] {
+        assert_eq!(
+            run("setAddonEnabled", json!({"id": bad, "enabled": false})).unwrap_err(),
+            IpcError::Bounds
+        );
+    }
+    assert_eq!(
+        run("setAddonEnabled", json!({"id": "a", "enabled": "yes"})).unwrap_err(),
+        IpcError::Schema
+    );
+
+    let (_, message) = run("installAddon", json!({"id": "spotify-librespot"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::InstallAddon { ref id } if id == "spotify-librespot"
+    ));
+    // Only an add-on Banana lists can be installed, and the page cannot say where from.
+    assert_eq!(
+        run("installAddon", json!({"id": "my-addon"})).unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        run(
+            "installAddon",
+            json!({"id": "soundcloud-web", "repo": "someone/else"})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+    let (_, message) = run("uninstallAddon", json!({"id": "my-addon"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::UninstallAddon { ref id } if id == "my-addon"
+    ));
+    for bad in ["../x", "Upper", ""] {
+        assert_eq!(
+            run("uninstallAddon", json!({"id": bad})).unwrap_err(),
+            IpcError::Bounds
+        );
+    }
+
+    for op in [
+        OpName::ProviderSearch,
+        OpName::SetAddonEnabled,
+        OpName::InstallAddon,
+        OpName::UninstallAddon,
+    ] {
+        assert!(allowed(Sender::Ui, op));
+        assert!(!allowed(Sender::Player, op));
+        assert!(!allowed(Sender::Shell, op));
+    }
+}
+
+#[test]
+fn addons_and_provider_results_have_stable_wire_names() {
+    let results = Outbound::ProviderSearchResults {
+        source: "soundcloud".into(),
+        query_id: 4,
+        tracks: Vec::new(),
+        failed: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&results).unwrap(),
+        json!({"op": "providerSearchResults",
+            "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),
+        json!({"op": "addons", "payload": {"addons": []}})
     );
 }

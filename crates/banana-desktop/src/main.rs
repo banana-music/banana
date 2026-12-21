@@ -31,6 +31,7 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
+        addons::{Addons, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
@@ -722,6 +723,12 @@ mod desktop {
         let mut hidden = false;
         // When a credit link last opened in the browser.
         let mut last_link: Option<Instant> = None;
+        // Handed to the core thread when the page first loads, so add-ons start after the window is up.
+        let mut addons = Some(Box::new(Addons::new(
+            &app_dir,
+            Box::new(SandboxLauncher),
+            view.core.addon_sink(),
+        )));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
@@ -897,6 +904,9 @@ mod desktop {
                             view.window.set_visible(true);
                         }
                         let _ = view.core.activate();
+                        if let Some(supervisor) = addons.take() {
+                            let _ = view.core.send(CoreMsg::Addons(supervisor));
+                        }
                     }
                 }
                 Event::UserEvent(UserEvent::Activate) => {

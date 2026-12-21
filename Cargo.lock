@@ -136,6 +136,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "banana-addon"
+version = "0.0.0"
+dependencies = [
+ "banana-core",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "banana-api"
 version = "0.0.0"
 dependencies = [
@@ -200,6 +211,7 @@ dependencies = [
 name = "banana-desktop"
 version = "0.0.0"
 dependencies = [
+ "banana-addon",
  "banana-api",
  "banana-apple",
  "banana-audio",
@@ -217,9 +229,11 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "souvlaki",
  "tao",
  "tray-icon",
+ "ureq",
  "wry",
  "zeroize",
 ]
@@ -242,6 +256,7 @@ dependencies = [
 name = "banana-ipc"
 version = "0.0.0"
 dependencies = [
+ "banana-addon",
  "banana-core",
  "banana-playback",
  "serde",

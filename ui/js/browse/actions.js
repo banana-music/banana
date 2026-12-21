@@ -225,6 +225,17 @@ export function appleContextTarget(el) {
   if (ref && ref.kind === 'album') return {kind: 'album', from: 'collection', x, anchor: more || colEl};
   return null;
  }
+ // Artist circles open the same artist as their open button: Fans also like goes to the artist page, a library artist
+ // to its albums list. A circle without either stays with the native menu.
+ const circEl = el.closest('.circ');
+ if (circEl) {
+  const artistBtn = circEl.querySelector ? circEl.querySelector('[data-act="go"][data-route="appleArtist"]') : null;
+  if (artistBtn && artistBtn.dataset && artistBtn.dataset.id) return {kind: 'artist', id: artistBtn.dataset.id, title: artistBtn.dataset.title || '', anchor: artistBtn};
+  const anyEl = circEl.querySelector ? circEl.querySelector('[data-ai]') : null;
+  const x = regOf(anyEl);
+  if (x && x.item && x.item.kind === 'card' && x.item.ref && x.item.ref.kind === 'artist') return {kind: 'artist', from: 'card', item: x.item, entry: x.entry, anchor: anyEl || circEl};
+  return null;
+ }
  // The redesigned search grid draws Apple album, artist and playlist cards as .findCard. Playlists, albums and artists
  // have real working menus; local cards are handled by rowMenus.js.
  const findEl = el.closest('.findCard');
@@ -351,10 +362,19 @@ export function openAppleAlbumContextMenu(target, at, opts = {}) {
 }
 export function openAppleArtistContextMenu(target, at, opts = {}) {
  if (!target || target.kind !== 'artist') return false;
- const id = typeof target.id === 'string' ? target.id : '';
- if (!id) return false;
- const items = [{id: 'open', label: 'Open', icon: icon('right')}];
  const btn = opts.btn || null;
- openAppleMenu(btn, at, items, pick => { if (pick === 'open') go({name: 'appleArtist', id}); }, opts.returnTo || btn || target.anchor || null);
+ let open;
+ if (target.from === 'card') {
+  // A library artist circle opens its albums list, the same page a click on the circle opens. Only while the host advertises it.
+  const item = target.item, ref = item && item.ref ? cleanRef(item.ref) : null;
+  if (!ref || ref.kind !== 'artist' || !viewOn(detailViewOf(ref))) return false;
+  open = () => openList(detailViewOf(ref), ref, item.title, item.subtitle, cardOrigin(target.entry, item), item.genre);
+ } else {
+  const id = typeof target.id === 'string' ? target.id : '';
+  if (!id) return false;
+  open = () => go({name: 'appleArtist', id});
+ }
+ const items = [{id: 'open', label: 'Open', icon: icon('right')}];
+ openAppleMenu(btn, at, items, pick => { if (pick === 'open') open(); }, opts.returnTo || btn || target.anchor || null);
  return true;
 }

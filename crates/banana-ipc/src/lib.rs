@@ -87,6 +87,10 @@ pub enum OpName {
     AppleHiResArt,
     AppleArtDemand,
     AppleArtMiss,
+    ProviderSearch,
+    SetAddonEnabled,
+    InstallAddon,
+    UninstallAddon,
     // Player
     PlayerReport,
     Authorized,
@@ -195,6 +199,24 @@ pub enum Inbound {
     AppleArtDemand(AppleArtDemand),
     /// A cover the page was given and could not show.
     AppleArtMiss(AppleArtMiss),
+    /// A search of one source (such as `soundcloud`) that an add-on serves. Answered by `providerSearchResults`.
+    ProviderSearch {
+        source: String,
+        query: String,
+    },
+    /// The user turned an add-on on or off in Settings.
+    SetAddonEnabled {
+        id: String,
+        enabled: bool,
+    },
+    /// Install an official add-on, or update it. The page only names it; the host knows where it comes from.
+    InstallAddon {
+        id: String,
+    },
+    /// Remove an installed add-on and its data.
+    UninstallAddon {
+        id: String,
+    },
 }
 
 impl fmt::Debug for Inbound {
@@ -282,6 +304,20 @@ impl fmt::Debug for Inbound {
                 .field("remove", &demand.remove.len())
                 .finish(),
             Self::AppleArtMiss(_) => f.write_str("AppleArtMiss"),
+            Self::ProviderSearch { source, query } => f
+                .debug_struct("ProviderSearch")
+                .field("source", source)
+                .field("query_len", &query.len())
+                .finish(),
+            Self::SetAddonEnabled { id, enabled } => f
+                .debug_struct("SetAddonEnabled")
+                .field("id", id)
+                .field("enabled", enabled)
+                .finish(),
+            Self::InstallAddon { id } => f.debug_struct("InstallAddon").field("id", id).finish(),
+            Self::UninstallAddon { id } => {
+                f.debug_struct("UninstallAddon").field("id", id).finish()
+            }
         }
     }
 }
@@ -427,6 +463,18 @@ pub enum Outbound {
     SearchResults {
         query_id: u32,
         tracks: Vec<banana_core::track::TrackMeta>,
+    },
+    /// The installed add-ons for Settings. Sent only once there is at least one, so a Banana without add-ons sends
+    /// nothing new.
+    Addons {
+        addons: Vec<banana_addon::AddonView>,
+    },
+    /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
+    ProviderSearchResults {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
     Error {
@@ -1246,6 +1294,10 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleHiResArt
                 | AppleArtDemand
                 | AppleArtMiss
+                | ProviderSearch
+                | SetAddonEnabled
+                | InstallAddon
+                | UninstallAddon
         ),
         Sender::Player => matches!(op, PlayerReport | Authorized | AuthFailed),
         Sender::Shell => matches!(op, Activate | WindowClosed | Quit | TrayAction),
@@ -1390,6 +1442,26 @@ struct AppleMixPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderSearchPayload {
+    source: String,
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddonIdPayload {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddonEnabledPayload {
+    id: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleHiResArtPayload {
     art_url: String,
 }
@@ -1468,6 +1540,42 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let miss: crate::art::AppleArtMiss = parse(payload)?;
             miss.validate()?;
             Inbound::AppleArtMiss(miss)
+        }
+        ProviderSearch => {
+            let ProviderSearchPayload { source, query } = parse(payload)?;
+            if !banana_addon::is_source(&source) {
+                return Err(IpcError::Bounds);
+            }
+            let query = query.trim();
+            if query.is_empty() || query.len() > banana_addon::MAX_QUERY_BYTES {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderSearch {
+                source,
+                query: query.to_owned(),
+            }
+        }
+        SetAddonEnabled => {
+            let AddonEnabledPayload { id, enabled } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetAddonEnabled { id, enabled }
+        }
+        InstallAddon => {
+            let AddonIdPayload { id } = parse(payload)?;
+            // Only an add-on Banana lists can be installed.
+            if banana_addon::official(&id).is_none() {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::InstallAddon { id }
+        }
+        UninstallAddon => {
+            let AddonIdPayload { id } = parse(payload)?;
+            if !banana_addon::is_addon_id(&id) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::UninstallAddon { id }
         }
         AppleSignOut | AppleRetry => {
             match payload {

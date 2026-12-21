@@ -294,6 +294,7 @@ fn only_the_three_pipe_ends_are_inherited() {
                 args: &args,
                 env: &env,
             },
+            None,
         )
         .expect("spawn");
         drop(write);

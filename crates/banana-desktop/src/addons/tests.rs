@@ -1,0 +1,830 @@
+use super::*;
+use banana_addon::{AddonView, MANIFEST_FILE};
+use banana_core::ids::TrackIdentity;
+use banana_store::MemoryPrefsBackend;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+/// How a fake add-on answers one frame from Banana.
+type Behavior = fn(&Value) -> Vec<Value>;
+
+fn hello_search(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            {"id": "sc-1", "title": "Night Drive", "artist": "Uploader",
+             "permalink": "https://soundcloud.com/uploader/night-drive", "durationMs": 200000},
+            // No artist: credit is never blank, so this one is left out.
+            {"id": "sc-2", "title": "No credit", "artist": " ",
+             "permalink": "https://soundcloud.com/uploader/no-credit"},
+            // A playlist is not a song.
+            {"id": "sc-3", "title": "A set", "artist": "Uploader",
+             "permalink": "https://soundcloud.com/uploader/sets/a-set"}
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+fn hello_only(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        _ => Vec::new(),
+    }
+}
+
+fn silent(_: &Value) -> Vec<Value> {
+    Vec::new()
+}
+
+fn greedy(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn liar(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![
+            json!({"type": "hello", "protocol": 1, "capabilities": ["search"]}),
+            json!({"type": "results", "id": 999, "tracks": []}),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Fifty tracks with title, artist and album at the longest the checks allow.
+fn longest(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({"id": format!("sc-{n}"), "title": "t".repeat(512), "artist": "a".repeat(512),
+                     "album": "b".repeat(512), "durationMs": 200_000,
+                     "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")})
+                })
+                .collect();
+            vec![json!({"type": "results", "id": message["id"], "tracks": tracks})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Answers every search twice.
+fn twice(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => {
+            let answer = json!({"type": "results", "id": message["id"], "tracks": []});
+            vec![answer.clone(), answer]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Default)]
+struct Spy {
+    launches: AtomicUsize,
+    live: AtomicUsize,
+    removed: Mutex<Vec<String>>,
+}
+
+struct FakeLauncher {
+    behaviors: HashMap<String, Behavior>,
+    spy: Arc<Spy>,
+}
+
+struct FakeProcess {
+    ended: Arc<AtomicBool>,
+    spy: Arc<Spy>,
+    counted: bool,
+}
+
+impl AddonProcess for FakeProcess {
+    fn exited(&mut self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    fn kill(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
+        if std::mem::take(&mut self.counted) {
+            self.spy.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for FakeProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn read_frame(input: &mut impl Read) -> Option<Value> {
+    let mut length = [0u8; 4];
+    input.read_exact(&mut length).ok()?;
+    let mut body = vec![0u8; u32::from_le_bytes(length) as usize];
+    input.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn write_frame(output: &mut impl Write, value: &Value) -> bool {
+    let body = serde_json::to_vec(value).unwrap();
+    output
+        .write_all(&u32::try_from(body.len()).unwrap().to_le_bytes())
+        .and_then(|()| output.write_all(&body))
+        .and_then(|()| output.flush())
+        .is_ok()
+}
+
+impl Launcher for FakeLauncher {
+    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched> {
+        assert!(exe.starts_with(std::fs::canonicalize(&found.folder).unwrap()));
+        let behavior = *self
+            .behaviors
+            .get(&found.id)
+            .ok_or_else(|| io::Error::other("no fake"))?;
+        let (mut from_banana, to_addon) = io::pipe()?;
+        let (from_addon, mut to_banana) = io::pipe()?;
+        let (stderr, mut err_out) = io::pipe()?;
+        let ended = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&ended);
+        thread::spawn(move || {
+            let _ = err_out.write_all(b"noise the host throws away\n");
+            while let Some(message) = read_frame(&mut from_banana) {
+                if message["type"] == "shutdown" {
+                    break;
+                }
+                for answer in behavior(&message) {
+                    if !write_frame(&mut to_banana, &answer) {
+                        break;
+                    }
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        self.spy.launches.fetch_add(1, Ordering::SeqCst);
+        self.spy.live.fetch_add(1, Ordering::SeqCst);
+        Ok(Launched {
+            stdin: Box::new(to_addon),
+            stdout: Box::new(from_addon),
+            stderr: Box::new(stderr),
+            process: Box::new(FakeProcess {
+                ended,
+                spy: Arc::clone(&self.spy),
+                counted: true,
+            }),
+        })
+    }
+
+    fn remove_sandbox(&mut self, id: &str) {
+        self.spy.removed.lock().unwrap().push(id.to_owned());
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("banana-addons-host-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn addon(&self, id: &str, source: &str) {
+        let folder = self.0.join(id);
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        let manifest = json!({
+            "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
+            "disclaimer": "Probably not allowed by the service. Use at your own risk.",
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search"]}
+        });
+        std::fs::write(
+            folder.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(folder.join("bin").join("addon.exe"), id.as_bytes()).unwrap();
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A store whose writes a test can read back.
+#[derive(Clone, Default)]
+struct SharedStore(Arc<Mutex<MemoryPrefsBackend>>);
+
+impl PrefsBackend for SharedStore {
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        self.0.lock().unwrap().read()
+    }
+
+    fn write_atomic(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap().write_atomic(bytes)
+    }
+}
+
+impl SharedStore {
+    fn saved(&self) -> Option<Value> {
+        self.read()
+            .unwrap()
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+    }
+}
+
+struct Harness {
+    addons: Addons,
+    events: mpsc::Receiver<AddonEvent>,
+    store: SharedStore,
+    spy: Arc<Spy>,
+    now: Instant,
+    _scratch: Scratch,
+}
+
+impl Harness {
+    fn new(tag: &str, addons: &[(&str, &str, Behavior)]) -> Self {
+        Self::with_fakes(tag, addons, &[])
+    }
+
+    /// `not_installed` are fake processes for add-ons the test installs itself.
+    fn with_fakes(
+        tag: &str,
+        addons: &[(&str, &str, Behavior)],
+        not_installed: &[(&str, Behavior)],
+    ) -> Self {
+        let scratch = Scratch::new(tag);
+        let mut behaviors: HashMap<String, Behavior> = not_installed
+            .iter()
+            .map(|&(id, behavior)| (id.to_owned(), behavior))
+            .collect();
+        for &(id, source, behavior) in addons {
+            scratch.addon(id, source);
+            behaviors.insert(id.to_owned(), behavior);
+        }
+        let spy = Arc::new(Spy::default());
+        let (tx, events) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let sink: EventSink = Arc::new(move |event| tx.lock().unwrap().send(event).is_ok());
+        let store = SharedStore::default();
+        let addons = Addons::with_store(
+            scratch.0.clone(),
+            Box::new(store.clone()),
+            Box::new(FakeLauncher {
+                behaviors,
+                spy: Arc::clone(&spy),
+            }),
+            sink,
+        );
+        Self {
+            addons,
+            events,
+            store,
+            spy,
+            now: Instant::now(),
+            _scratch: scratch,
+        }
+    }
+
+    fn folder(&self, id: &str) -> PathBuf {
+        self._scratch.0.join(id)
+    }
+
+    /// Feeds events until `done` holds for what came out, or fails after a few seconds.
+    fn until(&mut self, mut done: impl FnMut(&[Outbound]) -> bool) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while !done(&out) {
+            let left = give_up.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out; got {out:?}");
+            if let Ok(event) = self.events.recv_timeout(left) {
+                out.extend(self.addons.event(event, self.now));
+            }
+        }
+        out
+    }
+
+    fn request(&mut self, request: AddonRequest) -> Vec<Outbound> {
+        self.addons.request(request, self.now)
+    }
+
+    fn switch(&mut self, id: &str, enabled: bool) -> Vec<Outbound> {
+        self.request(AddonRequest::SetEnabled {
+            id: id.into(),
+            enabled,
+        })
+    }
+
+    fn search(&mut self, query_id: u32, query: &str) -> Vec<Outbound> {
+        self.request(AddonRequest::Search {
+            query_id,
+            source: "soundcloud".into(),
+            query: query.into(),
+        })
+    }
+}
+
+fn list(out: &[Outbound]) -> Option<&[AddonView]> {
+    out.iter().rev().find_map(|message| match message {
+        Outbound::Addons { addons } => Some(addons.as_slice()),
+        _ => None,
+    })
+}
+
+fn state_of(out: &[Outbound], id: &str) -> Option<(AddonState, Option<&'static str>)> {
+    list(out)?
+        .iter()
+        .find(|view| view.id == id)
+        .map(|view| (view.state, view.problem))
+}
+
+fn has_state(id: &'static str, state: AddonState) -> impl FnMut(&[Outbound]) -> bool {
+    move |out| state_of(out, id).is_some_and(|(seen, _)| seen == state)
+}
+
+fn results(out: &[Outbound]) -> Vec<(u32, bool, usize)> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchResults {
+                query_id,
+                failed,
+                tracks,
+                ..
+            } => Some((*query_id, *failed, tracks.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn without_add_ons_nothing_is_written_or_started_and_settings_gets_the_official_cards() {
+    let mut harness = Harness::new("none", &[]);
+    assert!(harness.addons.start(harness.now).is_empty());
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(
+        list(&out)
+            .unwrap()
+            .iter()
+            .map(|view| (view.id.as_str(), view.state, view.official))
+            .collect::<Vec<_>>(),
+        [
+            ("soundcloud-web", AddonState::Available, true),
+            ("spotify-librespot", AddonState::Available, true),
+        ]
+    );
+    assert_eq!(harness.store.saved(), None);
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 0);
+    // A search of a source no add-on serves fails at once instead of hanging.
+    assert_eq!(results(&harness.search(1, "x")), [(1, true, 0)]);
+}
+
+#[test]
+fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() {
+    let mut harness = Harness::new("on", &[("soundcloud-web", "soundcloud", hello_search)]);
+    let out = harness.addons.start(harness.now);
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Off, None))
+    );
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 0);
+
+    let out = harness.switch("soundcloud-web", true);
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Starting, None))
+    );
+    let pinned = harness.store.saved().unwrap();
+    assert_eq!(
+        pinned["enabled"]["soundcloud-web"],
+        json!(
+            banana_addon::hash_file(&harness.folder("soundcloud-web").join("bin/addon.exe"))
+                .unwrap()
+        )
+    );
+    harness.until(has_state("soundcloud-web", AddonState::On));
+
+    assert!(harness.search(7, "night drive").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    let Some(Outbound::ProviderSearchResults {
+        source,
+        query_id,
+        tracks,
+        failed,
+    }) = out.first()
+    else {
+        panic!("expected results, got {out:?}");
+    };
+    assert_eq!(
+        (source.as_str(), *query_id, *failed),
+        ("soundcloud", 7, false)
+    );
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].artist.as_str(), "Uploader");
+    assert!(matches!(
+        &tracks[0].identity,
+        TrackIdentity::SoundCloud(link) if link.as_str() == "https://soundcloud.com/uploader/night-drive"
+    ));
+}
+
+#[test]
+fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_page_can_take_it() {
+    let mut harness = Harness::new("longest", &[("longest", "soundcloud", longest)]);
+    harness.addons.start(harness.now);
+    harness.switch("longest", true);
+    harness.until(has_state("longest", AddonState::On));
+    assert!(harness.search(3, "q").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    let message = out
+        .iter()
+        .find(|message| matches!(message, Outbound::ProviderSearchResults { .. }))
+        .unwrap();
+    let Outbound::ProviderSearchResults {
+        tracks,
+        failed: false,
+        query_id: 3,
+        ..
+    } = message
+    else {
+        panic!("expected results, got {message:?}");
+    };
+    // Some, not all: the whole answer is too large for one page message.
+    assert!(
+        (1..banana_addon::MAX_TRACKS).contains(&tracks.len()),
+        "{}",
+        tracks.len()
+    );
+    assert!(tracks.iter().all(|track| track.album.is_some()));
+    // The first ones, in order.
+    for (n, track) in tracks.iter().enumerate() {
+        assert!(matches!(
+            &track.identity,
+            TrackIdentity::SoundCloud(link) if link.as_str() == format!("https://soundcloud.com/uploader/song-{n:02}")
+        ));
+    }
+    let script = banana_ipc::to_ui_script(message).unwrap().unwrap();
+    assert!(script.len() > banana_ipc::MAX_FRAME_BYTES / 2);
+    // One more track would not have fit.
+    let mut more = tracks.clone();
+    more.push(tracks[0].clone());
+    assert_eq!(
+        banana_ipc::encode(&Outbound::ProviderSearchResults {
+            source: "soundcloud".into(),
+            query_id: 3,
+            tracks: more,
+            failed: false,
+        })
+        .unwrap_err(),
+        banana_ipc::IpcError::TooLarge
+    );
+}
+
+#[test]
+fn a_second_answer_to_one_request_stops_the_add_on() {
+    let mut harness = Harness::new("twice", &[("twice", "soundcloud", twice)]);
+    harness.addons.start(harness.now);
+    harness.switch("twice", true);
+    harness.until(has_state("twice", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.until(has_state("twice", AddonState::Failed));
+    assert_eq!(results(&out), [(1, false, 0)]);
+    assert_eq!(
+        state_of(&out, "twice"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn one_late_answer_to_a_timed_out_request_is_ignored_and_a_second_one_stops_the_add_on() {
+    let mut harness = Harness::new("late", &[("late", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("late", true);
+    harness.until(has_state("late", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    assert_eq!(results(&out), [(1, true, 0)]);
+
+    let run = harness.addons.slots["late"].running.as_ref().unwrap().run;
+    let answer = || AddonEvent {
+        id: "late".into(),
+        run,
+        kind: EventKind::Message(Box::new(AddonMessage::Results {
+            id: 1,
+            tracks: Vec::new(),
+        })),
+    };
+    assert!(harness.addons.event(answer(), harness.now).is_empty());
+    let out = harness.addons.event(answer(), harness.now);
+    assert_eq!(
+        state_of(&out, "late"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+}
+
+#[test]
+fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_off() {
+    let mut harness = Harness::new(
+        "uninstall",
+        &[
+            ("running", "soundcloud", hello_only),
+            ("was-on", "spotify", hello_only),
+            ("never-on", "deezer", hello_only),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("running", true);
+    harness.until(has_state("running", AddonState::On));
+    harness.switch("was-on", true);
+    harness.until(has_state("was-on", AddonState::On));
+    harness.switch("was-on", false);
+
+    for id in ["running", "was-on", "never-on"] {
+        std::fs::remove_dir_all(harness.folder(id)).unwrap();
+    }
+    let out = harness.request(AddonRequest::Refresh);
+    // Nothing is installed any more, so only the two official cards are left.
+    let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
+    assert_eq!(left, [AddonState::Available, AddonState::Available]);
+    assert_eq!(*harness.spy.removed.lock().unwrap(), ["running", "was-on"]);
+    // "was-on" was retired on its own thread when it was turned off; "running" was ended right away.
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while harness.spy.live.load(Ordering::SeqCst) != 0 {
+        assert!(Instant::now() < give_up, "an add-on still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+    // Nothing left to remove the next time.
+    harness.request(AddonRequest::Refresh);
+    assert_eq!(harness.spy.removed.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn an_add_on_that_is_on_but_can_no_longer_be_read_can_still_be_switched_off() {
+    let mut harness = Harness::new("broken-on", &[("soundcloud-web", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    harness.until(has_state("soundcloud-web", AddonState::On));
+    harness.addons.shutdown();
+    std::fs::write(
+        harness.folder("soundcloud-web").join(MANIFEST_FILE),
+        b"not json",
+    )
+    .unwrap();
+
+    let enabled = |out: &[Outbound]| list(out).unwrap()[0].enabled;
+    let out = harness.request(AddonRequest::Refresh);
+    assert_eq!(
+        state_of(&out, "soundcloud-web").map(|(state, _)| state),
+        Some(AddonState::Invalid)
+    );
+    assert!(enabled(&out));
+    let out = harness.switch("soundcloud-web", false);
+    assert!(!enabled(&out));
+    // Off, and still remembered as having a sandbox to remove with its folder.
+    assert_eq!(
+        harness.store.saved().unwrap(),
+        json!({"enabled": {}, "sandboxed": ["soundcloud-web"]})
+    );
+}
+
+#[test]
+fn an_add_on_that_was_on_starts_with_banana_and_a_changed_one_does_not() {
+    let mut harness = Harness::new("restart", &[("soundcloud-web", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    harness.until(has_state("soundcloud-web", AddonState::On));
+    let saved = harness.store.read().unwrap().unwrap();
+    harness.addons.shutdown();
+
+    // The next start, same file: it starts by itself.
+    let mut again = Harness::new("restart2", &[("soundcloud-web", "soundcloud", hello_only)]);
+    again.store.write_atomic(&saved).unwrap();
+    let out = again.addons.start(again.now);
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Starting, None))
+    );
+    again.until(has_state("soundcloud-web", AddonState::On));
+    again.addons.shutdown();
+
+    // The executable changed since the user agreed: it stays off until turned on again.
+    let mut changed = Harness::new("restart3", &[("soundcloud-web", "soundcloud", hello_only)]);
+    changed.store.write_atomic(&saved).unwrap();
+    std::fs::write(
+        changed.folder("soundcloud-web").join("bin/addon.exe"),
+        b"another build",
+    )
+    .unwrap();
+    let out = changed.addons.start(changed.now);
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Changed, None))
+    );
+    assert_eq!(changed.spy.launches.load(Ordering::SeqCst), 0);
+    let out = changed.switch("soundcloud-web", true);
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Starting, None))
+    );
+}
+
+#[test]
+fn a_deleted_add_on_is_dropped_from_the_saved_choices_on_start() {
+    let mut harness = Harness::new("deleted", &[]);
+    harness
+        .store
+        .write_atomic(br#"{"enabled":{"gone":"0000000000000000000000000000000000000000000000000000000000000000"}}"#)
+        .unwrap();
+    // The list was never shown and stays empty, so nothing is sent; the file is cleaned.
+    assert!(harness.addons.start(harness.now).is_empty());
+    assert_eq!(harness.store.saved().unwrap(), json!({"enabled": {}}));
+}
+
+#[test]
+fn a_bad_handshake_or_a_silent_add_on_fails_with_did_not_start() {
+    let mut harness = Harness::new(
+        "hello",
+        &[
+            ("greedy", "soundcloud", greedy),
+            ("silent", "spotify", silent),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("greedy", true);
+    let out = harness.until(has_state("greedy", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "greedy"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+
+    harness.switch("silent", true);
+    let out = harness
+        .addons
+        .tick(harness.now + HELLO_TIMEOUT - Duration::from_millis(1));
+    assert!(state_of(&out, "silent").is_none());
+    let out = harness.addons.tick(harness.now + HELLO_TIMEOUT);
+    assert_eq!(
+        state_of(&out, "silent"),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_answer_to_a_request_never_sent_stops_the_add_on_and_fails_its_requests() {
+    let mut harness = Harness::new("liar", &[("liar", "soundcloud", liar)]);
+    harness.addons.start(harness.now);
+    harness.switch("liar", true);
+    let out = harness.until(has_state("liar", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "liar"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+    // No automatic restart.
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn requests_time_out_and_only_four_are_out_at_once_with_the_newest_waiting() {
+    let mut harness = Harness::new("busy", &[("busy", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.switch("busy", true);
+    harness.until(has_state("busy", AddonState::On));
+    for query_id in 1..=4 {
+        assert!(harness.search(query_id, "q").is_empty());
+    }
+    assert!(harness.search(5, "q").is_empty());
+    // A newer search replaces the one that was waiting; the replaced one is answered as failed.
+    assert_eq!(results(&harness.search(6, "q")), [(5, true, 0)]);
+
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    let mut failed = results(&out);
+    failed.sort_unstable();
+    assert_eq!(
+        failed,
+        [(1, true, 0), (2, true, 0), (3, true, 0), (4, true, 0)]
+    );
+    // The waiting search went out once there was room, and times out in its own time.
+    let later = harness.now + REQUEST_TIMEOUT + REQUEST_TIMEOUT;
+    assert_eq!(results(&harness.addons.tick(later)), [(6, true, 0)]);
+}
+
+#[test]
+fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
+    let mut harness = Harness::new(
+        "taken",
+        &[
+            ("first", "soundcloud", hello_only),
+            ("second", "soundcloud", hello_only),
+        ],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("first", true);
+    harness.until(has_state("first", AddonState::On));
+    let out = harness.switch("second", true);
+    assert_eq!(
+        state_of(&out, "second"),
+        Some((AddonState::Failed, Some("sourceTaken")))
+    );
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+
+    let out = harness.switch("first", false);
+    assert_eq!(state_of(&out, "first"), Some((AddonState::Off, None)));
+    assert_eq!(state_of(&out, "second"), Some((AddonState::Starting, None)));
+    assert!(
+        harness.store.saved().unwrap()["enabled"]
+            .get("first")
+            .is_none()
+    );
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while harness.spy.live.load(Ordering::SeqCst) != 1 {
+        assert!(
+            Instant::now() < give_up,
+            "the turned-off add-on kept running"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    harness.until(has_state("second", AddonState::On));
+}
+
+/// The real launcher, with a copy of `cmd.exe` standing in for an add-on: it runs in its container, sees only the
+/// environment Banana gives it, and can write its own folder.
+#[cfg(windows)]
+#[test]
+fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment() {
+    use super::launch::{SandboxLauncher, container_name};
+    let scratch = Scratch::new("launch");
+    let id = format!("launch-test-{}", std::process::id());
+    scratch.addon(&id, "soundcloud");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    std::fs::copy(
+        system.join("cmd.exe"),
+        scratch.0.join(&id).join("bin/addon.exe"),
+    )
+    .unwrap();
+    let found = discover(&scratch.0)
+        .into_iter()
+        .find(|one| one.id == id)
+        .unwrap();
+    let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
+
+    let mut launched = SandboxLauncher.launch(&found, &exe).expect("launch");
+    launched
+        .stdin
+        .write_all(
+            b"echo [%BANANA_ADDON_PROTOCOL%] [%USERNAME%] [%BANANA_ADDON_DATA%] [%TEMP%] [%LOCALAPPDATA%]\r\n\
+              echo written> \"%BANANA_ADDON_DATA%\\probe.txt\"\r\n\
+              type \"%BANANA_ADDON_DATA%\\probe.txt\"\r\nexit\r\n",
+        )
+        .unwrap();
+    drop(launched.stdin);
+    let mut out = String::new();
+    launched.stdout.read_to_string(&mut out).unwrap();
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while !launched.process.exited() {
+        assert!(Instant::now() < give_up, "the stand-in did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(launched.process);
+    let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
+
+    assert!(out.contains("[1]"), "{out}");
+    // Nothing of Banana's own environment is passed on.
+    assert!(out.contains("[%USERNAME%]"), "{out}");
+    assert!(out.contains("Packages"), "{out}");
+    assert!(out.contains("written"), "{out}");
+}
+
+#[test]
+fn shutdown_ends_every_add_on_within_the_wait() {
+    let mut harness = Harness::new(
+        "quit",
+        &[("a", "soundcloud", hello_only), ("b", "spotify", silent)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("a", true);
+    harness.switch("b", true);
+    harness.until(has_state("a", AddonState::On));
+    let started = Instant::now();
+    harness.addons.shutdown();
+    assert!(started.elapsed() <= SHUTDOWN_WAIT + Duration::from_millis(500));
+    assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
+}
+
+#[path = "install_tests.rs"]
+mod install_tests;

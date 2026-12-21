@@ -2521,3 +2521,77 @@ fn output_quality_choices_are_saved_shown_and_handed_to_the_native_engine_only()
     assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
     assert!(plain.take_prefs_to_save().is_none());
 }
+
+#[test]
+fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one() {
+    use banana_host::AddonRequest;
+    let search = wire(
+        "ui",
+        70,
+        "providerSearch",
+        r#"{"source":"soundcloud","query":"night drive"}"#,
+    );
+    let switch = wire(
+        "ui",
+        71,
+        "setAddonEnabled",
+        r#"{"id":"soundcloud-web","enabled":true}"#,
+    );
+    let settings = wire("ui", 72, "requestSettings", "{}");
+
+    // No supervisor: both ops are refused and Settings asks for nothing, so a Banana without add-ons is unchanged.
+    let mut plain = Router::new(HostMode::Demo);
+    for frame in [&search, &switch] {
+        assert_eq!(
+            error_code(&plain.handle(Sender::Ui, frame)),
+            Some(IpcError::NotAllowed)
+        );
+    }
+    assert!(!plain.handle(Sender::Ui, &settings).is_empty());
+    assert!(plain.take_addon_requests().is_empty());
+
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    assert!(router.handle(Sender::Ui, &search).is_empty());
+    assert!(router.handle(Sender::Ui, &switch).is_empty());
+    let reply = router.handle(Sender::Ui, &settings);
+    assert!(reply.iter().any(|m| matches!(m, Outbound::Settings(_))));
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![
+            AddonRequest::Search {
+                query_id: 70,
+                source: "soundcloud".into(),
+                query: "night drive".into(),
+            },
+            AddonRequest::SetEnabled {
+                id: "soundcloud-web".into(),
+                enabled: true,
+            },
+            AddonRequest::Refresh,
+        ]
+    );
+    assert!(router.take_addon_requests().is_empty());
+
+    let install = wire("ui", 73, "installAddon", r#"{"id":"soundcloud-web"}"#);
+    let uninstall = wire("ui", 74, "uninstallAddon", r#"{"id":"my-addon"}"#);
+    for frame in [&install, &uninstall] {
+        assert_eq!(
+            error_code(&plain.handle(Sender::Ui, frame)),
+            Some(IpcError::NotAllowed)
+        );
+        assert!(router.handle(Sender::Ui, frame).is_empty());
+    }
+    assert!(plain.take_addon_requests().is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![
+            AddonRequest::Install {
+                id: "soundcloud-web".into()
+            },
+            AddonRequest::Uninstall {
+                id: "my-addon".into()
+            },
+        ]
+    );
+}

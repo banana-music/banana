@@ -32,6 +32,10 @@ export function localPlaylistTarget(el) {
  if (!el || typeof el.closest !== 'function') return null;
  const card = el.closest('.plrow[data-act="go"][data-route="playlist"], .plcard[data-act="go"][data-route="playlist"]');
  if (card) return card.dataset.id && Lib.playlists.has(card.dataset.id) ? {id: card.dataset.id, anchor: card} : null;
+ // A Home playlist card's More button sits beside the card button, inside the same wrapper.
+ const wrap = el.closest('.plcardwrap');
+ const inner = wrap && typeof wrap.querySelector === 'function' ? wrap.querySelector('.plcard[data-act="go"][data-route="playlist"]') : null;
+ if (inner && inner.dataset.id && Lib.playlists.has(inner.dataset.id)) return {id: inner.dataset.id, anchor: inner};
  // The redesigned search grid draws local playlist cards as .findCard with a go-to-playlist open button.
  const find = el.closest('.findCard');
  if (find) {

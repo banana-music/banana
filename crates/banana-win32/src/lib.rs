@@ -32,6 +32,10 @@ mod job;
 mod job;
 mod message_box;
 #[cfg(windows)]
+pub mod sandbox;
+#[cfg(all(test, windows))]
+mod sandbox_tests;
+#[cfg(windows)]
 mod spawn;
 #[cfg(not(windows))]
 #[path = "spawn_stub.rs"]
@@ -69,6 +73,8 @@ pub use credential::{
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::message_box;
+#[cfg(windows)]
+pub use spawn::spawn_sandboxed_in_job;
 pub use spawn::{
     ChildProcess, SpawnGuard, SpawnRequest, SpawnedProcess, spawn_guard, spawn_in_job,
 };

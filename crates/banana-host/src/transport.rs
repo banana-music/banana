@@ -88,6 +88,8 @@ pub(super) fn write_message(
         | Outbound::AppleArtPage { .. }
         | Outbound::AppleArtState { .. }
         | Outbound::SoundCloudPlaylist { .. }
+        | Outbound::Addons { .. }
+        | Outbound::ProviderSearchResults { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

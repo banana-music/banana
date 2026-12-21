@@ -8,6 +8,7 @@ compile_error!("the apple-dev feature is only allowed in debug builds");
 #[allow(dead_code)]
 pub mod apple;
 
+pub mod addons;
 pub mod art;
 pub mod bridge;
 pub mod config;

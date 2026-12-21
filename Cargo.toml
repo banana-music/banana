@@ -14,6 +14,7 @@ members = [
     "crates/banana-desktop",
     "crates/banana-library",
     "crates/banana-apple",
+    "crates/banana-addon",
 ]
 
 [workspace.package]
@@ -47,6 +48,11 @@ banana-store = { path = "crates/banana-store" }
 banana-os = { path = "crates/banana-os" }
 banana-host = { path = "crates/banana-host" }
 banana-win32 = { path = "crates/banana-win32" }
+banana-addon = { path = "crates/banana-addon" }
+# The release already in the lock file; hashes an add-on's executable when the user turns it on.
+sha2 = "0.11"
+# Already part of the app through ureq's TLS; checks the signature on an official add-on's release. It cannot sign.
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
 
 banana-audio = { path = "crates/banana-audio" }
 
