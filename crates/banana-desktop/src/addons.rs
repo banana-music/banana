@@ -347,6 +347,16 @@ impl Running {
             .count()
     }
 
+    /// Whether a new search may go out now. Only one search is out at a time: add-ons answer in turn, so a search the
+    /// user already typed past would only hold up the newest one. A newer search waits instead (see `waiting`).
+    fn can_search(&self) -> bool {
+        self.searches_out() < MAX_IN_FLIGHT
+            && !self
+                .pending
+                .values()
+                .any(|pending| matches!(pending.request, Request::Search(_)))
+    }
+
     fn take_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -1480,10 +1490,10 @@ impl Addons {
         }) else {
             return vec![failed_search(source, query_id)];
         };
-        if running.searches_out() < MAX_IN_FLIGHT {
+        if running.can_search() {
             return Self::send_search(running, query_id, query, now);
         }
-        // Full: this search waits for a free place, and replaces (fails) an older one that was waiting.
+        // A search is out or the add-on is full: this search waits, and replaces (fails) an older one that was waiting.
         let replaced = running.waiting.replace((query_id, query));
         replaced
             .map(|(old, _)| failed_search(source, old))
@@ -1560,7 +1570,7 @@ impl Addons {
     }
 
     fn send_waiting(running: &mut Running, now: Instant) -> Vec<Outbound> {
-        if running.searches_out() >= MAX_IN_FLIGHT {
+        if !running.can_search() {
             return Vec::new();
         }
         match running.waiting.take() {

@@ -705,28 +705,101 @@ fn an_answer_to_a_request_never_sent_stops_the_add_on_and_fails_its_requests() {
 }
 
 #[test]
-fn requests_time_out_and_only_four_are_out_at_once_with_the_newest_waiting() {
+fn requests_time_out_and_one_search_is_out_at_once_with_the_newest_waiting() {
     let mut harness = Harness::new("busy", &[("busy", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
     harness.switch("busy", true);
     harness.until(has_state("busy", AddonState::On));
-    for query_id in 1..=4 {
-        assert!(harness.search(query_id, "q").is_empty());
-    }
-    assert!(harness.search(5, "q").is_empty());
+    assert!(harness.search(1, "i").is_empty());
+    // Typing on: the add-on answers in turn, so later searches wait instead of queueing behind each other in it.
+    assert!(harness.search(2, "in").is_empty());
     // A newer search replaces the one that was waiting; the replaced one is answered as failed.
-    assert_eq!(results(&harness.search(6, "q")), [(5, true, 0)]);
+    assert_eq!(results(&harness.search(3, "ino")), [(2, true, 0)]);
+    assert_eq!(results(&harness.search(4, "inoqx")), [(3, true, 0)]);
 
     let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
-    let mut failed = results(&out);
-    failed.sort_unstable();
-    assert_eq!(
-        failed,
-        [(1, true, 0), (2, true, 0), (3, true, 0), (4, true, 0)]
-    );
-    // The waiting search went out once there was room, and times out in its own time.
+    assert_eq!(results(&out), [(1, true, 0)]);
+    // The waiting search went out once the first was answered, and times out in its own time.
     let later = harness.now + REQUEST_TIMEOUT + REQUEST_TIMEOUT;
-    assert_eq!(results(&harness.addons.tick(later)), [(6, true, 0)]);
+    assert_eq!(results(&harness.addons.tick(later)), [(4, true, 0)]);
+}
+
+/// The queries `searches_in_turn` was sent, in order. Only `a_search_answer_sends_the_newest_waiting_search_at_once`
+/// uses it.
+static IN_TURN_QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Answers each search like `hello_search` and notes its query.
+fn searches_in_turn(message: &Value) -> Vec<Value> {
+    if message["type"] == "search" {
+        IN_TURN_QUERIES
+            .lock()
+            .unwrap()
+            .push(message["query"].as_str().unwrap_or_default().to_owned());
+    }
+    hello_search(message)
+}
+
+/// Can search and browse, and never answers either.
+fn search_browse_silent(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_search_answer_sends_the_newest_waiting_search_at_once() {
+    let mut harness = Harness::new("turns", &[("turns", "soundcloud", searches_in_turn)]);
+    harness.addons.start(harness.now);
+    harness.switch("turns", true);
+    harness.until(has_state("turns", AddonState::On));
+    assert!(harness.search(1, "ino").is_empty());
+    assert!(harness.search(2, "inoq").is_empty());
+    assert_eq!(results(&harness.search(3, "inoqx")), [(2, true, 0)]);
+    // The add-on answers the first search; the newest one goes out and is answered too, without a timeout.
+    let out = harness.until(|out| results(out).len() >= 2);
+    assert_eq!(results(&out), [(1, false, 1), (3, false, 1)]);
+    assert_eq!(
+        IN_TURN_QUERIES.lock().unwrap().as_slice(),
+        ["ino", "inoqx"],
+        "the replaced search never reached the add-on"
+    );
+}
+
+#[test]
+fn browse_requests_share_the_four_places_with_the_one_search() {
+    let mut harness = Harness::new("full", &[("full", "soundcloud", search_browse_silent)]);
+    harness.addons.start(harness.now);
+    harness.switch("full", true);
+    harness.until(has_state("full", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    for query_id in 2..=4 {
+        assert!(
+            harness
+                .request(AddonRequest::Artist {
+                    query_id,
+                    source: "soundcloud".into(),
+                    target: format!("https://soundcloud.com/a{query_id}"),
+                })
+                .is_empty()
+        );
+    }
+    // Four are out: a fifth browse request fails at once.
+    let out = harness.request(AddonRequest::Artist {
+        query_id: 5,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/a5".into(),
+    });
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 5,
+            failed: true,
+            ..
+        }
+    )));
 }
 
 #[test]
