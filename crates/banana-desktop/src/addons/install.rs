@@ -145,7 +145,14 @@ pub enum Prepared {
     /// The installed files are already those of the newest release, or a later version is installed.
     UpToDate,
     /// A checked add-on folder, ready for [`swap_in`].
-    Staged(PathBuf),
+    Staged {
+        folder: PathBuf,
+        /// The SHA-256 of its executable. Every listed file was checked against the signed list while it was fetched, so
+        /// this is the hash the signature vouches for, and the one recorded as [`Enabled::mark_verified`].
+        ///
+        /// [`Enabled::mark_verified`]: banana_addon::Enabled::mark_verified
+        executable: String,
+    },
 }
 
 /// GitHub's description of a release. Only what Banana reads.
@@ -309,9 +316,13 @@ impl Installer {
             .iter()
             .zip(&urls)
             .try_for_each(|(file, url)| self.file(url, file, &staging, deadline))
-            .and_then(|()| check_staged(&staging, listed, index));
+            .and_then(|()| check_staged(&staging, listed, index))
+            .and_then(|exe| hash_file(&exe).map_err(|_| Failure::Package));
         match staged {
-            Ok(()) => Ok(Prepared::Staged(staging)),
+            Ok(executable) => Ok(Prepared::Staged {
+                folder: staging,
+                executable,
+            }),
             Err(failure) => {
                 let _ = fs::remove_dir_all(&staging);
                 Err(failure)
@@ -494,8 +505,12 @@ fn read_manifest(folder: &Path) -> Option<Vec<u8>> {
 
 /// The checks every add-on gets, plus: the manifest is the listed add-on, at the release's version, serving its source.
 /// The manifest's bytes match the signed list by now, so one this Banana cannot read was written for a newer Banana
-/// (`Failure::Newer`), not damaged on the way.
-fn check_staged(staging: &Path, listed: &Official, index: &PackageIndex) -> Result<(), Failure> {
+/// (`Failure::Newer`), not damaged on the way. Returns the staged executable.
+fn check_staged(
+    staging: &Path,
+    listed: &Official,
+    index: &PackageIndex,
+) -> Result<PathBuf, Failure> {
     let bytes = read_manifest(staging).ok_or(Failure::Package)?;
     // The id and version are read first and plainly, so a release that is some other add-on, or another version than
     // the list says, is never mistaken for one that only needs a newer Banana.
@@ -509,8 +524,7 @@ fn check_staged(staging: &Path, listed: &Official, index: &PackageIndex) -> Resu
     if manifest.provider.source != listed.source {
         return Err(Failure::Package);
     }
-    executable_path(staging, &manifest).map_err(|_| Failure::Package)?;
-    Ok(())
+    executable_path(staging, &manifest).map_err(|_| Failure::Package)
 }
 
 /// A folder name in the add-ons folder that nothing else is using.

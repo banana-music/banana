@@ -225,6 +225,58 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
 }
 
 #[test]
+fn only_the_release_record_makes_a_pinned_add_on_verified() {
+    let signed = "a".repeat(64);
+    let other = "b".repeat(64);
+    let mut enabled = Enabled::default();
+    // On, but never installed from a release: a hand-copied folder with an official id.
+    enabled.turn_on("soundcloud-web", signed.clone());
+    assert!(!enabled.is_verified("soundcloud-web"));
+    // Recorded by an install, and pinned to that same program.
+    enabled.mark_verified("soundcloud-web", signed.clone());
+    assert!(enabled.is_verified("soundcloud-web"));
+    // The record survives a round trip, and an old file without one reads as nothing verified.
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+    assert!(Enabled::parse(&enabled.to_bytes()).is_verified("soundcloud-web"));
+    let old =
+        Enabled::parse(format!(r#"{{"enabled":{{"soundcloud-web":"{signed}"}}}}"#).as_bytes());
+    assert_eq!(old.pinned("soundcloud-web"), Some(signed.as_str()));
+    assert!(!old.is_verified("soundcloud-web"));
+    // Turned on again over a different program, or waiting for the user after an update, or off: not verified.
+    enabled.turn_on("soundcloud-web", other.clone());
+    assert!(!enabled.is_verified("soundcloud-web"));
+    enabled.turn_on("soundcloud-web", signed.clone());
+    assert!(enabled.is_verified("soundcloud-web"));
+    assert!(enabled.require_agreement("soundcloud-web"));
+    assert!(!enabled.is_verified("soundcloud-web"));
+    enabled.turn_on("soundcloud-web", signed.clone());
+    assert!(enabled.turn_off("soundcloud-web"));
+    assert!(!enabled.is_verified("soundcloud-web"));
+    // A record is not a pin: it does not turn anything on.
+    assert_eq!(enabled.pinned("soundcloud-web"), None);
+    // A damaged record turns everything off, like a damaged pin.
+    assert_eq!(
+        Enabled::parse(br#"{"enabled":{},"verified":{"soundcloud-web":"not-a-hash"}}"#),
+        Enabled::default()
+    );
+    assert_eq!(
+        Enabled::parse(br#"{"enabled":{},"verified":{"Not An Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#),
+        Enabled::default()
+    );
+    // Uninstalling forgets it, and a deleted folder's record goes with its pin.
+    assert!(enabled.forget_verified("soundcloud-web"));
+    assert!(!enabled.forget_verified("soundcloud-web"));
+    enabled.mark_verified("gone", signed);
+    let removed = enabled.remove_deleted(|id| id == "gone");
+    assert!(removed.changed);
+    assert!(
+        !String::from_utf8(enabled.to_bytes())
+            .unwrap()
+            .contains("verified")
+    );
+}
+
+#[test]
 fn the_page_view_names_a_problem_by_a_fixed_code_only() {
     let scratch = Scratch::new("view");
     scratch.addon("soundcloud-web", &manifest_json(), Some(b"MZ"));

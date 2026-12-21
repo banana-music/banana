@@ -209,6 +209,9 @@ impl SlotState {
 struct Running {
     run: u64,
     source: String,
+    /// True when the process runs the executable that Banana installed from a signed official release
+    /// ([`Enabled::is_verified`] when it started). False for a folder copied in by hand, even one with an official id.
+    verified: bool,
     allowed: Vec<Capability>,
     /// What the add-on said in its `hello`. Empty until then.
     capabilities: Vec<Capability>,
@@ -647,6 +650,16 @@ impl Addons {
                 Vec::new()
             }
         }
+    }
+
+    /// Whether add-on `id` is running the executable that Banana installed from a signed official release. This is the
+    /// proof that a feature reserved for an official add-on, such as handing it a sign-in session, may use. The add-on's
+    /// id is not: any folder copied in by hand can claim an official id.
+    pub fn is_verified(&self, id: &str) -> bool {
+        self.slots
+            .get(id)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(|running| running.verified)
     }
 
     /// The sign-in link to open in the user's browser, once, after they asked for it.
@@ -1153,7 +1166,10 @@ impl Addons {
                 self.updates.remove(id);
                 self.up_to_date.insert(id.to_owned());
             }
-            Ok(Prepared::Staged(staged)) => {
+            Ok(Prepared::Staged {
+                folder: staged,
+                executable,
+            }) => {
                 out.extend(self.stop_now(id));
                 // An update is new code even when the executable is the same, so an add-on that is on waits for the
                 // user again. That is saved before the files move, so a crash in between cannot start them unasked.
@@ -1179,8 +1195,13 @@ impl Addons {
                 out.extend(self.refresh());
                 if swapped {
                     self.updates.remove(id);
+                    // Recorded only here, after the release passed every check and its files are in place, and for
+                    // the executable the signed list vouched for. It is what makes the add-on count as official.
+                    self.enabled.mark_verified(id, executable);
                     if turn_on {
                         out.extend(self.pin_installed(id));
+                    } else {
+                        out.extend(self.save());
                     }
                 }
             }
@@ -1220,7 +1241,9 @@ impl Addons {
             self.install_problems.remove(id);
             self.updates.remove(id);
             out.extend(self.stop_now(id));
-            if self.enabled.turn_off(id) {
+            // The release record goes with the folder, so a copy put there later starts with no claim to be official.
+            let forgot = self.enabled.forget_verified(id);
+            if self.enabled.turn_off(id) || forgot {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
@@ -1326,6 +1349,7 @@ impl Addons {
         source: String,
         now: Instant,
     ) -> Option<Running> {
+        let verified = self.enabled.is_verified(&found.id);
         let allowed = found
             .manifest
             .as_ref()
@@ -1367,6 +1391,7 @@ impl Addons {
         Some(Running {
             run,
             source,
+            verified,
             allowed,
             capabilities: Vec::new(),
             writer,

@@ -24,6 +24,18 @@ pub struct Enabled {
     /// is deleted. Turning one off keeps it here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     sandboxed: BTreeSet<String>,
+    /// The SHA-256 of the executable of each add-on that Banana itself installed from a signed official release, as it
+    /// was when the signature, size, hash and manifest checks passed. Nothing else writes here, so a folder copied in
+    /// by hand never has an entry, even when it uses an official id. See [`Enabled::is_verified`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    verified: BTreeMap<String, String>,
+}
+
+fn is_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 impl Enabled {
@@ -33,16 +45,15 @@ impl Enabled {
             return Self::default();
         }
         let parsed: Self = serde_json::from_slice(bytes).unwrap_or_default();
-        let valid = parsed.enabled.iter().all(|(id, hash)| {
-            crate::manifest::is_addon_id(id)
-                && hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }) && parsed
-            .sandboxed
+        let valid = parsed
+            .enabled
             .iter()
-            .all(|id| crate::manifest::is_addon_id(id));
+            .chain(&parsed.verified)
+            .all(|(id, hash)| crate::manifest::is_addon_id(id) && is_hash(hash))
+            && parsed
+                .sandboxed
+                .iter()
+                .all(|id| crate::manifest::is_addon_id(id));
         if valid { parsed } else { Self::default() }
     }
 
@@ -57,6 +68,27 @@ impl Enabled {
     pub fn turn_on(&mut self, id: &str, hash: String) {
         self.enabled.insert(id.to_owned(), hash);
         self.sandboxed.insert(id.to_owned());
+    }
+
+    /// Records that Banana installed an official release of `id` whose executable has `hash`, after every check on the
+    /// release passed. Called by the installer only, for official ids only.
+    pub fn mark_verified(&mut self, id: &str, hash: String) {
+        self.verified.insert(id.to_owned(), hash);
+    }
+
+    /// Whether `id` is on and pinned to exactly the executable that a signed official release delivered. A folder
+    /// copied in by hand, or files changed after an install, are not: the pin then differs from the recorded hash, or
+    /// there is no record. [`Enabled::check`] only starts an add-on whose executable matches its pin, so a running
+    /// add-on for which this holds is running the signed release's program.
+    pub fn is_verified(&self, id: &str) -> bool {
+        self.enabled
+            .get(id)
+            .is_some_and(|pin| self.verified.get(id) == Some(pin))
+    }
+
+    /// Forgets that `id` was installed from a release. Returns true when something changed.
+    pub fn forget_verified(&mut self, id: &str) -> bool {
+        self.verified.remove(id).is_some()
     }
 
     /// Keeps `id` on but has the user agree again before it next starts, because an update replaced its files: the pin
@@ -79,8 +111,9 @@ impl Enabled {
     /// Forgets every add-on for which `deleted` holds: its pin, and that it had a sandbox. Returns the ids that had a
     /// sandbox, whose AppContainer profile the caller removes. Anything removed at all means the file must be saved.
     pub fn remove_deleted(&mut self, deleted: impl Fn(&str) -> bool) -> Removed {
-        let before = self.enabled.len();
+        let before = self.enabled.len() + self.verified.len();
         self.enabled.retain(|id, _| !deleted(id));
+        self.verified.retain(|id, _| !deleted(id));
         let sandboxes: Vec<String> = self
             .sandboxed
             .iter()
@@ -91,7 +124,7 @@ impl Enabled {
             self.sandboxed.remove(id);
         }
         Removed {
-            changed: before != self.enabled.len() || !sandboxes.is_empty(),
+            changed: before != self.enabled.len() + self.verified.len() || !sandboxes.is_empty(),
             sandboxes,
         }
     }
