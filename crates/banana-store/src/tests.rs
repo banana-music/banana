@@ -95,6 +95,7 @@ fn save_then_load_round_trips() {
             song_button: false,
             ..DiscordCard::default()
         },
+        playlist_genres: Vec::new(),
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
@@ -464,9 +465,9 @@ fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
     let (reopened, warning) = load_prefs(&FileBackend::new(&path));
     assert_eq!(warning, None);
     assert_eq!(reopened.playlist_genres.len(), 512);
-    assert_eq!(reopened.playlist_genre(&format!("local:{1:0250}")), None);
+    assert_eq!(reopened.playlist_genre(&format!("local:{:0250}", 1)), None);
     assert_eq!(
-        reopened.playlist_genre(&format!("local:{2:0250}")),
+        reopened.playlist_genre(&format!("local:{:0250}", 2)),
         Some(genre.as_str())
     );
     assert_eq!(reopened.playlist_genre(&apple_key), Some("Indie Rock"));
