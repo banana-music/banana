@@ -26,8 +26,8 @@ test('Library albums and artists stay hidden until flagged, then draw album card
   { kind: 'card', reference: ref('artist', 'lib2', 'library'), title: 'Bedroom Band', subtitle: null, trackCount: null }
  ]);
  html = view();
- assert.match(html, /<div class="shelf" data-cols="7"><div class="circ" data-fk="i0"><button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i0:o" aria-label="Open Mitski"><span class="art ">.*viewBox="0 0 100 100".*<\/svg><\/span><\/button><span class="t ellipsis">Mitski<\/span><\/div>/);
- assert.match(html, /<div class="circ" data-fk="i1"><button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i1:o" aria-label="Open Bedroom Band">.*Bedroom Band<\/span><\/div>/);
+ assert.match(html, /<div class="shelf" data-cols="7"><div class="circ" data-fk="i0"><button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i0:o" aria-label="Open Mitski"><span class="art ">.*viewBox="0 0 100 100".*<\/svg><\/span><\/button><span class="t ellipsis">Mitski<\/span><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Mitski">.*<\/svg><\/button><\/div>/, 'an apple artist circle that can open also gets its visible More button');
+ assert.match(html, /<div class="circ" data-fk="i1"><button class="open" data-act="appleOpen" data-ai="a\d+" data-fk="i1:o" aria-label="Open Bedroom Band">.*Bedroom Band<\/span><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Bedroom Band">.*<\/svg><\/button><\/div>/);
  assert.doesNotMatch(html, /<img|data-act="applePlay"[^>]*aria-label="Play Mitski"/, 'no fake artist art and artists are not playable cards');
  env.take();
  browseAct('appleOpen', el(/data-act="appleOpen" data-ai="(a\d+)"/.exec(html)[1]));

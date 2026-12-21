@@ -1,0 +1,432 @@
+use crate::*;
+use banana_core::ids::TrackIdentity;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn manifest_json() -> serde_json::Value {
+    json!({
+        "schema": 1,
+        "id": "soundcloud-web",
+        "name": "SoundCloud (unofficial)",
+        "version": "0.1.0",
+        "kind": "provider",
+        "description": "Searches SoundCloud without an account.",
+        "disclaimer": "Using this code to connect to SoundCloud's API is probably forbidden by them. Use at your own risk.",
+        "homepage": "https://github.com/banana-music/banana-soundcloud-addon",
+        "provider": {
+            "source": "soundcloud",
+            "executable": "bin/addon.exe",
+            "capabilities": ["search", "resolve", "search"]
+        }
+    })
+}
+
+fn parse(value: &serde_json::Value) -> Result<Manifest, ManifestError> {
+    parse_manifest(&serde_json::to_vec(value).unwrap(), "soundcloud-web")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("banana-addon-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn addon(&self, id: &str, manifest: &serde_json::Value, exe: Option<&[u8]>) -> PathBuf {
+        let folder = self.0.join(id);
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        std::fs::write(
+            folder.join(MANIFEST_FILE),
+            serde_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+        if let Some(exe) = exe {
+            std::fs::write(folder.join("bin").join("addon.exe"), exe).unwrap();
+        }
+        folder
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
+    let manifest = parse(&manifest_json()).unwrap();
+    assert_eq!(manifest.id, "soundcloud-web");
+    assert_eq!(manifest.kind, Kind::Provider);
+    assert_eq!(manifest.provider.source, "soundcloud");
+    assert_eq!(manifest.provider.executable, Path::new("bin/addon.exe"));
+    assert_eq!(
+        manifest.provider.capabilities,
+        [Capability::Search, Capability::Resolve]
+    );
+    let mut noisy = manifest_json();
+    noisy["name"] = json!("  Sound\u{0}Cloud  ");
+    assert_eq!(parse(&noisy).unwrap().name.as_str(), "SoundCloud");
+}
+
+#[test]
+fn every_manifest_field_is_checked() {
+    let bad: Vec<(&str, serde_json::Value)> = vec![
+        ("/id", json!("SoundCloud")),
+        ("/id", json!("other-id")),
+        ("/name", json!("")),
+        ("/name", json!("x".repeat(61))),
+        // Only control characters: blank once cleaned.
+        ("/name", json!("\u{1}\u{7}\u{1b}")),
+        ("/disclaimer", json!("\u{0}\u{85}")),
+        ("/description", json!("\u{9f}")),
+        ("/version", json!("1 0")),
+        ("/kind", json!("theme")),
+        ("/kind", json!("plugin")),
+        ("/disclaimer", json!("")),
+        ("/disclaimer", json!("x".repeat(601))),
+        ("/description", json!("x".repeat(301))),
+        ("/homepage", json!("http://example.test")),
+        ("/homepage", json!("https://exa mple.test")),
+        ("/provider/source", json!("Sound Cloud")),
+        ("/provider/source", json!("s")),
+        ("/provider/capabilities", json!([])),
+        ("/provider/capabilities", json!(["search", "download"])),
+        ("/provider/executable", json!("../outside.exe")),
+        ("/provider/executable", json!("C:/Windows/notepad.exe")),
+        ("/provider/executable", json!("/abs/addon.exe")),
+        ("/provider/executable", json!("bin/addon.exe:stream")),
+        ("/provider/executable", json!("bin/addon.dll")),
+        ("/provider/executable", json!("")),
+        ("/schema", json!(0)),
+    ];
+    for (pointer, value) in bad {
+        let mut manifest = manifest_json();
+        *manifest.pointer_mut(pointer).unwrap() = value.clone();
+        assert_eq!(
+            parse(&manifest),
+            Err(ManifestError::Invalid),
+            "{pointer} = {value}"
+        );
+    }
+    for field in ["disclaimer", "provider"] {
+        let mut manifest = manifest_json();
+        manifest.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            parse(&manifest),
+            Err(ManifestError::Invalid),
+            "without {field}"
+        );
+    }
+    let mut extra = manifest_json();
+    extra["script"] = json!("alert(1)");
+    assert_eq!(parse(&extra), Err(ManifestError::Invalid));
+    let mut newer = manifest_json();
+    newer["schema"] = json!(2);
+    newer["somethingNew"] = json!(true);
+    assert_eq!(parse(&newer), Err(ManifestError::NewerSchema));
+    let huge = vec![b' '; MAX_MANIFEST_BYTES + 1];
+    assert_eq!(parse_manifest(&huge, "x"), Err(ManifestError::Invalid));
+}
+
+#[test]
+fn discovery_lists_add_on_folders_only_and_checks_the_executable_on_disk() {
+    let scratch = Scratch::new("discover");
+    scratch.addon("soundcloud-web", &manifest_json(), Some(b"MZ fake"));
+    // No executable.
+    let mut spotify = manifest_json();
+    spotify["id"] = json!("spotify");
+    scratch.addon("spotify", &spotify, None);
+    // A bad manifest still shows, as invalid.
+    scratch.addon("broken", &json!({"schema": 1}), None);
+    // Not add-ons: a folder whose name is no id, a folder without a manifest, a loose file.
+    scratch.addon("Not An Id", &manifest_json(), None);
+    std::fs::create_dir_all(scratch.0.join("empty")).unwrap();
+    std::fs::write(scratch.0.join("loose.json"), b"{}").unwrap();
+
+    let found = discover(&scratch.0);
+    let ids: Vec<_> = found.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["broken", "soundcloud-web", "spotify"]);
+    assert_eq!(found[0].manifest, Err(Problem::Manifest));
+    assert!(found[1].manifest.is_ok());
+    assert_eq!(found[2].manifest, Err(Problem::Executable));
+    assert!(discover(&scratch.0.join("missing")).is_empty());
+}
+
+#[test]
+fn discovery_reads_at_most_sixteen_add_ons() {
+    let scratch = Scratch::new("many");
+    for n in 0..=MAX_ADDONS {
+        let id = format!("addon-{n:02}");
+        let mut manifest = manifest_json();
+        manifest["id"] = json!(id);
+        scratch.addon(&id, &manifest, Some(b"MZ"));
+    }
+    let found = discover(&scratch.0);
+    assert_eq!(found.len(), MAX_ADDONS + 1);
+    assert!(found[..MAX_ADDONS].iter().all(|d| d.manifest.is_ok()));
+    assert_eq!(found[MAX_ADDONS].manifest, Err(Problem::TooMany));
+}
+
+#[test]
+fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_with() {
+    let scratch = Scratch::new("pin");
+    let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"MZ version one"));
+    let found = discover(&scratch.0).remove(0);
+    let mut enabled = Enabled::default();
+    assert_eq!(enabled.check(&found), Check::Off);
+
+    let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
+    let hash = hash_file(&exe).unwrap();
+    assert_eq!(hash.len(), 64);
+    enabled.turn_on("soundcloud-web", hash);
+    assert!(matches!(enabled.check(&found), Check::Ready(path) if path == exe));
+
+    // The saved choice survives a round trip; a damaged file turns everything off.
+    let saved = Enabled::parse(&enabled.to_bytes());
+    assert_eq!(saved, enabled);
+    assert_eq!(Enabled::parse(b"{not json"), Enabled::default());
+    assert_eq!(
+        Enabled::parse(br#"{"enabled":{"soundcloud-web":"not-a-hash"}}"#),
+        Enabled::default()
+    );
+
+    // A changed file is not started until it is turned on again.
+    std::fs::write(folder.join("bin").join("addon.exe"), b"MZ version two").unwrap();
+    assert_eq!(enabled.check(&found), Check::Changed);
+    assert!(enabled.turn_off("soundcloud-web"));
+    assert_eq!(enabled.check(&found), Check::Off);
+
+    // Uninstalled add-ons drop out of the file, with their sandbox, even when they were turned off first.
+    enabled.turn_on("gone", "0".repeat(64));
+    enabled.turn_on("off-then-gone", "0".repeat(64));
+    assert!(enabled.turn_off("off-then-gone"));
+    assert!(
+        String::from_utf8(enabled.to_bytes())
+            .unwrap()
+            .contains("off-then-gone")
+    );
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+    let removed = enabled.remove_deleted(|id| id != "soundcloud-web");
+    assert!(removed.changed);
+    assert_eq!(removed.sandboxes, ["gone", "off-then-gone"]);
+    assert_eq!(enabled.pinned("gone"), None);
+    assert_eq!(
+        enabled.remove_deleted(|id| id != "soundcloud-web"),
+        Removed::default()
+    );
+    assert_eq!(
+        Enabled::parse(br#"{"enabled":{},"sandboxed":["Not An Id"]}"#),
+        Enabled::default()
+    );
+}
+
+#[test]
+fn the_page_view_names_a_problem_by_a_fixed_code_only() {
+    let scratch = Scratch::new("view");
+    scratch.addon("soundcloud-web", &manifest_json(), Some(b"MZ"));
+    scratch.addon("broken", &json!({"schema": 1, "name": "<b>x</b>"}), None);
+    let found = discover(&scratch.0);
+    let broken = serde_json::to_value(view(&found[0], true, AddonState::Invalid, None)).unwrap();
+    // Turned on stays visible when the add-on cannot be read, so it can be switched off.
+    assert_eq!(broken["enabled"], true);
+    assert_eq!(broken["state"], "invalid");
+    assert_eq!(broken["problem"], "manifest");
+    assert_eq!(broken["name"], "broken");
+    assert_eq!(broken["disclaimer"], serde_json::Value::Null);
+    let good = serde_json::to_value(view(&found[1], false, AddonState::On, None)).unwrap();
+    assert_eq!(good["enabled"], false);
+    assert!(good.get("notice").is_none());
+    assert_eq!(good["state"], "on");
+    assert_eq!(good["source"], "soundcloud");
+    assert_eq!(good["capabilities"], json!(["search", "resolve"]));
+    assert_eq!(good["kind"], "provider");
+    assert!(good.get("problem").is_none());
+    let failed = serde_json::to_value(view(
+        &found[1],
+        true,
+        AddonState::Failed,
+        Some("didNotStart"),
+    ))
+    .unwrap();
+    assert_eq!(failed["problem"], "didNotStart");
+    let card = catalog_view(
+        official("soundcloud-web").unwrap(),
+        AddonState::Available,
+        None,
+    );
+    assert!(!card.enabled && card.official);
+
+    // After an update the add-on stays on, and even the same executable waits for the user.
+    let mut enabled = Enabled::default();
+    assert!(!enabled.require_agreement("soundcloud-web"));
+    assert_eq!(enabled.check(&found[1]), Check::Off);
+    let exe = executable_path(&found[1].folder, found[1].manifest.as_ref().unwrap()).unwrap();
+    enabled.turn_on("soundcloud-web", hash_file(&exe).unwrap());
+    assert!(enabled.require_agreement("soundcloud-web"));
+    assert_eq!(enabled.check(&found[1]), Check::Changed);
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+}
+
+#[test]
+fn frames_carry_one_known_message_each_within_their_limits() {
+    let frame = encode_frame(&HostMessage::Search {
+        id: 7,
+        query: "daft punk".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize,
+        frame.len() - 4
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&frame[4..]).unwrap(),
+        json!({"type": "search", "id": 7, "query": "daft punk"})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Hello {
+            protocol: PROTOCOL,
+            banana: "0.0.0".into()
+        })
+        .unwrap(),
+        json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Shutdown).unwrap(),
+        json!({"type": "shutdown"})
+    );
+    assert_eq!(
+        encode_frame(&HostMessage::Search {
+            id: 1,
+            query: "x".repeat(MAX_TO_ADDON)
+        }),
+        Err(FrameError::TooLarge)
+    );
+
+    let body = |value: serde_json::Value| {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let mut frame = (bytes.len() as u32).to_le_bytes().to_vec();
+        frame.extend(bytes);
+        frame
+    };
+    let mut stream = body(json!({"type": "hello", "protocol": 1, "capabilities": ["search"]}));
+    stream.extend(body(
+        json!({"type": "error", "id": 3, "code": "rateLimited", "retryAfterMs": 2000}),
+    ));
+    let mut reader = FrameReader::new(stream.as_slice());
+    let hello = AddonMessage::decode(&reader.next_frame().unwrap().unwrap()).unwrap();
+    assert_eq!(
+        hello,
+        AddonMessage::Hello {
+            protocol: 1,
+            capabilities: vec![Capability::Search],
+            name: None
+        }
+    );
+    assert_eq!(hello.answers(), None);
+    let error = AddonMessage::decode(&reader.next_frame().unwrap().unwrap()).unwrap();
+    assert_eq!(error.answers(), Some(3));
+    assert_eq!(reader.next_frame(), Ok(None));
+
+    // A frame cut short, or longer than allowed, breaks the stream.
+    let mut cut = body(json!({"type": "error", "id": 1, "code": "failed"}));
+    cut.truncate(cut.len() - 2);
+    assert_eq!(
+        FrameReader::new(cut.as_slice()).next_frame(),
+        Err(FrameError::Broken)
+    );
+    let huge = ((MAX_FROM_ADDON + 1) as u32).to_le_bytes();
+    assert_eq!(
+        FrameReader::new(&huge[..]).next_frame(),
+        Err(FrameError::TooLarge)
+    );
+
+    for bad in [
+        json!({"type": "playback", "state": "playing"}),
+        json!({"type": "error", "id": 1, "code": "failed", "extra": 1}),
+        json!({"type": "error", "id": -1, "code": "failed"}),
+        json!({"type": "error", "id": 1, "code": "boom"}),
+        json!({"type": "hello", "protocol": 1, "capabilities": ["search"], "name": "x".repeat(61)}),
+        json!({"type": "results", "id": 1, "tracks": vec![json!({"id": "a", "title": "t", "artist": "a"}); MAX_TRACKS + 1]}),
+        json!({"type": "results", "id": 1, "tracks": [{"id": "a", "title": "t", "artist": "a", "html": "<b>"}]}),
+        json!("hello"),
+    ] {
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        assert_eq!(
+            AddonMessage::decode(&bytes),
+            Err(FrameError::Malformed),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn soundcloud_tracks_keep_their_own_permalink_and_credit_and_others_wait_for_playback() {
+    let track = |value: serde_json::Value| serde_json::from_value::<AddonTrack>(value).unwrap();
+    let good = track(json!({
+        "id": "soundcloud:tracks:123",
+        "title": "  Song <b>One</b> ",
+        "artist": "Uploader",
+        "durationMs": 215000,
+        "permalink": "https://soundcloud.com/uploader/song-one"
+    }));
+    let meta = to_track_meta("soundcloud", &good).unwrap();
+    assert_eq!(
+        meta.identity,
+        TrackIdentity::SoundCloud(
+            banana_core::soundcloud::Permalink::parse("https://soundcloud.com/uploader/song-one")
+                .unwrap()
+        )
+    );
+    assert_eq!(meta.title.as_str(), "Song <b>One</b>");
+    assert_eq!(meta.artist.as_str(), "Uploader");
+    assert_eq!(meta.duration_ms, Some(215_000));
+
+    let changed = |pointer: &str, value: serde_json::Value| {
+        let mut raw = json!({
+            "id": "soundcloud:tracks:123",
+            "title": "Song",
+            "artist": "Uploader",
+            "permalink": "https://soundcloud.com/uploader/song-one"
+        });
+        *raw.pointer_mut(pointer).unwrap() = value;
+        track(raw)
+    };
+    for bad in [
+        changed("/artist", json!("   ")),
+        changed("/title", json!("")),
+        changed("/title", json!("x".repeat(513))),
+        changed("/id", json!("has space")),
+        changed(
+            "/permalink",
+            json!("https://soundcloud.com/uploader/sets/mix"),
+        ),
+        changed("/permalink", json!("https://evil.test/uploader/song")),
+        changed("/permalink", serde_json::Value::Null),
+    ] {
+        assert_eq!(to_track_meta("soundcloud", &bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        to_track_meta("soundcloud", &changed("/id", json!("x"))).map(|m| m.duration_ms),
+        Some(None)
+    );
+    // No identity yet for sources Banana cannot play.
+    assert_eq!(to_track_meta("spotify", &good), None);
+
+    // The album is optional: a blank, control-only or oversized one is left out and the track stays.
+    let album = |value: &str| {
+        let raw = json!({
+            "id": "soundcloud:tracks:123", "title": "Song", "artist": "Uploader", "album": value,
+            "permalink": "https://soundcloud.com/uploader/song-one"
+        });
+        to_track_meta("soundcloud", &track(raw))
+            .map(|meta| meta.album.map(|a| a.as_str().to_owned()))
+    };
+    assert_eq!(album("Night Drives"), Some(Some("Night Drives".to_owned())));
+    for blank in ["", "   ", "\u{1}\u{2}", &"x".repeat(513)] {
+        assert_eq!(album(blank), Some(None), "{blank:?}");
+    }
+}

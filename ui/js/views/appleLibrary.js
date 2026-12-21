@@ -7,7 +7,7 @@ import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleConnectLineHtml, appleGridHtml, appleMoreHtml, applePlaylistCard, appleTableHtml, failureHtml, skeletonCards, skeletonRows} from './appleBrowse.js';
-import {circleCols, shelfCols} from './shared.js';
+import {circleCols, overflowBtn, shelfCols} from './shared.js';
 
 /* ---------- Apple Music on Library and Liked songs ----------
    Every Apple row, card and heading here is drawn from the live browse entries in appleBrowse.js; nothing is stored in
@@ -66,7 +66,9 @@ function artistCirclesHtml(entry) {
   const open = openable
    ? '<button class="open" data-act="appleOpen" data-ai="' + reg({item: it, entry}) + '" data-fk="i' + i + ':o" aria-label="Open ' + label + '">' + art + '</button>'
    : '<span class="open">' + art + '</span>';
-  return '<div class="circ" data-fk="i' + i + '">' + open + '<span class="t ellipsis">' + label + '</span></div>';
+  // Only an artist whose page can open gets More; a plain circle keeps no button that would do nothing.
+  const more = openable ? overflowBtn(it.title, 'cardmore') : '';
+  return '<div class="circ" data-fk="i' + i + '">' + open + '<span class="t ellipsis">' + label + '</span>' + more + '</div>';
  }).join('') + '</div>';
 }
 

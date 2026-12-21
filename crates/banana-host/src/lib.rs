@@ -19,12 +19,14 @@ use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
 
+mod addons;
 mod apple;
 mod demo_library;
 mod local;
 mod queue_art;
 mod soundcloud;
 mod startup;
+pub use addons::AddonRequest;
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use local::ShellRequest;
 pub use queue_art::{QUEUE_ART_NEXT, QUEUE_ART_ROWS, QueueArtPlace, QueueArtRow};
@@ -93,6 +95,7 @@ pub struct Router {
     startup: Option<Box<dyn StartupRegistration>>,
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
+    addons: addons::Addons,
 }
 
 impl std::fmt::Debug for Router {
@@ -196,6 +199,7 @@ impl Router {
             apple: apple::Apple::default(),
             startup: None,
             discord_available: false,
+            addons: addons::Addons::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -220,6 +224,18 @@ impl Router {
     /// Marks local Discord Rich Presence as available in this build (public client ID configured).
     pub fn enable_discord(&mut self) {
         self.discord_available = true;
+    }
+
+    /// The desktop runs an add-on supervisor. From now on `providerSearch`, `setAddonEnabled`, `installAddon` and
+    /// `uninstallAddon` are queued for it (see [`Router::take_addon_requests`]), and opening Settings asks it for the
+    /// add-on list.
+    pub fn enable_addons(&mut self) {
+        self.addons.enabled = true;
+    }
+
+    /// The add-on requests the page sent since the last call, in order.
+    pub fn take_addon_requests(&mut self) -> Vec<AddonRequest> {
+        std::mem::take(&mut self.addons.requests)
     }
 
     /// Switches from Local to Demo. Returns the new snapshot and settings.
@@ -752,7 +768,32 @@ impl Router {
                 let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
                 outbound.extend(self.apple_status());
                 outbound.extend(self.queue_art_messages());
+                if self.addons.enabled {
+                    self.addons.requests.push(AddonRequest::Refresh);
+                }
                 return outbound;
+            }
+            Inbound::ProviderSearch { source, query } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Search {
+                    query_id: id,
+                    source,
+                    query,
+                });
+                return Vec::new();
+            }
+            Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::SetEnabled { id, enabled });
+                return Vec::new();
+            }
+            Inbound::InstallAddon { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Install { id });
+                return Vec::new();
+            }
+            Inbound::UninstallAddon { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Uninstall { id });
+                return Vec::new();
             }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
@@ -826,7 +867,11 @@ impl Router {
             | Inbound::AppleBrowse(_)
             | Inbound::AppleHiResArt { .. }
             | Inbound::AppleArtDemand(_)
-            | Inbound::AppleArtMiss(_) => {
+            | Inbound::AppleArtMiss(_)
+            | Inbound::ProviderSearch { .. }
+            | Inbound::SetAddonEnabled { .. }
+            | Inbound::InstallAddon { .. }
+            | Inbound::UninstallAddon { .. } => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

@@ -29,7 +29,7 @@
 .card .hoverplay{top:calc(var(--cardw,190px) - 60px)}
 .card:hover .hoverplay,.card:focus-within .hoverplay,.hoverplay:focus-visible,.card.hv .hoverplay{opacity:1;transform:none}
 .circ .art{border-radius:50%;aspect-ratio:1;width:100%}
-.circ{text-align:center;padding:5px 0 7px}
+.circ{position:relative;text-align:center;padding:5px 0 7px}
 .circ .open{display:block;width:100%;max-width:140px;margin:0 auto;border-radius:50%}
 .circ .t{display:block;margin-top:11px;font-weight:600;font-size:15px}
 .circ .open .art{transition:transform var(--t) var(--ease)}
@@ -49,6 +49,12 @@
 .plcard .art{width:72px;height:72px;border-radius:8px}
 .plcard .t{font-weight:500;font-size:16px}
 .plcard .s{font-size:13px;color:var(--text2);margin-top:2px}
+/* Home playlist cards: the card keeps its whole width, and More sits over its top right corner, beside the card button. */
+.plcardwrap{position:relative;min-width:0}
+/* The card leaves room for the More button over its top right corner, so a long title ends before it. */
+.plcardwrap>.plcard{width:100%;padding-right:48px}
+.plcardwrap>.cardmore{top:8px;right:8px}
+.plcardwrap:hover .cardmore,.plcardwrap:focus-within .cardmore,.plcardwrap.hv .cardmore,.plcard.hv+.cardmore,.plcardwrap .cardmore[aria-expanded="true"]{opacity:1}
 
 /* Page header (library, liked) */
 .pagehead{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding-top:8px;margin-bottom:28px}

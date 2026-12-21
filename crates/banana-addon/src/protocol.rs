@@ -1,0 +1,193 @@
+//! The stdio protocol between Banana and an add-on process.
+//!
+//! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
+//! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
+//! Banana chose and gets exactly one answer with that `id`.
+
+use crate::manifest::Capability;
+use crate::track::AddonTrack;
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
+
+pub const PROTOCOL: u32 = 1;
+/// The largest frame an add-on may send.
+pub const MAX_FROM_ADDON: usize = 1024 * 1024;
+/// The largest frame Banana sends.
+pub const MAX_TO_ADDON: usize = 64 * 1024;
+/// The most tracks one answer may hold.
+pub const MAX_TRACKS: usize = 50;
+/// A search query, trimmed, in bytes.
+pub const MAX_QUERY_BYTES: usize = 120;
+/// Requests out at once for one add-on.
+pub const MAX_IN_FLIGHT: usize = 4;
+
+/// Banana to the add-on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HostMessage {
+    Hello { protocol: u32, banana: String },
+    Search { id: u32, query: String },
+    Resolve { id: u32, url: String },
+    Account { id: u32, action: AccountAction },
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountAction {
+    Status,
+    SignIn,
+    SignOut,
+}
+
+/// The add-on to Banana.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AddonMessage {
+    Hello {
+        protocol: u32,
+        capabilities: Vec<Capability>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    Results {
+        id: u32,
+        tracks: Vec<AddonTrack>,
+    },
+    Account {
+        id: u32,
+        signed_in: bool,
+        #[serde(default)]
+        display: Option<String>,
+        #[serde(default)]
+        needs: Option<AccountNeed>,
+    },
+    Error {
+        id: u32,
+        code: ErrorCode,
+        #[serde(default)]
+        retry_after_ms: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountNeed {
+    Premium,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    Offline,
+    RateLimited,
+    NotFound,
+    Unsupported,
+    Failed,
+}
+
+impl AddonMessage {
+    /// One frame's body. Anything that is not exactly one known message within its bounds is an error, and the host
+    /// stops an add-on that sends one.
+    pub fn decode(body: &[u8]) -> Result<Self, FrameError> {
+        let message: Self = serde_json::from_slice(body).map_err(|_| FrameError::Malformed)?;
+        let bounded = match &message {
+            Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
+            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Account { display, .. } => display
+                .as_ref()
+                .is_none_or(|display| display.chars().count() <= 60),
+            Self::Error { .. } => true,
+        };
+        if bounded {
+            Ok(message)
+        } else {
+            Err(FrameError::Malformed)
+        }
+    }
+
+    /// The request this message answers, if any.
+    pub fn answers(&self) -> Option<u32> {
+        match self {
+            Self::Hello { .. } => None,
+            Self::Results { id, .. } | Self::Account { id, .. } | Self::Error { id, .. } => {
+                Some(*id)
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FrameError {
+    /// The stream ended inside a frame, or could not be read.
+    Broken,
+    /// A frame longer than allowed.
+    TooLarge,
+    /// Not one valid message.
+    Malformed,
+}
+
+/// A frame ready to write: length, then body. Refuses a message over [`MAX_TO_ADDON`].
+pub fn encode_frame(message: &HostMessage) -> Result<Vec<u8>, FrameError> {
+    let body = serde_json::to_vec(message).map_err(|_| FrameError::Malformed)?;
+    if body.len() > MAX_TO_ADDON {
+        return Err(FrameError::TooLarge);
+    }
+    let length = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge)?;
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&length.to_le_bytes());
+    frame.extend_from_slice(&body);
+    Ok(frame)
+}
+
+/// Writes one message and flushes.
+pub fn write_message(writer: &mut impl Write, message: &HostMessage) -> io::Result<()> {
+    let frame = encode_frame(message).map_err(|_| io::Error::other("frame too large"))?;
+    writer.write_all(&frame)?;
+    writer.flush()
+}
+
+/// Reads frames from an add-on's standard output.
+#[derive(Debug)]
+pub struct FrameReader<R> {
+    inner: R,
+}
+
+impl<R: Read> FrameReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self { inner }
+    }
+
+    /// The next frame's body. `Ok(None)` when the stream ended between frames.
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
+        let mut length = [0u8; 4];
+        let mut filled = 0;
+        while filled < length.len() {
+            match self.inner.read(&mut length[filled..]) {
+                Ok(0) if filled == 0 => return Ok(None),
+                Ok(0) => return Err(FrameError::Broken),
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(FrameError::Broken),
+            }
+        }
+        let length = u32::from_le_bytes(length) as usize;
+        if length > MAX_FROM_ADDON {
+            return Err(FrameError::TooLarge);
+        }
+        let mut body = vec![0u8; length];
+        self.inner
+            .read_exact(&mut body)
+            .map_err(|_| FrameError::Broken)?;
+        Ok(Some(body))
+    }
+}

@@ -52,10 +52,16 @@
 .bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}
 .bigrow .tm{font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 .bigrow.playing .tl{color:var(--accent-text)}
-/* Apple artist top songs: the row stays the play button and the shared heart sits at its right edge. */
+/* Top songs on both artist pages: the row stays the play button, and its heart and More sit in a column at the right edge.
+   The padding keeps the text clear of both buttons, so nothing moves when More appears on hover or keyboard focus. */
 .toprow{position:relative;min-width:0}
 .toprow .bigrow{padding-right:54px}
-.toprow .heart{position:absolute;right:10px;top:50%;margin-top:-16px;width:32px;height:32px;flex:none}
+.toprow.hearted .bigrow{padding-right:92px}
+.toprow .topacts{position:absolute;right:8px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px}
+.toprow .topacts .heart,.toprow .topacts .topmore{width:32px;height:32px;flex:none}
+.toprow .topmore{opacity:0;transition:opacity var(--t),background var(--t-fast),color var(--t-fast)}
+.toprow:hover .topmore,.toprow:focus-within .topmore,.toprow .topmore[aria-expanded="true"],.bigrow.hv+.topacts .topmore,.toprow.hv .topmore{opacity:1}
+@media (hover:none){.toprow .topmore{opacity:1}}
 
 /* Toast */
 .toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}

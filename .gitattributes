@@ -3,6 +3,8 @@ ui/**/*.js text eol=lf
 ui/**/*.css text eol=lf
 ui/**/*.svg text eol=lf
 apps/apple-player/** text eol=lf
+# A real signed release: the bytes must stay exactly as they were signed.
+crates/banana-addon/src/fixtures/** -text whitespace=cr-at-eol
 *.woff2 binary
 *.ico binary
 *.png binary

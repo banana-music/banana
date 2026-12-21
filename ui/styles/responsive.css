@@ -74,6 +74,7 @@
  .aplcard .hoverplay{top:30px;right:44px;width:36px;height:36px}
  .aplcard .hoverplay svg{width:16px;height:16px}
  .tt .lk .iconbtn,.cardmore,.findCard .cardmore,.findRow .findacts .iconbtn{opacity:1;transform:none}
+ .toprow .topmore{opacity:1;transform:none}
  .search{width:auto;flex:1;min-width:0}
  .topbar .circle{flex:none}
 }

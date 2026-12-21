@@ -12,7 +12,8 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
+import {canProviderSearch, providerSearchPanel, resetProviderSearch, retryProviderSearch} from '../addons.js';
+import {addLink, looksLikeSoundCloud, linkPanel, resetLink} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -153,6 +154,7 @@ export function selectSource(id) {
   source=id;
   sourceVersion++;
   cancelCatalog();
+  resetProviderSearch();
  }
  renderSourcePill();
  if (route.name==='search') renderView({keepFocus:true});
@@ -308,6 +310,7 @@ function localGenreHtml() {
 /* Spotify and SoundCloud have no search in Banana yet (a SoundCloud link can still be pasted), and Apple Music search needs
    the connected account. Picking one of them says so instead of looking like a search that found nothing. */
 function noSearchYet(id) {
+ if (canProviderSearch(id)) return '';
  if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
@@ -347,6 +350,7 @@ export function viewSearch(query) {
  scheduleCatalog(q);
  if (!q) return '<div class="find">' + recentHtml() + localGenreHtml() + appleGenreBrowseHtml('h2','search') + '</div>';
  if (looksLikeSoundCloud(q)) return linkPanel(q);
+ if (source !== 'all' && canProviderSearch(source)) return providerSearchPanel(source, q);
  const status = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
  return resultsHtml(q,catalog(q),searchCols(),source,tab,status);
 }
@@ -462,6 +466,8 @@ export function searchAction(act,b) {
    break;
   }
   case 'findTab': selectTab(b.dataset.tab); break;
+  case 'providerSearchRetry': retryProviderSearch(); break;
+  case 'scSearchAdd': if (b?.dataset?.link) addLink(b.dataset.link); break;
   case 'findSource':
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(true); break; }
    // A 240px list 7px under the whole field, left aligned with it, with the plain source names of the design. A source
@@ -481,6 +487,7 @@ export function onSearchInput(v) {
  clearTimeout(searchTimer);
  clearTimeout(rememberTimer);
  resetLink();
+ resetProviderSearch();
  tab='all';
  L.results=null;
  L.term=q;

@@ -1,0 +1,520 @@
+//! Fetching an official add-on from its GitHub release and putting it in the add-ons folder.
+//!
+//! [`Installer::prepare`] runs on its own thread: it reads the newest release of the add-on's fixed repository, checks the
+//! signed file list, downloads exactly the files it names into a staging folder and checks the result like any other
+//! add-on. The supervisor then moves it into place on the core thread ([`swap_in`]), after stopping the old process.
+
+use banana_addon::{
+    INDEX_ASSET, IndexError, MANIFEST_FILE, MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, Official,
+    PackageFile, PackageIndex, SIGNATURE_ASSET, SIGNATURE_BYTES, SignatureCheck, asset_url,
+    executable_path, hash_file, is_download_url, is_later_version, is_signed, latest_release_url,
+    open_index, parse_manifest,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// The longest to wait for a connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest with nothing arriving.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest a whole install may take.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const MAX_REDIRECTS: usize = 3;
+const MAX_RELEASE_BYTES: u64 = 256 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
+/// Staging and replaced folders. A name starting with `.` is never an add-on id, so discovery skips them.
+const STAGING_PREFIX: &str = ".install-";
+const OLD_PREFIX: &str = ".old-";
+
+/// One answer from a server. Redirects are not followed here, so the installer can check each address.
+pub struct Reply {
+    pub status: u16,
+    pub location: Option<String>,
+    pub body: Box<dyn Read + Send>,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Reply")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where release files come from: GitHub, or a stand-in in tests.
+pub trait Releases: Send + Sync {
+    fn get(&self, url: &str, accept: &str) -> io::Result<Reply>;
+}
+
+/// GitHub over HTTPS. Banana sends only the word `Banana` about itself.
+#[derive(Debug)]
+pub struct GitHub(ureq::Agent);
+
+impl GitHub {
+    pub fn new() -> Self {
+        Self(
+            ureq::Agent::config_builder()
+                .https_only(true)
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .max_response_header_size(32 * 1024)
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(IDLE_TIMEOUT))
+                .timeout_global(Some(INSTALL_TIMEOUT))
+                .user_agent("Banana")
+                .build()
+                .new_agent(),
+        )
+    }
+}
+
+impl Default for GitHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Releases for GitHub {
+    fn get(&self, url: &str, accept: &str) -> io::Result<Reply> {
+        let response = self
+            .0
+            .get(url)
+            .header("Accept", accept)
+            .call()
+            .map_err(io::Error::other)?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        Ok(Reply {
+            status,
+            location,
+            body: Box::new(response.into_body().into_reader()),
+        })
+    }
+}
+
+/// Why an install did not happen. The page gets the fixed code and nothing from the release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The repository has no release yet. A normal state.
+    NotPublished,
+    /// The network, the server or the disk.
+    Download,
+    /// The file list is not signed by Banana's add-on key.
+    Signature,
+    /// The release is incomplete, or does not match its own file list, or is not a valid add-on.
+    Package,
+}
+
+impl Failure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotPublished => "notPublished",
+            Self::Download => "downloadFailed",
+            Self::Signature => "badSignature",
+            Self::Package => "badPackage",
+        }
+    }
+}
+
+/// What [`Installer::prepare`] made ready.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Prepared {
+    /// The installed files are already those of the newest release, or a later version is installed.
+    UpToDate,
+    /// A checked add-on folder, ready for [`swap_in`].
+    Staged(PathBuf),
+}
+
+/// GitHub's description of a release. Only what Banana reads.
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Fetches and checks official releases.
+#[derive(Clone)]
+pub struct Installer {
+    releases: Arc<dyn Releases>,
+    signed: SignatureCheck,
+    idle: Duration,
+}
+
+impl std::fmt::Debug for Installer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Installer").finish_non_exhaustive()
+    }
+}
+
+impl Installer {
+    /// Releases from GitHub, signed with Banana's add-on key.
+    pub fn github() -> Self {
+        Self::new(Arc::new(GitHub::new()), is_signed)
+    }
+
+    pub fn new(releases: Arc<dyn Releases>, signed: SignatureCheck) -> Self {
+        Self {
+            releases,
+            signed,
+            idle: IDLE_TIMEOUT,
+        }
+    }
+
+    /// Changes how long a download may stall, for tests.
+    pub fn idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    /// Gets the newest release of `listed` ready to move into `addons_dir`. Nothing outside a new staging folder is
+    /// written, and that folder is removed again on any failure.
+    pub fn prepare(&self, listed: &Official, addons_dir: &Path) -> Result<Prepared, Failure> {
+        let deadline = Instant::now() + INSTALL_TIMEOUT;
+        let release = self.latest(listed, deadline)?;
+        // The address is built from the fixed repository, so an answer cannot send Banana anywhere else.
+        let address = |name: &str| -> Result<String, Failure> {
+            let expected =
+                asset_url(listed.repo, &release.tag_name, name).ok_or(Failure::Package)?;
+            release
+                .assets
+                .iter()
+                .any(|asset| asset.name == name && asset.browser_download_url == expected)
+                .then_some(expected)
+                .ok_or(Failure::Package)
+        };
+        let index_url = address(INDEX_ASSET)?;
+        let signature_url = address(SIGNATURE_ASSET)?;
+        let bytes = self.small(
+            &index_url,
+            MAX_INDEX_BYTES as u64,
+            deadline,
+            Failure::Package,
+        )?;
+        let signature = self.small(
+            &signature_url,
+            SIGNATURE_BYTES as u64,
+            deadline,
+            Failure::Signature,
+        )?;
+        let index =
+            open_index(self.signed, listed.id, &bytes, &signature).map_err(
+                |error| match error {
+                    IndexError::Signature => Failure::Signature,
+                    IndexError::Package => Failure::Package,
+                },
+            )?;
+        if is_up_to_date(&addons_dir.join(listed.id), listed.id, &index) {
+            return Ok(Prepared::UpToDate);
+        }
+        let urls: Vec<String> = index
+            .files
+            .iter()
+            .map(|file| address(&file.asset))
+            .collect::<Result<_, _>>()?;
+
+        fs::create_dir_all(addons_dir).map_err(|_| Failure::Download)?;
+        let staging = addons_dir.join(unique(STAGING_PREFIX, listed.id));
+        fs::create_dir(&staging).map_err(|_| Failure::Download)?;
+        let staged = index
+            .files
+            .iter()
+            .zip(&urls)
+            .try_for_each(|(file, url)| self.file(url, file, &staging, deadline))
+            .and_then(|()| check_staged(&staging, listed, &index));
+        match staged {
+            Ok(()) => Ok(Prepared::Staged(staging)),
+            Err(failure) => {
+                let _ = fs::remove_dir_all(&staging);
+                Err(failure)
+            }
+        }
+    }
+
+    fn latest(&self, listed: &Official, deadline: Instant) -> Result<Release, Failure> {
+        let reply = self
+            .releases
+            .get(
+                &latest_release_url(listed.repo),
+                "application/vnd.github+json",
+            )
+            .map_err(|_| Failure::Download)?;
+        match reply.status {
+            200 => {}
+            404 => return Err(Failure::NotPublished),
+            _ => return Err(Failure::Download),
+        }
+        let body = self.collect(reply.body, MAX_RELEASE_BYTES, deadline, Failure::Package)?;
+        serde_json::from_slice(&body).map_err(|_| Failure::Download)
+    }
+
+    /// The body of a release file, after at most [`MAX_REDIRECTS`] redirects, each to a GitHub download host.
+    fn open(&self, url: &str, deadline: Instant) -> Result<Box<dyn Read + Send>, Failure> {
+        let mut url = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            if !is_download_url(&url) || Instant::now() >= deadline {
+                break;
+            }
+            let reply = self
+                .releases
+                .get(&url, "application/octet-stream")
+                .map_err(|_| Failure::Download)?;
+            match reply.status {
+                200 => return Ok(reply.body),
+                301 | 302 | 303 | 307 | 308 => url = reply.location.ok_or(Failure::Download)?,
+                _ => break,
+            }
+        }
+        Err(Failure::Download)
+    }
+
+    /// A small release file, whole. Over `max` bytes is `too_big`.
+    fn small(
+        &self,
+        url: &str,
+        max: u64,
+        deadline: Instant,
+        too_big: Failure,
+    ) -> Result<Vec<u8>, Failure> {
+        let body = self.open(url, deadline)?;
+        self.collect(body, max, deadline, too_big)
+    }
+
+    fn collect(
+        &self,
+        body: Box<dyn Read + Send>,
+        max: u64,
+        deadline: Instant,
+        too_big: Failure,
+    ) -> Result<Vec<u8>, Failure> {
+        let mut all = Vec::new();
+        self.read(body, deadline, |chunk| {
+            if all.len() as u64 + chunk.len() as u64 > max {
+                return Err(too_big);
+            }
+            all.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        Ok(all)
+    }
+
+    /// Downloads one listed file into `staging`, hashing as it arrives, and stops at the first byte over its size.
+    fn file(
+        &self,
+        url: &str,
+        file: &PackageFile,
+        staging: &Path,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let path = staging.join(&file.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|_| Failure::Download)?;
+        }
+        // `create_new` never overwrites a file or follows a link that is already there.
+        let mut out = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|_| Failure::Download)?;
+        let body = self.open(url, deadline)?;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        self.read(body, deadline, |chunk| {
+            total += chunk.len() as u64;
+            if total > file.size {
+                return Err(Failure::Package);
+            }
+            hasher.update(chunk);
+            out.write_all(chunk).map_err(|_| Failure::Download)
+        })?;
+        out.sync_all().map_err(|_| Failure::Download)?;
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        (total == file.size && hex == file.sha256)
+            .then_some(())
+            .ok_or(Failure::Package)
+    }
+
+    /// Hands `each` the body as it arrives. Reading happens on a second thread, so a server that goes quiet is given up
+    /// on after the idle time even though the read itself is still blocked; the request's own limit ends that thread.
+    fn read(
+        &self,
+        mut body: Box<dyn Read + Send>,
+        deadline: Instant,
+        mut each: impl FnMut(&[u8]) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let (sender, chunks) = mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
+        thread::Builder::new()
+            .name("banana-addon-download".into())
+            .spawn(move || {
+                loop {
+                    let mut chunk = vec![0; CHUNK_BYTES];
+                    let next = match body.read(&mut chunk) {
+                        Ok(read) => {
+                            chunk.truncate(read);
+                            Ok(chunk)
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => Err(error),
+                    };
+                    // An empty chunk is the end.
+                    let last = !matches!(&next, Ok(chunk) if !chunk.is_empty());
+                    if sender.send(next).is_err() || last {
+                        return;
+                    }
+                }
+            })
+            .map_err(|_| Failure::Download)?;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match chunks.recv_timeout(self.idle.min(left)) {
+                Ok(Ok(chunk)) if chunk.is_empty() => return Ok(()),
+                Ok(Ok(chunk)) => each(&chunk)?,
+                _ => return Err(Failure::Download),
+            }
+        }
+    }
+}
+
+/// Whether there is nothing to do: the installed version is later than the release's (an update never goes back), or
+/// every listed file is already there with the listed content.
+fn is_up_to_date(folder: &Path, id: &str, index: &PackageIndex) -> bool {
+    let installed = read_manifest(folder).and_then(|bytes| parse_manifest(&bytes, id).ok());
+    let Some(installed) = installed else {
+        return false;
+    };
+    is_later_version(&installed.version, &index.version)
+        || index.files.iter().all(|file| {
+            let path = folder.join(&file.path);
+            fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
+                && hash_file(&path).is_ok_and(|hash| hash == file.sha256)
+        })
+}
+
+fn read_manifest(folder: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(folder.join(MANIFEST_FILE))
+        .ok()?
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// The checks every add-on gets, plus: the manifest is the listed add-on, at the release's version, serving its source.
+fn check_staged(staging: &Path, listed: &Official, index: &PackageIndex) -> Result<(), Failure> {
+    let manifest = read_manifest(staging)
+        .and_then(|bytes| parse_manifest(&bytes, listed.id).ok())
+        .filter(|manifest| {
+            manifest.version == index.version && manifest.provider.source == listed.source
+        })
+        .ok_or(Failure::Package)?;
+    executable_path(staging, &manifest).map_err(|_| Failure::Package)?;
+    Ok(())
+}
+
+/// A folder name in the add-ons folder that nothing else is using.
+fn unique(prefix: &str, id: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}{id}-{}-{nanos:x}-{next}", std::process::id())
+}
+
+/// Renames, trying for a second more: Windows can keep a just ended program's file locked for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && tries < 20 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Moves a staged folder to `addons_dir\<id>`, replacing what is there. On failure the old folder is put back and the
+/// staged one removed. The add-on's process must have ended.
+pub fn swap_in(addons_dir: &Path, id: &str, staged: &Path) -> io::Result<()> {
+    let target = addons_dir.join(id);
+    let old = match fs::symlink_metadata(&target) {
+        Ok(_) => {
+            let old = addons_dir.join(unique(OLD_PREFIX, id));
+            if let Err(error) = rename(&target, &old) {
+                let _ = fs::remove_dir_all(staged);
+                return Err(error);
+            }
+            Some(old)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            let _ = fs::remove_dir_all(staged);
+            return Err(error);
+        }
+    };
+    if let Err(error) = rename(staged, &target) {
+        if let Some(old) = &old {
+            let _ = rename(old, &target);
+        }
+        let _ = fs::remove_dir_all(staged);
+        return Err(error);
+    }
+    if let Some(old) = old {
+        // Left over on failure; removed at the next start.
+        let _ = fs::remove_dir_all(old);
+    }
+    Ok(())
+}
+
+/// Deletes `addons_dir\<id>`: moved aside first, so a half deleted folder is never read as an add-on.
+pub fn remove_folder(addons_dir: &Path, id: &str) -> io::Result<()> {
+    let old = addons_dir.join(unique(OLD_PREFIX, id));
+    rename(&addons_dir.join(id), &old)?;
+    let _ = fs::remove_dir_all(old);
+    Ok(())
+}
+
+/// Removes staging and replaced folders an earlier run left behind.
+pub fn remove_leftovers(addons_dir: &Path) {
+    let Ok(entries) = fs::read_dir(addons_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let left = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STAGING_PREFIX) || name.starts_with(OLD_PREFIX));
+        if left {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}

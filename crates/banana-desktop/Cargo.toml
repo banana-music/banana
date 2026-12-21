@@ -25,6 +25,7 @@ cdp-test = []
 apple-dev = []
 
 [dependencies]
+banana-addon.workspace = true
 banana-apple = { path = "../banana-apple" }
 banana-core.workspace = true
 banana-audio.workspace = true
@@ -39,6 +40,9 @@ banana-store.workspace = true
 banana-ipc.workspace = true
 banana-auth.workspace = true
 zeroize.workspace = true
+# Official add-on releases: the releases already in the lock file.
+sha2.workspace = true
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 base64.workspace = true
