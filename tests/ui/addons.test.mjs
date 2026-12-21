@@ -1,0 +1,212 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+installEnv();
+const {
+ ADDONS,
+ addonStateText,
+ addonsGroupHtml,
+ canProviderSearch,
+ onAddons,
+ onProviderSearchResults,
+ providerSearchPanel,
+ resetAddons,
+ toggleAddon
+} = await import('../../ui/js/addons.js');
+const {onBridge} = await import('../../ui/js/host.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {sectionHtml} = await import('../../ui/js/views/settings.js');
+const {selectSource, viewSearch} = await import('../../ui/js/views/search.js');
+
+async function withBridge(overrides, fn) {
+ const bridge = globalThis.window.banana;
+ const saved = new Map();
+ for (const [k, v] of Object.entries(overrides)) {
+  saved.set(k, {had: Object.prototype.hasOwnProperty.call(bridge, k), value: bridge[k]});
+  bridge[k] = v;
+ }
+ try {
+  return await fn();
+ } finally {
+  for (const [k, {had, value}] of saved) {
+   if (had) bridge[k] = value; else delete bridge[k];
+  }
+ }
+}
+
+test('with addons empty, Settings and Search stay unchanged', () => {
+ resetAddons();
+ onBridge({op: 'addons', payload: {addons: []}});
+ assert.equal(ADDONS.list.length, 0);
+ assert.equal(addonsGroupHtml(), '');
+ const accountsHtml = sectionHtml('accounts');
+ assert.doesNotMatch(accountsHtml, /aria-label="Add-ons"/);
+ assert.doesNotMatch(accountsHtml, /<h3>Add-ons<\/h3>/);
+
+ selectSource('soundcloud');
+ const searchHtml = viewSearch('night drive');
+ assert.match(searchHtml, /Banana can't search SoundCloud yet\./);
+ selectSource('all');
+});
+
+test('Settings Add-ons group renders escaped metadata, always-visible disclaimers, problem lines, and switch rules', async () => {
+ resetAddons();
+ const calls = [];
+ await withBridge({
+  setAddonEnabled: payload => { calls.push(payload); return 1; }
+ }, () => {
+  onBridge({
+   op: 'addons',
+   payload: {
+    addons: [
+     {
+      id: 'soundcloud-web',
+      name: 'SoundCloud <unofficial>',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      description: 'Searches SoundCloud <script>alert(1)</script>.',
+      disclaimer: 'Unofficial API use <b>at your own risk</b>.',
+      homepage: 'https://github.com/example/banana-soundcloud-addon',
+      state: 'off'
+     },
+     {
+      id: 'changed-one',
+      name: 'Changed Addon',
+      version: '0.2.0',
+      kind: 'provider',
+      source: 'spotify',
+      capabilities: ['search'],
+      disclaimer: 'Changed disclaimer.',
+      homepage: 'javascript:alert(1)',
+      state: 'changed'
+     },
+     {
+      id: 'broken-folder',
+      name: 'broken-folder',
+      version: '',
+      kind: 'provider',
+      source: '',
+      capabilities: [],
+      disclaimer: null,
+      homepage: null,
+      state: 'invalid',
+      problem: 'newerSchema'
+     },
+     {
+      id: 'second-sc',
+      name: 'Backup SoundCloud',
+      version: '0.1.0',
+      kind: 'provider',
+      source: 'soundcloud',
+      capabilities: ['search'],
+      disclaimer: 'Backup disclaimer.',
+      state: 'failed',
+      problem: 'sourceTaken'
+     }
+    ]
+   }
+  });
+
+  const html = sectionHtml('accounts');
+  assert.match(html, /aria-label="Add-ons"/);
+  assert.match(html, /SoundCloud &lt;unofficial&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /<b>at your own risk<\/b>/);
+  assert.match(html, /Unofficial API use &lt;b&gt;at your own risk&lt;\/b&gt;\./);
+  assert.doesNotMatch(html, /<details/);
+  assert.match(html, /href="https:\/\/github\.com\/example\/banana-soundcloud-addon"/);
+  assert.doesNotMatch(html, /javascript:alert/);
+  assert.match(html, /This add-on changed since you turned it on\. Turn it on again to use the new version\./);
+  assert.match(html, /This add-on needs a newer version of Banana\./);
+  assert.match(html, /Another add-on already serves this source\./);
+
+  // Invalid row has disabled switch; toggling it does not send setAddonEnabled.
+  assert.match(html, /data-act="toggleAddon" data-addon="broken-folder" aria-checked="false"[^>]*disabled/);
+  assert.equal(toggleAddon('broken-folder', true), false);
+  assert.equal(calls.length, 0);
+
+  // sourceTaken failed row stays checked so the user can turn it off.
+  assert.match(html, /data-act="toggleAddon" data-addon="second-sc" aria-checked="true"/);
+  assert.equal(toggleAddon('soundcloud-web', true), true);
+  assert.deepEqual(calls, [{id: 'soundcloud-web', enabled: true}]);
+
+  // Every problem code maps to a plain fixed sentence.
+  for (const problem of ['manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken']) {
+   const text = addonStateText({state: 'failed', problem});
+   assert.ok(text.length > 10 && !text.includes('\u2014') && !text.includes('\u2013'), problem);
+  }
+ });
+ resetAddons();
+});
+
+test('SoundCloud add-on search uses providerSearch, ignores stale query_ids, and renders credit rows', async () => {
+ resetAddons();
+ setRoute({name: 'search', q: 'night drive'});
+ const sent = [];
+ let nextId = 10;
+ await withBridge({
+  providerSearch: payload => { sent.push(payload); return ++nextId; },
+  addSoundCloudLink: () => 99
+ }, async () => {
+  onAddons({
+   addons: [{
+    id: 'soundcloud-web',
+    name: 'SoundCloud (unofficial)',
+    version: '0.1.0',
+    kind: 'provider',
+    source: 'soundcloud',
+    capabilities: ['search'],
+    disclaimer: 'Use at your own risk.',
+    state: 'on'
+   }]
+  });
+
+  assert.equal(canProviderSearch('soundcloud'), true);
+  selectSource('soundcloud');
+  const loading = viewSearch('night drive');
+  assert.doesNotMatch(loading, /Banana can't search SoundCloud yet/);
+  assert.match(loading, /Searching SoundCloud\.\.\./);
+
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(sent, [{source: 'soundcloud', query: 'night drive'}]);
+
+  // Stale query_id must be ignored.
+  onProviderSearchResults({
+   source: 'soundcloud',
+   query_id: 999,
+   tracks: [{
+    identity: {soundCloud: 'https://soundcloud.com/other/stale'},
+    title: 'Stale Track',
+    artist: 'Stale Artist'
+   }],
+   failed: false
+  });
+  assert.match(providerSearchPanel('soundcloud', 'night drive'), /Searching SoundCloud\.\.\./);
+
+  // Matching query_id renders SoundCloud credit rows and escapes HTML.
+  onBridge({
+   op: 'providerSearchResults',
+   payload: {
+    source: 'soundcloud',
+    query_id: 11,
+    tracks: [{
+     identity: {soundCloud: 'https://soundcloud.com/uploader/night-drive'},
+     title: 'Night <Drive>',
+     artist: 'DJ & Co'
+    }],
+    failed: false
+   }
+  });
+  const done = providerSearchPanel('soundcloud', 'night drive');
+  assert.match(done, /Night &lt;Drive&gt;/);
+  assert.match(done, /Uploaded by DJ &amp; Co/);
+  assert.match(done, /Open on SoundCloud/);
+  assert.match(done, /data-act="scSearchAdd" data-link="https:\/\/soundcloud\.com\/uploader\/night-drive"/);
+  assert.match(done, /Add to queue/);
+ });
+ selectSource('all');
+ resetAddons();
+});
