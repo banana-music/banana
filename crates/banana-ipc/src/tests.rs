@@ -709,6 +709,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -3255,6 +3257,8 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
 
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
