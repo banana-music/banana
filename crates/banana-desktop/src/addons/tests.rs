@@ -1188,7 +1188,7 @@ fn with_browse_art(message: &Value) -> Vec<Value> {
             "artist": {"id": "soundcloud:users:1", "name": "Uploader",
                        "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
             "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
-            "collections": [release(0, Some(art("set"))), release(1, None)]})],
+            "collections": [release(0, Some(art("set"))), release(1, None), release(2, None), release(3, None)]})],
         Some("collection") => vec![json!({"type": "collection", "id": message["id"],
             "collection": {"id": "set-0", "title": "Set 0", "kind": "playlist", "artist": "Uploader",
                            "permalink": "https://soundcloud.com/uploader/sets/set-0"},
@@ -1233,14 +1233,17 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
     });
-    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the one without.
-    let out = harness.until(|out| browse_covers_of(out, 7).len() == 5);
+    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
     let held = browse_covers_of(&out, 7);
-    assert_eq!(held.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
-    assert_eq!(held[&0], held[&5], "one picture, downloaded once");
+    assert_eq!(
+        held.keys().copied().collect::<Vec<_>>(),
+        [0, 1, 3, 4, 5, 6, 7]
+    );
+    assert!([5, 6, 7].iter().all(|at| held[at] == held[&0]));
+    // Every request made, as made: the shared avatar is asked for once.
     let mut urls = asked.lock().unwrap().clone();
     urls.sort();
-    urls.dedup();
     assert_eq!(
         urls,
         [

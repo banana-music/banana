@@ -12,7 +12,7 @@ use banana_api::{
 };
 use banana_ipc::{Outbound, ProviderCover};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -69,13 +69,13 @@ impl std::fmt::Debug for Covers {
     }
 }
 
-/// One cover that arrived.
+/// One picture that arrived, for every place that shows it.
 #[derive(Debug)]
 pub struct Arrived {
     page: Page,
     source: String,
     query_id: u32,
-    cover: ProviderCover,
+    covers: Vec<ProviderCover>,
 }
 
 impl Covers {
@@ -146,11 +146,20 @@ impl Covers {
     ) -> Option<Outbound> {
         let search = u64::from(query_id);
         let mut held = Vec::new();
-        let mut missing = VecDeque::new();
+        // One download for each address, however many places show it: an artist's avatar also stands in for every
+        // release without a picture of its own.
+        let mut missing: VecDeque<(String, usize, Vec<u32>)> = VecDeque::new();
+        let mut queued = HashMap::new();
         for (index, url, max) in wanted {
             match self.art.find_source(&url) {
                 Some(art_url) => held.push(ProviderCover { index, art_url }),
-                None => missing.push_back((index, url, max)),
+                None => match queued.entry(url.clone()) {
+                    Entry::Occupied(at) => missing[*at.get()].2.push(index),
+                    Entry::Vacant(at) => {
+                        at.insert(missing.len());
+                        missing.push_back((url, max, vec![index]));
+                    }
+                },
             }
         }
         let threads = missing.len().min(THREADS);
@@ -172,7 +181,7 @@ impl Covers {
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .pop_front();
-                        let Some((index, url, max)) = next else {
+                        let Some((url, max, places)) = next else {
                             return;
                         };
                         let picture = match fetch(&url) {
@@ -195,7 +204,13 @@ impl Covers {
                                 page,
                                 source: source.clone(),
                                 query_id,
-                                cover: ProviderCover { index, art_url },
+                                covers: places
+                                    .into_iter()
+                                    .map(|index| ProviderCover {
+                                        index,
+                                        art_url: art_url.clone(),
+                                    })
+                                    .collect(),
                             }),
                         });
                         if !told {
@@ -213,10 +228,10 @@ impl Covers {
             page,
             source,
             query_id,
-            cover,
+            covers,
         } = arrived;
         (page == Page::Browse || self.newest.load(Ordering::SeqCst) == u64::from(query_id))
-            .then(|| message(page, &source, query_id, vec![cover]))
+            .then(|| message(page, &source, query_id, covers))
             .flatten()
     }
 }
