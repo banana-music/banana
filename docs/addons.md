@@ -124,6 +124,7 @@ Banana to the add-on:
 | `hello` | `protocol: 1`, `banana` (Banana's version) | `hello` |
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
+| `accountToken` | `id`, `token` (1 to 4096 printable ASCII bytes): a web session from Banana's sign-in window. Only for `soundcloud-web`, and only after it asked for the window | `account` or `error` |
 | `play` | `id`, `track` (the add-on's track id), `positionMs` | `playback` events, or `error` |
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
@@ -138,7 +139,7 @@ The add-on to Banana:
 |---|---|
 | `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters) |
 | `results` | `id`, `tracks` (at most 50) |
-| `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode` |
+| `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode`, or `signInWindow: true` |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported` or `failed`; optional `retryAfterMs` |
 
@@ -157,6 +158,18 @@ A sign-in happens in the user's own browser, so the add-on never sees their pass
 5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in.
 
 `authUrl` must be `https://`, at most 500 characters of plain URL characters, with a normal host name and no user name in it. `userCode` is 1 to 32 letters, digits, spaces or hyphens, and comes only with `authUrl`. A signed-in answer has neither. Anything else is a malformed frame.
+
+#### The SoundCloud sign-in window
+
+SoundCloud has no device-code sign-in, so the official SoundCloud add-on (`soundcloud-web`) can ask Banana to open SoundCloud's own sign-in page in a window of Banana's. The add-on offers this only when Banana's version in `hello` supports it (`host_supports_sign_in_window`; development builds report `0.0.0` and do). Banana opens the window for that add-on id only. Any other add-on that asks gets the answer of a sign-in that ended without an account.
+
+1. The user clicks Sign in and Banana sends `signIn`. The add-on answers `signedIn: false, signInWindow: true`, with no `authUrl` or `userCode`.
+2. Banana opens the sign-in window. Settings shows the sign-in as waiting, with `account.window: true` and no link or code. `openAddonSignIn` brings the window to the front. Banana does not ask the add-on anything while the window is open.
+3. The window has its own WebView2 profile (`%LOCALAPPDATA%\Banana\WebView2\soundcloud-signin`), with no Banana bridge or IPC. Top-level navigation stays on HTTPS `soundcloud.com` hosts, downloads are refused, and devtools and the context menu are off. A social button's popup opens in a second web view on the same profile, in a small window Banana owns. That popup may visit any HTTPS host, cannot download or open more popups, and goes away when it calls `window.close()` or the user closes it. Email sign-in needs no popup.
+4. When SoundCloud sets a new `oauth_token` cookie in that profile, Banana closes the window, deletes the profile folder and sends the value to the add-on in `accountToken` over its standard input. The add-on checks it and answers with `account`: `signedIn: true` with `display`, or `signedIn: false` when the session does not work (the sign-in failed).
+5. Only after `signedIn: true` does Banana keep the session, in Windows Credential Manager under `Banana.Addon.soundcloud-web.Session`. At the next start, when the add-on answers its first `status` with `signedIn: false, signInWindow: true`, Banana offers the kept session once in `accountToken`. If the add-on refuses it, Banana deletes it and the account is signed out. If the check gets no answer, the session is kept for the next start.
+
+Closing the window by hand cancels the sign-in with no problem shown. A window that cannot open ends it with `signInFailed`. Cancel in Settings, the 10-minute limit, or the add-on stopping close the window and clear its profile. Sign out and uninstalling the add-on delete the kept session and the profile folder. The token never reaches the page or the log, and its `Debug` output is redacted.
 
 ### Playing
 
@@ -189,13 +202,13 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 
 ## Page messages
 
-- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it. A running add-on with an account also has `account`: `state` (`checking`, `signedOut`, `signingIn` or `signedIn`) and optionally `display`, `needs`, `url`, `code` and `problem` (`signInFailed` or `signOutFailed`).
+- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it. A running add-on with an account also has `account`: `state` (`checking`, `signedOut`, `signingIn` or `signedIn`) and optionally `display`, `needs`, `url`, `code`, `window` (true while the sign-in waits in Banana's SoundCloud sign-in window) and `problem` (`signInFailed` or `signOutFailed`).
 - An official add-on that is not installed is listed too, with state `available`, or `installing` while it is fetched. Its `version` is empty, its `capabilities` list is empty and it has no `description` or `homepage`.
 - `setAddonEnabled { id, enabled }` from the page turns one on or off. It is ignored while that add-on is being installed.
 - `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
 - `uninstallAddon { id }` removes an installed add-on.
 - `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
-- `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address.
+- `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address. For a sign-in in Banana's SoundCloud window (`account.window`), it brings that window to the front instead.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, failed }`, where `query_id` is the request's envelope id. With no add-on serving that source, `failed` is true at once.
 - One page message holds at most 64 KiB of JSON. When an add-on's tracks do not all fit in one `providerSearchResults`, Banana keeps as many of the first ones as fit and leaves out the rest. Fifty tracks with title, artist and album at 512 bytes each come to about 107 KB, so with very long text expect fewer than 50. Short text is never cut.
 
