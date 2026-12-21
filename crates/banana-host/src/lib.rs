@@ -788,6 +788,22 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderArtist { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Artist {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderCollection { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Collection {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -886,6 +902,8 @@ impl Router {
             | Inbound::AppleArtDemand(_)
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
+            | Inbound::ProviderArtist { .. }
+            | Inbound::ProviderCollection { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }
