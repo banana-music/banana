@@ -402,7 +402,7 @@ const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
 const RISK_FALLBACK = {
- spotify: 'Unofficial. Needs Premium. Your account could be banned.',
+ spotify: 'Unofficial. Needs Premium.',
  soundcloud: 'Unofficial. Use at your own risk.'
 };
 const ROW_PROBLEM = {

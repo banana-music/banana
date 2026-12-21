@@ -34,7 +34,7 @@ pub const CATALOG: &[Official] = &[
         repo: "banana-music/banana-spotify",
         name: "Spotify (unofficial)",
         source: "spotify",
-        disclaimer: "Unofficial. Needs Premium. Your account could be banned.",
+        disclaimer: "Unofficial. Needs Premium.",
     },
 ];
 
