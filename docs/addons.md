@@ -159,7 +159,7 @@ The add-on to Banana:
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported` or `failed`; optional `retryAfterMs` |
 
-`id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on. A newer search then waits, and replaces an older one that is still waiting. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
+`id` is a number Banana picks, and each request gets exactly one answer. Banana keeps at most 4 requests out at once per add-on, and at most one of them a search. A newer search waits until the one out is answered or times out, and replaces an older one that is still waiting, which is answered as failed. An add-on answers in turn, so this way a search the user already typed past never holds up the newest one for longer than the search that is already out. A request without an answer after 15 seconds fails. One late answer to it is ignored; Banana remembers the last 64 requests that timed out, and an answer to an older one counts as an id it never sent.
 
 ### Accounts and signing in
 
