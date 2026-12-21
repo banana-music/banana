@@ -7,7 +7,10 @@ import { installEnv } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const { onBridge } = await import('../../ui/js/host.js');
+const { onBridge, send } = await import('../../ui/js/host.js');
+const { artistLinkHtml } = await import('../../ui/js/ui/links.js');
+const { nowHtml } = await import('../../ui/js/player/bar.js');
+const { upRowHtml } = await import('../../ui/js/player/nowplaying.js');
 const { S, Lib, loadLibrary, songFromMeta } = await import('../../ui/js/state.js');
 const { DEMO } = await import('../../ui/js/demo.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
@@ -115,6 +118,56 @@ test('a different request that arrives while one resolves waits its turn; the sa
   assert.deepEqual(sent(), [], 'text that is no track link never waits');
   snapshot(entry(50, OTHER));
   assert.equal(SC.state, 'playing');
+  reset();
+});
+
+test('a Play now that waited is added next when the listener started another song meanwhile', () => {
+  reset();
+  playLink(TRACK); sent();
+  playLink(OTHER);
+  assert.deepEqual(sent(), [], 'the second link waits for the first');
+  // The listener starts a song from the library while the first link is still being read.
+  send('playNow', { track: { identity: { local: 'x' }, title: 'Local', artist: 'A', album: null, durationMs: 1000 }, origin: 'pick' });
+  sent();
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER }]], 'it no longer plays over the song they chose');
+  snapshot(entry(60, 'https://soundcloud.com/a/b'), [entry(61, OTHER)]);
+  assert.equal(SC.state, 'added');
+  reset();
+  // Without another choice in between, the waiting Play now still plays.
+  playLink(TRACK); sent();
+  playLink(OTHER); sent();
+  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER, placement: 'now' }]]);
+  // Skipping, jumping and starting a collection count as choosing too.
+  for (const op of ['next', 'previous', 'jump', 'startCollection']) {
+    reset();
+    playLink(TRACK); sent();
+    playLink(OTHER);
+    send(op, op === 'jump' ? { entry: 1 } : op === 'startCollection' ? { source: { kind: 'library', id: 'library', title: 'Library' }, startAt: 0 } : undefined); sent();
+    onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+    assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: OTHER }]], op);
+  }
+  reset();
+});
+
+test('SoundCloud uploader names are rendered as artist menu targets on every surface', () => {
+  reset();
+  const s = scSong();
+  const marked = 'data-artist-name="Uploader" data-artist-source="soundcloud"';
+  assert.ok(artistLinkHtml(s).includes(marked), 'rows and panels');
+  S.cur = { key: 'k1', song: s.id }; S.up = [];
+  assert.ok(nowHtml(s).includes(marked), 'the play bar');
+  const row = upRowHtml({ key: 'k2', id: 2, song: s.id }, 0, [{ key: 'k2', id: 2, song: s.id }]);
+  assert.ok(row.includes(marked), 'Up next');
+  // The markup the page draws is what the shared menu reads.
+  const target = artistMenuTarget(fakeEl({ artistName: 'Uploader', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }));
+  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name', 'Search for artist']);
+  // Names that are not SoundCloud's are left plain.
+  assert.ok(!artistLinkHtml({ id: 'x', title: 'T', artistName: 'Someone' }).includes('data-artist-name'));
+  // A name with markup in it stays text.
+  const odd = { ...s, artistName: '"><img src=x onerror=1>' };
+  assert.ok(!artistLinkHtml(odd).includes('<img'));
   reset();
 });
 

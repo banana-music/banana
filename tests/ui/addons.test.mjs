@@ -436,7 +436,7 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    const html = viewLiked({name: 'liked'});
    assert.ok(html.includes('data-song="' + likedId + '"'));
    assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
-   assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span>Up &amp; Co/);
+   assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span><span data-artist-name="Up &amp; Co" data-artist-source="soundcloud">Up &amp; Co<\/span>/);
    // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
    A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
