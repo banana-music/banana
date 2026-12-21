@@ -154,32 +154,17 @@ export function addLink(text, placement = 'next') {
 export const playLink = text => addLink(text, 'now');
 export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
-const MAX_BATCH = 50;
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
 export function queueLinks(links) {
- const all = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean);
- if (!all.length) return false;
- const valid = all.slice(0, MAX_BATCH);
+ const valid = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean);
+ if (!valid.length) return false;
  if (SC.state === 'adding') {
-  const room = Math.max(0, MAX_BATCH - SC.batch.length);
-  if (valid.length > room) {
-   toast(MESSAGES.busy);
-   return false;
-  }
   SC.batch.push(...valid);
-  if (all.length > MAX_BATCH) toast('Queued the first ' + MAX_BATCH + ' SoundCloud tracks.');
   return true;
- }
- const room = Math.max(0, MAX_BATCH - SC.batch.length);
- if (valid.length - 1 > room) {
-  toast(MESSAGES.busy);
-  return false;
  }
  SC.batch.push(...valid.slice(1));
  addLink(valid[0], 'end');
- if (SC.state === 'failed') return false;
- if (all.length > MAX_BATCH) toast('Queued the first ' + MAX_BATCH + ' SoundCloud tracks.');
- return true;
+ return SC.state !== 'failed';
 }
 /* A new query starts over. */
 export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; SC.batch.length = 0; } }

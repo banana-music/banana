@@ -8,9 +8,8 @@ const {songMenuItems} = await import('../../ui/js/actions.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {routeValid, setRoute} = await import('../../ui/js/router.js');
 const {artistMenuItems} = await import('../../ui/js/rowMenus.js');
-const {MESSAGES, SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
+const {SC, onLinkError, onLinkQueued, playLink, queueLinks, resetLink, scArtistFromTrack, scSetLink, scUserLink} = await import('../../ui/js/soundcloud.js');
 const {Lib} = await import('../../ui/js/state.js');
-const {toastTimer} = await import('../../ui/js/ui/toast.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
 const {viewScCollection} = await import('../../ui/js/views/scCollection.js');
 
@@ -283,38 +282,33 @@ test('A single-track Play now during an in-progress collection batch runs next a
  }
 });
 
-test('Queueing a second large collection while the batch cap would overflow refuses cleanly with feedback', async () => {
+test('Queueing two 50-track collections before the first lookup finishes preserves every track in order', async () => {
  resetAddons();
  resetLink();
  const queued = [];
- const toastEl = globalThis.document.querySelector('#toast');
- toastEl.innerHTML = '';
- toastEl.hidden = true;
  try {
   await withBridge({
    addSoundCloudLink: payload => { queued.push(payload); return queued.length; }
   }, () => {
    const first = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/first-${i + 1}`);
    const second = Array.from({length: 50}, (_, i) => `https://soundcloud.com/uploader/second-${i + 1}`);
+   const expected = [...first, ...second];
 
    assert.equal(queueLinks(first), true);
+   assert.equal(queueLinks(second), true);
    assert.equal(queued.length, 1);
-   assert.equal(SC.batch.length, 49);
+   assert.equal(SC.batch.length, 99);
 
-   // Second 50-track collection does not fit in the remaining 1 slot: refuse cleanly instead of dropping 49 tracks.
-   assert.equal(queueLinks(second), false);
-   assert.equal(SC.batch.length, 49);
-   assert.equal(SC.batch[48], first[49]);
-   assert.equal(toastEl.hidden, false);
-   assert.match(toastEl.innerHTML, new RegExp(MESSAGES.busy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-
-   // A single-track collection still fits in the remaining 1 slot without error.
-   assert.equal(queueLinks(['https://soundcloud.com/uploader/one-more']), true);
-   assert.equal(SC.batch.length, 50);
-   assert.equal(SC.batch[49], 'https://soundcloud.com/uploader/one-more');
+   const entries = [];
+   for (let i = 0; i < expected.length; i++) {
+    assert.deepEqual(queued[i], {permalink: expected[i], placement: 'end'});
+    entries.push({id: 100 + i, track: {identity: {soundCloud: expected[i]}}});
+    onLinkQueued(entries);
+   }
+   assert.equal(queued.length, 100);
+   assert.equal(SC.batch.length, 0);
   });
  } finally {
-  clearTimeout(toastTimer);
   clearTimeout(SC.timer);
   SC.state = 'idle';
   resetLink();
