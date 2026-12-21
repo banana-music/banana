@@ -279,6 +279,16 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
   assert.equal(preview(), '', JSON.stringify(bad));
  }
  assert.equal(cleanDiscordPreview({ playing: { ...playing, details: 'x'.repeat(999) }, now: NOW }).playing.details.length, 256);
+ // Before anything has played, the desktop's sample song is drawn like any song, with a quiet note that says it is a sample.
+ send({ playing, paused, advancing: false, sample: true, now: NOW, art: null, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ p = preview();
+ assert.match(p, /<h3>Preview <span class="igsample">Sample song<\/span><\/h3><div class="dccard">/);
+ assert.match(p, /<div class="dcline first">Lovers Rock<\/div>/);
+ assert.match(sectionHtml('integrations'), /class="igbody"/, 'the preview keeps its column');
+ // A real song replaces it, and the note goes.
+ send({ playing, paused, advancing: true, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
+ assert.doesNotMatch(preview(), /igsample|Sample song/);
+ assert.equal(cleanDiscordPreview({ playing, now: NOW, sample: 'yes' }).sample, false, 'only true marks a sample');
  send(null);
 });
 

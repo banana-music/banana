@@ -53,7 +53,7 @@ export function cleanDiscordPreview(p) {
  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
  const playing = cleanActivity(p.playing);
  if (!playing || !time(p.now)) return null;
- return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512)};
+ return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512), sample: p.sample === true};
 }
 export function onDiscordPreview(p) {
  preview = cleanDiscordPreview(p);
@@ -102,7 +102,9 @@ function previewHtml() {
  const member = '<div class="dcmember"><span class="dcavatar" aria-hidden="true"></span><span class="dcwho"><span class="dcname">you</span><span class="dcstatus">' + esc(memberLine(a)) + '</span></span></div>';
  const states = [['playing', 'Playing'], ['paused', 'Paused']];
  const switcher = '<div class="igmode"><div class="seg" role="radiogroup" aria-label="Preview state">' + states.map(([v, t]) => '<button role="radio" data-act="discordPreview" data-val="' + v + '" aria-checked="' + (mode === v) + '" tabindex="' + (mode === v ? 0 : -1) + '">' + t + '</button>').join('') + '</div></div>';
- return '<section class="igpreview" aria-label="Preview"><h3>Preview</h3>' + card + member + switcher + '</section>';
+ // Before anything has played, the desktop sends the design's sample song under the current choices; the page says so.
+ const sample = preview.sample ? '<span class="igsample">Sample song</span>' : '';
+ return '<section class="igpreview" aria-label="Preview"><h3>Preview' + (sample ? ' ' + sample : '') + '</h3>' + card + member + switcher + '</section>';
 }
 // The time on the card moves on while the page is open, as Discord's does.
 function tick() {
