@@ -12,9 +12,7 @@ const ADDON: &str = SIGN_IN_WINDOW_ADDON;
 struct Kept {
     saved: Option<String>,
     forgets: usize,
-    /// Deletes that kept the browsing data, for an open window.
-    saved_only: usize,
-    /// Deleting fails, as when Credential Manager refuses.
+    /// Deleting fails, as when Credential Manager refuses or the profile folder is locked.
     stuck: bool,
 }
 
@@ -36,26 +34,8 @@ impl FakeSessions {
         self.0.lock().unwrap().forgets
     }
 
-    fn saved_only(&self) -> usize {
-        self.0.lock().unwrap().saved_only
-    }
-
     fn stuck(&self, stuck: bool) {
         self.0.lock().unwrap().stuck = stuck;
-    }
-
-    fn delete(&self, saved_only: bool) -> io::Result<()> {
-        let mut kept = self.0.lock().unwrap();
-        if kept.stuck {
-            return Err(io::Error::other("Credential Manager refused"));
-        }
-        kept.saved = None;
-        if saved_only {
-            kept.saved_only += 1;
-        } else {
-            kept.forgets += 1;
-        }
-        Ok(())
     }
 }
 
@@ -70,11 +50,13 @@ impl SessionStore for FakeSessions {
     }
 
     fn forget(&mut self) -> io::Result<()> {
-        self.delete(false)
-    }
-
-    fn forget_saved(&mut self) -> io::Result<()> {
-        self.delete(true)
+        let mut kept = self.0.lock().unwrap();
+        if kept.stuck {
+            return Err(io::Error::other("Credential Manager refused"));
+        }
+        kept.saved = None;
+        kept.forgets += 1;
+        Ok(())
     }
 }
 
@@ -227,7 +209,9 @@ fn closing_the_window_cancels_and_a_refused_or_unanswered_session_fails_without_
     // Closed by hand: signed out, no problem shown, and nothing to close.
     sign_in(&mut harness, ADDON);
     harness.addons.take_sign_in_window();
-    let out = harness.addons.sign_in_window_closed(ADDON, false);
+    let out = harness
+        .addons
+        .sign_in_window_closed(ADDON, false, harness.now);
     let account = account_for(&out, ADDON).unwrap();
     assert_eq!(
         (account.state, account.problem, account.window),
@@ -237,7 +221,9 @@ fn closing_the_window_cancels_and_a_refused_or_unanswered_session_fails_without_
     // A window that could not open says the sign-in failed.
     sign_in(&mut harness, ADDON);
     harness.addons.take_sign_in_window();
-    let out = harness.addons.sign_in_window_closed(ADDON, true);
+    let out = harness
+        .addons
+        .sign_in_window_closed(ADDON, true, harness.now);
     assert_eq!(
         account_for(&out, ADDON).unwrap().problem,
         Some("signInFailed")
@@ -464,7 +450,7 @@ fn an_uninstall_that_cannot_delete_the_kept_session_keeps_the_add_on() {
 }
 
 #[test]
-fn uninstalling_with_the_window_open_deletes_only_the_kept_session() {
+fn uninstalling_with_the_window_open_waits_for_the_window_and_stops_if_its_data_stays() {
     let sessions = FakeSessions::default();
     let mut harness = started("window-uninstall-open", ADDON, window_flow, &sessions);
     harness.until(has_account(AccountState::SignedOut));
@@ -474,11 +460,55 @@ fn uninstalling_with_the_window_open_deletes_only_the_kept_session() {
         Some(SignInWindowCommand::Open(_))
     ));
 
-    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
-    assert_eq!((sessions.saved_only(), sessions.forgets()), (1, 0));
-    assert!(!harness.folder(ADDON).exists());
+    // The window still uses its profile folder: its sign-in is cancelled and the shell closes it first. Nothing is
+    // deleted or removed yet.
+    let out = harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(
+        account_for(&out, ADDON).unwrap().state,
+        AccountState::SignedOut
+    );
     assert_eq!(
         harness.addons.take_sign_in_window(),
         Some(SignInWindowCommand::Close)
     );
+    assert_eq!(sessions.forgets(), 0);
+    assert!(harness.folder(ADDON).exists());
+
+    // The shell closed it, but its folder is still locked: the add-on stays, and says why.
+    sessions.stuck(true);
+    let out = harness.addons.sign_in_window_cleared(harness.now);
+    assert_eq!(
+        state_of(&out, ADDON),
+        Some((AddonState::On, Some("sessionNotRemoved")))
+    );
+    assert!(harness.folder(ADDON).exists());
+    // A second clear has nothing waiting.
+    assert!(
+        harness
+            .addons
+            .sign_in_window_cleared(harness.now)
+            .is_empty()
+    );
+
+    // Trying again once the folder can go removes everything.
+    sessions.stuck(false);
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    assert_eq!(sessions.forgets(), 1);
+    assert!(!harness.folder(ADDON).exists());
+}
+
+#[test]
+fn a_window_that_closes_by_itself_during_an_uninstall_lets_it_finish() {
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-uninstall-race", ADDON, window_flow, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    sign_in(&mut harness, ADDON);
+    harness.addons.take_sign_in_window();
+    harness.request(AddonRequest::Uninstall { id: ADDON.into() });
+    // The user closed the window before the shell saw the Close: that report finishes the uninstall.
+    harness
+        .addons
+        .sign_in_window_closed(ADDON, false, harness.now);
+    assert_eq!(sessions.forgets(), 1);
+    assert!(!harness.folder(ADDON).exists());
 }

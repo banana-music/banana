@@ -557,10 +557,6 @@ impl SessionStore for CredentialSessions {
     fn forget(&mut self) -> io::Result<()> {
         forget_session(&self.app_data).map(|_| ())
     }
-
-    fn forget_saved(&mut self) -> io::Result<()> {
-        delete_session().map(|_| ())
-    }
 }
 
 /// True when `path` is inside `app_data` and names the sign-in profile folder, so cleanup cannot wander.

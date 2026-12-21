@@ -1022,6 +1022,8 @@ mod desktop {
                         if let Some(open) = sc_sign_in.take() {
                             close_sign_in(open);
                         }
+                        // An Uninstall may wait for this; it deletes the profile folder again and stops if it cannot.
+                        let _ = view.core.send(CoreMsg::SoundCloudSignInCleared);
                     }
                 },
                 // The sign-in window and its popup take their own events, before the main window's arms below.

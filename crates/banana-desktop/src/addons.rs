@@ -95,9 +95,6 @@ pub trait SessionStore: Send {
     fn read(&mut self) -> io::Result<Option<AccountToken>>;
     /// Disconnect and Uninstall: deletes the kept session and the sign-in window's browsing data.
     fn forget(&mut self) -> io::Result<()>;
-    /// Uninstall while the sign-in window is open: deletes the kept session only. The shell clears the window's
-    /// browsing data when it closes the window.
-    fn forget_saved(&mut self) -> io::Result<()>;
 }
 
 /// What the shell should do with the sign-in window, taken with [`Addons::take_sign_in_window`].
@@ -192,6 +189,8 @@ pub struct Addons {
     window_shown: Option<String>,
     /// Set when the user asked to see the open sign-in window again.
     window_raise: bool,
+    /// An Uninstall that waits for the open sign-in window to close and its profile folder to be cleared.
+    uninstall_after_window: Option<String>,
     /// The kept web session of [`SIGN_IN_WINDOW_ADDON`]. None in tests of the rest.
     sessions: Option<Box<dyn SessionStore>>,
     /// The track an add-on plays now.
@@ -601,6 +600,7 @@ impl Addons {
             open_link: None,
             window_shown: None,
             window_raise: false,
+            uninstall_after_window: None,
             sessions: None,
             play: None,
             volume: 100,
@@ -711,6 +711,12 @@ impl Addons {
     /// The sign-in window of add-on `id` captured a session. It goes to the add-on in an `accountToken`, and is kept
     /// once the add-on says it signed in with it. Ignored unless that add-on's window sign-in is still waiting.
     pub fn sign_in_token(&mut self, id: &str, token: AccountToken, now: Instant) -> Vec<Outbound> {
+        let mut out = self.hand_over_token(id, token, now);
+        out.extend(self.finish_uninstall_after_window(now));
+        out
+    }
+
+    fn hand_over_token(&mut self, id: &str, token: AccountToken, now: Instant) -> Vec<Outbound> {
         if self.window_shown.as_deref() == Some(id) {
             // The shell closed the window itself.
             self.window_shown = None;
@@ -734,10 +740,35 @@ impl Addons {
 
     /// The sign-in window of add-on `id` closed without a session: the user closed it (`failed` false) or it could not
     /// open (`failed` true). The sign-in ends; the add-on had nothing waiting, so it is not asked anything.
-    pub fn sign_in_window_closed(&mut self, id: &str, failed: bool) -> Vec<Outbound> {
+    pub fn sign_in_window_closed(&mut self, id: &str, failed: bool, now: Instant) -> Vec<Outbound> {
         if self.window_shown.as_deref() == Some(id) {
             self.window_shown = None;
         }
+        let mut out = if self.end_window_sign_in(id, failed.then_some(SIGN_IN_FAILED)) {
+            self.views()
+        } else {
+            Vec::new()
+        };
+        out.extend(self.finish_uninstall_after_window(now));
+        out
+    }
+
+    /// The shell closed the sign-in window after [`SignInWindowCommand::Close`] and cleared its profile folder, or
+    /// tried to. An Uninstall that waited for the window goes on now, and deletes the kept session and the profile
+    /// folder like any other.
+    pub fn sign_in_window_cleared(&mut self, now: Instant) -> Vec<Outbound> {
+        self.finish_uninstall_after_window(now)
+    }
+
+    fn finish_uninstall_after_window(&mut self, now: Instant) -> Vec<Outbound> {
+        match self.uninstall_after_window.take() {
+            Some(id) => self.uninstall(&id, now),
+            None => Vec::new(),
+        }
+    }
+
+    /// Ends add-on `id`'s waiting window sign-in, showing `problem`. False when none was waiting.
+    fn end_window_sign_in(&mut self, id: &str, problem: Option<&'static str>) -> bool {
         let Some(account) = self
             .slots
             .get_mut(id)
@@ -745,11 +776,11 @@ impl Addons {
             .and_then(|running| running.account.as_mut())
             .filter(|account| account.wants_window())
         else {
-            return Vec::new();
+            return false;
         };
         account.epoch = account.epoch.wrapping_add(1);
-        account.signed_out(failed.then_some(SIGN_IN_FAILED));
-        self.views()
+        account.signed_out(problem);
+        true
     }
 
     /// The waiting sign-in address and code when Banana's own sign-in window should show it. Only the official
@@ -820,13 +851,6 @@ impl Addons {
         self.sessions
             .as_mut()
             .map_or(Ok(()), |sessions| sessions.forget())
-    }
-
-    /// Deletes the kept web session only, while an open sign-in window still uses its browsing data.
-    fn forget_saved_session(&mut self) -> io::Result<()> {
-        self.sessions
-            .as_mut()
-            .map_or(Ok(()), |sessions| sessions.forget_saved())
     }
 
     fn set_problem(&mut self, id: &str, problem: &'static str) {
@@ -1299,21 +1323,21 @@ impl Addons {
         let mut out = self.refresh();
         let installed = self.found.iter().any(|one| one.id == id);
         if installed && !self.installing.iter().any(|one| one == id) {
-            // The session Banana kept for it goes first. When it cannot be deleted the add-on stays installed and
-            // running, so no session outlives it in Credential Manager; the user can try again. An open sign-in
-            // window's browsing data is cleared by the shell when it closes, once `take_sign_in_window` says so.
-            if id == SIGN_IN_WINDOW_ADDON {
-                let forgot = if self.window_shown.as_deref() == Some(id) {
-                    self.forget_saved_session()
-                } else {
-                    self.forget_session()
-                };
-                if forgot.is_err() {
-                    self.install_problems
-                        .insert(id.to_owned(), SESSION_NOT_REMOVED);
-                    out.extend(self.views());
-                    return out;
-                }
+            // An open sign-in window still uses its profile folder. Its sign-in is cancelled, the shell closes it and
+            // clears the folder, and the uninstall goes on from `sign_in_window_cleared` with the checks below.
+            if id == SIGN_IN_WINDOW_ADDON && self.window_shown.as_deref() == Some(id) {
+                self.end_window_sign_in(id, None);
+                self.uninstall_after_window = Some(id.to_owned());
+                out.extend(self.views());
+                return out;
+            }
+            // The session Banana kept for it and the window's profile folder go first. When they cannot be deleted the
+            // add-on stays installed and running, so no session outlives it; the user can try again.
+            if id == SIGN_IN_WINDOW_ADDON && self.forget_session().is_err() {
+                self.install_problems
+                    .insert(id.to_owned(), SESSION_NOT_REMOVED);
+                out.extend(self.views());
+                return out;
             }
             self.install_problems.remove(id);
             out.extend(self.stop_now(id));

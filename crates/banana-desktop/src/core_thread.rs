@@ -114,6 +114,9 @@ pub enum CoreMsg {
         id: String,
         failed: bool,
     },
+    /// The shell closed the SoundCloud sign-in window after `SignInWindowCommand::Close` and cleared its profile, or
+    /// tried to (nothing was open is fine too).
+    SoundCloudSignInCleared,
     /// The user closed the Spotify sign-in window: cancel a still waiting Spotify sign-in.
     SignInWindowClosed,
     Stop,
@@ -908,7 +911,17 @@ fn run(
             }
             Ok(CoreMsg::SoundCloudSignInClosed { id, failed }) => {
                 if let Some(supervisor) = addons.as_mut() {
-                    let messages = supervisor.sign_in_window_closed(&id, failed);
+                    let messages = supervisor.sign_in_window_closed(&id, failed, Instant::now());
+                    if !deliver(&mut sink, messages)
+                        || !sync_soundcloud_sign_in(supervisor, &mut sink)
+                    {
+                        break;
+                    }
+                }
+            }
+            Ok(CoreMsg::SoundCloudSignInCleared) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    let messages = supervisor.sign_in_window_cleared(Instant::now());
                     if !deliver(&mut sink, messages)
                         || !sync_soundcloud_sign_in(supervisor, &mut sink)
                     {
