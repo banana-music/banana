@@ -307,6 +307,21 @@ test('going back to a recent SoundCloud query shows its answer at once without a
   assert.ok(back.includes('src="' + art + '"'), 'the cover that arrived for the first answer comes back with it');
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.deepEqual(sent, ['inoqx', 'inoq'], 'no request goes out later either');
+  // A cover that arrives after typing on, before the next search goes out, still reaches the kept answer.
+  const keptId = nextId;
+  await typed('inoqx two');
+  answer('inoqx two', [{identity: {soundCloud: link(3)}, title: 'Back Three', artist: 'x', durationMs: 1000}]);
+  setRoute({name: 'search', q: 'inoqx tw'});
+  resetProviderSearch();
+  viewSearch('inoqx tw');
+  const late = '/art/' + '8'.repeat(32) + '.jpg';
+  onBridge({op: 'providerSearchArt', payload: {source: 'soundcloud', query_id: keptId + 1, covers: [{index: 0, art_url: late}]}});
+  assert.ok(!viewSearch('inoqx tw').includes(late), 'the page on screen is not touched');
+  setRoute({name: 'search', q: 'inoqx two'});
+  resetProviderSearch();
+  assert.ok(viewSearch('inoqx two').includes('src="' + late + '"'), 'going back shows the cover that came late');
+  sent.length = 0;
+  sent.push('inoqx', 'inoq');
   // A failed answer is never kept: the same query asks again.
   await typed('broken');
   answer('broken', [], true);

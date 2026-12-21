@@ -743,13 +743,19 @@ export const scSearchId = link => 'sc.search.' + link;
    and a drag stay as they are. A song that is not drawn now takes its cover from the entry when it is. */
 export function onProviderSearchArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- const entry = providerSearches.get(payload.source);
- if (!entry || entry.state !== 'done' || payload.query_id !== entry.answered) return;
+ const current = providerSearches.get(payload.source);
+ const shown = current && current.state === 'done' && payload.query_id === current.answered ? current : null;
+ // A cover can arrive after the user typed on, before the next search went out: it still belongs to the kept answer, so
+ // going back to that query shows it. Only the answer on screen changes the page.
+ const entry = shown || [...searchCache.entries()]
+  .find(([key, kept]) => key.startsWith(payload.source + '\u0000') && kept.answered === payload.query_id)?.[1];
+ if (!entry) return;
  for (const cover of payload.covers.slice(0, MAX_RESULTS)) {
   const path = artPath(cover?.art_url), track = entry.tracks[cover?.index];
   if (!path || !track) continue;
   entry.art[cover.index] = path;
   artArrived(path);
+  if (!shown) continue;
   const id = scSearchId(track.identity?.soundCloud), s = Lib.songs.get(id);
   if (!s) continue;
   s.art = path;

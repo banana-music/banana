@@ -363,6 +363,15 @@ test('a late SoundCloud answer merges below the artist\'s own songs instead of r
  const html=resultsHtml('inoqx',CAT([...soundcloud,...apple],artists),6);
  assert.deepEqual([...html.matchAll(/class="findRow"[^>]*data-song="([^"]+)"/g)].map(m=>m[1]),['a1','sc5','a2','a3'],'the Songs section on All keeps the artist\'s songs');
 });
+test('an artist whose name holds a separator still counts as the artist the query names',()=>{
+ const songs=[
+  S('dc1','AC/DC','Fan Uploads','',30,'soundcloud'),
+  S('dc2','Thunderstruck','AC/DC','The Razors Edge',10),
+  S('dc3','Shout','Earth, Wind & Fire','',8),
+ ];
+ assert.deepEqual(search(CAT(songs),'AC/DC','all').songs.map(s=>s.id),['dc2','dc1'],'the whole credit equals the query');
+ assert.ok(search(CAT(songs),'Earth, Wind & Fire','all').songs.find(s=>s.id==='dc3').byArtist);
+});
 test('creditNames splits an artist credit into its names',()=>{
  assert.deepEqual(creditNames('inoqx & molly'),['inoqx','molly']);
  assert.deepEqual(creditNames('hxvvxn, inoqx'),['hxvvxn','inoqx']);

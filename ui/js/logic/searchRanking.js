@@ -198,7 +198,9 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0]) {
   const localExact = (name, src) => src === 'local' && normalize(name) === qNorm;
   // The query names an artist when its whole free text equals one of a song's credited names.
   const freeNorm = queryWords.join(' ');
-  const byQueryArtist = (artist) => !!freeNorm && creditNames(artist).includes(freeNorm);
+  // The whole credit counts too, so a name with a separator in it (AC/DC, Earth, Wind & Fire) is still the artist.
+  const byQueryArtist = (artist) => !!freeNorm
+    && (normalize(artist || '') === freeNorm || creditNames(artist).includes(freeNorm));
 
   const scored = catalog.songs.filter(ok).filter((s) => byFields('song', s)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
