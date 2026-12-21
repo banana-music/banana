@@ -89,6 +89,12 @@
 .findTop .findArt{width:112px;margin:0!important}
 .findTop strong{font:700 32px/1.2 var(--display);margin:18px 0 8px}
 .findTop .findMeta{font-size:14px;gap:8px}
+.findTop:has(>.findMeta){display:flex;flex-direction:column;justify-content:center;padding:24px 92px 24px 24px}
+.findTop:has(>.findMeta) .findOpen{height:auto;padding:0}
+/* Stretch the card target underneath the credits, leaving only artist names above it. */
+.findTop:has(>.findMeta) .findOpen::after{content:"";position:absolute;inset:0}
+.findTop .findMeta .textlink{position:relative;color:var(--text);vertical-align:top}
+.findTop .findMeta .textlink:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 .findTop .findMeta>b{font-weight:700}
 .findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}
 .findTop .findHeart{position:absolute;top:22px;right:22px;width:36px;height:36px;background:var(--hover);z-index:1}

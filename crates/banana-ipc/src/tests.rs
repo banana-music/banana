@@ -3526,6 +3526,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         covers: vec![crate::ProviderCover {
             index: 0,
             art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+            of: None,
         }],
     };
     assert_eq!(
