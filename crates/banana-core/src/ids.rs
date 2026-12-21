@@ -185,11 +185,85 @@ impl fmt::Display for LocalId {
     }
 }
 
+/// Longest id an add-on may give one of its tracks, in bytes.
+pub const MAX_ADDON_TRACK_ID_BYTES: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("not an add-on track")]
+pub struct AddonTrackError;
+
+/// A track of an add-on's source, such as Spotify: the source, and the add-on's own id for the track. It plays only
+/// through an add-on that plays that source.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "RawAddonTrackRef", into = "RawAddonTrackRef")]
+pub struct AddonTrackRef {
+    source: String,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAddonTrackRef {
+    source: String,
+    id: String,
+}
+
+impl AddonTrackRef {
+    /// `source` is a lowercase letter, then 1 to 23 lowercase letters or digits. The sources Banana serves itself
+    /// (`apple`, `local`, `soundcloud`) have identities of their own and are refused. `id` is 1 to
+    /// [`MAX_ADDON_TRACK_ID_BYTES`] bytes of letters, digits and `:._/-`.
+    pub fn new(source: &str, id: &str) -> Result<Self, AddonTrackError> {
+        let bytes = source.as_bytes();
+        let source_ok = (2..=24).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && !matches!(source, "apple" | "local" | "soundcloud");
+        let id_ok = (1..=MAX_ADDON_TRACK_ID_BYTES).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":._/-".contains(&b));
+        if !(source_ok && id_ok) {
+            return Err(AddonTrackError);
+        }
+        Ok(Self {
+            source: source.to_owned(),
+            id: id.to_owned(),
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl TryFrom<RawAddonTrackRef> for AddonTrackRef {
+    type Error = AddonTrackError;
+
+    fn try_from(raw: RawAddonTrackRef) -> Result<Self, AddonTrackError> {
+        Self::new(&raw.source, &raw.id)
+    }
+}
+
+impl From<AddonTrackRef> for RawAddonTrackRef {
+    fn from(track: AddonTrackRef) -> Self {
+        Self {
+            source: track.source,
+            id: track.id,
+        }
+    }
+}
+
 /// How a recording is identified for overlap checks.
 /// Rule: `Catalog` whenever Apple supplies a catalog ID (including library
 /// items that map to the catalog); `LibraryUpload` only when it does not.
 /// Never constructed from titles, artists, durations or row numbers.
-/// JSON uses the keys `catalog`, `libraryUpload`, `local`, and `soundCloud`.
+/// JSON uses the keys `catalog`, `libraryUpload`, `local`, `soundCloud` and `addon`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrackIdentity {
@@ -197,6 +271,7 @@ pub enum TrackIdentity {
     LibraryUpload(LibraryId),
     Local(LocalId),
     SoundCloud(crate::soundcloud::Permalink),
+    Addon(AddonTrackRef),
 }
 
 impl TrackIdentity {
@@ -207,6 +282,64 @@ impl TrackIdentity {
             (Some(c), _) => Some(Self::Catalog(c)),
             (None, Some(l)) => Some(Self::LibraryUpload(l)),
             (None, None) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod addon_track_tests {
+    use super::*;
+
+    #[test]
+    fn an_add_on_track_keeps_its_source_and_id_on_the_wire() {
+        let identity = TrackIdentity::Addon(
+            AddonTrackRef::new("spotify", "spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap(),
+        );
+        let json = serde_json::to_string(&identity).unwrap();
+        assert_eq!(
+            json,
+            r#"{"addon":{"source":"spotify","id":"spotify:track:4uLU6hMCjMI75M1A2tKUQC"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<TrackIdentity>(&json).unwrap(),
+            identity
+        );
+    }
+
+    #[test]
+    fn a_source_banana_serves_itself_and_a_malformed_part_are_refused() {
+        let long_id = "a".repeat(MAX_ADDON_TRACK_ID_BYTES);
+        assert!(AddonTrackRef::new("spotify", &long_id).is_ok());
+        assert!(AddonTrackRef::new("s2", "a._/-:").is_ok());
+        for (source, id) in [
+            ("soundcloud", "1"),
+            ("apple", "1"),
+            ("local", "1"),
+            ("s", "1"),
+            ("Spotify", "1"),
+            ("2fm", "1"),
+            ("spot-ify", "1"),
+            ("abcdefghijklmnopqrstuvwxy", "1"),
+            ("spotify", ""),
+            ("spotify", "a b"),
+            ("spotify", "a?b"),
+            ("spotify", &format!("{long_id}a")),
+        ] {
+            assert_eq!(
+                AddonTrackRef::new(source, id),
+                Err(AddonTrackError),
+                "{source} {id}"
+            );
+        }
+        for json in [
+            r#"{"addon":{"source":"soundcloud","id":"1"}}"#,
+            r#"{"addon":{"source":"spotify","id":"1","url":"x"}}"#,
+            r#"{"addon":{"source":"spotify"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<TrackIdentity>(json).is_err(),
+                "{json}"
+            );
         }
     }
 }
