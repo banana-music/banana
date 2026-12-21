@@ -984,3 +984,59 @@ mod settings_wiring {
         assert_eq!(store.read().unwrap(), None);
     }
 }
+
+#[test]
+fn the_core_reports_the_spotify_sign_in_window_once_per_change() {
+    use crate::core_thread::{CoreEvent, SignInWindowInfo, sync_sign_in_window};
+
+    let info = |url: &str| {
+        Some(SignInWindowInfo {
+            url: url.to_owned(),
+            code: Some("ABCD-1234".to_owned()),
+        })
+    };
+    let mut shown = None;
+    let events = std::cell::RefCell::new(Vec::new());
+    let mut sink = |event: CoreEvent| {
+        events.borrow_mut().push(event);
+        true
+    };
+    assert!(sync_sign_in_window(
+        info("https://www.spotify.com/pair?code=ABCD-1234"),
+        &mut shown,
+        &mut sink
+    ));
+    // The same waiting state again emits nothing, so polling never reopens the window.
+    assert!(sync_sign_in_window(
+        info("https://www.spotify.com/pair?code=ABCD-1234"),
+        &mut shown,
+        &mut sink
+    ));
+    {
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            CoreEvent::SignInWindow(Some(window))
+                if window.url == "https://www.spotify.com/pair?code=ABCD-1234"
+                    && window.code.as_deref() == Some("ABCD-1234")
+        ));
+    }
+    // Signed in, cancelled, timed out or failed all arrive here as None and close the window once.
+    assert!(sync_sign_in_window(None, &mut shown, &mut sink));
+    assert!(sync_sign_in_window(None, &mut shown, &mut sink));
+    {
+        let events = events.borrow();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[1], CoreEvent::SignInWindow(None)));
+    }
+    assert!(sync_sign_in_window(
+        info("https://accounts.spotify.com/oauth2/device/verify"),
+        &mut shown,
+        &mut sink
+    ));
+    assert_eq!(events.borrow().len(), 3);
+    // A closed sink stops the core loop on the next change.
+    let mut closed = |_event: CoreEvent| false;
+    assert!(!sync_sign_in_window(None, &mut shown, &mut closed));
+}

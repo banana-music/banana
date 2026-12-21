@@ -14,9 +14,10 @@ export function artistLinkHtml(s) {
  if (s.artistId) return '<button class="textlink" data-act="go" data-route="artist" data-id="' + esc(s.artistId) + '">' + esc(artistName(s)) + '</button>';
  const credits = appleCredits(s);
  if (credits.length && artistName(s)) return creditSegments(artistName(s), credits).map(p => p.id ? appleLink(p.id, p.text) : esc(p.text)).join('');
- if (s.sc && canProviderBrowse('soundcloud') && artistName(s)) {
-  const ref = scArtistFromTrack(s.sc.link);
+ if (s.sc && artistName(s)) {
+  const ref = canProviderBrowse('soundcloud') ? scArtistFromTrack(s.sc.link) : null;
   if (ref) return '<button class="textlink" data-act="go" data-route="scArtist" data-id="' + esc(ref) + '" data-artist-name="' + esc(artistName(s)) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud">' + esc(artistName(s)) + '</button>';
+  return '<span data-artist-name="' + esc(artistName(s)) + '" data-artist-source="soundcloud">' + esc(artistName(s)) + '</span>';
  }
  return esc(artistName(s));
 }

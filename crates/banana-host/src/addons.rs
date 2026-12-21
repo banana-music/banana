@@ -52,6 +52,8 @@ pub enum AddonRequest {
     Account { id: String, sign_in: bool },
     /// Open the sign-in link a running add-on gave.
     OpenSignIn { id: String },
+    /// Debug builds only: look for newer releases of the installed official add-ons now.
+    CheckUpdates,
     /// Settings opened: look for added or removed add-ons and send the list.
     Refresh,
 }

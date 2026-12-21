@@ -1,5 +1,5 @@
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, confirmUninstallAddon, installAddon, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderCollection, requestUninstallAddon, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, providerCollectionState, requestProviderArtist, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -79,7 +79,7 @@ document.addEventListener('focusin', e => {
 });
 document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -172,9 +172,10 @@ document.addEventListener('click', e => {
   case 'accountSignIn': providerAccountAction(service, 'signIn', e.isTrusted); break;
   case 'accountRetry': providerAccountAction(service, 'retry', e.isTrusted); break;
   case 'accountConnect': providerAccountAction(service, 'connect', e.isTrusted); break;
-  case 'toggleAddon': if (b?.dataset?.addon) toggleAddon(b.dataset.addon, b.getAttribute('aria-checked') !== 'true'); break;
+  case 'turnOnAddon': if (b?.dataset?.addon) toggleAddon(b.dataset.addon, true); break;
+  case 'addonMore': if (b?.dataset?.addon) openAddonMore(b, b.dataset.addon); break;
+  case 'checkAddonUpdates': checkAddonUpdates(); break;
   case 'installAddon': if (b?.dataset?.addon) installAddon(b.dataset.addon); break;
-  case 'uninstallAddon': if (b?.dataset?.addon) requestUninstallAddon(b.dataset.addon); break;
   case 'confirmUninstallAddon': if (b?.dataset?.addon) confirmUninstallAddon(b.dataset.addon); break;
   case 'cancelUninstallAddon': cancelUninstallAddon(); break;
   case 'addonSignIn': if (b?.dataset?.addon) addonSignIn(b.dataset.addon, e.isTrusted); break;
