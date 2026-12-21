@@ -66,26 +66,26 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.equal(S.cur.song, 'sc.5');
   renderNP();
   const np = env.el('#np').innerHTML;
-  assert.ok(np.includes('From SoundCloud, uploaded by ' + ESCAPED), 'uploader credit, escaped');
+  const npMain = np.slice(0, np.indexOf('class="uplist"'));
+  const escaped = ESCAPED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(npMain, new RegExp('<div class="sub ellipsis"><span data-artist-name="' + escaped + '" data-artist-source="soundcloud">' + escaped + '</span></div>'), 'uploader appears in the artist line, escaped, as an artist menu target');
+  assert.ok(!np.includes('From SoundCloud, uploaded by'), 'redundant credit sentence is removed');
+  assert.ok(!np.includes('class="scby"'), 'removed sentence class is absent');
   assert.ok(!np.includes('<img src=x'), 'host text never becomes markup');
-  assert.ok(np.includes('>Open on SoundCloud</a>'), 'a plain link to the original page');
+  assert.ok(!np.includes('Open on SoundCloud'), 'no visible Open on SoundCloud link in Now playing');
   assert.ok(np.includes('src="' + ART + '"'), 'artwork comes from the local art route');
-  assert.ok(!np.includes('data-act="like"'), 'no like for an item outside the library');
-  for (const a of links(np)) {
-    assert.match(a, / target="_blank" rel="noopener noreferrer"/, a);
-    assert.match(a, /href="https:\/\/soundcloud\.com\/(?:artist\/track|curator\/song)"/, a);
-  }
-  assert.deepEqual(hrefs(np), [TRACK, TRACK, SONG], 'Now playing: logo and text link; Up next: the row logo');
-  assert.match(np, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"[^>]*aria-label="Open Song by Curator on SoundCloud"/);
-  assert.match(np, /<span class="scby">From SoundCloud, uploaded by /, 'the credit sentence is not an ellipsis span');
+  assert.ok(!np.includes('data-act="like"'), 'the panel has no heart for any song; the bar has it');
+  assert.deepEqual(links(np), [], 'Now playing and Up next keep SoundCloud logos non-clickable');
+  assert.deepEqual(hrefs(np), []);
+  assert.match(np, /<span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud"><svg class="scmark"/);
   assert.match(np, /<img class="logo-dark" alt="" src="\/img\/soundcloud-logo-white\.png"/);
   assert.match(np, /<img class="logo-light" alt="" src="\/img\/soundcloud-logo-black\.png"/);
   const bar = nowHtml(song(S.cur.song));
   assert.ok(bar.includes(ESCAPED), 'the bar keeps the uploader');
-  assert.deepEqual(hrefs(bar), [TRACK], 'the bar links the logo to the work');
+  assert.deepEqual(hrefs(bar), [], 'the bar logo is non-clickable');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><a class="sclogo sclogo-bar"[^>]*>.*<\/a><\/div><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
 });
 
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
@@ -97,7 +97,7 @@ test('SoundCloud credit markup reuses no layout class', () => {
   const shared = new Set(['ellipsis', 'tl', 'ar', 'db', 'warn', 'textlink', 'mini', 'now', 'un', 'nowin', 'nowfix', 'art', 'tx', 'upbtn', 'uprow', 'upend', 'upside', 'upgrip', 'upact', 'nptitle', 'sub', 'bigart', 'npwarn', 'open', 'barcover', 'coverarrow', 'up', 'sleepbtn', 'sleepon', 'sleepleft']);
   const markup = [env.el('#np').innerHTML, nowHtml(song(S.cur.song)), sc.linkPanel(TRACK)].join('');
   const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/)).filter(Boolean));
-  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'nphbtns', 'iconbtn', 'blank', 'npblank', 'heart'].includes(c));
+  const odd = [...used].filter(c => !shared.has(c) && !/^(?:sc|logo-)/.test(c) && !['h3', 'pagehead', 'sec', 'sr', 'btn', 'primary', 'rule', 'uphead', 'linkbtn', 'uplist', 'nphead', 'nphbtns', 'iconbtn', 'blank', 'npblank', 'heart', 'hburst'].includes(c));
   assert.deepEqual(odd, []);
   assert.ok(!used.has('bar') && !used.has('row'), 'no player-bar or row class on credit markup');
 });
@@ -110,19 +110,21 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   const reason = esc("SoundCloud couldn't play this");
   // Up next: the uploader stays above the reason, the logo links the work, Retry stays available.
   const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
-  assert.match(row, /<span class="ar ellipsis db">Uploader B<\/span><span class="ar warn ellipsis db">/);
+  assert.match(row, /<span class="ar ellipsis db"><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
   assert.ok(row.includes(reason));
-  assert.match(row, /class="sclogo sclogo-row" href="https:\/\/soundcloud\.com\/curator\/song"/);
+  assert.match(row, /<span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud">/);
   assert.match(row, /data-act="retryU" data-key="15">Retry/);
-  // Now playing: the credit sentence and both links stay with the warning.
-  assert.ok(np.includes('From SoundCloud, uploaded by Uploader A'));
-  assert.ok(np.includes('>Open on SoundCloud</a>'));
+  // Now playing: the uploader stays in the artist line once, and the logo stays non-clickable.
+  const npTop = np.slice(0, np.indexOf('class="uplist"'));
+  assert.equal(npTop.split('>Uploader A<').length - 1, 1, 'Uploader A appears once in artist line');
+  assert.ok(!np.includes('From SoundCloud, uploaded by'));
+  assert.ok(!np.includes('Open on SoundCloud'));
   assert.ok(np.includes('class="npwarn"'));
-  // The bar: uploader beside the reason, logo still linked.
+  // The bar: uploader beside the reason, logo non-clickable.
   const bar = nowHtml(song(S.cur.song));
-  assert.match(bar, /<div class="ar ellipsis">Uploader A · <span class="warn">/);
+  assert.match(bar, /<div class="ar ellipsis"><span data-artist-name="Uploader A" data-artist-source="soundcloud">Uploader A<\/span> · <span class="warn">/);
   assert.ok(bar.includes(reason));
-  assert.deepEqual(hrefs(bar), [TRACK]);
+  assert.deepEqual(hrefs(bar), []);
   assert.match(bar, /data-act="retryU" data-key="14">Retry/);
 });
 
@@ -142,7 +144,7 @@ test('remote artwork and malformed links from a snapshot never reach markup', ()
   const np = env.el('#np').innerHTML;
   assert.ok(!np.includes('sndcdn'), 'the page only loads same-origin artwork');
   assert.ok(!np.includes('javascript:'));
-  assert.deepEqual([...new Set(hrefs(np))], [TRACK]);
+  assert.deepEqual([...new Set(hrefs(np))], []);
   snapshot(entry(9, 'https://evil.test/a/b'));
   assert.notEqual(S.cur.song, 'sc.9', 'a malformed identity is not treated as SoundCloud');
   assert.equal(song(S.cur.song).sc, undefined);

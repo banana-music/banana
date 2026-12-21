@@ -351,6 +351,14 @@ impl Router {
                     })
                     .collect()
             }
+            AppleEvent::ArtistPictures(pictures) => {
+                let known = &mut self.apple.artist_pictures;
+                if known.len() + pictures.len() > MAX_ARTIST_PICTURES {
+                    known.clear();
+                }
+                known.extend(pictures);
+                Vec::new()
+            }
             AppleEvent::SearchFailed { query_id, busy } => {
                 if !self.take_search_request(query_id) {
                     return Vec::new();

@@ -64,6 +64,9 @@ pub const ARTIST_ART_PAGES: usize = 8;
 /// Songs per `appleTrackArtists` message. Six credits with long names per song keep ten songs well inside one frame.
 pub const TRACK_ARTISTS_PER_MESSAGE: usize = 10;
 
+/// Songs whose artist's picture is remembered. Past this the memory starts over.
+const MAX_ARTIST_PICTURES: usize = 1024;
+
 /// Work for the Apple worker, in order.
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
@@ -205,6 +208,8 @@ pub enum AppleEvent {
     /// The credited artists of some songs, as `(song, artists)` in Apple's order. Only songs the router knows are passed
     /// on, and every artist passed on may be opened.
     TrackArtists(Vec<(CatalogId, Vec<AppleArtistCredit>)>),
+    /// The public address of a picture of the first artist of some songs, as `(song, address)`.
+    ArtistPictures(Vec<(CatalogId, String)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
     Account(AppleAccount),
@@ -288,6 +293,8 @@ pub(super) struct Apple {
     /// The artists the page may open, and the order to forget them in.
     artists: HashSet<CatalogId>,
     artist_order: VecDeque<CatalogId>,
+    /// The address of a picture of each song's first artist (see `Router::artist_picture`).
+    pub(super) artist_pictures: HashMap<CatalogId, String>,
     /// Searches the page made that no answer has settled yet, oldest first. Results or a failure are accepted only for a search
     /// in here, once, so a search an earlier account started cannot name songs or artists to the next one.
     search_requests: VecDeque<u32>,

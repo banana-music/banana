@@ -54,6 +54,7 @@ fn an_apple_item_right_after_a_playing_soundcloud_item_is_checked_before_it_play
             duration_ms: None,
         },
         thumbnail_url: None,
+        placement: Default::default(),
     }));
     command(&mut router, Command::TogglePlay);
     apple_players(&mut router);
@@ -103,6 +104,7 @@ fn a_mixed_queue_routes_soundcloud_apple_and_local_to_their_own_engines() {
             duration_ms: None,
         },
         thumbnail_url: None,
+        placement: Default::default(),
     }));
     command(&mut router, Command::TogglePlay);
     // Then an Apple item and a local item behind it.

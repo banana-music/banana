@@ -31,14 +31,14 @@ mod desktop {
     use banana_core::player::PlayerCommand;
     use banana_desktop::soundcloud::{WidgetEvent, WidgetTransport};
     use banana_desktop::{
-        addons::{Addons, launch::SandboxLauncher},
+        addons::{Addons, covers::Covers, launch::SandboxLauncher},
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
             IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
-        core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
+        core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         media::SystemMediaControls,
@@ -47,6 +47,7 @@ mod desktop {
             APP_ICON_ORDINAL, EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute,
             close_action, route_tray,
         },
+        spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
         tray::Tray,
@@ -131,6 +132,10 @@ mod desktop {
         PickFolder(Vec<String>),
         /// A credit link the page asked to open; already passed `config::external_link`.
         OpenLink(String),
+        /// An add-on's sign-in link the user asked to open.
+        OpenSignIn(String),
+        /// Open the Spotify add-on's own sign-in window on the waiting address, or close it when that sign-in ended.
+        SignInWindow(Option<SignInWindowInfo>),
     }
 
     /// Opens a checked SoundCloud link in the user's default browser, never in a
@@ -139,11 +144,9 @@ mod desktop {
         let Some(link) = config::external_link(link) else {
             return;
         };
-        let now = Instant::now();
-        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+        if !link_allowed_now(last) {
             return;
         }
-        *last = Some(now);
         // explorer.exe hands an https URL to the default browser. The path is
         // absolute so PATH cannot pick another program, and the link is one
         // argument made of URL-safe ASCII only.
@@ -162,6 +165,32 @@ mod desktop {
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
+        }
+    }
+
+    /// Whether another link may open now, at most one a second.
+    fn link_allowed_now(last: &mut Option<Instant>) -> bool {
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    /// Opens an add-on's sign-in link in the default browser. The add-on chose the address, so it is checked again here:
+    /// HTTPS only, plain URL characters and a normal host name. It goes to the shell directly, because explorer.exe does
+    /// not pass a query string through reliably.
+    fn open_sign_in(link: &str, last: &mut Option<Instant>) {
+        if !banana_addon::is_sign_in_url(link) || !link_allowed_now(last) {
+            return;
+        }
+        // Held for the same reason as in `open_link`.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_https_url(link);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("sign-in link open failed");
         }
     }
 
@@ -615,6 +644,7 @@ mod desktop {
         // SoundCloud artwork lives in memory only and shares the one art route
         // with the library's cached files.
         let soundcloud_art = Arc::new(MemoryArt::default());
+        let addon_art = Arc::clone(&soundcloud_art);
         let core_proxy = proxy.clone();
         let (core, worker) = CoreHandle::spawn_desktop(
             MODE,
@@ -635,6 +665,8 @@ mod desktop {
                             media_keys,
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
+                        CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -721,12 +753,13 @@ mod desktop {
         let mut hidden = false;
         // When a credit link last opened in the browser.
         let mut last_link: Option<Instant> = None;
+        // The Spotify add-on's sign-in window while it is open. Its own WebView2 profile is removed when it closes.
+        let mut sign_in_window: Option<spotify_signin::SignInWindow> = None;
         // Handed to the core thread when the page first loads, so add-ons start after the window is up.
-        let mut addons = Some(Box::new(Addons::new(
-            &app_dir,
-            Box::new(SandboxLauncher),
-            view.core.addon_sink(),
-        )));
+        let mut addons = Some(Box::new(
+            Addons::new(&app_dir, Box::new(SandboxLauncher), view.core.addon_sink())
+                .with_covers(Covers::new(addon_art)),
+        ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
@@ -925,6 +958,45 @@ mod desktop {
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenSignIn(link)) => {
+                    open_sign_in(&link, &mut last_link);
+                }
+                Event::UserEvent(UserEvent::SignInWindow(window)) => {
+                    match window {
+                        Some(info) if sign_in_window.is_none() => {
+                            match spotify_signin::SignInWindow::open(
+                                target,
+                                &app_dir,
+                                &info.url,
+                                info.code.as_deref(),
+                            ) {
+                                Ok(opened) => sign_in_window = Some(opened),
+                                Err(error) => {
+                                    // The window could not open: fall back to the system browser with the same waiting
+                                    // address, the same path Open link used. A refused address is never auto-opened.
+                                    let _ = spotify_signin::clear_profile_dir(&app_dir);
+                                    log(&format!(
+                                        "spotify sign-in window unavailable reason={error:?}"
+                                    ));
+                                    if spotify_signin::opens_in_browser_on_failure(error) {
+                                        open_sign_in(&info.url, &mut last_link);
+                                    }
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(opened) = sign_in_window.take()
+                                && let Err(error) = opened.close_and_clear_profile()
+                            {
+                                log(&format!(
+                                    "spotify sign-in profile cleanup failed kind={:?}",
+                                    error.kind()
+                                ));
+                            }
+                        }
+                    }
+                }
                 Event::UserEvent(UserEvent::MediaKey(key)) => {
                     let action = view
                         .media
@@ -936,21 +1008,51 @@ mod desktop {
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Resized(size),
-                    ..
-                } => view.resize(size),
-                Event::WindowEvent {
-                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
                     ..
                 } => {
-                    view.resize(*new_inner_size);
+                    if window_id == view.window.id() {
+                        view.resize(size);
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::ScaleFactorChanged { new_inner_size, .. },
+                    window_id,
+                    ..
+                } => {
+                    if window_id == view.window.id() {
+                        view.resize(*new_inner_size);
+                    }
                 }
                 Event::WindowEvent {
                     event: WindowEvent::Focused(true),
+                    window_id,
                     ..
                 } => {
-                    if let Some(webview) = &view.webview {
+                    if window_id == view.window.id()
+                        && let Some(webview) = &view.webview
+                    {
                         let _ = webview.focus();
                     }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
+                } if sign_in_window
+                    .as_ref()
+                    .is_some_and(|opened| opened.window_id() == window_id) =>
+                {
+                    // Closing the window by hand cancels the waiting sign-in; the add-on drops its side on sign-out.
+                    if let Some(opened) = sign_in_window.take()
+                        && let Err(error) = opened.close_and_clear_profile()
+                    {
+                        log(&format!(
+                            "spotify sign-in profile cleanup failed kind={:?}",
+                            error.kind()
+                        ));
+                    }
+                    let _ = view.core.send(CoreMsg::SignInWindowClosed);
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -973,6 +1075,10 @@ mod desktop {
             }
         });
 
+        // A sign-in window still open at exit closes and takes its own profile folder with it.
+        if let Some(opened) = sign_in_window.take() {
+            let _ = opened.close_and_clear_profile();
+        }
         let _ = view.core.shutdown();
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and

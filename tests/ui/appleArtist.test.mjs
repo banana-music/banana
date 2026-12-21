@@ -222,7 +222,7 @@ test('a hostile artist name is text, and the link of a library or SoundCloud son
   assert.ok(html.includes(ESCAPED) && !html.includes(BAD));
   assert.equal(artistLinkHtml({ apple: true, appleArtists: one, artistName: '' }), '', 'no name, no link');
   assert.equal(artistLinkHtml({ apple: true, artistName: 'Plain' }), 'Plain');
-  assert.equal(artistLinkHtml({ sc: {}, appleArtists: one, artistName: 'Uploader' }), 'Uploader', 'only an Apple song links an Apple artist');
+  assert.equal(artistLinkHtml({ sc: {}, appleArtists: one, artistName: 'Uploader' }), '<span data-artist-name="Uploader" data-artist-source="soundcloud">Uploader</span>', 'only an Apple song links an Apple artist; a SoundCloud uploader is a menu target, not a link');
   assert.equal(artistLinkHtml(null), '');
   LOCAL();
   onBridge({ op: 'library', payload: localLibrary([{ id: 'al.one', size: 2 }]) });

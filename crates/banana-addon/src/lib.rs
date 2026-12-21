@@ -7,6 +7,7 @@
 //! It never starts a process. `banana-desktop` does that, inside an AppContainer from `banana-win32`. The page never
 //! sees an add-on's own data: only [`AddonView`] and tracks built and cleaned here. See `docs/addons.md`.
 
+mod browse;
 mod catalog;
 mod discover;
 mod manifest;
@@ -19,6 +20,12 @@ mod catalog_tests;
 #[cfg(test)]
 mod tests;
 
+pub use browse::{
+    AddonArtist, AddonCollection, AddonCollectionSummary, CollectionKind, MAX_COLLECTIONS,
+    MAX_REF_BYTES, ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView,
+    canonical_soundcloud_set, canonical_soundcloud_user, is_browse_ref, to_artist_view,
+    to_collection_summary_view, to_collection_view,
+};
 pub use catalog::{
     CATALOG, INDEX_ASSET, IndexError, MAX_INDEX_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES,
     MAX_PACKAGE_FILES, Official, PUBLIC_KEY, PackageFile, PackageIndex, SIGNATURE_ASSET,
@@ -26,7 +33,8 @@ pub use catalog::{
     latest_release_url, official, open_index,
 };
 pub use discover::{
-    Discovered, MAX_ADDONS, MAX_EXECUTABLE_BYTES, Problem, discover, executable_path, hash_file,
+    Discovered, MAX_ADDONS, MAX_EXECUTABLE_BYTES, Problem, discover, executable_path,
+    folder_digest, hash_file, package_digest,
 };
 pub use manifest::{
     Capability, Kind, MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, ManifestError, Provider, SCHEMA,
@@ -34,11 +42,12 @@ pub use manifest::{
 };
 pub use protocol::{
     AccountAction, AccountNeed, AddonMessage, ErrorCode, FrameError, FrameReader, HostMessage,
-    MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_TO_ADDON, MAX_TRACKS, PROTOCOL,
-    encode_frame, write_message,
+    MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_SEARCH_ARTISTS,
+    MAX_SEARCH_COLLECTIONS, MAX_TO_ADDON, MAX_TRACKS, MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState,
+    encode_frame, is_sign_in_url, write_message,
 };
 pub use store::{
-    AddonState, AddonView, Check, ENABLED_FILE, Enabled, MAX_ENABLED_BYTES, Removed, catalog_view,
-    view,
+    AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,
+    MAX_ENABLED_BYTES, Release, Removed, catalog_view, view,
 };
 pub use track::{AddonTrack, to_track_meta};

@@ -1,34 +1,35 @@
-import {addonsGroupHtml, clearAddonNotices, clearUninstallConfirm} from '../addons.js';
+import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
 import {appleCardHtml, appleConnected, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, BIT_DEPTHS, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
-import {H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
+import {addonSong, H, HOST_KEYS, Lib, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
-import {closeMenu} from '../ui/menu.js';
+import {closeMenu, seatMenu} from '../ui/menu.js';
+import {integrationsHtml, resetDiscordPreview} from './integrations.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
- ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['system', 'System']
+ ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['integrations', 'Integrations'], ['system', 'System']
 ];
 export let settingsTab = 'playback';
 let openedOnce = false;
 // A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
 // An older host takes none of them, so each shows what the app really does and cannot be changed.
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
-export const LOCK_NOTE = 'Not adjustable in the demo yet.';
+export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // Banana does not do this yet, so it shows what it really does and cannot be changed.
-export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {value: false, note: 'Not available yet.'}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -36,7 +37,7 @@ const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'bo
    while a song from Apple Music or SoundCloud is current, because that audio never passes through Banana, and in the demo,
    which plays no sound. Each lock says why; a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
-const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : null; };
+const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
  const lock = soundLock(soundOf(), streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
@@ -58,7 +59,7 @@ function crossfadeLock(k, lock) {
    never passes through Banana), and bit depth only in exclusive mode, because in shared mode the Windows mixer decides it. */
 export const QUALITY_KEYS = ['exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const SOUNDCLOUD_LOCK_NOTE = 'Not used for SoundCloud.';
-export const SHARED_DEPTH_NOTE = 'Used in exclusive mode. In shared mode the Windows mixer works in 32-bit float and does not say what it sends to the device.';
+export const SHARED_DEPTH_NOTE = 'Exclusive mode only.';
 const qualityOf = () => (H.settings?.audioOutput?.quality && hasOp('setSetting')) ? H.settings.audioOutput.quality : null;
 function qualityLock(k, q) {
  const apple = appleLocks(k);
@@ -67,14 +68,18 @@ function qualityLock(k, q) {
  if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
  return null;
 }
+/* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
+   off they show the saved choices and cannot be changed. */
+const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
  // While an Apple Music song is current, the local-only settings are locked for it and say why.
  if (k === 'outputDevice' && H.settings?.audioOutput && hasOp('setSetting')) return null;
  const apple = appleLocks(k);
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
- if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rate selection is coming in a later update.'};
+ if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rates coming later.'};
  if (k === 'preferEmbedded') return artworkLock();
  if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  if (k === 'discord') {
@@ -96,7 +101,7 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : own(DISCORD_CHOICES, k) ? H.settings.discordCard[DISCORD_CHOICES[k][0]] : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
 const describe = (k, desc) => { const lock = lockOf(k); return lock ? [desc, lock.note].filter(Boolean).join(' ') : desc; };
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
@@ -123,7 +128,7 @@ function accountRowsHtml() {
    const off = !canAct;
    if (a.status === 'connected') return accountRow(id, 'Connected as ' + (a.account || 'your account') + ' ' + MIDDLE_DOT + ' ' + plural(servicePlaylistCount(id), 'playlist', 'playlists'), 'accountDisconnect', 'Disconnect', off);
    if (a.status === 'syncFailed') return accountRow(id, 'Couldn\'t sync. Sign in again to bring your playlists back.', 'accountSignIn', 'Sign in again', off);
-   return accountRow(id, off ? 'Not connected. Connecting this service is coming in a later update.' : 'Not connected', 'accountConnect', 'Connect', off);
+   return accountRow(id, off ? 'Not connected. Coming later.' : 'Not connected', 'accountConnect', 'Connect', off);
   }).join('');
  }
  const rows = [];
@@ -136,7 +141,9 @@ function accountRowsHtml() {
    rows.push(accountRow('apple', 'Not connected', 'accountConnect', 'Connect'));
   }
  }
- for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Connecting this service is coming in a later update.', 'accountConnect', 'Connect', !providerHost));
+ // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.
+ if (hasOp('installAddon')) rows.push(addonRowsHtml());
+ else for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Coming later.', 'accountConnect', 'Connect', !providerHost));
  return rows.join('');
 }
 function crossfadeLengthRow() {
@@ -144,14 +151,18 @@ function crossfadeLengthRow() {
  const attrs = (locked || idle ? ' disabled' : '') + (locked ? ' data-locked="true"' : '');
  return row('crossfadeSec', 'Crossfade length', '', '<div class="rng"><input type="range" min="' + CROSSFADE_MIN + '" max="' + CROSSFADE_MAX + '" step="1" data-set="crossfadeSec" value="' + v + '" aria-labelledby="lbl-crossfadeSec"' + attrs + '><output id="xfOut">' + v + ' s</output></div>', locked || idle ? 'off' : '');
 }
-export const PLAY_FROM_NOTE = 'When a song is on more than one service, Banana plays it from this one. If the song isn\'t on it, Banana goes down this list.';
+export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one.';
 /* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
    the chosen one. It is the page's own setting, saved with the others, and search follows it at once. */
 function playFromHtml() {
  // Apple Music is listed only while Banana has it, as everywhere else. Without it the check sits on the service songs
  // really play from: the next one down the list.
- const shown = PLAY_FROM.filter(id => id !== 'apple' || appleOn());
+ // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
+ // choice is never rewritten for that; the check just sits on the first service left.
+ const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
+ // With one choice left (this computer) there is nothing to pick, so the card is not drawn.
+ if (shown.length < 2) return '';
  const cur = [saved, ...PLAY_FROM].find(id => shown.includes(id));
  const rows = shown.map(id => {
   const s = sources.find(x => x.id === id), on = id === cur;
@@ -164,7 +175,7 @@ function appVersionLabel() {
  return version ? 'Banana ' + version : 'Browser preview';
 }
 
-const NORMALIZATION_NOTE = 'Evens out loudness between songs with the ReplayGain or Sound Check tags in your files, and by measuring files that have none. Track puts every song at the same level. Album keeps the differences inside an album.';
+const NORMALIZATION_NOTE = 'Evens out loudness between songs. Track matches every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply.
  const line = isLocked('normalization') ? '' : loudnessLine(soundOf());
@@ -173,7 +184,7 @@ function normalizationRow() {
 // Ten sliders, one per band, each from -12 to +12 decibels in half-decibel steps. A slider that moves switches to Custom.
 function eqBandsRow() {
  const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
- const d = describe('eqBands', 'Drag a band up or down. Moving a band switches the preset to Custom.');
+ const d = describe('eqBands', 'Moving a band switches to Custom.');
  const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
  return '<div class="srow eqrow' + (off ? ' off' : '') + '"><div class="l"><div class="lt" id="lbl-eqBands">Bands</div><div class="ld" id="dsc-eqBands">' + d + '</div></div><div class="eqgrid" role="group" aria-labelledby="lbl-eqBands" aria-describedby="dsc-eqBands">' + cols + '</div></div>';
 }
@@ -182,26 +193,26 @@ export function sectionHtml(id) {
  switch (id) {
   case 'accounts': return group('Music services', [accountRowsHtml()]) + playFromHtml() + group('Playlists', [
    seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
-  ]) + addonsGroupHtml();
+  ]);
   case 'playback': return group('Between songs', [
-   sw('gapless', 'Gapless playback', 'No silence between tracks, for live albums and DJ mixes.'),
-   sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next. SoundCloud links have no autoplay source.'),
-   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next, for songs from your folders. Off by default.'),
+   sw('gapless', 'Gapless playback', 'No silence between tracks.'),
+   sw('autoplay', 'Autoplay', 'When the last song in the queue starts, adds similar songs to Up next.'),
+   sw('crossfade', 'Crossfade', 'Fades the end of one song into the next, for songs from your folders.'),
    crossfadeLengthRow()
   ]) + group('Volume', [
    normalizationRow(),
-   sw('resume', 'Resume where you left off', 'Reopen Banana with the local song you were playing, paused at the same second, and your local Up next. ' + (appleOn() ? 'Apple Music and SoundCloud songs are' : 'SoundCloud songs are') + ' not saved, so they do not come back.')
+   sw('resume', 'Resume where you left off', 'Reopens your local song and Up next where you left off.')
   ]);
   case 'audio': return group('Output', [
-   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files. Switches devices while you listen. If paused, it switches when you resume.' : '', outputDevices()),
+   pick('outputDevice', 'Output device', H.settings?.audioOutput ? 'For local files; switches while playing.' : '', outputDevices()),
    sw('exclusive', 'Exclusive mode', qualityOf() ? EXCLUSIVE_NOTE : ''),
    audioPathRow()
   ]) + group('Format', [
-   seg('sampleRate', 'Sample rate', qualityOf() ? 'Match source opens the device at each file\'s own rate when the device takes it, and otherwise at the device\'s rate. A fixed rate makes Banana resample every file that differs.' : 'Local playback matches the source rate when the device can open a stream at that rate.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
-   seg('bitDepth', 'Bit depth', qualityOf() ? 'Match source uses the file\'s own depth, or a wider one, which loses nothing. If the device does not take a choice, Banana uses the closest one it does and says so above.' : '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
-   seg('resampler', 'Resampler quality', 'Used only when the file and the device rates differ.' + (qualityOf() ? ' Best uses more processor time. A change applies at once.' : ''), [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
+   seg('sampleRate', 'Sample rate', qualityOf() ? 'Matches each file\'s rate when possible; fixed rates resample.' : 'Matches the file rate when supported.', [['source', 'Match source'], ['44100', '44.1 kHz'], ['48000', '48 kHz'], ['96000', '96 kHz'], ['192000', '192 kHz']]),
+   seg('bitDepth', 'Bit depth', qualityOf() ? 'Matches the file depth or widens it without loss.' : '', [['source', 'Match source'], ['16', '16-bit'], ['24', '24-bit'], ['32f', '32-bit float']]),
+   seg('resampler', 'Resampler quality', 'Used when file and device rates differ.', [['fast', 'Fast'], ['balanced', 'Balanced'], ['best', 'Best']])
   ]) + group('Sound', [
-   sw('eq', 'Equalizer', 'Ten bands from 31 Hz to 16 kHz, for the music in your library.'),
+   sw('eq', 'Equalizer', 'Ten bands, 31 Hz to 16 kHz, for local files.'),
    pick('eqPreset', 'Preset', '', EQ_PRESETS),
    eqBandsRow()
   ]);
@@ -216,37 +227,37 @@ export function sectionHtml(id) {
    return '<section class="sgroup" aria-label="Music folders"><h3>Music folders</h3><div class="scard">' + folders.map((f, i) => '<div class="srow folder"><div class="l"><div class="lt ellipsis">' + esc(f.path) + '</div>' + (f.songs != null ? '<div class="ld">' + plural(+f.songs, 'song', 'songs') + '</div>' : '') + '</div>' + (canRemove ? '<button class="btn ghost" data-act="removeFolder" data-index="' + i + '" aria-label="' + esc('Remove ' + f.path) + '"' + (scanning ? ' disabled' : '') + '>Remove</button>' : i === 0 ? '<span class="val">Main</span>' : '') + '</div>').join('') +
     row('addFolder', 'Add a folder', esc((demo ? 'Add a folder to play your own music. ' : '') + formats), addBtn) + '</div></section>' +
     group('Scanning', [
-     sw('watchFolders', 'Watch folders for changes', 'Adds, updates and removes songs when files in your music folders change.'),
-     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses the cover inside the file before cover.jpg. Changing it reads your folders again.'),
+     sw('watchFolders', 'Watch folders for changes', 'Updates your library when folder files change.'),
+     sw('preferEmbedded', 'Prefer embedded artwork', 'Uses embedded art before cover.jpg; rescans on change.'),
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
   }
   case 'appearance': {
    const z = cleanZoom(valueOf('zoom'));
-   const zoom = row('zoom', 'Zoom', 'Preview app size while this panel stays in place.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
+   const zoom = row('zoom', 'Zoom', 'Scales the app while this panel stays put.', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
    return group('Look', [
     seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
-    seg('accent', 'Accent color', 'From album art tints buttons with the colors of what is playing.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
+    seg('accent', 'Accent color', 'Uses colors from the current cover.', [['banana', 'Banana yellow'], ['art', 'From album art']]),
     zoom
    ]) + group('Layout and motion', [
-   sw('showNowPlaying', 'Show Now playing panel', 'The right panel with the cover and Up next.'),
-   sw('reduceMotion', 'Reduce animations', 'Turns off hover lifts, fades and the playing bars animation. Banana also follows your system setting.')
+   sw('showNowPlaying', 'Show Now playing panel', 'Cover and Up next sidebar.'),
+   sw('reduceMotion', 'Reduce animations', 'Turns off lifts, fades, and playing bars.')
   ]);
   }
   case 'shortcuts': {
    const groups = shortcutGroups(isMacPlatform()).map(g => group(g.title, g.items.map(it => row('sc-' + it.id, it.label, it.desc, keysHtml(it.keys)))));
    return group('Shortcut sheet', [
-    row('scSheet', 'Keyboard shortcut sheet', 'Open the full list without leaving what you are doing. Press ? or use this button.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
-   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Play, pause and skip from your keyboard even when Banana is in the background.')]);
+    row('scSheet', 'Keyboard shortcut sheet', 'Press ? to open the shortcut list.', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
+   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', 'Control playback from the background.')]);
   }
+  case 'integrations': return integrationsHtml();
   case 'system': return group('Window', [
-   sw('openAtStartup', 'Open Banana when Windows starts', 'Starts Banana by itself when you sign in to Windows.'),
-   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window leaves the music on.'),
-   sw('discord', 'Show what I am playing on Discord', 'Shares the current song over Discord\'s local app connection when Discord is running.')
+   sw('openAtStartup', 'Open Banana when Windows starts', 'Launch when you sign in to Windows.'),
+   sw('keepInTray', 'Keep playing in the tray when closed', 'Closing the window keeps music playing.')
   ]) + group('About', [
    sw('autoUpdate', 'Check for updates automatically', ''),
    row('version', 'Version', '', '<span class="val">' + esc(appVersionLabel()) + '</span>'),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Artwork from your music files. It is read again on the next scan.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
+   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>')
   ]);
  }
  return '';
@@ -262,7 +273,7 @@ export function outputDevices() {
  }
  return list;
 }
-export const EXCLUSIVE_NOTE = 'For local files. While a song plays, Banana takes the output device for itself, so Windows neither mixes nor converts the sound. Other apps on that device go silent until you pause or the music stops, and the Windows volume does not apply, only Banana\'s. If Windows refuses, Banana plays in shared mode and says why below.';
+export const EXCLUSIVE_NOTE = 'Takes the output device for local files; other apps go silent until paused.';
 /* Why Windows did not give exclusive mode, as the path line says it. */
 export const REFUSAL_TEXT = {
  notAllowed: 'Windows does not let apps take this device. Turn on "Allow applications to take exclusive control" in the device\'s Sound properties to use it',
@@ -294,7 +305,7 @@ function audioPathRow() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
  const p = audio.path;
- if (!p) return row('outputPath', 'Local playback format', 'Play a local file to see its source and output formats.', '');
+ if (!p) return row('outputPath', 'Local playback format', 'Play a local file to see its format.', '');
  const exclusive = p.mode === 'exclusive';
  const parts = ['Source ' + kHz(p.sourceRate) + (p.sourceBits ? ' ' + p.sourceBits + '-bit' : '') + ', output stream ' + kHz(p.streamRate) +
   (exclusive ? (p.streamFloat ? ' 32-bit float' : p.streamBits ? ' ' + p.streamBits + '-bit' : '') : '') + '.'];
@@ -315,15 +326,19 @@ export function renderSettings(focusTab) {
  const d = $('#settings');
  const title = SECTIONS.find(s => s[0] === settingsTab)[1];
  const scroll = d.querySelector('.sbody') ? d.querySelector('.sbody').scrollTop : 0;
+ // A menu opened over Settings lives inside the dialog; the redraw below would delete it.
+ const menu = $('#menu'), seated = !!menu && typeof d.contains === 'function' && d.contains(menu) && typeof d.removeChild === 'function';
+ if (seated) d.removeChild(menu);
  d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div><div class="foot">Settings are auto-saved.</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
+ if (seated) seatMenu(menu);
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
  $$('#settings input[type=range]:not(.eqrange)').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
  if (focusTab) $('#tab-' + settingsTab).focus();
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); $('#tab-' + settingsTab).focus(); }
 export function closeSettings() { clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 export function refreshSettings() {
@@ -338,6 +353,12 @@ export function refreshSettings() {
 // Page settings apply at once and stay in this window; the host's own settings go through setSetting only.
 export function setSetting(k, v) {
  if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return store.settings; }
+ // The Discord card is the host's too: one choice goes out, and the answer redraws the window.
+ if (own(DISCORD_CHOICES, k)) {
+  const [name, values] = DISCORD_CHOICES[k];
+  if (values.includes(v) && !isLocked(k)) send('setSetting', {key: 'discordCard', value: {[name]: v}});
+  return store.settings;
+ }
  // The output choices go to the host, which answers with its settings; the page keeps no copy of them.
  if (QUALITY_KEYS.includes(k) && qualityOf()) {
   const ok = k === 'exclusive' ? typeof v === 'boolean' : (k === 'sampleRate' ? SAMPLE_RATES : k === 'bitDepth' ? BIT_DEPTHS : RESAMPLERS).includes(v);
@@ -437,7 +458,7 @@ export function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
  if (SOUND_KEYS.includes(k)) { soundControl(b); return; }
- if (QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
+ if (own(DISCORD_CHOICES, k) || QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
  if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
@@ -446,6 +467,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { bandEnd(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

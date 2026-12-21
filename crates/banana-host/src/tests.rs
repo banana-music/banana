@@ -2091,7 +2091,8 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
                 banana_core::ids::TrackIdentity::Catalog(id) => id.as_str(),
                 identity @ (banana_core::ids::TrackIdentity::LibraryUpload(_)
                 | banana_core::ids::TrackIdentity::Local(_)
-                | banana_core::ids::TrackIdentity::SoundCloud(_)) => {
+                | banana_core::ids::TrackIdentity::SoundCloud(_)
+                | banana_core::ids::TrackIdentity::Addon(_)) => {
                     panic!("unexpected identity: {identity:?}")
                 }
             })
@@ -2128,6 +2129,9 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "preferEmbedded": true,
                 "watchFolders": false,
                 "discord": false,
+                "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
+                                "memberName": "song", "whenPaused": "show", "cover": true,
+                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -2561,6 +2565,37 @@ fn output_quality_choices_are_saved_shown_and_handed_to_the_native_engine_only()
 }
 
 #[test]
+fn the_discord_card_is_saved_once_per_change_and_only_in_a_build_with_discord() {
+    let change = |value: &str| {
+        let payload = format!(r#"{{"key":"discordCard","value":{value}}}"#);
+        wire("ui", 60, "setSetting", &payload)
+    };
+    let mut router = Router::new(HostMode::Demo);
+    let hide = change(r#"{"whenPaused":"hide"}"#);
+    let locked = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(locked["discordCard"]["whenPaused"], "show");
+    assert!(router.take_prefs_to_save().is_none());
+
+    router.enable_discord();
+    let settings = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(settings["discordCard"]["whenPaused"], "hide");
+    assert_eq!(settings["discordCard"]["cover"], true);
+    // The switch itself is a choice of its own.
+    assert_eq!(settings["discord"], false);
+    let saved = router.take_prefs_to_save().expect("saved");
+    router.handle(Sender::Ui, &hide);
+    assert!(router.take_prefs_to_save().is_none());
+
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.enable_discord();
+    restarted.set_preferences(saved.clone());
+    assert_eq!(
+        restarted.settings_snapshot().discord_card,
+        saved.discord_card
+    );
+}
+
+#[test]
 fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one() {
     use banana_host::AddonRequest;
     let search = wire(
@@ -2611,6 +2646,26 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
     );
     assert!(router.take_addon_requests().is_empty());
 
+    let catalog = wire(
+        "ui",
+        90,
+        "providerSearchCatalog",
+        r#"{"source":"soundcloud","query":"inoqx"}"#,
+    );
+    assert_eq!(
+        error_code(&plain.handle(Sender::Ui, &catalog)),
+        Some(IpcError::NotAllowed)
+    );
+    assert!(router.handle(Sender::Ui, &catalog).is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![AddonRequest::SearchCatalog {
+            query_id: 90,
+            source: "soundcloud".into(),
+            query: "inoqx".into(),
+        }]
+    );
+
     let install = wire("ui", 73, "installAddon", r#"{"id":"soundcloud-web"}"#);
     let uninstall = wire("ui", 74, "uninstallAddon", r#"{"id":"my-addon"}"#);
     for frame in [&install, &uninstall] {
@@ -2632,4 +2687,181 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             },
         ]
     );
+
+    let sign_in = wire(
+        "ui",
+        75,
+        "addonAccount",
+        r#"{"id":"spotify-librespot","action":"signIn"}"#,
+    );
+    let sign_out = wire(
+        "ui",
+        76,
+        "addonAccount",
+        r#"{"id":"spotify-librespot","action":"signOut"}"#,
+    );
+    let open = wire("ui", 77, "openAddonSignIn", r#"{"id":"spotify-librespot"}"#);
+    let check = wire("ui", 78, "checkAddonUpdates", "{}");
+    for frame in [&sign_in, &sign_out, &open, &check] {
+        assert_eq!(
+            error_code(&plain.handle(Sender::Ui, frame)),
+            Some(IpcError::NotAllowed)
+        );
+        assert!(router.handle(Sender::Ui, frame).is_empty());
+    }
+    assert!(plain.take_addon_requests().is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![
+            AddonRequest::Account {
+                id: "spotify-librespot".into(),
+                sign_in: true
+            },
+            AddonRequest::Account {
+                id: "spotify-librespot".into(),
+                sign_in: false
+            },
+            AddonRequest::OpenSignIn {
+                id: "spotify-librespot".into()
+            },
+            AddonRequest::CheckUpdates,
+        ]
+    );
+}
+
+/// Until an add-on can play them, a page cannot queue an add-on's track: not even in the modes that accept other page
+/// identities.
+#[test]
+fn page_commands_cannot_play_an_add_on_identity() {
+    use banana_core::ids::{AddonTrackRef, TrackIdentity};
+    use banana_core::track::TrackMeta;
+
+    let track = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Song".to_owned().into(),
+        artist: "Artist".to_owned().into(),
+        album: None,
+        duration_ms: None,
+    };
+    for mode in [HostMode::Demo, HostMode::HeadlessTest, HostMode::Local] {
+        let mut router = Router::new(mode);
+        for command in [
+            Command::PlayNow {
+                track: track.clone(),
+                origin: Origin::Pick,
+            },
+            Command::PlayNext {
+                track: track.clone(),
+            },
+            Command::AddToEnd {
+                track: track.clone(),
+            },
+        ] {
+            let out = router.relay(Inbound::Command(command));
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [banana_ipc::Outbound::Error {
+                        code: IpcError::NotAllowed
+                    }]
+                ),
+                "{mode:?}: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        player::{PlayerReport, UnavailableReason},
+        track::TrackMeta,
+    };
+    let found = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Night Drive".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let claimed = TrackMeta {
+        title: "Not what the add-on said".to_owned().into(),
+        ..found.clone()
+    };
+    let play = |track: &TrackMeta| {
+        Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: banana_core::queue::Origin::Pick,
+        })
+    };
+
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    // The supervisor first learns the volume in use.
+    assert!(matches!(
+        router.take_addon_commands()[..],
+        [PlayerCommand::SetVolume { .. }]
+    ));
+    router.allow_addon_tracks(&[Outbound::ProviderSearchResults {
+        source: "spotify".into(),
+        query_id: 1,
+        tracks: vec![found.clone()],
+        failed: false,
+    }]);
+    router.relay(play(&claimed));
+    let current = |router: &Router| match router.snapshot() {
+        QueueSnapshot::Open {
+            current: Some(current),
+            playing,
+            ..
+        } => (current, playing),
+        other => panic!("expected a current entry, got {other:?}"),
+    };
+    let (view, playing) = current(&router);
+    assert_eq!(view.entry.track, found, "the router's copy, not the page's");
+    assert!(!playing, "not playing before the add-on starts");
+
+    let commands = router.take_addon_commands();
+    let Some(PlayerCommand::LoadWindow(window)) = commands
+        .iter()
+        .find(|command| matches!(command, PlayerCommand::LoadWindow(_)))
+    else {
+        panic!("expected an add-on load, got {commands:?}");
+    };
+    let entry = window.current.as_ref().unwrap().entry;
+    assert!(window.playing);
+    router.report_addon(PlayerReport::Accepted {
+        rev: window.rev,
+        entry,
+    });
+    router.report_addon(PlayerReport::Started { entry });
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 3000,
+    });
+    assert!(current(&router).1);
+
+    // Transport goes to the add-on, not the engine.
+    router.relay(Inbound::Command(Command::TogglePlay));
+    assert_eq!(router.take_addon_commands(), [PlayerCommand::Pause]);
+    // A report about another entry is stale.
+    router.report_addon(PlayerReport::Ended {
+        entry: banana_core::ids::EntryId::from_raw(entry.get() + 100),
+    });
+    assert_eq!(current(&router).0.entry.id, entry);
+
+    router.report_addon(PlayerReport::Failed {
+        entry,
+        reason: UnavailableReason::AddonUnavailable,
+    });
+    assert_eq!(router.take_addon_commands(), [PlayerCommand::ResetSession]);
+    assert!(matches!(
+        current(&router).0.availability,
+        banana_core::player::Availability::Unavailable {
+            reason: UnavailableReason::AddonUnavailable
+        }
+    ));
 }

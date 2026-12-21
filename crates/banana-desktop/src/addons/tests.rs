@@ -1,6 +1,10 @@
 use super::*;
-use banana_addon::{AddonView, MANIFEST_FILE};
+use banana_addon::{AccountState, AccountView, AddonView, MANIFEST_FILE};
+use banana_core::ids::EntryId;
 use banana_core::ids::TrackIdentity;
+use banana_core::player::{
+    PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
+};
 use banana_store::MemoryPrefsBackend;
 use serde_json::{Value, json};
 use std::{
@@ -46,7 +50,8 @@ fn silent(_: &Value) -> Vec<Value> {
 fn greedy(message: &Value) -> Vec<Value> {
     match message["type"].as_str() {
         Some("hello") => {
-            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+            // The manifest does not list `resolve`.
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "resolve"]})]
         }
         _ => Vec::new(),
     }
@@ -208,7 +213,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "account", "play"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -340,7 +345,7 @@ impl Harness {
 
 fn list(out: &[Outbound]) -> Option<&[AddonView]> {
     out.iter().rev().find_map(|message| match message {
-        Outbound::Addons { addons } => Some(addons.as_slice()),
+        Outbound::Addons { addons, .. } => Some(addons.as_slice()),
         _ => None,
     })
 }
@@ -438,6 +443,206 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         &tracks[0].identity,
         TrackIdentity::SoundCloud(link) if link.as_str() == "https://soundcloud.com/uploader/night-drive"
     ));
+}
+
+/// Lets add-on `id` list `catalogSearch` in its `hello`, as the manifest of a release that finds artists would.
+fn allow_catalog_search(harness: &Harness, id: &str) {
+    let path = harness.folder(id).join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["provider"]["capabilities"] = json!(["search", "catalogSearch"]);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// A running add-on `id` with `catalogSearch`.
+fn catalog_harness(id: &'static str, behavior: Behavior) -> Harness {
+    let mut harness = Harness::new(id, &[(id, "soundcloud", behavior)]);
+    allow_catalog_search(&harness, id);
+    harness.addons.start(harness.now);
+    harness.switch(id, true);
+    harness.until(has_state(id, AddonState::On));
+    harness
+}
+
+fn ask_catalog(harness: &mut Harness, query_id: u32, query: &str) -> Vec<Outbound> {
+    harness.request(AddonRequest::SearchCatalog {
+        query_id,
+        source: "soundcloud".into(),
+        query: query.into(),
+    })
+}
+
+/// The answers to catalog requests: query id, failed, and how many artists and collections.
+fn catalogs(out: &[Outbound]) -> Vec<(u32, bool, usize, usize)> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchCatalog {
+                query_id,
+                failed,
+                artists,
+                collections,
+                ..
+            } => Some((*query_id, *failed, artists.len(), collections.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hello_catalog() -> Value {
+    json!({"type": "hello", "protocol": 1, "capabilities": ["search", "catalogSearch"]})
+}
+
+fn one_track(message: &Value) -> Value {
+    json!({"type": "results", "id": message["id"],
+        "tracks": [{"id": "sc-1", "title": "HIT IT", "artist": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx/hit-it", "durationMs": 146000,
+            "artworkUrl": "https://i1.sndcdn.com/artworks-song-large.jpg"}]})
+}
+
+/// Answers searches with a track, and catalog requests with three artists (one with a page address that is not a
+/// SoundCloud profile) and an album.
+fn finds_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        Some("catalogSearch") if message["query"] == "broken" => {
+            vec![json!({"type": "error", "id": message["id"], "code": "offline"})]
+        }
+        Some("catalogSearch") => vec![json!({"type": "catalog", "id": message["id"],
+        "artists": [
+            {"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+             "avatarUrl": "https://i1.sndcdn.com/avatars-abc-large.jpg", "description": "Long profile text",
+             "location": "Somewhere", "followersCount": 1200, "trackCount": 40, "verified": false},
+            {"id": "soundcloud:users:8", "name": "Elsewhere", "permalink": "https://evil.example/inoqx"},
+            {"id": "soundcloud:users:9", "name": "inoqx archive", "permalink": "https://soundcloud.com/inoqx-archive"}
+        ],
+        "collections": [
+            {"id": "soundcloud:playlists:3", "title": "LOST FILES", "kind": "album", "artist": "inoqx",
+             "permalink": "https://soundcloud.com/inoqx/sets/lost-files", "releaseYear": "2025", "trackCount": 8,
+             "artworkUrl": "https://i1.sndcdn.com/artworks-lost-large.jpg"}
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers every search, and never a catalog request.
+fn slow_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => vec![one_track(message)],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers a search for the tracks with artists.
+fn crossed_catalog(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![hello_catalog()],
+        Some("search") => {
+            vec![json!({"type": "catalog", "id": message["id"], "artists": [], "collections": []})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_catalog_request_brings_checked_artists_and_collections_and_their_covers_to_the_page() {
+    let mut harness = catalog_harness("catalog", finds_catalog);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    assert!(ask_catalog(&mut harness, 9, "inoqx").is_empty());
+    let out = harness.until(|out| all_covers(out, 9).len() == 2);
+    let Some(Outbound::ProviderSearchCatalog {
+        artists,
+        collections,
+        failed: false,
+        ..
+    }) = out.first()
+    else {
+        panic!("expected a catalog, got {out:?}");
+    };
+    // The artist whose page is not a SoundCloud profile is left out; the others keep their order.
+    let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["inoqx", "inoqx archive"]);
+    assert_eq!(artists[0].permalink, "https://soundcloud.com/inoqx");
+    assert_eq!(
+        (artists[0].followers_count, artists[0].track_count),
+        (Some(1200), Some(40))
+    );
+    // No profile text on a result card.
+    assert_eq!(
+        (&artists[0].description, &artists[0].location),
+        (&None, &None)
+    );
+    assert_eq!(collections.len(), 1);
+    assert_eq!(
+        collections[0].permalink,
+        "https://soundcloud.com/inoqx/sets/lost-files"
+    );
+    // Each cover names its list, and the page never sees a picture's remote address.
+    let mut places: Vec<_> = all_covers(&out, 9)
+        .iter()
+        .map(|cover| (cover.of == Some(CoverOf::Artist), cover.index))
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, [(false, 0), (true, 0)]);
+    let page = serde_json::to_string(&out).unwrap();
+    assert!(!page.contains("sndcdn"), "{page}");
+
+    // An error answer fails that request alone.
+    assert!(ask_catalog(&mut harness, 10, "broken").is_empty());
+    let out = harness.until(|out| !catalogs(out).is_empty());
+    assert_eq!(catalogs(&out), [(10, true, 0, 0)]);
+    assert!(harness.search(11, "broken").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(11, false, 1)]);
+}
+
+#[test]
+fn searches_never_wait_for_a_catalog_request_and_only_the_newest_one_waits_its_turn() {
+    let mut harness = catalog_harness("slowcat", slow_catalog);
+    assert!(ask_catalog(&mut harness, 1, "ino").is_empty());
+    // The add-on never answers the catalog request, and search after search is still sent and answered at once.
+    for query_id in [2, 3, 4, 5, 6] {
+        assert!(harness.search(query_id, "inoqx").is_empty());
+        let out = harness.until(|out| !results(out).is_empty());
+        assert_eq!(results(&out), [(query_id, false, 1)]);
+        assert!(catalogs(&out).is_empty());
+    }
+    // Typing on: one is out, the newest waits, and the one it replaces is answered as failed.
+    assert!(ask_catalog(&mut harness, 7, "inoq").is_empty());
+    assert_eq!(
+        catalogs(&ask_catalog(&mut harness, 8, "inoqx")),
+        [(7, true, 0, 0)]
+    );
+    let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
+    assert_eq!(catalogs(&out), [(1, true, 0, 0)]);
+    // The waiting one then went out and is still open when the add-on is turned off.
+    assert_eq!(
+        catalogs(&harness.switch("slowcat", false)),
+        [(8, true, 0, 0)]
+    );
+}
+
+#[test]
+fn an_add_on_without_catalog_search_is_never_asked_and_a_crossed_answer_stops_one_with_it() {
+    let mut harness = Harness::new("plain", &[("plain", "soundcloud", hello_search)]);
+    harness.addons.start(harness.now);
+    harness.switch("plain", true);
+    harness.until(has_state("plain", AddonState::On));
+    assert_eq!(
+        catalogs(&ask_catalog(&mut harness, 1, "q")),
+        [(1, true, 0, 0)]
+    );
+    assert!(harness.search(2, "q").is_empty());
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(2, false, 1)]);
+
+    let mut harness = catalog_harness("crosscat", crossed_catalog);
+    assert!(harness.search(3, "q").is_empty());
+    let out = harness.until(has_state("crosscat", AddonState::Failed));
+    assert_eq!(results(&out), [(3, true, 0)]);
 }
 
 #[test]
@@ -700,28 +905,101 @@ fn an_answer_to_a_request_never_sent_stops_the_add_on_and_fails_its_requests() {
 }
 
 #[test]
-fn requests_time_out_and_only_four_are_out_at_once_with_the_newest_waiting() {
+fn requests_time_out_and_one_search_is_out_at_once_with_the_newest_waiting() {
     let mut harness = Harness::new("busy", &[("busy", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
     harness.switch("busy", true);
     harness.until(has_state("busy", AddonState::On));
-    for query_id in 1..=4 {
-        assert!(harness.search(query_id, "q").is_empty());
-    }
-    assert!(harness.search(5, "q").is_empty());
+    assert!(harness.search(1, "i").is_empty());
+    // Typing on: the add-on answers in turn, so later searches wait instead of queueing behind each other in it.
+    assert!(harness.search(2, "in").is_empty());
     // A newer search replaces the one that was waiting; the replaced one is answered as failed.
-    assert_eq!(results(&harness.search(6, "q")), [(5, true, 0)]);
+    assert_eq!(results(&harness.search(3, "ino")), [(2, true, 0)]);
+    assert_eq!(results(&harness.search(4, "inoqx")), [(3, true, 0)]);
 
     let out = harness.addons.tick(harness.now + REQUEST_TIMEOUT);
-    let mut failed = results(&out);
-    failed.sort_unstable();
-    assert_eq!(
-        failed,
-        [(1, true, 0), (2, true, 0), (3, true, 0), (4, true, 0)]
-    );
-    // The waiting search went out once there was room, and times out in its own time.
+    assert_eq!(results(&out), [(1, true, 0)]);
+    // The waiting search went out once the first was answered, and times out in its own time.
     let later = harness.now + REQUEST_TIMEOUT + REQUEST_TIMEOUT;
-    assert_eq!(results(&harness.addons.tick(later)), [(6, true, 0)]);
+    assert_eq!(results(&harness.addons.tick(later)), [(4, true, 0)]);
+}
+
+/// The queries `searches_in_turn` was sent, in order. Only `a_search_answer_sends_the_newest_waiting_search_at_once`
+/// uses it.
+static IN_TURN_QUERIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Answers each search like `hello_search` and notes its query.
+fn searches_in_turn(message: &Value) -> Vec<Value> {
+    if message["type"] == "search" {
+        IN_TURN_QUERIES
+            .lock()
+            .unwrap()
+            .push(message["query"].as_str().unwrap_or_default().to_owned());
+    }
+    hello_search(message)
+}
+
+/// Can search and browse, and never answers either.
+fn search_browse_silent(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_search_answer_sends_the_newest_waiting_search_at_once() {
+    let mut harness = Harness::new("turns", &[("turns", "soundcloud", searches_in_turn)]);
+    harness.addons.start(harness.now);
+    harness.switch("turns", true);
+    harness.until(has_state("turns", AddonState::On));
+    assert!(harness.search(1, "ino").is_empty());
+    assert!(harness.search(2, "inoq").is_empty());
+    assert_eq!(results(&harness.search(3, "inoqx")), [(2, true, 0)]);
+    // The add-on answers the first search; the newest one goes out and is answered too, without a timeout.
+    let out = harness.until(|out| results(out).len() >= 2);
+    assert_eq!(results(&out), [(1, false, 1), (3, false, 1)]);
+    assert_eq!(
+        IN_TURN_QUERIES.lock().unwrap().as_slice(),
+        ["ino", "inoqx"],
+        "the replaced search never reached the add-on"
+    );
+}
+
+#[test]
+fn browse_requests_share_the_four_places_with_the_one_search() {
+    let mut harness = Harness::new("full", &[("full", "soundcloud", search_browse_silent)]);
+    harness.addons.start(harness.now);
+    harness.switch("full", true);
+    harness.until(has_state("full", AddonState::On));
+    assert!(harness.search(1, "q").is_empty());
+    for query_id in 2..=4 {
+        assert!(
+            harness
+                .request(AddonRequest::Artist {
+                    query_id,
+                    source: "soundcloud".into(),
+                    target: format!("https://soundcloud.com/a{query_id}"),
+                })
+                .is_empty()
+        );
+    }
+    // Four are out: a fifth browse request fails at once.
+    let out = harness.request(AddonRequest::Artist {
+        query_id: 5,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/a5".into(),
+    });
+    assert!(out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 5,
+            failed: true,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -828,3 +1106,1303 @@ fn shutdown_ends_every_add_on_within_the_wait() {
 
 #[path = "install_tests.rs"]
 mod install_tests;
+
+fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
+    let answer = match message["type"].as_str() {
+        Some("hello") => {
+            json!({"type": "hello", "protocol": 1, "capabilities": ["search", "account"]})
+        }
+        Some("account") => account(message["id"].as_u64().unwrap()),
+        _ => return Vec::new(),
+    };
+    vec![answer]
+}
+
+const PAIR_URL: &str = "https://accounts.spotify.com/pair?code=ABCD";
+
+fn waiting_answer(id: u64) -> Value {
+    json!({"type": "account", "id": id, "signedIn": false, "authUrl": PAIR_URL, "userCode": "ABCD-1234"})
+}
+
+/// Signed out at first; a sign-in gives a link, and the next question finds the user signed in.
+fn signs_in(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => waiting_answer(id),
+        "status" if id > 1 => {
+            json!({"type": "account", "id": id, "signedIn": true, "display": "Nate"})
+        }
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
+    })
+}
+
+/// The user never finishes signing in.
+fn never_finishes(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => waiting_answer(id),
+        "status" if id > 1 => waiting_answer(id),
+        _ => json!({"type": "account", "id": id, "signedIn": false}),
+    })
+}
+
+fn refuses_sign_in(message: &Value) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match action.as_str() {
+        "signIn" => json!({"type": "error", "id": id, "code": "offline"}),
+        _ => json!({"type": "account", "id": id, "signedIn": false}),
+    })
+}
+
+/// Answers an account question with search results.
+fn crossed(message: &Value) -> Vec<Value> {
+    with_account(
+        message,
+        |id| json!({"type": "results", "id": id, "tracks": []}),
+    )
+}
+
+fn account_of<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
+    list(out)?
+        .iter()
+        .find(|view| view.id == id)?
+        .account
+        .as_ref()
+}
+
+/// An add-on whose manifest allows `account` but whose `hello` leaves it out, as the official SoundCloud add-on does unless
+/// Banana offers its sign-in window.
+#[test]
+fn a_running_add_on_shows_its_hello_capabilities_not_the_manifest_ones() {
+    let mut harness = Harness::new(
+        "hello-caps",
+        &[("soundcloud-web", "soundcloud", hello_search)],
+    );
+    let out = harness.addons.start(harness.now);
+    // Off, the page gets the manifest's list, and no account.
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    assert!(view.capabilities.contains(&Capability::Account));
+    assert!(view.account.is_none());
+
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_state("soundcloud-web", AddonState::On));
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    // On, it gets what the add-on said. Without `account` there is no account to wait for.
+    assert_eq!(view.capabilities, [Capability::Search]);
+    assert!(view.account.is_none());
+
+    // Turned off again, the manifest's list is back and the account stays out.
+    let out = harness.switch("soundcloud-web", false);
+    let view = list(&out)
+        .unwrap()
+        .iter()
+        .find(|v| v.id == "soundcloud-web")
+        .unwrap();
+    assert!(view.capabilities.contains(&Capability::Account));
+    assert!(view.account.is_none());
+}
+
+fn has_account(state: AccountState) -> impl FnMut(&[Outbound]) -> bool {
+    move |out| account_of(out, "soundcloud-web").is_some_and(|account| account.state == state)
+}
+
+/// Turns the add-on on and waits for its first account answer.
+fn signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    let mut harness = Harness::new(tag, &[("soundcloud-web", "soundcloud", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_account(AccountState::SignedOut));
+    (harness, out)
+}
+
+fn ask(harness: &mut Harness, sign_in: bool) -> Vec<Outbound> {
+    harness.request(AddonRequest::Account {
+        id: "soundcloud-web".into(),
+        sign_in,
+    })
+}
+
+fn open_link(harness: &mut Harness) -> Option<String> {
+    assert!(
+        harness
+            .request(AddonRequest::OpenSignIn {
+                id: "soundcloud-web".into(),
+            })
+            .is_empty()
+    );
+    harness.addons.take_sign_in_link()
+}
+
+#[test]
+fn a_sign_in_shows_its_link_opens_it_only_when_asked_and_is_followed_until_signed_in() {
+    let (mut harness, out) = signed_out("sign-in", signs_in);
+    assert_eq!(
+        account_of(&out, "soundcloud-web").unwrap().needs,
+        Some("premium")
+    );
+    assert_eq!(open_link(&mut harness), None);
+
+    ask(&mut harness, true);
+    let out = harness.until(has_account(AccountState::SigningIn));
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(account.url.as_deref(), Some(PAIR_URL));
+    assert_eq!(account.code.as_deref(), Some("ABCD-1234"));
+    // The link waits for the user's click and is taken once.
+    assert_eq!(harness.addons.take_sign_in_link(), None);
+    assert_eq!(open_link(&mut harness).as_deref(), Some(PAIR_URL));
+    assert_eq!(harness.addons.take_sign_in_link(), None);
+
+    // Nothing is asked before the poll is due.
+    harness.addons.tick(harness.now);
+    harness.addons.tick(harness.now + SIGN_IN_POLL);
+    let out = harness.until(has_account(AccountState::SignedIn));
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        account.display.as_ref().map(PlainText::as_str),
+        Some("Nate")
+    );
+    assert_eq!((account.url.as_ref(), account.problem), (None, None));
+    assert_eq!(open_link(&mut harness), None);
+}
+
+#[test]
+fn a_sign_in_nobody_finishes_is_given_up_and_can_be_cancelled() {
+    let (mut harness, _) = signed_out("sign-in-late", never_finishes);
+    ask(&mut harness, true);
+    harness.until(has_account(AccountState::SigningIn));
+
+    let out = ask(&mut harness, false);
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        (account.state, account.url.as_ref(), account.problem),
+        (AccountState::SignedOut, None, None)
+    );
+
+    // A second try, once the sign-out is answered, left alone until it runs out.
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        harness.addons.event(event, harness.now);
+    }
+    ask(&mut harness, true);
+    harness.until(has_account(AccountState::SigningIn));
+    let out = harness.addons.tick(harness.now + SIGN_IN_TIMEOUT);
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(account.state, AccountState::SignedOut);
+    assert_eq!(account.url, None);
+    assert_eq!(account.problem, Some("signInFailed"));
+}
+
+#[test]
+fn a_refused_sign_in_says_so() {
+    let (mut harness, _) = signed_out("sign-in-refused", refuses_sign_in);
+    ask(&mut harness, true);
+    let out = harness.until(|out| {
+        account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
+    });
+    let account = account_of(&out, "soundcloud-web").unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedOut, Some("signInFailed"))
+    );
+}
+
+fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
+    let mut harness = Harness::new(tag, &[(SPOTIFY_ADDON, "spotify", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch(SPOTIFY_ADDON, true);
+    let out = harness.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SignedOut)
+    });
+    (harness, out)
+}
+
+fn ask_spotify(harness: &mut Harness, sign_in: bool) -> Vec<Outbound> {
+    harness.request(AddonRequest::Account {
+        id: SPOTIFY_ADDON.into(),
+        sign_in,
+    })
+}
+
+#[test]
+fn the_spotify_sign_in_window_opens_for_the_official_addon_only_and_its_close_cancels() {
+    let (mut harness, _) = spotify_signed_out("spotify-window", never_finishes);
+    assert_eq!(harness.addons.sign_in_window(), None);
+    ask_spotify(&mut harness, true);
+    harness.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert_eq!(
+        harness.addons.sign_in_window(),
+        Some((PAIR_URL.to_owned(), Some("ABCD-1234".to_owned())))
+    );
+    // Closing Banana's sign-in window cancels the waiting sign-in and drops its address and code.
+    let out = harness.addons.cancel_sign_in_window(harness.now);
+    let account = account_of(&out, SPOTIFY_ADDON).unwrap();
+    assert_eq!(
+        (
+            account.state,
+            account.url.as_ref(),
+            account.code.as_ref(),
+            account.problem
+        ),
+        (AccountState::SignedOut, None, None, None)
+    );
+    assert_eq!(harness.addons.sign_in_window(), None);
+
+    // Any other add-on keeps the browser link flow and never asks Banana for its own window.
+    let (mut other, _) = signed_out("not-spotify-window", never_finishes);
+    ask(&mut other, true);
+    other.until(has_account(AccountState::SigningIn));
+    assert_eq!(other.addons.sign_in_window(), None);
+    assert!(other.addons.cancel_sign_in_window(other.now).is_empty());
+    let out = other.request(AddonRequest::Refresh);
+    assert_eq!(
+        account_of(&out, "soundcloud-web").unwrap().state,
+        AccountState::SigningIn,
+        "the other add-on's waiting sign-in is untouched"
+    );
+}
+
+#[test]
+fn the_spotify_sign_in_window_closes_when_the_addon_reports_signed_in_or_times_out() {
+    let (mut done, _) = spotify_signed_out("spotify-window-done", signs_in);
+    ask_spotify(&mut done, true);
+    done.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    assert!(done.addons.sign_in_window().is_some());
+    done.addons.tick(done.now + SIGN_IN_POLL);
+    let out = done.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SignedIn)
+    });
+    assert_eq!(
+        account_of(&out, SPOTIFY_ADDON)
+            .unwrap()
+            .display
+            .as_ref()
+            .map(PlainText::as_str),
+        Some("Nate")
+    );
+    assert_eq!(done.addons.sign_in_window(), None);
+
+    let (mut timed_out, _) = spotify_signed_out("spotify-window-timeout", never_finishes);
+    ask_spotify(&mut timed_out, true);
+    timed_out.until(|out| {
+        account_of(out, SPOTIFY_ADDON)
+            .is_some_and(|account| account.state == AccountState::SigningIn)
+    });
+    let out = timed_out.addons.tick(timed_out.now + SIGN_IN_TIMEOUT);
+    let account = account_of(&out, SPOTIFY_ADDON).unwrap();
+    assert_eq!(
+        (account.state, account.problem),
+        (AccountState::SignedOut, Some("signInFailed"))
+    );
+    assert_eq!(timed_out.addons.sign_in_window(), None);
+}
+
+#[test]
+fn an_answer_of_the_wrong_kind_stops_the_add_on() {
+    let mut harness = Harness::new("crossed", &[("soundcloud-web", "soundcloud", crossed)]);
+    harness.addons.start(harness.now);
+    harness.switch("soundcloud-web", true);
+    let out = harness.until(has_state("soundcloud-web", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "soundcloud-web"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert_eq!(account_of(&out, "soundcloud-web"), None);
+}
+
+/// Three tracks: one with a cover SoundCloud hosts, one that is left out, and one whose cover is hosted elsewhere, then
+/// one more with a cover.
+fn with_covers(message: &Value) -> Vec<Value> {
+    let track = |n: u32, artist: &str, cover: &str| {
+        json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": artist,
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"), "artworkUrl": cover})
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search"]})],
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            track(0, "Uploader", "https://i1.sndcdn.com/artworks-a-large.jpg"),
+            track(1, " ", "https://i1.sndcdn.com/artworks-b-large.jpg"),
+            track(2, "Uploader", "https://evil.test/artworks-c-large.jpg"),
+            track(3, "Uploader", "https://i1.sndcdn.com/artworks-d-large.png"),
+        ]})],
+        _ => Vec::new(),
+    }
+}
+
+/// The covers told to the page for `query`, as they came.
+fn all_covers(out: &[Outbound], query: u32) -> Vec<&banana_ipc::ProviderCover> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderSearchArt {
+                query_id, covers, ..
+            } if *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The same by place in the results.
+fn covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    all_covers(out, query)
+        .into_iter()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+fn picture(url: &str) -> banana_api::soundcloud::Artwork {
+    banana_api::soundcloud::Artwork {
+        kind: banana_api::soundcloud::ArtworkKind::Jpeg,
+        bytes: url.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn covers_follow_the_results_from_soundcloud_hosts_only_and_are_downloaded_once() {
+    let mut harness = Harness::new("covers", &[("covers", "soundcloud", with_covers)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+
+    assert!(harness.search(1, "q").is_empty());
+    let out = harness.until(|out| covers_of(out, 1).len() == 2);
+    // The results do not wait for a cover, and the places are those of the tracks the page got.
+    assert_eq!(results(&out), [(1, false, 3)]);
+    assert!(matches!(
+        out.first(),
+        Some(Outbound::ProviderSearchResults { .. })
+    ));
+    let covers = covers_of(&out, 1);
+    assert_eq!(covers.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    assert!(covers.values().all(|path| art.holds(path)));
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "https://i1.sndcdn.com/artworks-a-t300x300.jpg",
+            "https://i1.sndcdn.com/artworks-d-t300x300.png",
+        ]
+    );
+
+    // The same search again: the covers held come with the results, and nothing is downloaded.
+    harness.search(2, "q");
+    let out = harness.until(|out| !covers_of(out, 2).is_empty());
+    assert_eq!(covers_of(&out, 2), covers);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    // They are not Apple's, so signing out of Apple Music leaves them.
+    art.clear_thumbs();
+    assert!(covers.values().all(|path| art.holds(path)));
+}
+
+#[test]
+fn a_newer_search_drops_the_covers_of_the_one_before() {
+    let mut harness = Harness::new("covers-old", &[("covers", "soundcloud", with_covers)]);
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            // Every download waits for the test.
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+    harness.search(1, "old");
+    harness.until(|out| !results(out).is_empty());
+    harness.search(2, "new");
+    drop(go);
+    let out = harness.until(|out| covers_of(out, 2).len() == 2);
+    assert!(covers_of(&out, 1).is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let covers = Covers::with_fetch(
+        art,
+        Arc::new(move |url| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    );
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
+    let wanted = |name: &str| {
+        vec![(
+            None,
+            0,
+            format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
+        )]
+    };
+    covers.expect(1);
+    covers.expect(2);
+    // The newer search is answered first, and the older one while its cover downloads.
+    assert!(
+        covers
+            .start("soundcloud", 2, &wanted("new"), &sink)
+            .is_none()
+    );
+    assert!(
+        covers
+            .start("soundcloud", 1, &wanted("old"), &sink)
+            .is_none()
+    );
+    drop(go);
+    let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+    let EventKind::Cover(arrived) = event.kind else {
+        panic!("not a cover");
+    };
+    let out = covers.arrived(arrived);
+    assert_eq!(covers_of(out.as_slice(), 2).len(), 1);
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn a_catalog_request_does_not_drop_the_covers_of_the_songs_nor_a_search_those_of_the_artists() {
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let covers = Covers::with_fetch(
+        Arc::default(),
+        Arc::new(move |url| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    );
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let sink: EventSink = Arc::new(move |event| tell.lock().unwrap().send(event).is_ok());
+    let wanted = |of: Option<CoverOf>, name: &str| {
+        vec![(
+            of,
+            0,
+            format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
+        )]
+    };
+    covers.expect(1);
+    covers.expect_catalog(2);
+    covers.start("soundcloud", 1, &wanted(None, "song"), &sink);
+    covers.start(
+        "soundcloud",
+        2,
+        &wanted(Some(CoverOf::Artist), "artist"),
+        &sink,
+    );
+    drop(go);
+    let mut seen: Vec<_> = (0..2)
+        .map(|_| {
+            let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+            let EventKind::Cover(arrived) = event.kind else {
+                panic!("not a cover");
+            };
+            let out = covers.arrived(arrived);
+            (
+                all_covers(out.as_slice(), 1).len(),
+                all_covers(out.as_slice(), 2).len(),
+            )
+        })
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(0, 1), (1, 0)]);
+}
+
+#[test]
+fn a_cover_that_fails_or_is_too_large_leaves_the_placeholder() {
+    let mut harness = Harness::new("covers-bad", &[("covers", "soundcloud", with_covers)]);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| {
+            if url.contains("artworks-a") {
+                return Err(banana_api::ApiError::Offline);
+            }
+            let mut large = picture(url);
+            large.bytes = vec![0; 256 * 1024 + 1];
+            Ok(large)
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+    harness.search(1, "q");
+    let out = harness.until(|out| !results(out).is_empty());
+    assert_eq!(results(&out), [(1, false, 3)]);
+    // No cover event comes: the download threads end without one.
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+}
+
+fn with_play(message: &Value, play: impl FnOnce(&Value) -> Vec<Value>) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+        }
+        Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            {"id": "spotify:track:abc", "title": "Night Drive", "artist": "Band"}
+        ]})],
+        _ => play(message),
+    }
+}
+
+fn playback(message: &Value, state: &str, position_ms: u64) -> Value {
+    json!({"type": "playback", "id": message["id"], "state": state, "positionMs": position_ms,
+           "durationMs": 200_000})
+}
+
+/// Plays, pauses, resumes and seeks as asked.
+fn player(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => {
+            let at = message["positionMs"].as_u64().unwrap();
+            // An event for an earlier play, which changes nothing.
+            let stale = json!({"type": "playback", "id": message["id"], "state": "playing",
+                               "positionMs": at + 1000, "durationMs": 200_000});
+            vec![playback(message, "playing", at), stale]
+        }
+        Some("pause") => vec![playback(message, "paused", 4000)],
+        Some("resume") => vec![playback(message, "playing", 4000)],
+        Some("seek") => vec![playback(
+            message,
+            "playing",
+            message["positionMs"].as_u64().unwrap(),
+        )],
+        Some("stop") => vec![playback(message, "ended", 0)],
+        _ => Vec::new(),
+    })
+}
+
+fn ends_at_once(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![playback(message, "ended", 0)],
+        _ => Vec::new(),
+    })
+}
+
+fn cannot_play(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![
+            json!({"type": "error", "id": message["id"], "code": "notFound"}),
+            // A second word about the same play is ignored.
+            json!({"type": "error", "id": message["id"], "code": "failed"}),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+fn flood(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => (0..=playback::MAX_EVENTS_PER_SECOND)
+            .map(|n| playback(message, "playing", u64::from(n)))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// Turns the add-on on, searches, and returns the window the router would send for the first result.
+fn loaded(tag: &str, behavior: Behavior, playing: bool) -> (Harness, PlayerWindow) {
+    let mut harness = Harness::new(tag, &[("spotify-librespot", "spotify", behavior)]);
+    harness.addons.start(harness.now);
+    harness.switch("spotify-librespot", true);
+    harness.until(has_state("spotify-librespot", AddonState::On));
+    harness.request(AddonRequest::Search {
+        query_id: 1,
+        source: "spotify".into(),
+        query: "night".into(),
+    });
+    let out = harness.until(|out| !results(out).is_empty());
+    let track = out
+        .into_iter()
+        .find_map(|message| match message {
+            Outbound::ProviderSearchResults { mut tracks, .. } => tracks.pop(),
+            _ => None,
+        })
+        .expect("one track");
+    let window = PlayerWindow {
+        rev: WindowRev(3),
+        current: Some(banana_core::player::WindowSlot {
+            entry: EntryId::from_raw(7),
+            track,
+        }),
+        next: [None, None],
+        playing,
+        position_ms: 0,
+    };
+    (harness, window)
+}
+
+fn command(harness: &mut Harness, command: PlayerCommand) {
+    harness.addons.player(&command, harness.now);
+}
+
+/// Feeds events until `done` holds for the reports collected so far.
+fn reports_until(
+    harness: &mut Harness,
+    done: impl Fn(&[PlayerReport]) -> bool,
+) -> Vec<PlayerReport> {
+    let mut reports = harness.addons.take_reports();
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while !done(&reports) {
+        let left = give_up.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out; got {reports:?}");
+        if let Ok(event) = harness.events.recv_timeout(left) {
+            harness.addons.event(event, harness.now);
+        }
+        reports.extend(harness.addons.take_reports());
+    }
+    reports
+}
+
+const ENTRY: fn() -> EntryId = || EntryId::from_raw(7);
+
+#[test]
+fn an_add_on_plays_pauses_resumes_and_seeks_the_entry_the_router_gave_it() {
+    let (mut harness, window) = loaded("play", player, true);
+    command(
+        &mut harness,
+        PlayerCommand::SetVolume {
+            percent: 40,
+            muted: false,
+        },
+    );
+    command(&mut harness, PlayerCommand::LoadWindow(window.clone()));
+    let entry = ENTRY();
+    let reports = reports_until(&mut harness, |reports| reports.len() >= 5);
+    assert_eq!(
+        reports[..4],
+        [
+            PlayerReport::Accepted {
+                rev: WindowRev(3),
+                entry
+            },
+            PlayerReport::Duration {
+                entry,
+                duration_ms: 200_000
+            },
+            PlayerReport::Started { entry },
+            PlayerReport::Position {
+                entry,
+                position_ms: 0
+            },
+        ]
+    );
+    // A second event for the same play moves the position without starting again.
+    assert_eq!(
+        reports[4],
+        PlayerReport::Position {
+            entry,
+            position_ms: 1000
+        }
+    );
+
+    // The same entry again is only a queue change.
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert!(harness.addons.take_reports().is_empty());
+
+    command(&mut harness, PlayerCommand::Pause);
+    let reports = reports_until(&mut harness, |reports| !reports.is_empty());
+    assert_eq!(
+        reports,
+        [PlayerReport::Paused {
+            entry,
+            position_ms: 4000
+        }]
+    );
+    command(&mut harness, PlayerCommand::Play);
+    let reports = reports_until(&mut harness, |reports| reports.len() >= 2);
+    assert_eq!(reports[0], PlayerReport::Started { entry });
+    command(
+        &mut harness,
+        PlayerCommand::Seek {
+            position_ms: 90_000,
+        },
+    );
+    let reports = reports_until(&mut harness, |reports| !reports.is_empty());
+    assert_eq!(
+        reports,
+        [PlayerReport::Position {
+            entry,
+            position_ms: 90_000
+        }]
+    );
+
+    // The stop's answer is about a play that is over, so it reports nothing and breaks nothing.
+    command(&mut harness, PlayerCommand::ResetSession);
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+    assert!(harness.addons.take_reports().is_empty());
+}
+
+#[test]
+fn a_paused_load_waits_for_play_and_an_add_on_that_goes_away_fails_the_entry() {
+    let (mut harness, window) = loaded("play-paused", player, false);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert!(matches!(
+        harness.addons.take_reports()[..],
+        [PlayerReport::Accepted { .. }]
+    ));
+    assert!(
+        harness
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .is_err(),
+        "nothing was sent"
+    );
+    command(&mut harness, PlayerCommand::Play);
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+
+    harness.switch("spotify-librespot", false);
+    assert!(
+        harness
+            .addons
+            .take_reports()
+            .contains(&PlayerReport::Failed {
+                entry: ENTRY(),
+                reason: UnavailableReason::AddonUnavailable,
+            })
+    );
+}
+
+#[test]
+fn an_add_on_play_ends_or_fails_the_entry() {
+    let failed = PlayerReport::Failed {
+        entry: ENTRY(),
+        reason: UnavailableReason::AddonUnavailable,
+    };
+    let (mut harness, window) = loaded("play-ends", ends_at_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Ended { entry: ENTRY() })
+    });
+
+    let (mut harness, window) = loaded("play-error", cannot_play, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| reports.contains(&failed));
+    while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(300)) {
+        assert!(harness.addons.event(event, harness.now).is_empty());
+    }
+
+    // An add-on that never says anything about a play.
+    let (mut harness, window) = loaded(
+        "play-silent",
+        |message| with_play(message, |_| Vec::new()),
+        true,
+    );
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    harness.addons.take_reports();
+    harness.addons.tick(harness.now + playback::PLAY_TIMEOUT);
+    assert_eq!(harness.addons.take_reports(), std::slice::from_ref(&failed));
+}
+
+#[test]
+fn a_flood_of_playback_events_stops_the_add_on() {
+    let (mut harness, window) = loaded("play-flood", flood, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    let out = harness.until(has_state("spotify-librespot", AddonState::Failed));
+    assert_eq!(
+        state_of(&out, "spotify-librespot"),
+        Some((AddonState::Failed, Some("stopped")))
+    );
+    assert!(
+        harness
+            .addons
+            .take_reports()
+            .contains(&PlayerReport::Failed {
+                entry: ENTRY(),
+                reason: UnavailableReason::AddonUnavailable,
+            })
+    );
+}
+
+#[test]
+fn an_entry_no_running_add_on_can_play_fails_at_once() {
+    let (mut harness, window) = loaded("play-gone", player, true);
+    harness.switch("spotify-librespot", false);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert_eq!(
+        harness.addons.take_reports(),
+        [PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::AddonUnavailable,
+        }]
+    );
+}
+
+#[test]
+fn a_play_that_goes_quiet_after_starting_fails_unless_paused_or_ended() {
+    let failed = PlayerReport::Failed {
+        entry: ENTRY(),
+        reason: UnavailableReason::AddonUnavailable,
+    };
+    let started =
+        |reports: &[PlayerReport]| reports.contains(&PlayerReport::Started { entry: ENTRY() });
+    let quiet = |harness: &mut Harness| {
+        harness.addons.tick(harness.now + playback::PLAY_TIMEOUT);
+        harness.addons.take_reports()
+    };
+
+    let (mut harness, window) = loaded("quiet", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    // Paused, silence is expected. Resumed, it is not.
+    let (mut harness, window) = loaded("quiet-paused", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, started);
+    command(&mut harness, PlayerCommand::Pause);
+    reports_until(&mut harness, |reports| {
+        matches!(reports.last(), Some(PlayerReport::Paused { .. }))
+    });
+    assert!(quiet(&mut harness).is_empty());
+    command(&mut harness, PlayerCommand::Play);
+    assert_eq!(quiet(&mut harness), std::slice::from_ref(&failed));
+
+    let (mut harness, window) = loaded("quiet-ended", ends_at_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Ended { entry: ENTRY() })
+    });
+    assert!(quiet(&mut harness).is_empty());
+}
+
+fn hello_browse(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({
+            "type": "hello",
+            "protocol": 1,
+            "capabilities": ["search", "browse"]
+        })],
+        Some("artist") => vec![json!({
+            "type": "artist",
+            "id": message["id"],
+            "artist": {
+                "id": "soundcloud:users:42",
+                "name": "Uploader",
+                "permalink": "https://www.soundcloud.com/uploader/?si=1",
+                "avatarUrl": "https://i1.sndcdn.com/avatars-42.jpg"
+            },
+            "tracks": [
+                {"id": "sc-1", "title": "Night Drive", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/night-drive", "durationMs": 200000},
+                {"id": "sc-bad", "title": "No Artist", "artist": " ",
+                 "permalink": "https://soundcloud.com/uploader/bad"}
+            ],
+            "collections": [
+                {"id": "soundcloud:playlists:7", "title": "Night EP", "kind": "ep", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/sets/night-ep", "releaseYear": "2025", "trackCount": 4},
+                {"id": "soundcloud:playlists:bad", "title": "Not a set", "kind": "album", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/not-a-set"}
+            ]
+        })],
+        Some("collection") => vec![json!({
+            "type": "collection",
+            "id": message["id"],
+            "collection": {
+                "id": "soundcloud:playlists:7",
+                "title": "Night EP",
+                "kind": "ep",
+                "artist": "Uploader",
+                "artistPermalink": "https://soundcloud.com/uploader/",
+                "permalink": "https://soundcloud.com/uploader/sets/night-ep",
+                "artworkUrl": "https://i1.sndcdn.com/artworks-7.jpg",
+                "releaseYear": "2025",
+                "trackCount": 1
+            },
+            "tracks": [
+                {"id": "sc-1", "title": "Night Drive", "artist": "Uploader",
+                 "permalink": "https://soundcloud.com/uploader/night-drive", "durationMs": 200000}
+            ]
+        })],
+        _ => Vec::new(),
+    }
+}
+
+fn browse_error(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        Some("artist" | "collection") => {
+            vec![json!({"type": "error", "id": message["id"], "code": "notFound"})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn browse_silent(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        _ => Vec::new(),
+    }
+}
+
+fn browse_oversized(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1, "capabilities": ["browse"]})],
+        Some("artist") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            let collections: Vec<Value> = (0..banana_addon::MAX_COLLECTIONS)
+                .map(|n| {
+                    json!({
+                        "id": format!("soundcloud:playlists:{n}"),
+                        "title": "c".repeat(512),
+                        "kind": "album",
+                        "artist": "a".repeat(512),
+                        "permalink": format!("https://soundcloud.com/uploader/sets/set-{n:02}")
+                    })
+                })
+                .collect();
+            vec![json!({
+                "type": "artist",
+                "id": message["id"],
+                "artist": {"id": "soundcloud:users:42", "name": "Uploader", "permalink": "https://soundcloud.com/uploader"},
+                "tracks": tracks,
+                "collections": collections
+            })]
+        }
+        Some("collection") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            vec![json!({
+                "type": "collection",
+                "id": message["id"],
+                "collection": {
+                    "id": "soundcloud:playlists:7",
+                    "title": "Big Set",
+                    "kind": "album",
+                    "artist": "Uploader",
+                    "permalink": "https://soundcloud.com/uploader/sets/big-set"
+                },
+                "tracks": tracks
+            })]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn browse_requires_capability_and_routes_artist_and_collection_replies() {
+    let mut no_browse = Harness::new("browse-gated", &[("sc-search", "soundcloud", hello_search)]);
+    no_browse.addons.start(no_browse.now);
+    no_browse.switch("sc-search", true);
+    no_browse.until(has_state("sc-search", AddonState::On));
+    let out = no_browse.request(AddonRequest::Artist {
+        query_id: 10,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderArtist {
+            query_id: 10,
+            artist: None,
+            failed: true,
+            ..
+        }]
+    ));
+    let out = no_browse.request(AddonRequest::Collection {
+        query_id: 11,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderCollection {
+            query_id: 11,
+            collection: None,
+            failed: true,
+            ..
+        }]
+    ));
+
+    let mut harness = Harness::new("browse-ok", &[("sc-browse", "soundcloud", hello_browse)]);
+    harness.addons.start(harness.now);
+    harness.switch("sc-browse", true);
+    harness.until(has_state("sc-browse", AddonState::On));
+
+    assert!(
+        harness
+            .request(AddonRequest::Artist {
+                query_id: 20,
+                source: "soundcloud".into(),
+                target: "https://soundcloud.com/uploader".into(),
+            })
+            .is_empty()
+    );
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderArtist { query_id: 20, .. }))
+    });
+    let artist_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderArtist { query_id: 20, .. }))
+        .unwrap();
+    match &artist_msg {
+        Outbound::ProviderArtist {
+            source,
+            artist: Some(artist),
+            tracks,
+            collections,
+            failed: false,
+            ..
+        } => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(artist.permalink, "https://soundcloud.com/uploader");
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(collections.len(), 1);
+            assert_eq!(
+                collections[0].permalink,
+                "https://soundcloud.com/uploader/sets/night-ep"
+            );
+        }
+        other => panic!("unexpected artist outbound: {other:?}"),
+    }
+    // The artist's picture is kept for the Discord card of their songs, and only theirs.
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/uploader/night-drive"),
+        Some("https://i1.sndcdn.com/avatars-42.jpg")
+    );
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/someone-else/night-drive"),
+        None
+    );
+
+    assert!(
+        harness
+            .request(AddonRequest::Collection {
+                query_id: 21,
+                source: "soundcloud".into(),
+                target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+            })
+            .is_empty()
+    );
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderCollection { query_id: 21, .. }))
+    });
+    let col_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderCollection { query_id: 21, .. }))
+        .unwrap();
+    match &col_msg {
+        Outbound::ProviderCollection {
+            source,
+            collection: Some(col),
+            tracks,
+            failed: false,
+            ..
+        } => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(
+                col.artist_permalink.as_deref(),
+                Some("https://soundcloud.com/uploader")
+            );
+            assert_eq!(tracks.len(), 1);
+        }
+        other => panic!("unexpected collection outbound: {other:?}"),
+    }
+}
+
+#[test]
+fn browse_errors_timeouts_and_shutdown_answer_failed() {
+    let mut err_h = Harness::new("browse-err", &[("sc-err", "soundcloud", browse_error)]);
+    err_h.addons.start(err_h.now);
+    err_h.switch("sc-err", true);
+    err_h.until(has_state("sc-err", AddonState::On));
+    err_h.request(AddonRequest::Artist {
+        query_id: 30,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/missing".into(),
+    });
+    let out = err_h.until(|out| {
+        out.iter().any(|m| {
+            matches!(
+                m,
+                Outbound::ProviderArtist {
+                    query_id: 30,
+                    failed: true,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(!out.is_empty());
+
+    let mut quiet = Harness::new(
+        "browse-timeout",
+        &[("sc-quiet", "soundcloud", browse_silent)],
+    );
+    quiet.addons.start(quiet.now);
+    quiet.switch("sc-quiet", true);
+    quiet.until(has_state("sc-quiet", AddonState::On));
+    quiet.request(AddonRequest::Artist {
+        query_id: 31,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/slow".into(),
+    });
+    quiet.request(AddonRequest::Collection {
+        query_id: 32,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/slow/sets/ep".into(),
+    });
+    let timed_out = quiet.addons.tick(quiet.now + REQUEST_TIMEOUT);
+    assert!(timed_out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 31,
+            failed: true,
+            ..
+        }
+    )));
+    assert!(timed_out.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 32,
+            failed: true,
+            ..
+        }
+    )));
+
+    quiet.request(AddonRequest::Artist {
+        query_id: 33,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/stopping".into(),
+    });
+    quiet.request(AddonRequest::Collection {
+        query_id: 34,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/stopping/sets/ep".into(),
+    });
+    let closed = quiet.switch("sc-quiet", false);
+    assert!(closed.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderArtist {
+            query_id: 33,
+            failed: true,
+            ..
+        }
+    )));
+    assert!(closed.iter().any(|m| matches!(
+        m,
+        Outbound::ProviderCollection {
+            query_id: 34,
+            failed: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
+    let mut harness = Harness::new(
+        "browse-oversized",
+        &[("sc-big", "soundcloud", browse_oversized)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-big", true);
+    harness.until(has_state("sc-big", AddonState::On));
+
+    harness.request(AddonRequest::Artist {
+        query_id: 40,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderArtist { query_id: 40, .. }))
+    });
+    let artist_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderArtist { query_id: 40, .. }))
+        .unwrap();
+    assert!(banana_ipc::encode(&artist_msg).is_ok());
+    match artist_msg {
+        Outbound::ProviderArtist {
+            artist: Some(_),
+            tracks,
+            failed: false,
+            ..
+        } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
+        other => panic!("unexpected oversized artist reply: {other:?}"),
+    }
+
+    harness.request(AddonRequest::Collection {
+        query_id: 41,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/big-set".into(),
+    });
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderCollection { query_id: 41, .. }))
+    });
+    let col_msg = out
+        .into_iter()
+        .find(|m| matches!(m, Outbound::ProviderCollection { query_id: 41, .. }))
+        .unwrap();
+    assert!(banana_ipc::encode(&col_msg).is_ok());
+    match col_msg {
+        Outbound::ProviderCollection {
+            collection: Some(_),
+            tracks,
+            failed: false,
+            ..
+        } => assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS),
+        other => panic!("unexpected oversized collection reply: {other:?}"),
+    }
+}

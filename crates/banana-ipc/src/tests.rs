@@ -1,5 +1,6 @@
 use super::*;
 use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_core::session::SoundCloudPlacement;
 use serde_json::json;
 
 #[test]
@@ -103,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack playNow startCollection resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings setSetting setSound watchLevels addFolder removeFolder rescan clearArtCache appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -694,6 +695,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::SetSound,
         OpName::WindowTheme,
         OpName::WindowMode,
+        OpName::WatchLevels,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
@@ -710,9 +712,15 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtDemand,
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
+        OpName::AddonAccount,
+        OpName::OpenAddonSignIn,
+        OpName::CheckAddonUpdates,
         OpName::PlayerReport,
         OpName::Authorized,
         OpName::AuthFailed,
@@ -1061,6 +1069,46 @@ fn output_quality_choices_decode_with_their_own_values_only() {
 }
 
 #[test]
+fn a_discord_card_change_names_only_known_choices() {
+    use banana_core::discord::{CardTime, DiscordCard, OpenSongIn, SmallImage};
+    let decoded = |value: serde_json::Value| {
+        let payload = json!({"key": "discordCard", "value": value});
+        decode(&input(&envelope("ui", "setSetting", payload)), Sender::Ui)
+            .map(|(_, inbound)| inbound)
+    };
+    let Ok(Inbound::SetDiscordCard(change)) =
+        decoded(json!({"smallImage": "artist", "time": "passed", "openSongIn": "soundcloud"}))
+    else {
+        panic!("a card change");
+    };
+    // What the change does not name stays as it was.
+    let before = DiscordCard {
+        cover: false,
+        ..DiscordCard::default()
+    };
+    assert_eq!(
+        change.applied_to(before),
+        DiscordCard {
+            small_image: SmallImage::Artist,
+            time: CardTime::Passed,
+            open_song_in: OpenSongIn::Soundcloud,
+            ..before
+        }
+    );
+    for refused in [
+        json!({"smallImage": "https://evil.test/a.png"}),
+        json!({"time": 1}),
+        json!({"time": "left"}),
+        json!({"cover": "yes"}),
+        json!({"order": "songSongSong"}),
+        json!({"unknown": true}),
+        json!(true),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
@@ -1123,6 +1171,37 @@ fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
             )
             .unwrap_err(),
             IpcError::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn watch_levels_accepts_only_one_boolean_from_the_ui() {
+    let set = |sender, payload| input(&envelope(sender, "watchLevels", payload));
+    for on in [true, false] {
+        assert!(matches!(
+            decode(&set("ui", json!({"on": on})), Sender::Ui),
+            Ok((7, Inbound::WatchLevels { on: o })) if o == on
+        ));
+    }
+    for payload in [
+        json!({}),
+        json!({"on": 1}),
+        json!({"on": "true"}),
+        json!({"on": true, "extra": 1}),
+        json!([]),
+        Value::Null,
+    ] {
+        assert_eq!(
+            decode(&set("ui", payload.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{payload}"
+        );
+    }
+    for (name, sender) in [("player", Sender::Player), ("shell", Sender::Shell)] {
+        assert!(
+            decode(&set(name, json!({"on": true})), sender).is_err(),
+            "{name}"
         );
     }
 }
@@ -1343,6 +1422,7 @@ fn settings_serialize_to_the_agreed_json() {
         prefer_embedded: true,
         watch_folders: false,
         discord: false,
+        discord_card: banana_core::discord::DiscordCard::default(),
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1357,7 +1437,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1401,6 +1481,14 @@ fn settings_serialize_to_the_agreed_json() {
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
         json!({"op": "settingsSaveFailed"})
     );
+    assert_eq!(
+        serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
+        json!({"op": "discordPreview", "payload": {"playing": {"type": 2}}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::DiscordPreview(serde_json::Value::Null)).unwrap(),
+        json!({"op": "discordPreview", "payload": null})
+    );
 }
 
 #[test]
@@ -1430,9 +1518,33 @@ fn soundcloud_link_accepts_only_ui_with_a_public_permalink() {
     let good = json!({"permalink": "https://www.soundcloud.com/artist/sets/playlist/"});
     assert!(matches!(
         decode(&request("ui", good.clone()), Sender::Ui),
-        Ok((_, Inbound::AddSoundCloudLink(link)))
+        Ok((_, Inbound::AddSoundCloudLink(link, SoundCloudPlacement::Next)))
             if link.as_str() == "https://soundcloud.com/artist/sets/playlist"
     ));
+    // Where the track goes is the page's choice; anything but next, end or now is refused.
+    for (name, placement) in [
+        ("next", SoundCloudPlacement::Next),
+        ("end", SoundCloudPlacement::End),
+        ("now", SoundCloudPlacement::Now),
+    ] {
+        let payload =
+            json!({"permalink": "https://soundcloud.com/artist/track", "placement": name});
+        assert!(matches!(
+            decode(&request("ui", payload), Sender::Ui),
+            Ok((_, Inbound::AddSoundCloudLink(_, got))) if got == placement
+        ));
+    }
+    assert_eq!(
+        decode(
+            &request(
+                "ui",
+                json!({"permalink": "https://soundcloud.com/artist/track", "placement": "front"})
+            ),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
     assert_eq!(
         decode(&request("shell", good), Sender::Shell).unwrap_err(),
         IpcError::NotAllowed
@@ -3164,8 +3276,24 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         json!({"source": "soundcloud", "query": "   "}),
         json!({"source": "soundcloud", "query": "a".repeat(121)}),
     ] {
-        assert_eq!(run("providerSearch", bad).unwrap_err(), IpcError::Bounds);
+        assert_eq!(
+            run("providerSearch", bad.clone()).unwrap_err(),
+            IpcError::Bounds
+        );
+        assert_eq!(
+            run("providerSearchCatalog", bad).unwrap_err(),
+            IpcError::Bounds
+        );
     }
+    let (_, message) = run(
+        "providerSearchCatalog",
+        json!({"source": "soundcloud", "query": " inoqx "}),
+    )
+    .unwrap();
+    assert!(matches!(
+        message,
+        Inbound::ProviderSearchCatalog { ref source, ref query } if source == "soundcloud" && query == "inoqx"
+    ));
     assert_eq!(
         run(
             "providerSearch",
@@ -3225,11 +3353,60 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         );
     }
 
+    for (action, sign_in) in [("signIn", true), ("signOut", false)] {
+        let (_, message) = run(
+            "addonAccount",
+            json!({"id": "spotify-librespot", "action": action}),
+        )
+        .unwrap();
+        assert!(matches!(
+            message,
+            Inbound::AddonAccount { ref id, sign_in: seen } if id == "spotify-librespot" && seen == sign_in
+        ));
+    }
+    for bad in [
+        json!({"id": "a", "action": "status"}),
+        json!({"id": "a"}),
+        json!({"id": "a", "action": "signIn", "url": "https://example.com"}),
+    ] {
+        assert_eq!(run("addonAccount", bad).unwrap_err(), IpcError::Schema);
+    }
+    assert_eq!(
+        run("addonAccount", json!({"id": "../x", "action": "signIn"})).unwrap_err(),
+        IpcError::Bounds
+    );
+    let (_, message) = run("openAddonSignIn", json!({"id": "spotify-librespot"})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::OpenAddonSignIn { ref id } if id == "spotify-librespot"
+    ));
+    // The page names the add-on only; the address comes from the add-on.
+    assert_eq!(
+        run(
+            "openAddonSignIn",
+            json!({"id": "a", "url": "https://example.com"})
+        )
+        .unwrap_err(),
+        IpcError::Schema
+    );
+    let (_, message) = run("checkAddonUpdates", json!({})).unwrap();
+    assert!(matches!(message, Inbound::CheckAddonUpdates));
+    assert_eq!(
+        run("checkAddonUpdates", json!({"id": "a"})).unwrap_err(),
+        IpcError::Schema
+    );
+
     for op in [
         OpName::ProviderSearch,
+        OpName::ProviderSearchCatalog,
+        OpName::ProviderArtist,
+        OpName::ProviderCollection,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
+        OpName::AddonAccount,
+        OpName::OpenAddonSignIn,
+        OpName::CheckAddonUpdates,
     ] {
         assert!(allowed(Sender::Ui, op));
         assert!(!allowed(Sender::Player, op));
@@ -3250,8 +3427,81 @@ fn addons_and_provider_results_have_stable_wire_names() {
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
     );
+    let artist = banana_addon::to_artist_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:users:7", "name": "inoqx",
+            "permalink": "https://soundcloud.com/inoqx", "followersCount": 12, "verified": true}))
+        .unwrap(),
+    )
+    .unwrap();
+    let collection = banana_addon::to_collection_summary_view(
+        "soundcloud",
+        &serde_json::from_value(json!({"id": "soundcloud:playlists:9", "title": "LOST FILES",
+            "kind": "album", "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+            "releaseYear": "2025", "trackCount": 8}))
+        .unwrap(),
+    )
+    .unwrap();
+    let catalog = Outbound::ProviderSearchCatalog {
+        source: "soundcloud".into(),
+        query_id: 5,
+        artists: vec![artist],
+        collections: vec![collection],
+        failed: false,
+    };
     assert_eq!(
-        serde_json::to_value(Outbound::Addons { addons: Vec::new() }).unwrap(),
+        serde_json::to_value(&catalog).unwrap(),
+        json!({"op": "providerSearchCatalog", "payload": {"source": "soundcloud", "query_id": 5,
+            "artists": [{"id": "soundcloud:users:7", "name": "inoqx", "permalink": "https://soundcloud.com/inoqx",
+                "followersCount": 12, "verified": true}],
+            "collections": [{"id": "soundcloud:playlists:9", "title": "LOST FILES", "kind": "album",
+                "artist": "inoqx", "permalink": "https://soundcloud.com/inoqx/sets/lost-files",
+                "releaseYear": "2025", "trackCount": 8}],
+            "failed": false}})
+    );
+    let covers = Outbound::ProviderSearchArt {
+        source: "soundcloud".into(),
+        query_id: 4,
+        covers: vec![
+            crate::ProviderCover {
+                index: 2,
+                art_url: "/art/0123456789abcdef0123456789abcdef.jpg".into(),
+                of: None,
+            },
+            crate::ProviderCover {
+                index: 0,
+                art_url: "/art/fedcba9876543210fedcba9876543210.jpg".into(),
+                of: Some(crate::CoverOf::Artist),
+            },
+            crate::ProviderCover {
+                index: 1,
+                art_url: "/art/00112233445566778899aabbccddeeff.png".into(),
+                of: Some(crate::CoverOf::Collection),
+            },
+        ],
+    };
+    assert_eq!(
+        serde_json::to_value(&covers).unwrap(),
+        json!({"op": "providerSearchArt",
+            "payload": {"source": "soundcloud", "query_id": 4, "covers": [
+                {"index": 2, "art_url": "/art/0123456789abcdef0123456789abcdef.jpg"},
+                {"index": 0, "art_url": "/art/fedcba9876543210fedcba9876543210.jpg", "of": "artist"},
+                {"index": 1, "art_url": "/art/00112233445566778899aabbccddeeff.png", "of": "collection"}]}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::Addons {
+            addons: Vec::new(),
+            can_check_updates: false,
+        })
+        .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::Addons {
+            addons: Vec::new(),
+            can_check_updates: true,
+        })
+        .unwrap(),
+        json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})
     );
 }

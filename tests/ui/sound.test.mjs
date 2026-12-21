@@ -64,13 +64,13 @@ test('what the page says about the loudness of the song playing, and when it say
   assert.equal(sound.loudnessLine(null), '');
   assert.equal(sound.loudnessLine(s('off', 'tags')), '', 'nothing to say while it is off');
   assert.equal(sound.loudnessLine(s('track', 'idle')), '');
-  assert.equal(sound.loudnessLine(s('track', 'tags')), 'This song has ReplayGain tags.');
-  assert.equal(sound.loudnessLine(s('track', 'tags', true)), 'This song has ReplayGain tags.', 'a missing album value only matters in album mode');
-  assert.equal(sound.loudnessLine(s('album', 'tags', true)), 'This song has ReplayGain tags. It has no album value, so its track value is used.');
-  assert.equal(sound.loudnessLine(s('track', 'soundCheck')), 'This song has an iTunes Sound Check tag.');
-  assert.equal(sound.loudnessLine(s('track', 'measured')), 'This song has no loudness tags, so Banana measured it.');
-  assert.match(sound.loudnessLine(s('track', 'measuring')), /plays it at its own level until it is done/);
-  assert.match(sound.loudnessLine(s('track', 'unavailable')), /could not be measured, so it plays at its own level/);
+  assert.equal(sound.loudnessLine(s('track', 'tags')), 'Using ReplayGain tags.');
+  assert.equal(sound.loudnessLine(s('track', 'tags', true)), 'Using ReplayGain tags.', 'a missing album value only matters in album mode');
+  assert.equal(sound.loudnessLine(s('album', 'tags', true)), 'Using ReplayGain tags. No album tag, using track value.');
+  assert.equal(sound.loudnessLine(s('track', 'soundCheck')), 'Using Sound Check tag.');
+  assert.equal(sound.loudnessLine(s('track', 'measured')), 'Measured by Banana.');
+  assert.match(sound.loudnessLine(s('track', 'measuring')), /playing at normal level/);
+  assert.match(sound.loudnessLine(s('track', 'unavailable')), /Could not measure; playing at normal level/);
 });
 
 test('a change becomes the message the host expects, and nothing else is sent', () => {
@@ -124,13 +124,13 @@ test('every band of every preset the host names fits the sliders', () => {
 
 test('the normalization row says where the loudness of the song playing comes from', () => {
   send({ normalization: 'album', loudness: { source: 'tags', albumFallback: true } });
-  assert.ok(sectionHtml('playback').includes(esc('This song has ReplayGain tags. It has no album value, so its track value is used.')));
+  assert.ok(sectionHtml('playback').includes(esc('Using ReplayGain tags. No album tag, using track value.')));
   send({ normalization: 'track', loudness: { source: 'measured', albumFallback: true } });
-  assert.ok(sectionHtml('playback').includes('This song has no loudness tags, so Banana measured it.'));
-  assert.ok(!sectionHtml('playback').includes('no album value'));
+  assert.ok(sectionHtml('playback').includes('Measured by Banana.'));
+  assert.ok(!sectionHtml('playback').includes('No album tag'));
   send({ normalization: 'off', loudness: { source: 'tags', albumFallback: false } });
   assert.ok(!sectionHtml('playback').includes('ReplayGain tags.'), 'nothing is claimed while normalization is off');
-  assert.ok(sectionHtml('playback').includes('ReplayGain or Sound Check tags in your files'), 'the row always says what it uses');
+  assert.ok(sectionHtml('playback').includes('Evens out loudness between songs.'));
 });
 
 test('the controls send one message each and the page keeps no copy of the choice', () => {
@@ -261,9 +261,9 @@ test('while SoundCloud plays the controls are locked, say why, show the saved ch
       assert.ok(lockOf(key), key + ' is locked');
       for (const c of control(text, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     }
-    assert.equal(lockOf('eq').note, sound.SOUND_NOTES.soundCloud);
-    assert.equal(lockOf('normalization').note, sound.SOUND_NOTES.soundCloud);
-    assert.ok(text.includes(esc(sound.SOUND_NOTES.soundCloud)));
+    assert.equal(lockOf('eq').note, '');
+    assert.equal(lockOf('normalization').note, '');
+    assert.ok(!text.includes('Uses the SoundCloud player.'));
     // The saved choice is shown as it is. It is not erased and not presented as applying.
     assert.match(control(text, 'eq')[0], /aria-checked="true"/);
     assert.match(control(text, 'normalization').find(c => c.includes('data-val="album"')), /aria-checked="true"/);
@@ -334,7 +334,7 @@ test('the sound sentences are plain: no dashes, no emoji and one sentence each',
     assert.equal(text.split('. ').length, 1 + (text.match(/\. [A-Z]/g) || []).length);
   }
   assert.equal(sound.SOUND_NOTES.apple.match(/\./g).length, 1);
-  assert.equal(sound.SOUND_NOTES.soundCloud.match(/\./g).length, 1);
+  assert.equal(sound.SOUND_NOTES.soundCloud, '');
   const source = readFileSync(new URL('../../ui/js/logic/sound.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /[\u2013\u2014]/);
 });
@@ -354,7 +354,7 @@ test('the output device picker and the equalizer share the Audio page and keep t
   page = sectionHtml('audio');
   assert.ok(control(page, 'eq').every(tag => /disabled|data-locked/.test(tag)), 'the equalizer switch is locked');
   assert.match(page, /data-set="outputDevice"/);
-  assert.match(page, /For local files\./);
+  assert.match(page, /For local files;/);
   assert.match(page, new RegExp(esc(sound.SOUND_NOTES.apple).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
@@ -427,7 +427,7 @@ test('crossfade stays locked off for a host that does not send it, and for strea
     assert.deepEqual(sent(), []);
   } finally { clearSong(); }
   asSong('sc.9', { sc: { link: 'https://soundcloud.com/a/b' } });
-  try { assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.soundCloud); } finally { clearSong(); }
+  try { assert.equal(lockOf('crossfade').note, ''); } finally { clearSong(); }
   send({ available: false });
   assert.equal(lockOf('crossfade').note, sound.CROSSFADE_NOTES.demo);
   send({});

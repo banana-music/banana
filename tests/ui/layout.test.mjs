@@ -75,8 +75,6 @@ test('SoundCloud credit keeps its room in the bar and wraps in Now playing', () 
   assert.equal(find('.now .sctext', 'flex'), '1 1 auto', 'the text column takes the free width');
   assert.equal(find('.now .sclogo-bar img', 'height'), '10px');
   assert.equal(find('.now .sclogo-bar:focus-visible', 'outline-offset'), '-2px', 'the ring is not clipped by the column');
-  assert.equal(find('.sccredit .scby', 'white-space'), 'normal');
-  assert.equal(find('.sccredit .scby', 'overflow-wrap'), 'anywhere');
   // No SoundCloud rule may restyle the shared layout classes, and the logo has no rule as a grid.
   for (const [, sels, body] of all) {
     if (!sels.some(s => /\.sc|sclogo/.test(s))) continue;
@@ -89,6 +87,21 @@ test('Up next titles truncate to one line', () => {
   assert.equal(find('.uprow .tl', 'white-space'), 'nowrap');
   assert.equal(find('.uprow .tl', 'text-overflow'), 'ellipsis');
   assert.equal(find('.uprow .tl', 'overflow'), 'hidden');
+});
+
+test('Up next keeps its scrollbar gutter but shows the thumb only on hover, focus inside or drag', () => {
+  // Both the panel and the full-screen queue use .uplist, so one set of rules covers them; the sidebar playlist list is separate.
+  assert.equal(find('.uplist', 'scrollbar-gutter'), 'stable', 'the 4px gutter stays reserved so rows never shift');
+  assert.equal(find('.uplist::-webkit-scrollbar', 'width'), '4px');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb', 'background'), 'transparent', 'the thumb is invisible at rest');
+  assert.equal(find('.uplist:hover::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'hovering the list shows the thumb');
+  assert.equal(find('.uplist:focus-within::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'keyboard focus inside the list shows it');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb:active', 'background'), 'var(--text2)', 'dragging the thumb keeps it visible and brightens it');
+  assert.equal(find('.uplist.scroll-on::-webkit-scrollbar-thumb', 'background'), 'var(--b3)', 'the class the pointer and focus listeners set shows the thumb too');
+  assert.equal(find('.uplist::-webkit-scrollbar-thumb:hover', 'background'), 'var(--text2)');
+  const fallback = css['player.css'].slice(css['player.css'].indexOf('@supports not selector(::-webkit-scrollbar)'));
+  assert.match(fallback, /\.uplist\{scrollbar-width:thin;scrollbar-color:transparent transparent\}/);
+  assert.match(fallback, /\.uplist:hover,\.uplist:focus-within,\.uplist\.scroll-on,\.uplist:active\{scrollbar-color:var\(--b3\) transparent\}/);
 });
 
 test('the player bar gives way to narrow windows down to the window minimum', () => {

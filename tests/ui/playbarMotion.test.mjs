@@ -401,7 +401,7 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
  assert.deepEqual(makers, ['ui/js/views/shared.js'], 'heartBtn is the one place that writes a heart');
  const users = files.filter(f => /heartBtn\(/.test(read(f))).sort();
   // The play bar, the full-screen Now playing view and the mini player all draw the current song's heart with it.
-  assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/fullscreen.js', 'ui/js/player/mini.js', 'ui/js/views/appleArtist.js', 'ui/js/views/appleBrowse.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
+  assert.deepEqual(users, ['ui/js/player/bar.js', 'ui/js/player/fullscreen.js', 'ui/js/player/mini.js', 'ui/js/views/appleArtist.js', 'ui/js/views/appleBrowse.js', 'ui/js/views/scArtist.js', 'ui/js/views/scCollection.js', 'ui/js/views/search.js', 'ui/js/views/shared.js']);
  // A click on any heart (a row, the bar, a search card) goes through one handler that animates every matching heart.
  assert.match(read('ui/js/actions.js'), /popHeart\(b, on\)/);
  assert.match(read('ui/js/main.js'), /case 'like': toggleLike\(id\); break;/);
@@ -417,8 +417,11 @@ test('the play bar heart is the one like button for the current song; the Now pl
  assert.doesNotMatch(env.el('#np').innerHTML, /class="heart|data-act="like"/);
  assert.match(css + read('ui/styles/player.css'), /\.now>\.heart,\.nowin\+\.heart\{flex:none;width:40px;height:40px;margin-left:4px\}/);
  assert.doesNotMatch(read('ui/styles/player.css'), /\.nptitle \.heart/);
- // A SoundCloud item and an Apple upload have no like; an Apple catalog song does.
- assert.doesNotMatch(bar.nowHtml({ id: 'sc.1', title: 'T', artistName: 'A', sc: { link: 'https://soundcloud.com/a/b' }, durationMs: 1000 }), /class="heart/);
+ // A SoundCloud playlist and an Apple upload have no like; a SoundCloud song and an Apple catalog song do.
+ assert.doesNotMatch(bar.nowHtml({ id: 'sc.1', title: 'T', artistName: 'A', sc: { link: 'https://soundcloud.com/a/sets/b' }, durationMs: 1000 }), /class="heart/);
+ const cloudSong = { id: 'sc.2', title: 'T', artistName: 'A', sc: { link: 'https://soundcloud.com/a/b' }, durationMs: 1000 };
+ state.Lib.songs.set('sc.2', cloudSong);
+ try { assert.match(bar.nowHtml(cloudSong), /data-like-key="sc:https:\/\/soundcloud\.com\/a\/b"/); } finally { state.Lib.songs.delete('sc.2'); }
  assert.doesNotMatch(bar.nowHtml({ id: 'x1', title: 'T', artistName: 'A', apple: true, identity: { libraryUpload: 'i.1' }, durationMs: 1000 }), /class="heart/);
  const appleSong = { id: 'x2', title: 'T', artistName: 'A', apple: true, identity: { catalog: '123' }, durationMs: 1000 };
  state.Lib.songs.set('x2', appleSong);

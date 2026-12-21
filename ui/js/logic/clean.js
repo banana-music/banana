@@ -8,6 +8,7 @@ export function identKey(ident) {
   ident.local !== undefined ? 'l:' + ident.local :
   ident.spotify !== undefined ? 'sp:' + ident.spotify :
   ident.soundcloud !== undefined ? 'sc:' + ident.soundcloud :
+  ident.addon !== undefined ? 'a:' + ident.addon?.source + ':' + ident.addon?.id :
   'x:' + JSON.stringify(ident);
 }
 
@@ -25,6 +26,10 @@ export const LOCAL_ID = /^l\.[0-9a-f]{32}$/;
 export const APPLE_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._-]{1,64}$/;
 export const PROVIDER_ITEM_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._:-]{1,128}$/;
 export const ART_PATH = /^\/art\/[0-9a-f]{32}\.(jpg|png)$/;
+// The one public SoundCloud link form the host accepts and returns: https://soundcloud.com/<owner>/<track> or
+// https://soundcloud.com/<owner>/sets/<playlist>, no query, no fragment.
+export const SC_LINK = /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/(?:sets\/)?[A-Za-z0-9_-]+$/;
+export const scLink = v => typeof v === 'string' && SC_LINK.test(v) ? v : null;
 export const HEX = /^#[0-9a-fA-F]{6}$/;
 export const COVER_KINDS = new Set(['sunset', 'arch', 'bands', 'orb', 'slope']);
 export const DATE = /^\d{4}(-\d{2}-\d{2})?$/;

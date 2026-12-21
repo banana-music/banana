@@ -57,8 +57,9 @@ export const Sim = {
 };
 export function persistResume() { if (!store.settings.resume || !S.cur) return; store.resume = {song: S.cur.song, posMs: Math.round(position()), up: S.up.slice(0, 100).map(e => e.song)}; save(); }
 export function played(id) {
- // A SoundCloud or Apple Music item lives only in this queue: it is not added to recents or play counts.
+ // A SoundCloud, Apple Music or add-on item lives only in this queue: it is not added to recents or play counts.
  const s = song(id); if (!s || s.sc || s.apple) return;
+ if (s.identity?.addon) return;
  store.recent = [id].concat(store.recent.filter(x => x !== id)).slice(0, 50);
  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
  store.songPlays[id] = songPlays(id) + 1;

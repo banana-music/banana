@@ -18,10 +18,21 @@ function finishClose() {
 }
 export let menuOpener = null;
 export let menuReturn = null;
+/* A modal dialog sits in the top layer above everything else on the page and makes the rest inert, so a menu opened over one
+   (the More menu of an add-on row in Settings) has to be inside it. It moves in while a dialog is open, and back to where it
+   was written when none is. A dialog that redraws its content takes the menu out first and seats it again after. */
+export function seatMenu(m = $('#menu')) {
+ if (!m || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+ if (!m._home) m._home = m.parentNode;
+ const modal = document.querySelector('dialog[open]');
+ const want = modal || m._home;
+ if (want && m.parentNode !== want && typeof want.appendChild === 'function') want.appendChild(m);
+}
 export function openMenu(btn, items, opts = {}) {
  closeMenu();
  if (closeTimer) finishClose();
  const m = $('#menu');
+ seatMenu(m);
  if (m.classList) m.classList.remove('closing');
  const parts = [opts.title ? '<div class="mh" id="menuTitle">' + esc(opts.title) + '</div>' : ''];
  let openGroup = null;

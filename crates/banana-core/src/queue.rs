@@ -29,6 +29,9 @@ pub enum Origin {
         /// credit links to the work itself. Set only by the widget transport.
         #[serde(rename = "soundUrl", skip_serializing_if = "Option::is_none", default)]
         sound_url: Option<crate::soundcloud::Permalink>,
+        /// Added with Add to queue rather than Play next: it waits in the tail, after every pick and the lane.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        queued: bool,
     },
     /// Dropped into a collection's reorder group. It has no position in the original album or playlist.
     Inserted {
@@ -110,8 +113,8 @@ pub struct QueueState {
 impl Entry {
     pub(crate) fn group(&self) -> Group {
         match self.origin {
+            Origin::SoundCloud { queued: true, .. } | Origin::Queued => Group::Tail,
             Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
-            Origin::Queued => Group::Tail,
             Origin::Source { .. } => Group::Lane,
             Origin::Inserted { group, .. } => group,
         }

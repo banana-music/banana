@@ -42,6 +42,7 @@ fn browse_rows_queue_and_play_in_a_mixed_queue_with_local_and_soundcloud() {
             duration_ms: None,
         },
         thumbnail_url: None,
+        placement: Default::default(),
     }));
     command(&mut router, Command::TogglePlay);
     let page_meta = |id: &str| TrackMeta {

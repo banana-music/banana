@@ -3,14 +3,16 @@ import {cleanSettings} from './logic/settingsModel.js';
 import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
+import {onAudioLevels} from './player/fullscreenMotion.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {H, S, loadLibrary, metaOf, songFromMeta} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
+import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
-import {onAddons, onProviderSearchResults} from './addons.js';
+import {onAddons, onProviderArtist, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
 import {onLinkError} from './soundcloud.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -31,7 +33,13 @@ export {QUEUE_CAP, Q, quiet, addingArtistSongs, PLAY, isBoundedSource, A, NOTICE
 // Only this module talks to the desktop bridge. It also handles library transfers and settings.
 export const live = typeof window.banana === 'object' && window.banana !== null && typeof window.banana.onMessage === 'function';
 
+/* How many times the listener has asked to start a song, from this page. A request that waits for another (a SoundCloud
+   link read one at a time) compares it to tell whether the listener chose something else while it waited. Only the
+   commands that start a song count, the same ones the host counts. */
+const SONG_STARTS = new Set(['playNow', 'startCollection', 'jump', 'next', 'previous']);
+export const songStarts = {n: 0};
 export function send(op, payload) {
+ if (SONG_STARTS.has(op) || (op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead')) songStarts.n++;
  try { const f = window.banana[op]; if (typeof f !== 'function') return null; return payload === undefined ? f.call(window.banana) : f.call(window.banana, payload); }
  catch { console.warn('banana bridge: ' + op + ' failed'); return null; }
 }
@@ -148,8 +156,15 @@ export function onBridge(m) {
    case 'libraryBegin': onLibraryBegin(m.payload); break;
    case 'libraryPage': onLibraryPage(m.payload); break;
    case 'settings': onSettings(m.payload); break;
+   case 'discordPreview': onDiscordPreview(m.payload); break;
+   // How loud the local song playing now is, for the full screen player's motion; null once none plays.
+   case 'audioLevels': onAudioLevels(m.payload); break;
    case 'addons': onAddons(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
+   case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
+   case 'providerSearchArt': onProviderSearchArt(m.payload); break;
+   case 'providerArtist': onProviderArtist(m.payload); break;
+   case 'providerCollection': onProviderCollection(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
    //   account?: display name only, never an email or token (max 64 characters),

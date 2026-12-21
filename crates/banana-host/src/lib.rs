@@ -7,7 +7,9 @@ use banana_core::ids::{StorefrontId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{AccountEvent, Command, Effect, Input, QueueSnapshot, Session};
-use banana_core::sound::{BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps};
+use banana_core::sound::{
+    AudioLevels, BAND_HZ, CROSSFADE_MAX_SECS, CROSSFADE_MIN_SECS, Loudness, clamp_steps,
+};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
     Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, LocalLibrary, LockedSetting,
@@ -88,6 +90,10 @@ pub struct Router {
     clear_resume: bool,
     /// The sound lock and loudness source the page was last told about.
     sound_seen: (Option<SoundLock>, Loudness),
+    /// The audio levels the page was last told about.
+    levels_seen: Option<AudioLevels>,
+    /// The full screen player is open, so the page wants the audio levels.
+    watching_levels: bool,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -194,6 +200,8 @@ impl Router {
             resume_baseline: None,
             clear_resume: false,
             sound_seen: (None, Loudness::default()),
+            levels_seen: None,
+            watching_levels: false,
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -231,6 +239,9 @@ impl Router {
     /// add-on list.
     pub fn enable_addons(&mut self) {
         self.addons.enabled = true;
+        // The supervisor attaches after the saved volume was applied, so it is told what that is.
+        self.addons
+            .start_at_volume(self.prefs.volume, self.prefs.muted);
     }
 
     /// The add-on requests the page sent since the last call, in order.
@@ -401,6 +412,22 @@ impl Router {
         self.session.snapshot()
     }
 
+    /// [`Router::snapshot`] with the current song's cover, as the page gets it.
+    pub fn snapshot_with_art(&self) -> QueueSnapshot {
+        let mut snapshot = self.session.snapshot();
+        self.apple_art(&mut snapshot);
+        snapshot
+    }
+
+    /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
+    /// already had. Nothing is asked for it.
+    pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {
+        let TrackIdentity::Catalog(id) = song else {
+            return None;
+        };
+        self.apple.artist_pictures.get(id).map(String::as_str)
+    }
+
     /// True once a tray Quit or a Shell `quit` arrived. The core loop exits on it.
     pub fn quit_requested(&self) -> bool {
         self.quit
@@ -469,6 +496,7 @@ impl Router {
             prefer_embedded: self.prefs.prefer_embedded_art,
             watch_folders: self.prefs.watch_folders,
             discord: self.discord_available && self.prefs.discord,
+            discord_card: self.prefs.discord_card,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
             locked,
@@ -493,6 +521,8 @@ impl Router {
             Some(SoundLock::Apple)
         } else if self.soundcloud.active.is_some() {
             Some(SoundLock::SoundCloud)
+        } else if self.addons.active.is_some() {
+            Some(SoundLock::Addon)
         } else {
             None
         }
@@ -528,6 +558,18 @@ impl Router {
         let sound = self.prefs.sound;
         if let Some(engine) = self.local_engine.as_deref_mut() {
             engine.set_sound(&sound);
+        }
+    }
+
+    /// The full screen player opened or closed. Opening starts afresh, so the first levels go out on the next tick;
+    /// closing tells the page that none follow.
+    fn watch_levels(&mut self, on: bool) -> Vec<Outbound> {
+        self.watching_levels = on;
+        self.levels_seen = None;
+        if on {
+            Vec::new()
+        } else {
+            vec![Outbound::AudioLevels(None)]
         }
     }
 
@@ -663,6 +705,18 @@ impl Router {
         vec![Outbound::Settings(self.settings_snapshot())]
     }
 
+    fn set_discord_card(
+        &mut self,
+        change: banana_ipc::settings::DiscordCardChange,
+    ) -> Vec<Outbound> {
+        let card = change.applied_to(self.prefs.discord_card);
+        if self.discord_available && card != self.prefs.discord_card {
+            self.prefs.discord_card = card;
+            self.prefs_dirty = true;
+        }
+        vec![Outbound::Settings(self.settings_snapshot())]
+    }
+
     /// The one place Banana's sign-in entry is written, and only because the page's switch asked. Without a control that can
     /// say what Windows does, nothing is written and the setting stays locked. The answer is the real state afterwards, with a
     /// save failure when the system refused.
@@ -726,7 +780,9 @@ impl Router {
                 Err(code) => return vec![Outbound::Error { code }],
             },
             Inbound::PlayerReport(report)
-                if self.mode != HostMode::Local && self.soundcloud.active.is_none() =>
+                if self.mode != HostMode::Local
+                    && self.soundcloud.active.is_none()
+                    && self.addons.active.is_none() =>
             {
                 (Input::Player(report), false)
             }
@@ -734,8 +790,10 @@ impl Router {
                 self.soundcloud.invalidate_links();
                 (Input::Account(AccountEvent::SignedOut), true)
             }
-            Inbound::AddSoundCloudLink(permalink) if embedded && self.soundcloud.enabled => {
-                return self.soundcloud.request_link(permalink);
+            Inbound::AddSoundCloudLink(permalink, placement)
+                if embedded && self.soundcloud.enabled =>
+            {
+                return self.soundcloud.request_link(permalink, placement);
             }
             Inbound::Activate => {
                 let mut outbound = vec![self.snapshot_message(self.session.snapshot())];
@@ -781,6 +839,30 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderSearchCatalog { source, query } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::SearchCatalog {
+                    query_id: id,
+                    source,
+                    query,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderArtist { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Artist {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderCollection { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Collection {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
             Inbound::SetAddonEnabled { id, enabled } if self.addons.enabled => {
                 self.addons
                     .requests
@@ -795,13 +877,29 @@ impl Router {
                 self.addons.requests.push(AddonRequest::Uninstall { id });
                 return Vec::new();
             }
+            Inbound::AddonAccount { id, sign_in } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::Account { id, sign_in });
+                return Vec::new();
+            }
+            Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::OpenSignIn { id });
+                return Vec::new();
+            }
+            Inbound::CheckAddonUpdates if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::CheckUpdates);
+                return Vec::new();
+            }
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
+            Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps
             // it as a harmless no-op because the host owns no window chrome.
             Inbound::WindowTheme { .. } | Inbound::WindowMode { .. } => return Vec::new(),
+            Inbound::WatchLevels { on } => return self.watch_levels(on),
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -847,7 +945,7 @@ impl Router {
                 }
             },
             Inbound::Search { .. }
-            | Inbound::AddSoundCloudLink(_)
+            | Inbound::AddSoundCloudLink(..)
             | Inbound::AddFolder
             | Inbound::RemoveFolder { .. }
             | Inbound::Rescan
@@ -869,9 +967,15 @@ impl Router {
             | Inbound::AppleArtDemand(_)
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
+            | Inbound::ProviderSearchCatalog { .. }
+            | Inbound::ProviderArtist { .. }
+            | Inbound::ProviderCollection { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
-            | Inbound::UninstallAddon { .. } => {
+            | Inbound::UninstallAddon { .. }
+            | Inbound::AddonAccount { .. }
+            | Inbound::OpenAddonSignIn { .. }
+            | Inbound::CheckAddonUpdates => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];
@@ -923,6 +1027,19 @@ impl Router {
         if seen != self.sound_seen {
             self.sound_seen = seen;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
+        }
+        // The full screen player moves with how loud a local song is, while it is open. Only Banana's own engine hears
+        // its audio.
+        let levels = match self.mode {
+            HostMode::Local if self.watching_levels => self
+                .local_engine
+                .as_deref()
+                .and_then(|engine| engine.levels()),
+            _ => None,
+        };
+        if levels != self.levels_seen {
+            self.levels_seen = levels;
+            outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
     }
@@ -1001,6 +1118,14 @@ impl Router {
     }
 
     fn prepare_track(&self, track: TrackMeta) -> Result<TrackMeta, IpcError> {
+        if matches!(track.identity, TrackIdentity::Addon(_)) {
+            // Never the page's metadata: only what an add-on search gave the router.
+            return self
+                .addons
+                .allowed_track(&track.identity)
+                .cloned()
+                .ok_or(IpcError::NotAllowed);
+        }
         if self.apple.enabled
             && matches!(
                 track.identity,
@@ -1017,6 +1142,7 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
+            // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
             (TrackIdentity::SoundCloud(_), _)
             | (TrackIdentity::Local(_), HostMode::Demo)
             | (_, HostMode::Local) => Err(IpcError::NotAllowed),
@@ -1146,6 +1272,7 @@ impl Router {
         players: &mut Vec<PlayerCommand>,
     ) {
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
+        self.soundcloud.note_input(&input);
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local
             && let Input::Command(command @ Command::ClearQueue) = &input
@@ -1202,14 +1329,20 @@ impl Router {
     }
 
     fn apply_engine_command(&mut self, command: &PlayerCommand) -> bool {
-        if !self.soundcloud.enabled {
+        if !self.soundcloud.enabled && !self.addons.enabled {
             return self.apply_apple_then_base(command, None);
         }
-        let routed = self
-            .soundcloud
-            .route(command, self.session.current_unavailable());
-        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud item that
-        // the SoundCloud route keeps from the base engine.
+        let unavailable = self.session.current_unavailable();
+        let mut routed = if self.soundcloud.enabled {
+            self.soundcloud.route(command, unavailable)
+        } else {
+            Some(command.clone())
+        };
+        if self.addons.enabled {
+            routed = routed.and_then(|command| self.addons.route(&command, unavailable));
+        }
+        // The Apple engine checks the Apple items coming up in the queue's own order, also behind a SoundCloud or add-on
+        // item that its route keeps from the base engine.
         let lookahead = match command {
             PlayerCommand::LoadWindow(window) => Some(&window.next),
             _ => None,
@@ -1277,7 +1410,10 @@ impl Router {
                     .expect("embedded engine")
                     .drain_reports();
                 Some(
-                    if router.soundcloud.active.is_some() || router.apple.active.is_some() {
+                    if router.soundcloud.active.is_some()
+                        || router.apple.active.is_some()
+                        || router.addons.active.is_some()
+                    {
                         Vec::new()
                     } else {
                         reports

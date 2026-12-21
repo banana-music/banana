@@ -10,6 +10,7 @@ use crate::prefs::{
 use crate::resume::{RESUME_QUEUE_CAP, load_resume, resume_backend, save_resume};
 use crate::search::SearchIndex;
 use banana_core::account::{AccountScoped, WipeReason};
+use banana_core::discord::{DiscordCard, LineOrder, SmallImage};
 use banana_core::ids::{AccountId, CatalogId, LocalId, TrackIdentity};
 use banana_core::queue::RepeatMode;
 use banana_core::session::ResumeState;
@@ -88,11 +89,45 @@ fn save_then_load_round_trips() {
         prefer_embedded_art: false,
         watch_folders: true,
         discord: true,
+        discord_card: DiscordCard {
+            small_image: SmallImage::Artist,
+            order: LineOrder::AlbumArtistSong,
+            song_button: false,
+            ..DiscordCard::default()
+        },
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(loaded, prefs);
     assert_eq!(warning, None);
+}
+
+#[test]
+fn an_older_file_keeps_its_discord_switch_and_gets_the_cards_defaults() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend)
+    };
+    let (older, warning) = load(br#"{"schema":1,"volume":33,"discord":true}"#);
+    assert_eq!(warning, None);
+    assert!(older.discord);
+    assert_eq!(older.discord_card, DiscordCard::default());
+    // A file with only some of the choices keeps those.
+    let (some, _) = load(br#"{"schema":1,"discordCard":{"cover":false}}"#);
+    assert_eq!(
+        some.discord_card,
+        DiscordCard {
+            cover: false,
+            ..DiscordCard::default()
+        }
+    );
+    // A choice from a newer build resets the card only.
+    let (newer, warning) =
+        load(br#"{"schema":1,"volume":44,"discord":true,"discordCard":{"time":"clock"}}"#);
+    assert_eq!(warning, None);
+    assert_eq!((newer.volume, newer.discord), (44, true));
+    assert_eq!(newer.discord_card, DiscordCard::default());
 }
 
 #[test]
