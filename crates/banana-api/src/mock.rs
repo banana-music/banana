@@ -229,6 +229,7 @@ impl IdentityKey for TrackIdentity {
             TrackIdentity::LibraryUpload(id) => format!("upload:{}", id.as_str()),
             TrackIdentity::Local(id) => format!("local:{}", id.as_str()),
             TrackIdentity::SoundCloud(id) => format!("soundcloud:{}", id.as_str()),
+            TrackIdentity::Addon(track) => format!("addon:{}:{}", track.source(), track.id()),
         }
     }
 }

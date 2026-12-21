@@ -2053,7 +2053,8 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
                 banana_core::ids::TrackIdentity::Catalog(id) => id.as_str(),
                 identity @ (banana_core::ids::TrackIdentity::LibraryUpload(_)
                 | banana_core::ids::TrackIdentity::Local(_)
-                | banana_core::ids::TrackIdentity::SoundCloud(_)) => {
+                | banana_core::ids::TrackIdentity::SoundCloud(_)
+                | banana_core::ids::TrackIdentity::Addon(_)) => {
                     panic!("unexpected identity: {identity:?}")
                 }
             })
@@ -2632,4 +2633,47 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             },
         ]
     );
+}
+
+/// Until an add-on can play them, a page cannot queue an add-on's track: not even in the modes that accept other page
+/// identities.
+#[test]
+fn page_commands_cannot_play_an_add_on_identity() {
+    use banana_core::ids::{AddonTrackRef, TrackIdentity};
+    use banana_core::track::TrackMeta;
+
+    let track = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Song".to_owned().into(),
+        artist: "Artist".to_owned().into(),
+        album: None,
+        duration_ms: None,
+    };
+    for mode in [HostMode::Demo, HostMode::HeadlessTest, HostMode::Local] {
+        let mut router = Router::new(mode);
+        for command in [
+            Command::PlayNow {
+                track: track.clone(),
+                origin: Origin::Pick,
+            },
+            Command::PlayNext {
+                track: track.clone(),
+            },
+            Command::AddToEnd {
+                track: track.clone(),
+            },
+        ] {
+            let out = router.relay(Inbound::Command(command));
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [banana_ipc::Outbound::Error {
+                        code: IpcError::NotAllowed
+                    }]
+                ),
+                "{mode:?}: {out:?}"
+            );
+        }
+    }
 }

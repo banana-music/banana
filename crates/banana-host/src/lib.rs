@@ -1022,7 +1022,8 @@ impl Router {
             (TrackIdentity::Local(id), HostMode::Local) => {
                 self.local.track(id).cloned().ok_or(IpcError::Bounds)
             }
-            (TrackIdentity::SoundCloud(_), _)
+            // An add-on's track would need the add-on to play it, and its credit from the add-on's own answer.
+            (TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_), _)
             | (TrackIdentity::Local(_), HostMode::Demo)
             | (_, HostMode::Local) => Err(IpcError::NotAllowed),
             _ => Ok(track),
