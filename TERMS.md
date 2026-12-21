@@ -2,7 +2,7 @@
 
 Last updated: December 21, 2026
 
-Banana is a free, open-source Windows music player. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover the Banana app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover the Banana app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
@@ -42,12 +42,18 @@ To the extent permitted by law, the contributors and maintainers of Banana are n
 
 Nothing in these terms limits liability that cannot be limited by applicable law, or limits your rights under that law.
 
+## Governing law
+
+These terms are governed by the laws of Brazil. If you live elsewhere, you also keep any consumer rights that the law where you live gives you and that cannot be waived.
+
 ## Changes to Banana and these terms
 
-Banana is early software, so the app and these terms may change. An updated version of these terms will be posted in this repository with a new date at the top. Changes are also visible in the repository's public commit history. If you keep using Banana after a change, the updated terms apply to your continued use.
+Banana is early software, so the app and these terms may change. Material changes to these terms will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. Changes are also visible in the repository's public commit history. If you keep using Banana after a change takes effect, the updated terms apply to your continued use.
 
 ## Contact
 
-Use the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
+Send bug reports and other public questions to the Banana GitHub Issues page: [https://github.com/banana-music/banana/issues](https://github.com/banana-music/banana/issues)
 
 Issues are public. Do not post private information, account details or sensitive personal data there.
+
+For privacy requests, email nate@insxnsive.works or insxnsive@proton.me.
