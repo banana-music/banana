@@ -254,9 +254,11 @@ test("SoundCloud reads a playlist's songs in a hidden widget of its own as bound
   assert.deepEqual(Object.fromEntries(url.searchParams), { url: permalink, auto_play: "false", show_artwork: "false", show_user: "false" });
   reader.getSounds = callback => callback([
     sound("http://soundcloud.com/a/one", " <b>One</b> ", "Ann", { artwork_url: "https://i1.sndcdn.com/x-large.jpg", access: "playable" }),
-    sound("https://soundcloud.com/a/two?secret_token=s", "Two", "Bo", { policy: "SNIP" }),
+    // A lone surrogate would make the host refuse the whole listing, so it becomes U+FFFD.
+    sound("https://soundcloud.com/a/two?secret_token=s", "Two", "Bo\uD800", { policy: "SNIP" }),
     { id: 5 },
-    sound("https://soundcloud.com/c/gone", "Gone", "Cy", { access: "blocked" }),
+    // 322 characters but 622 bytes: over the host's 512-byte limit, so dropped rather than costing the whole listing.
+    sound("https://soundcloud.com/c/gone", "Gone", "Cy", { access: "blocked", artwork_url: "https://i1.sndcdn.com/" + "é".repeat(300) }),
     sound("https://soundcloud.com/d/long", "t".repeat(300), "u".repeat(300), { artwork_url: "https://i1.sndcdn.com/" + "x".repeat(600) }),
     null,
   ]);
@@ -268,7 +270,7 @@ test("SoundCloud reads a playlist's songs in a hidden widget of its own as bound
   assert.equal(host.messages.length, before + 1);
   assert.deepEqual(answer.members.slice(0, 4), [
     { permalink: "https://soundcloud.com/a/one", title: "<b>One</b>", uploader: "Ann", artwork: "https://i1.sndcdn.com/x-large.jpg", access: "playable" },
-    { permalink: null, title: "Two", uploader: "Bo", artwork: null, access: "preview" },
+    { permalink: null, title: "Two", uploader: "Bo\uFFFD", artwork: null, access: "preview" },
     { permalink: null, title: "", uploader: "", artwork: null, access: "playable" },
     { permalink: "https://soundcloud.com/c/gone", title: "Gone", uploader: "Cy", artwork: null, access: "blocked" },
   ]);

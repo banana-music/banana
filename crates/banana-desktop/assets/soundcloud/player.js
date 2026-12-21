@@ -9,9 +9,16 @@
     window.ipc.postMessage(JSON.stringify({ type, ...fields }));
   }
 
+  // A lone surrogate becomes U+FFFD. The host's JSON reader refuses one, and with it the whole message it came in.
+  function wellFormed(text) {
+    return typeof text.toWellFormed === "function"
+      ? text.toWellFormed()
+      : text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+  }
+
   // Credit text is literal and bounded: whole code points, at most 120.
   function creditText(value) {
-    return typeof value === "string" ? Array.from(value.trim()).slice(0, 120).join("") : "";
+    return typeof value === "string" ? Array.from(wellFormed(value.trim())).slice(0, 120).join("") : "";
   }
 
   // Only a canonical public page is linked; anything else credits the playlist page.
@@ -210,7 +217,8 @@
       permalink: creditLink(typeof item.permalink_url === "string" ? item.permalink_url.replace(/^http:\/\//, "https://") : null),
       title: creditText(item.title),
       uploader: creditText(item.user && item.user.username),
-      artwork: typeof item.artwork_url === "string" && item.artwork_url.length <= 512 ? item.artwork_url : null,
+      // Counted in bytes, as the host counts it: one address over its limit would otherwise cost the whole listing.
+      artwork: typeof item.artwork_url === "string" && item.artwork_url.isWellFormed?.() !== false && byteLength(item.artwork_url) <= 512 ? item.artwork_url : null,
       access: access(item),
     };
   }
