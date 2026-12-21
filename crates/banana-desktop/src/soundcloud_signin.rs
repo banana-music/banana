@@ -12,21 +12,33 @@
 //! closes the window with [`SignInWindow::close_and_clear_profile`], which clears the browsing data and deletes the
 //! profile folder. Closing the window by hand is a cancel: drop it with [`SignInWindow::close_and_clear_profile`].
 //!
-//! Social sign-in buttons open popups. The window lets WebView2 open one popup per attempt in the same environment
-//! (the default handler), because SoundCloud asks for popup windows and a blocked popup only shows that error. In the
-//! Part 1 probe Google and Apple popups stayed blank; email sign-in is the supported path. This module never touches,
-//! fills or bypasses captchas or bot checks; the person using the window solves those.
+//! Social sign-in buttons open popups. WebView2's own popup window (`NewWindowResponse::Allow`) stayed blank for Google
+//! and Apple in the Part 1 probe, and it is outside this module's navigation, download and cleanup rules. So a popup
+//! is hosted here instead: a second web view in the sign-in window's own WebView2 environment (same profile), built
+//! in a small window this module owns and handed to WebView2 as the new window, so the page keeps its `opener` link.
+//! One popup is open at a time; when it calls `window.close()`, or the user closes it, its window is put away and a
+//! new one is ready for the next popup. Its top-level navigation is limited to HTTPS, it cannot download or open
+//! further popups, and it goes with the sign-in window. Email sign-in needs no popup and stays the supported path.
+//! This module never touches, fills or bypasses captchas or bot checks; the person using the window solves those.
 
+use crate::addons::SessionStore;
+use banana_addon::AccountToken;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
+use tao::event::WindowEvent;
 use tao::event_loop::EventLoopWindowTarget;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder, WindowId};
 use wry::cookie::Cookie;
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{
+    NewWindowFeatures, NewWindowResponse, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
+};
 use zeroize::Zeroizing;
 
 /// Folder name under `<app_data>/WebView2/` for the sign-in window's profile.
@@ -40,6 +52,11 @@ pub const SESSION_TARGET: &str = "Banana.Addon.soundcloud-web.Session";
 const SESSION_COMMENT: &str = "Banana SoundCloud add-on web session";
 const COOKIE_URL: &str = "https://soundcloud.com/";
 const WINDOW_TITLE: &str = "Sign in to SoundCloud - Banana";
+const POPUP_TITLE: &str = "Sign in - Banana";
+/// The popup's size when the page asks for none, and the bounds of one it asks for.
+const POPUP_SIZE: (f64, f64) = (500.0, 680.0);
+const POPUP_MIN: f64 = 320.0;
+const POPUP_MAX: f64 = 1000.0;
 /// The page needs a moment to settle its anonymous cookies. The baseline is taken after this, and a sign-in is an
 /// `oauth_token` cookie that appears or changes after the baseline.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -117,6 +134,36 @@ pub fn allowed_navigation(url: &str) -> bool {
     host == "soundcloud.com" || host.ends_with(".soundcloud.com")
 }
 
+/// Top-level navigation policy of a social sign-in popup: `about:blank` or any HTTPS page with a host and no user name
+/// or port, because Google, Apple and Facebook each send it through their own hosts before it returns to SoundCloud.
+pub fn allowed_popup_navigation(url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !authority.contains(':')
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// The popup's size: the page's own request kept within bounds, or the default.
+fn popup_size(requested: Option<LogicalSize<f64>>) -> LogicalSize<f64> {
+    let (width, height) = requested
+        .map(|size| (size.width, size.height))
+        .filter(|(w, h)| w.is_finite() && h.is_finite())
+        .unwrap_or(POPUP_SIZE);
+    LogicalSize::new(
+        width.clamp(POPUP_MIN, POPUP_MAX),
+        height.clamp(POPUP_MIN, POPUP_MAX),
+    )
+}
+
 /// The profile folder for the sign-in window.
 pub fn profile_dir(app_data: &Path) -> PathBuf {
     app_data.join("WebView2").join(PROFILE_DIR)
@@ -138,11 +185,44 @@ pub fn session_cookie(cookies: &[Cookie<'static>]) -> Option<String> {
         .map(|cookie| cookie.value().to_owned())
 }
 
-/// The open sign-in window. Keep it on the event loop thread, poll it while it is open, and close it with
-/// [`SignInWindow::close_and_clear_profile`] when the user closes it or the poll reports a sign-in.
+/// What a window event meant for the sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowOutcome {
+    /// Not one of this sign-in's windows.
+    NotOurs,
+    /// Handled here (a popup closed or was resized); the sign-in goes on.
+    Handled,
+    /// The user closed the sign-in window: a cancel. Close it with [`SignInWindow::close_and_clear_profile`].
+    Cancelled,
+}
+
+/// The window a social sign-in popup is shown in, and the web view in it while a popup is open.
+#[derive(Default)]
+struct Popup {
+    window: Option<Window>,
+    webview: Option<WebView>,
+    /// Set by the popup page's `window.close()`; the web view is dropped on the next poll, outside its own handler.
+    closed: bool,
+}
+
+impl Popup {
+    /// Puts the open popup away: its web view goes, which tells the page the popup closed, and its window hides.
+    fn put_away(&mut self) {
+        self.closed = false;
+        self.webview = None;
+        if let Some(window) = &self.window {
+            window.set_visible(false);
+        }
+    }
+}
+
+/// The open sign-in window. Keep it on the event loop thread, pass it the window events of [`Self::owns`], poll it
+/// while it is open, and close it with [`SignInWindow::close_and_clear_profile`] when the user closes it or the poll
+/// reports a sign-in.
 pub struct SignInWindow {
     webview: WebView,
     _context: WebContext,
+    popup: Rc<RefCell<Popup>>,
     window: Window,
     profile: PathBuf,
     opened_at: Instant,
@@ -156,43 +236,99 @@ impl fmt::Debug for SignInWindow {
     }
 }
 
+/// The hidden window a popup will be shown in, owned by the sign-in window so it stays above it and off the taskbar.
+fn popup_window<T>(target: &EventLoopWindowTarget<T>, owner: &Window) -> Option<Window> {
+    WindowBuilder::new()
+        .with_title(POPUP_TITLE)
+        .with_inner_size(LogicalSize::new(POPUP_SIZE.0, POPUP_SIZE.1))
+        .with_visible(false)
+        .with_owner_window(owner.hwnd())
+        .build(target)
+        .ok()
+}
+
+/// Hosts a popup the sign-in page asked for in the popup window, as a web view of the opener's own environment.
+/// Refused while another popup is open, or when its web view cannot be made.
+fn open_popup(host: &Rc<RefCell<Popup>>, features: NewWindowFeatures) -> NewWindowResponse {
+    let Ok(mut popup) = host.try_borrow_mut() else {
+        return NewWindowResponse::Deny;
+    };
+    if popup.webview.is_some() {
+        return NewWindowResponse::Deny;
+    }
+    let Some(window) = popup.window.as_ref() else {
+        return NewWindowResponse::Deny;
+    };
+    window.set_inner_size(popup_size(features.size));
+    let built = WebViewBuilder::new()
+        .with_environment(features.opener.environment)
+        .with_incognito(false)
+        .with_devtools(false)
+        .with_default_context_menus(false)
+        .with_download_started_handler(|_, _| false)
+        .with_navigation_handler(|url| allowed_popup_navigation(&url))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .build(window);
+    let Ok(webview) = built else {
+        return NewWindowResponse::Deny;
+    };
+    let core = webview.webview();
+    // `window.close()` in the popup: wry removes the web view's own container, and this marks the popup for the next
+    // poll to put away. A weak link, so the handler inside the web view does not keep the popup alive.
+    let weak: Weak<RefCell<Popup>> = Rc::downgrade(host);
+    let _ = banana_win32::webview_failure::on_window_close_requested(&core, move || {
+        if let Some(host) = weak.upgrade()
+            && let Ok(mut popup) = host.try_borrow_mut()
+        {
+            popup.closed = true;
+            if let Some(window) = &popup.window {
+                window.set_visible(false);
+            }
+        }
+    });
+    window.set_visible(true);
+    window.set_focus();
+    popup.closed = false;
+    popup.webview = Some(webview);
+    NewWindowResponse::Create { webview: core }
+}
+
 impl SignInWindow {
-    /// Opens the window with its own profile folder under `app_data` and loads [`SIGN_IN_URL`].
+    /// Opens the window with its own profile folder under `app_data` and loads [`SIGN_IN_URL`]. A profile left by a
+    /// crash is deleted first, so every attempt starts signed out.
     pub fn open<T>(
         target: &EventLoopWindowTarget<T>,
         app_data: &Path,
     ) -> Result<Self, SignInError> {
         let profile = profile_dir(app_data);
+        let _ = remove_profile_dir(&profile);
         std::fs::create_dir_all(&profile).map_err(|_| SignInError::Profile)?;
         let window = WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(LogicalSize::new(540.0, 780.0))
             .build(target)
             .map_err(|_| SignInError::Window)?;
+        let popup = Rc::new(RefCell::new(Popup {
+            window: popup_window(target, &window),
+            ..Popup::default()
+        }));
         let mut context = WebContext::new(Some(profile.clone()));
         let opened_at = Instant::now();
-        // One social sign-in popup per attempt is allowed through WebView2's own popup handling (same environment and
-        // profile). A second popup request in the same attempt is refused. Email sign-in needs no popup.
-        let popup_used = Cell::new(false);
+        let host = Rc::clone(&popup);
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(false)
             .with_devtools(false)
             .with_default_context_menus(false)
             .with_download_started_handler(|_, _| false)
             .with_navigation_handler(|url| allowed_navigation(&url))
-            .with_new_window_req_handler(move |_url, _features| {
-                if popup_used.replace(true) {
-                    NewWindowResponse::Deny
-                } else {
-                    NewWindowResponse::Allow
-                }
-            })
+            .with_new_window_req_handler(move |_url, features| open_popup(&host, features))
             .with_url(SIGN_IN_URL)
             .build(&window)
             .map_err(|_| SignInError::WebView)?;
         Ok(Self {
             webview,
             _context: context,
+            popup,
             window,
             profile,
             opened_at,
@@ -201,9 +337,56 @@ impl SignInWindow {
         })
     }
 
-    /// The window's id, so the event loop can match `CloseRequested` to this window.
+    /// The sign-in window's id.
     pub fn window_id(&self) -> WindowId {
         self.window.id()
+    }
+
+    /// Whether `id` is the sign-in window or its popup window.
+    pub fn owns(&self, id: WindowId) -> bool {
+        id == self.window.id()
+            || self
+                .popup
+                .try_borrow()
+                .is_ok_and(|popup| popup.window.as_ref().is_some_and(|w| w.id() == id))
+    }
+
+    /// Brings the sign-in window to the front, for Settings' request to see it again.
+    pub fn focus(&self) {
+        self.window.set_minimized(false);
+        self.window.set_focus();
+    }
+
+    /// A window event for one of [`Self::owns`]'s windows. Closing the popup puts it away; a popup window that was
+    /// destroyed is replaced by a new hidden one, so the next social button still works.
+    pub fn window_event<T>(
+        &mut self,
+        target: &EventLoopWindowTarget<T>,
+        id: WindowId,
+        event: &WindowEvent<'_>,
+    ) -> WindowOutcome {
+        if id == self.window.id() {
+            return match event {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => WindowOutcome::Cancelled,
+                _ => WindowOutcome::Handled,
+            };
+        }
+        if !self.owns(id) {
+            return WindowOutcome::NotOurs;
+        }
+        let Ok(mut popup) = self.popup.try_borrow_mut() else {
+            return WindowOutcome::Handled;
+        };
+        match event {
+            WindowEvent::CloseRequested => popup.put_away(),
+            WindowEvent::Destroyed => {
+                popup.webview = None;
+                popup.closed = false;
+                popup.window = popup_window(target, &self.window);
+            }
+            _ => {}
+        }
+        WindowOutcome::Handled
     }
 
     fn current_token(&self) -> Option<String> {
@@ -216,6 +399,12 @@ impl SignInWindow {
     /// Reads the session cookie from this window's profile. The first call after [`SETTLE`] records the signed-out
     /// value; a later `oauth_token` that appears or differs from it is a sign-in.
     pub fn poll(&self) -> SignInPoll {
+        // A popup that closed itself since the last poll is put away here, outside its own event handler.
+        if let Ok(mut popup) = self.popup.try_borrow_mut()
+            && popup.closed
+        {
+            popup.put_away();
+        }
         if self.opened_at.elapsed() < SETTLE {
             return SignInPoll::Waiting;
         }
@@ -237,12 +426,19 @@ impl SignInWindow {
         let Self {
             webview,
             _context: context,
+            popup,
             window,
             profile,
             ..
         } = self;
         let cleared = webview.clear_all_browsing_data();
+        // The popup's web view shares the profile, so it goes first; then the page, its handlers, and the windows.
+        if let Ok(mut popup) = popup.try_borrow_mut() {
+            popup.webview = None;
+            popup.window = None;
+        }
         drop(webview);
+        drop(popup);
         drop(context);
         drop(window);
         remove_profile_dir(&profile)?;
@@ -310,6 +506,35 @@ pub fn forget_session(app_data: &Path) -> io::Result<bool> {
     Ok(removed)
 }
 
+/// The add-on supervisor's [`SessionStore`] on Windows: Credential Manager under [`SESSION_TARGET`], and the sign-in
+/// profile under `app_data`.
+#[derive(Debug)]
+pub struct CredentialSessions {
+    app_data: PathBuf,
+}
+
+impl CredentialSessions {
+    pub fn new(app_data: &Path) -> Self {
+        Self {
+            app_data: app_data.to_owned(),
+        }
+    }
+}
+
+impl SessionStore for CredentialSessions {
+    fn save(&mut self, token: &AccountToken) -> io::Result<()> {
+        save_session(&SessionToken::new(token.expose()))
+    }
+
+    fn read(&mut self) -> io::Result<Option<AccountToken>> {
+        Ok(read_session()?.map(|token| AccountToken::new(token.expose())))
+    }
+
+    fn forget(&mut self) -> io::Result<()> {
+        forget_session(&self.app_data).map(|_| ())
+    }
+}
+
 /// True when `path` is inside `app_data` and names the sign-in profile folder, so cleanup cannot wander.
 pub fn is_profile_path(app_data: &Path, path: &Path) -> bool {
     path.strip_prefix(app_data).is_ok_and(|inside| {
@@ -362,6 +587,50 @@ mod tests {
         ] {
             assert!(!allowed_navigation(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_popup_may_visit_https_sign_in_hosts_only() {
+        for allowed in [
+            "about:blank",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://appleid.apple.com/auth/authorize",
+            "https://www.facebook.com/dialog/oauth",
+            "https://secure.soundcloud.com/connect/callback?code=x",
+        ] {
+            assert!(allowed_popup_navigation(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://accounts.google.com/",
+            "https://user@accounts.google.com/",
+            "https://accounts.google.com:8443/",
+            "https:///nohost",
+            "https://bad_host.example/",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,x",
+            "about:srcdoc",
+            "",
+        ] {
+            assert!(!allowed_popup_navigation(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_popup_size_stays_within_bounds() {
+        assert_eq!(popup_size(None), LogicalSize::new(500.0, 680.0));
+        assert_eq!(
+            popup_size(Some(LogicalSize::new(10.0, 5000.0))),
+            LogicalSize::new(POPUP_MIN, POPUP_MAX)
+        );
+        assert_eq!(
+            popup_size(Some(LogicalSize::new(f64::NAN, 600.0))),
+            LogicalSize::new(500.0, 680.0)
+        );
+        assert_eq!(
+            popup_size(Some(LogicalSize::new(600.0, 700.0))),
+            LogicalSize::new(600.0, 700.0)
+        );
     }
 
     #[test]
