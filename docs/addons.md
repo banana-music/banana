@@ -29,18 +29,28 @@ Banana has a built-in list of the add-ons it can install:
 | `soundcloud-web` | `banana-music/banana-soundcloud` | `soundcloud` |
 | `spotify-librespot` | `banana-music/banana-spotify` | `spotify` |
 
-The page names an add-on by id only. No repository or address comes from the page. Nothing is fetched until the user asks for an install or update, and there is no background check. One install runs at a time, on its own thread:
+The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts. The only other network use is the update check described below. One install runs at a time, on its own thread:
 
 1. Banana asks GitHub for the newest release of the repository. It says nothing about itself beyond the user agent `Banana`. A repository without a release shows `notPublished`, which is a normal state.
 2. It downloads the file list `banana-addon.json` and its signature, and checks the signature with the key built into Banana before it reads the list.
 3. It stops here when there is nothing to do: every listed file is already installed with the listed content, or the installed version is later than the release's. An install never goes back to an older version.
 4. It downloads each listed file into a temporary folder, checking its size and SHA-256 as it arrives.
-5. It checks that folder like any add-on. The manifest's id, version and source must match the list and Banana's own entry.
+5. It checks that folder like any add-on. The manifest's id, version and source must match the list and Banana's own entry. A manifest that matches the signed list but that this Banana cannot read (a newer schema, a capability or field it does not know) ends in `newerSchema`, shown as "Needs a newer version of Banana", and nothing is replaced.
 6. It stops the add-on if it runs, moves the old folder aside and moves the new one into place. If the move fails, the old folder is put back.
 
 Release files are fetched over HTTPS from the repository's release addresses, with at most 3 redirects, each to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. Banana gives up after 15 seconds without a connection, 60 seconds without data or 10 minutes in all.
 
-A newly installed add-on is off. After any update, an add-on that was on shows `changed` and does not run until the user turns it on again, even when the executable is the same, because other files may have changed. When there was nothing to do, the card gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the card. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+### What an install turns on
+
+Clicking **Install** on an official add-on that is not installed also turns it on, and clicking **Update** on one that was on keeps it on. Banana does this only after the signature, size, SHA-256 and manifest checks above have passed, only for an official id, and only for that click. It pins the new executable's hash in `addons.json` the way turning an add-on on does. An update of an add-on that was off leaves it off. Files that change any other way (edited by hand, replaced by something else) still show `changed` at the next start and do not run until the user turns the add-on on again. A manual add-on, one copied in by hand, is never turned on by an install.
+
+When there was nothing to do, the add-on gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the add-on. GitHub limits anonymous requests, so many tries in one hour can end in `downloadFailed` for a while.
+
+### Looking for updates
+
+Once per launch, on a thread of its own, Banana looks at the newest release of each installed official add-on. It reads the signed file list and the manifest file the list names, checks both against the list, and goes no further: it downloads no program, installs nothing and starts nothing. When the release is newer than the installed version and its manifest is one this Banana can read, the add-on's entry in `addons` carries `update: true`, and the row shows **Update**. A release that is the same version, older, or needs a newer Banana is not offered, even when the files on disk differ from the same version; **Reinstall** puts the release's files back. It is in the More menu of an official add-on that is off, changed or stopped, and is the main button of one that cannot be loaded. Being offline, rate limited or any other failure is silent; the next launch tries again. Only an installed official add-on is looked up, so with none installed Banana still makes no add-on request.
+
+Debug builds also have a **Check for update** button on the Accounts page. The host tells the page with `can_check_updates: true` on the `addons` message and answers the `checkAddonUpdates` operation only when it is a debug build. This check reports its result on the add-on (`upToDate`, or a problem code). Release builds never send the flag and refuse the operation.
 
 ## Uninstalling
 
@@ -78,7 +88,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `version` | 1 to 20 characters of letters, digits, `.`, `+` and `-`. |
 | `kind` | `"provider"`. `"theme"` is reserved for later. |
 | `description` | Optional, at most 300 characters. |
-| `disclaimer` | Required, 1 to 600 characters. Settings always shows it next to the switch. |
+| `disclaimer` | Required, 1 to 600 characters. Settings always shows it on the add-on's row. |
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
@@ -88,7 +98,7 @@ Banana cleans every text field before the page sees it, and the page draws it as
 
 ## Turning an add-on on
 
-A newly found add-on is off, and nothing from it runs. When the user turns it on in Settings, Banana checks the manifest, hashes the executable (SHA-256), saves the hash in `addons.json` and starts that file. Before every later start Banana hashes the file again. If it changed, the add-on stays off with the state `changed` until the user turns it on again, which pins the new hash.
+A newly found add-on that was copied in by hand is off, and nothing from it runs. An official add-on is turned on by the user's own Install click instead (see What an install turns on). When the user turns it on in Settings, Banana checks the manifest, hashes the executable (SHA-256), saves the hash in `addons.json` and starts that file. Before every later start Banana hashes the file again. If it changed, the add-on stays off with the state `changed` until the user turns it on again, which pins the new hash.
 
 Turning an add-on off removes its entry and stops its process.
 
@@ -146,13 +156,13 @@ The add-on to Banana:
 
 ### Accounts and signing in
 
-Banana asks an add-on with the `account` capability for `status` after its `hello`. Settings then shows whether the user is signed in, with a Sign in or Sign out button.
+Banana asks an add-on with the `account` capability for `status` after its `hello`. Settings then shows whether the user is signed in on the service's row, with a Connect or Disconnect button. With no `account` capability the row only says Installed, and no Connect button shows.
 
 A sign-in starts the service's own browser or device step, so the add-on never sees the user's password in Banana:
 
-1. The user clicks Sign in and Banana sends `signIn`.
+1. The user clicks Connect and Banana sends `signIn`.
 2. The add-on answers at once, without waiting for the user, with `signedIn: false` and `authUrl`, plus `userCode` if the service shows one.
-3. Settings shows the address and the code. The browser opens only when the user clicks Open link, except that when the Spotify sign-in window below fails to open (a profile cleanup, window or web view error), Banana opens the waiting address in the system browser straight away. For the official Spotify add-on (`spotify-librespot`), Banana also opens the waiting address on its own in a Spotify sign-in window: a WebView2 window with its own profile folder (`%LOCALAPPDATA%\Banana\WebView2\spotify-signin`), separate from Banana's page and the SoundCloud widget. It loads Spotify's verification page, which already carries the code when the add-on's address includes it; otherwise the code is in the window title. Top-level navigation stays on HTTPS Spotify hosts, downloads are refused, and one popup attempt is allowed for Google, Facebook or Apple sign-in; email and password on Spotify's own page is the supported path when a provider popup stays blank. The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies. Other add-ons keep only the browser link. A Spotify address refused by the window's HTTPS host check never opens the browser automatically.
+3. Settings shows where to finish. For Spotify, whose sign-in Banana opens in a window of its own (below), and for a sign-in that gives neither an address nor a code, the row says "Finish in the Spotify window." (or the service's name) and shows no address or code; it offers only Cancel. For any other add-on the row says "Finish in your browser." and shows the address and the code, and the browser opens only when the user clicks Open link. When the Spotify sign-in window below fails to open (a profile cleanup, window or web view error), Banana opens the waiting address in the system browser straight away. For the official Spotify add-on (`spotify-librespot`), Banana also opens the waiting address on its own in a Spotify sign-in window: a WebView2 window with its own profile folder (`%LOCALAPPDATA%\Banana\WebView2\spotify-signin`), separate from Banana's page and the SoundCloud widget. It loads Spotify's verification page, which already carries the code when the add-on's address includes it; otherwise the code is in the window title. Top-level navigation stays on HTTPS Spotify hosts, downloads are refused, and one popup attempt is allowed for Google, Facebook or Apple sign-in; email and password on Spotify's own page is the supported path when a provider popup stays blank. The window has no Banana bridge or IPC and never reads or stores page content, passwords or cookies. Other add-ons keep only the browser link. A Spotify address refused by the window's HTTPS host check never opens the browser automatically.
 4. Banana asks `status` every 3 seconds. While the sign-in still waits, the add-on answers with `authUrl` again. When it worked, `signedIn: true`. An answer with neither means it failed.
 5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in. Closing the Spotify sign-in window by hand cancels the same way: Banana sends `signOut` and deletes the window's profile folder. When the Spotify add-on reports `signedIn: true`, Banana also closes the window and deletes its profile folder. A failed window open other than a refused address removes the folder, logs the reason and opens the waiting address in the system browser instead.
 
@@ -189,10 +199,11 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 
 ## Page messages
 
-- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install that found nothing newer. The next add-on request clears it. A running add-on with an account also has `account`: `state` (`checking`, `signedOut`, `signingIn` or `signedIn`) and optionally `display`, `needs`, `url`, `code` and `problem` (`signInFailed` or `signOutFailed`).
+- `addons { addons: [...] }` goes to the page when Settings opens and whenever a state changes. At start it is sent only when an add-on is installed. Each entry has `id`, `name`, `version`, `kind`, `source`, `capabilities`, `description`, `disclaimer`, `homepage`, `official` (the id is in Banana's list), `enabled` (the user turned it on; this can be true while the state is `invalid` or `changed`, so the page can still offer to turn it off), `state` (`off`, `starting`, `on`, `failed`, `changed`, `invalid`, `available` or `installing`) and an optional `problem` code (`manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`, `notPublished`, `downloadFailed`, `badSignature` or `badPackage`). An entry can also have a `notice`, which is not a fault: `upToDate` after an install or a debug check that found nothing newer. The next add-on request clears it. `update: true` means the launch check found a newer release this Banana can run, and is left out otherwise. The message itself carries `can_check_updates: true` in a debug build and nothing otherwise. A running add-on with an account also has `account`: `state` (`checking`, `signedOut`, `signingIn` or `signedIn`) and optionally `display`, `needs`, `url`, `code` and `problem` (`signInFailed` or `signOutFailed`).
 - An official add-on that is not installed is listed too, with state `available`, or `installing` while it is fetched. Its `version` is empty, its `capabilities` list is empty and it has no `description` or `homepage`.
 - `setAddonEnabled { id, enabled }` from the page turns one on or off. It is ignored while that add-on is being installed.
-- `installAddon { id }` installs or updates an official add-on. Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
+- `installAddon { id }` installs or updates an official add-on, and turns it on as described under "What an install turns on". Any other id is refused. For an installed add-on that is already current, the fresh list carries `notice: "upToDate"` on it.
+- `checkAddonUpdates {}` asks for a check for newer releases now. Only a debug build answers it; a release build refuses it.
 - `uninstallAddon { id }` removes an installed add-on.
 - `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
 - `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address.

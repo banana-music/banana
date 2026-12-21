@@ -179,6 +179,9 @@ pub struct AddonView {
     /// A fixed code about the last request, not a fault: `upToDate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<&'static str>,
+    /// A newer signed release of this official add-on is out, found by the check at launch. The page offers Update.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
     /// The sign-in state of a running add-on that has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountView>,
@@ -238,6 +241,7 @@ pub fn view(
             state,
             problem,
             notice: None,
+            update: false,
             account: None,
         },
         Err(invalid) => AddonView {
@@ -255,6 +259,7 @@ pub fn view(
             state: AddonState::Invalid,
             problem: Some(problem.unwrap_or(invalid.code())),
             notice: None,
+            update: false,
             account: None,
         },
     }
@@ -281,6 +286,7 @@ pub fn catalog_view(
         state,
         problem,
         notice: None,
+        update: false,
         account: None,
     }
 }

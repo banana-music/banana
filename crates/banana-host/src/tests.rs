@@ -2609,7 +2609,8 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
         r#"{"id":"spotify-librespot","action":"signOut"}"#,
     );
     let open = wire("ui", 77, "openAddonSignIn", r#"{"id":"spotify-librespot"}"#);
-    for frame in [&sign_in, &sign_out, &open] {
+    let check = wire("ui", 78, "checkAddonUpdates", "{}");
+    for frame in [&sign_in, &sign_out, &open, &check] {
         assert_eq!(
             error_code(&plain.handle(Sender::Ui, frame)),
             Some(IpcError::NotAllowed)
@@ -2631,6 +2632,7 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             AddonRequest::OpenSignIn {
                 id: "spotify-librespot".into()
             },
+            AddonRequest::CheckUpdates,
         ]
     );
 }
