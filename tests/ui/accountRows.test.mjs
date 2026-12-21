@@ -201,6 +201,25 @@ test('signing in with no address and no code points at the app window and has on
  assert.deepEqual(sentOps(), [['addonAccount', {id: SC, action: 'signOut'}]]);
 });
 
+test('a sign-in that waits in the SoundCloud window says so with only Cancel, and the page keeps that field', () => {
+ const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn', window: true}})]), SC);
+ assert.equal(statusOf(row), 'Finish in the SoundCloud window.');
+ assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.doesNotMatch(row, /Open link|addonurl|addoncode/);
+ const kept = ADDONS.list.find(a => a.id === SC).account;
+ assert.equal(kept.window, true);
+ // Only a real boolean, and only while signing in.
+ for (const bad of ['yes', 1, null]) {
+  show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn', window: bad}})]);
+  assert.equal(ADDONS.list.find(a => a.id === SC).account.window, false, String(bad));
+ }
+ show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signedOut', window: true}})]);
+ assert.equal(ADDONS.list.find(a => a.id === SC).account.window, false);
+ // A host that also sent an address (it must not) still gets no link or code on show.
+ const both = rowOf(show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn', window: true, url: 'https://soundcloud.com/signin', code: 'ABCD-1234'}})]), SC);
+ assert.doesNotMatch(both, /Open link|addonurl|addoncode/);
+});
+
 test('signed in shows who, with Disconnect in the same place; a name with markup stays text', () => {
  const row = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate <b>'}})]), SP);
  assert.equal(statusOf(row), 'Connected as Nate &lt;b&gt;');
@@ -218,6 +237,16 @@ test('a Disconnect that did not work stays visible on the connected row, with Di
  assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
  const clean = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate'}})]), SP);
  assert.doesNotMatch(clean, /did not work/);
+});
+
+test('an uninstall that could not delete the saved login says so on the row of the add-on that stays', () => {
+ const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], problem: 'sessionNotRemoved', account: {state: 'signedIn', display: 'Nate'}})]), SC);
+ assert.equal(statusOf(row), 'Connected as Nate');
+ assert.match(row, /Couldn(?:'|&#39;)t remove your saved login\. Try again\./);
+ assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
+ assert.equal(ADDONS.list.find(a => a.id === SC).problem, 'sessionNotRemoved');
+ // Uninstall is still in the More menu, to try again.
+ assert.ok(menuItems(SC).includes('uninstall'));
 });
 
 test('a sign-in that did not work says so and keeps Connect', () => {

@@ -14,7 +14,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'downloadFailed', 'badSignature', 'badPackage'
+ 'notPublished', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'play', 'account']);
@@ -42,7 +42,8 @@ const PROBLEM_TEXT = {
  notPublished: 'Not published yet.',
  downloadFailed: 'Download failed. Check your connection and try again.',
  badSignature: 'Download could not be verified. Nothing was installed.',
- badPackage: 'The download was incomplete or invalid. Nothing was installed.'
+ badPackage: 'The download was incomplete or invalid. Nothing was installed.',
+ sessionNotRemoved: 'Banana could not remove the saved sign-in, so the add-on was kept. Try again.'
 };
 
 const NOTICE_TEXT = {
@@ -85,6 +86,8 @@ function cleanAccount(raw) {
   needsPremium: raw.needs === 'premium',
   url,
   code,
+  // True while the sign-in waits in a window of Banana's own, which has no address or code to show.
+  window: signingIn && raw.window === true,
   problem: Object.hasOwn(ACCOUNT_PROBLEM_TEXT, raw.problem) ? raw.problem : null
  };
 }
@@ -406,7 +409,8 @@ const ROW_PROBLEM = {
  downloadFailed: 'Couldn\'t download. Check your connection and try again.',
  badSignature: 'Couldn\'t verify the download. Nothing was installed.',
  badPackage: 'The download was incomplete. Nothing was installed.',
- newerSchema: 'Needs a newer version of Banana.'
+ newerSchema: 'Needs a newer version of Banana.',
+ sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.'
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',
@@ -447,10 +451,11 @@ function signingInPart(addon, label) {
  const account = addon.account;
  const lines = [];
  let status;
- // Banana opens a sign-in window of its own for Spotify, and for an add-on that gives neither an address nor a code. The
+ // Banana opens a sign-in window of its own for Spotify, for an add-on whose account says so (`window`), and for one that
+ // gives neither an address nor a code. The
  // row then says only that, with Cancel and no address, code or Open link (the host opens the system browser itself if the
  // window fails). Any other add-on signs in through the browser, so the address, code and Open link are shown.
- const inWindow = addon.source === 'spotify' || (!account.url && !account.code);
+ const inWindow = addon.source === 'spotify' || account.window === true || (!account.url && !account.code);
  if (inWindow) {
   status = 'Finish in the ' + label + ' window.';
  } else {
