@@ -7,7 +7,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
-const {onBridge} = await import('../../ui/js/host.js');
+const {onBridge, songStarts} = await import('../../ui/js/host.js');
 const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {RUN_LOW, RUN_WINDOW, SC, cancelRun, resetLink} = await import('../../ui/js/soundcloud.js');
@@ -207,4 +207,73 @@ test('the artist page offers Play and Shuffle, also when it has releases and a s
  assert.deepEqual(played, linksOf(range(1, 3)));
  html = viewScArtist(REF);
  assert.match(html, /aria-label="Songs"/);
+});
+
+test('songs the listener already queued play first and do not stop the run from going on', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 30), next: 'p2'});
+ const old = n => entry(++nextId, 'https://soundcloud.com/other/old-' + n);
+ current = old(0); tail = [1, 2, 3, 4, 5, 6].map(old); publish(); env.take(); played = [];
+ assert.equal(playPage('artist', REF, false), true);
+ settleHost();
+ assert.equal(played[0], link(1));
+ // The six songs queued before sit ahead of the page's songs, so the run has to count only its own.
+ assert.equal(tail.length, 6 + RUN_WINDOW, 'the page songs were added behind them');
+ for (let i = 0; i < 6 + RUN_WINDOW; i++) endSong();
+ assert.ok(SC.run, 'the run lives on while a song queued before it plays');
+ assert.deepEqual(played.slice(1, 7), [1, 2, 3, 4, 5, 6].map(n => 'https://soundcloud.com/other/old-' + n));
+ assert.deepEqual(played.slice(7), linksOf(range(2, 7)));
+ while (asked.length < 2 && current) endSong();
+ assert.equal(asked.length, 2, 'the next page of the list is asked for once the run runs low');
+ answer({tracks: range(31, 40)});
+ playToTheEnd();
+ const page = played.filter(l => l.includes('/track-'));
+ assert.deepEqual(page, linksOf(range(1, 40)), 'every page song played once, in order, after the older ones');
+});
+
+test('Play pressed before the first page arrives starts with the first song that does', () => {
+ const {answer} = setup({tracks: []});
+ assert.equal(playPage('artist', REF, false), true, 'the press is kept, not lost');
+ assert.deepEqual(env.take(), []);
+ assert.ok(SC.run);
+ answer({tracks: range(1, 9)});
+ assert.equal(env.calls[0][1].permalink, link(1));
+ assert.equal(env.calls[0][1].placement, 'now');
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 9)));
+});
+
+test('a press that waits for the first page is dropped when the listener plays something else or no song comes', () => {
+ let {answer} = setup({tracks: []});
+ playPage('artist', REF, false);
+ songStarts.n++;
+ current = entry(++nextId, 'https://soundcloud.com/other/song'); publish(); env.take();
+ answer({tracks: range(1, 5)});
+ assert.equal(SC.run, null);
+ assert.deepEqual(env.take(), [], 'the later choice stands');
+
+ ({answer} = setup({tracks: []}));
+ playPage('artist', REF, false);
+ answer({tracks: [], failed: true});
+ assert.equal(SC.run, null);
+ assert.deepEqual(env.take(), []);
+});
+
+test('playing something else while a song of the run is being read stops the rest from being sent', () => {
+ const {answer} = setup({tracks: range(1, 8)});
+ answer({tracks: range(1, 30), next: 'p2'});
+ playPage('artist', REF, false);
+ // The first song starts; the run asks for the second, which the host is still reading.
+ env.take();
+ current = entry(++nextId, link(1)); publish();
+ assert.deepEqual(env.take().map(([op, p]) => [op, p.permalink, p.placement]), [['addSoundCloudLink', link(2), 'end']]);
+ // The listener plays a song of their own now.
+ songStarts.n++;
+ current = entry(++nextId, 'https://soundcloud.com/other/song'); tail = []; publish();
+ assert.equal(SC.run, null);
+ // The host finishes reading the second song: nothing after it is asked for.
+ tail.push(entry(++nextId, link(2))); publish();
+ settleHost();
+ assert.deepEqual(sentLinks(), [], 'no further song is sent');
 });
