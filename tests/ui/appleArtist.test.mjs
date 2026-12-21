@@ -659,6 +659,8 @@ test('the done page follows the design: avatar, name, Shuffle, Play and Follow, 
   assert.match(top, /<span class="tl ellipsis db">Mitski song 1<\/span><span class="ar ellipsis db">Be the Cowboy · 2018<\/span><\/span><span class="tm">3:13<\/span>/);
   assert.equal(count(top, /class="bplay"/g), 6, 'a play mark shows on hover');
   assert.equal(count(top, /data-act="playTop" data-ctx="appleArtist:5765"/g), 6);
+  assert.equal(count(top, /<div class="toprow hearted" role="listitem">/g), 6, 'the heart and More share the right-hand actions');
+  assert.equal(count(top, /<\/button><span class="topacts"><button class="heart topheart"[^>]*>[\s\S]*?<\/button><button class="iconbtn topmore" data-act="rowMore" data-song="[^"]+" aria-haspopup="menu" aria-expanded="false" aria-label="More options for /g), 6, 'every top song has its own focusable More button');
   assert.doesNotMatch(top, /Mitski song 7/);
   assert.match(html, /<h2>Top songs<\/h2>/);
   // The latest release comes first in the grid, and the grid has two columns.
@@ -697,7 +699,8 @@ test('Albums are cards with the artist and the year, and Fans also like are roun
   const fans = /<section class="sec" aria-label="Fans also like">([^]*?)<\/section>/.exec(html)[1];
   assert.match(fans, /<h2>Fans also like<\/h2>/);
   assert.deepEqual([...fans.matchAll(/data-act="go" data-route="appleArtist" data-id="(\d+)" aria-label="Open ([^"]+)"/g)].map(m => [m[1], m[2]]), [['8001', 'Deftones'], ['8002', 'Frank Ocean'], ['8003', 'Radiohead']]);
-  assert.match(fans, /<span class="t ellipsis" title="Frank Ocean">Frank Ocean<\/span>/);
+  assert.match(fans, /<span class="t ellipsis" title="Frank Ocean">Frank Ocean<\/span><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Frank Ocean">/);
+  assert.equal(count(fans, /<button class="iconbtn cardmore" data-act="rowMore"/g), 3, 'each round artist also has a More button');
   // A circle opens that artist's page through the route the host already allows.
   for (const id of ['8001', '8002', '8003']) assert.equal(routeValid({ name: 'appleArtist', id }), true);
   assert.ok(html.indexOf('aria-label="Albums"') < html.indexOf('aria-label="Fans also like"'), 'Albums, then Fans also like');

@@ -7,7 +7,7 @@ import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleConnectHtml, appleHomeHtml} from './appleBrowse.js';
 import {localGenreRowHtml} from './genreTiles.js';
-import {albumCard, artistCircle, circleCols, setTint, shelfCols, songCard, yearOf} from './shared.js';
+import {albumCard, artistCircle, circleCols, overflowBtn, setTint, shelfCols, songCard, yearOf} from './shared.js';
 import {sortedPlaylists} from './sidebar.js';
 
 /* The local Home sections. `h` is the shelf heading level: h2 on a Home with only local music, h3 under "On this PC" when the
@@ -34,7 +34,7 @@ function localSections(h) {
  if (added.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Recently added</' + h + '></div><div class="shelf" data-cols="' + shelfCols + '">' + added.map(a => albumCard(a, artistName({artistId: a.artistId}) + ' · ' + yearOf(a))).join('') + '</div></section>');
  const top = [...Lib.artists.values()].sort((a, b) => (store.plays[b.id] || 0) - (store.plays[a.id] || 0)).slice(0, circleCols);
  if (top.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Artists you play most</' + h + '></div><div class="shelf" data-cols="' + circleCols + '">' + top.map(artistCircle).join('') + '</div></section>');
- if (pls.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Your playlists</' + h + '></div><div class="plcards">' + pls.slice(0, 6).map(p => '<button class="plcard" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '">' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span><span class="s db">' + plural(p.songIds.length, 'song', 'songs') + '</span></span></button>').join('') + '</div></section>');
+ if (pls.length) out.push('<section class="sec"><div class="sechead"><' + h + '>Your playlists</' + h + '></div><div class="plcards">' + pls.slice(0, 6).map(p => '<div class="plcardwrap"><button class="plcard" data-act="go" data-route="playlist" data-id="' + esc(p.id) + '">' + artHtml({cover: p.cover, art: p.art}) + '<span class="ellipsis"><span class="t ellipsis db">' + esc(p.title) + '</span><span class="s db">' + plural(p.songIds.length, 'song', 'songs') + '</span></span></button>' + overflowBtn(p.title, 'cardmore') + '</div>').join('') + '</div></section>');
  return out;
 }
 
