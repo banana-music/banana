@@ -1,19 +1,30 @@
 //! The stdio protocol between Banana and an add-on process.
 //!
 //! Each frame is a 4-byte little-endian length, then that many bytes of UTF-8 JSON: one object with a `type`. Unknown
-//! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`]. Each request carries an `id`
-//! Banana chose and gets exactly one answer with that `id`.
+//! types and unknown fields are refused both ways, so any change goes through [`PROTOCOL`] or [`FEATURES`]. Each request
+//! carries an `id` Banana chose and gets exactly one answer with that `id`.
 //!
 //! Signing in is a browser step the sandbox cannot take, so the add-on answers `signIn` at once with a link and
 //! usually a code, and Banana asks for `status` until the account answer says it is signed in or drops the link.
 
-use crate::browse::{AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS};
+use crate::browse::{
+    AddonArtist, AddonCollection, AddonCollectionSummary, MAX_COLLECTIONS, MAX_CREDITS,
+};
 use crate::manifest::Capability;
 use crate::track::{AddonTrack, MAX_DURATION_MS};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 pub const PROTOCOL: u32 = 1;
+/// The environment variable that tells an add-on which optional fields this Banana reads.
+pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
+/// The words in [`FEATURES_ENV`], with a space between them. An add-on sends such a field only when its word is there,
+/// because a Banana that does not know the field stops the add-on. It is not part of `hello`: released add-ons refuse a
+/// `hello` with a field they do not know, and ignore a variable.
+///
+/// - `artists`: `artists` on a track, a collection summary and a collection.
+/// - `releaseDate`: `releaseDate` on a collection summary and a collection.
+pub const FEATURES: &str = "artists releaseDate";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -224,6 +235,15 @@ pub enum ErrorCode {
     Failed,
 }
 
+fn credits_fit(tracks: &[AddonTrack], collections: &[AddonCollectionSummary]) -> bool {
+    tracks
+        .iter()
+        .all(|track| track.artists.len() <= MAX_CREDITS)
+        && collections
+            .iter()
+            .all(|item| item.artists.len() <= MAX_CREDITS)
+}
+
 impl AddonMessage {
     /// One frame's body. Anything that is not exactly one known message within its bounds is an error, and the host
     /// stops an add-on that sends one.
@@ -231,18 +251,32 @@ impl AddonMessage {
         let message: Self = serde_json::from_slice(body).map_err(|_| FrameError::Malformed)?;
         let bounded = match &message {
             Self::Hello { name, .. } => name.as_ref().is_none_or(|name| name.chars().count() <= 60),
-            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            Self::Results { tracks, .. } => tracks.len() <= MAX_TRACKS && credits_fit(tracks, &[]),
             Self::Catalog {
                 artists,
                 collections,
                 ..
-            } => artists.len() <= MAX_SEARCH_ARTISTS && collections.len() <= MAX_SEARCH_COLLECTIONS,
+            } => {
+                artists.len() <= MAX_SEARCH_ARTISTS
+                    && collections.len() <= MAX_SEARCH_COLLECTIONS
+                    && credits_fit(&[], collections)
+            }
             Self::Artist {
                 tracks,
                 collections,
                 ..
-            } => tracks.len() <= MAX_TRACKS && collections.len() <= MAX_COLLECTIONS,
-            Self::Collection { tracks, .. } => tracks.len() <= MAX_TRACKS,
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && collections.len() <= MAX_COLLECTIONS
+                    && credits_fit(tracks, collections)
+            }
+            Self::Collection {
+                collection, tracks, ..
+            } => {
+                tracks.len() <= MAX_TRACKS
+                    && collection.artists.len() <= MAX_CREDITS
+                    && credits_fit(tracks, &[])
+            }
             Self::Account {
                 signed_in,
                 display,

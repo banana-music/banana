@@ -95,6 +95,7 @@ pub(super) fn write_message(
         | Outbound::ProviderSearchArt { .. }
         | Outbound::ProviderArtist { .. }
         | Outbound::ProviderCollection { .. }
+        | Outbound::ProviderBrowseArt { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;
