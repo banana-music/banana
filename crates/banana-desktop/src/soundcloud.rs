@@ -155,8 +155,10 @@ fn public_permalink<'de, D: serde::Deserializer<'de>>(
 /// Control events are small. Only a sound credit carries text.
 const MAX_EVENT_BYTES: usize = 256;
 const MAX_SOUND_EVENT_BYTES: usize = 2048;
-/// A playlist's songs come in one event: up to [`MAX_LISTED_SONGS`] songs of text a few hundred bytes each.
-const MAX_MEMBERS_EVENT_BYTES: usize = 192 * 1024;
+/// A playlist's songs come in one event: up to [`MAX_LISTED_SONGS`] songs. The page cuts what it sends to fit under
+/// 500,000 bytes (`maxListingBytes` in `player.js`), so this limit is above everything the page may send. It is not
+/// sized for 200 songs of the longest text, which the page trims instead.
+const MAX_MEMBERS_EVENT_BYTES: usize = 512 * 1024;
 const MAX_CREDIT_BYTES: usize = 512;
 const MAX_ARTWORK_BYTES: usize = 512;
 pub use banana_host::MAX_LISTED_SONGS;
@@ -560,6 +562,25 @@ mod tests {
             WidgetEvent::decode("https://w.soundcloud.com/player/", &body(2, 1, &one)),
             None
         );
+        // The longest listing the page may send is received: 200 songs, each with 120 four-byte characters in its
+        // title and uploader. (The page trims anything past 500,000 bytes before it sends.)
+        let wide = "\u{1F3B5}".repeat(120);
+        let longest = format!(
+            r#"{{"permalink":"https://soundcloud.com/a/one","title":"{wide}","uploader":"{wide}","artwork":"https://i1.sndcdn.com/{}.jpg","access":"playable"}}"#,
+            "x".repeat(480)
+        );
+        let all = vec![longest.as_str(); MAX_LISTED_SONGS].join(",");
+        let full = body(2, 200, &all);
+        assert!(
+            full.len() > 190_000,
+            "longer than the old limit: {}",
+            full.len()
+        );
+        assert!(full.len() < 500_000);
+        assert!(matches!(
+            WidgetEvent::decode(PLAYER_URL, &full),
+            Some(WidgetEvent::Members { members, .. }) if members.len() == MAX_LISTED_SONGS
+        ));
         let huge = body(
             2,
             1,

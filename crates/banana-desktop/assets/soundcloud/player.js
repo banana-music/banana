@@ -16,7 +16,7 @@
 
   // Only a canonical public page is linked; anything else credits the playlist page.
   function creditLink(value) {
-    return typeof value === "string" && /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(value)
+    return typeof value === "string" && value.length <= 200 && /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(value)
       ? value
       : null;
   }
@@ -215,6 +215,28 @@
     };
   }
 
+  // The host drops an event over 512 KiB, so the listing is cut to fit under this before it is sent: the songs at the
+  // end go first, and `total` still says how many the playlist has. Even 200 songs of the longest allowed text in
+  // four-byte characters leave the first 100 well inside it.
+  const maxListingBytes = 500000;
+  function byteLength(text) {
+    try {
+      return unescape(encodeURIComponent(text)).length;
+    } catch {
+      return text.length * 3;
+    }
+  }
+  function fit(members) {
+    let bytes = 200; // the message around the songs
+    const kept = [];
+    for (const item of members) {
+      bytes += byteLength(JSON.stringify(item)) + 1;
+      if (bytes > maxListingBytes) break;
+      kept.push(item);
+    }
+    return kept;
+  }
+
   function list(command) {
     unlist();
     const listId = command.listId;
@@ -255,7 +277,7 @@
         fail();
         return;
       }
-      const members = listed.slice(0, maxListed).map(member);
+      const members = fit(listed.slice(0, maxListed).map(member));
       unlist();
       emit("members", { listId, total: listed.length, members });
     });

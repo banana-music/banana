@@ -378,3 +378,36 @@ test("SoundCloud drops an unfinished playlist reading when another starts, witho
   host.advance(60_000);
   assert.equal(host.messages.length, 2);
 });
+
+test("SoundCloud sends even the widest allowed playlist listing whole, under the limit the host accepts", () => {
+  const host = page();
+  host.ready();
+  host.send({ type: "list", listId: 1, permalink });
+  const [reader] = host.widgets;
+  const wide = "\u{1F3B5}".repeat(120);
+  const link = n => `https://soundcloud.com/a/s${n}`;
+  reader.getSounds = callback => callback(Array.from({ length: 200 }, (_, n) => sound(link(n), wide, wide, { artwork_url: "https://i1.sndcdn.com/" + "x".repeat(480) + ".jpg" })));
+  reader.emit("READY");
+  const answer = host.messages.at(-1);
+  const bytes = Buffer.byteLength(JSON.stringify(answer));
+  // The old limit was 192 KiB, which this listing is over; the host now accepts up to 512 KiB, and the page keeps under 500,000.
+  assert.ok(bytes > 192 * 1024 && bytes <= 500_000, `over the old limit, under the new: ${bytes}`);
+  assert.equal(answer.total, 200);
+  assert.equal(answer.members.length, 200, "a listing that fits is sent whole");
+  assert.deepEqual(answer.members.map(m => m.permalink), Array.from({ length: 200 }, (_, n) => link(n)), "in order");
+  // A link too long to be a SoundCloud page is dropped, so one song cannot make the listing large.
+  const long = page();
+  long.ready();
+  long.send({ type: "list", listId: 3, permalink });
+  long.widgets[0].getSounds = callback => callback([sound("https://soundcloud.com/a/" + "b".repeat(100_000), "One", "Ann")]);
+  long.widgets[0].emit("READY");
+  assert.equal(long.messages.at(-1).members[0].permalink, null);
+  assert.ok(Buffer.byteLength(JSON.stringify(long.messages.at(-1))) < 1000);
+  // A short playlist is sent whole.
+  const small = page();
+  small.ready();
+  small.send({ type: "list", listId: 2, permalink });
+  small.widgets[0].getSounds = callback => callback([sound(link(1), "One", "Ann"), sound(link(2), "Two", "Bo")]);
+  small.widgets[0].emit("READY");
+  assert.equal(small.messages.at(-1).members.length, 2);
+});
