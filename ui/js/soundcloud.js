@@ -156,17 +156,15 @@ export const playNextLink = text => addLink(text, 'next');
 export const queueLink = text => addLink(text, 'end');
 /* Queues an ordered list of SoundCloud track links one at a time, preserving collection order. */
 export function queueLinks(links) {
- const valid = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean).slice(0, 50);
+ const valid = (Array.isArray(links) ? links : []).map(scLink).filter(Boolean);
  if (!valid.length) return false;
  if (SC.state === 'adding') {
-  const room = Math.max(0, 50 - SC.batch.length);
-  if (room > 0) SC.batch.push(...valid.slice(0, room));
+  SC.batch.push(...valid);
   return true;
  }
- const room = Math.max(0, 50 - SC.batch.length);
- if (room > 0) SC.batch.push(...valid.slice(1, 1 + room));
+ SC.batch.push(...valid.slice(1));
  addLink(valid[0], 'end');
- return true;
+ return SC.state !== 'failed';
 }
 /* A new query starts over. */
 export function resetLink() { if (SC.state !== 'adding') { clearTimeout(SC.timer); SC.timer = 0; SC.state = 'idle'; SC.error = null; SC.link = null; SC.later = null; SC.batch.length = 0; } }

@@ -209,6 +209,9 @@ impl SlotState {
 struct Running {
     run: u64,
     source: String,
+    /// True when the add-on folder was exactly the signed official release that Banana installed, as the process started
+    /// ([`Enabled::is_verified`]). False for a folder copied in by hand, even one with an official id.
+    verified: bool,
     allowed: Vec<Capability>,
     /// What the add-on said in its `hello`. Empty until then.
     capabilities: Vec<Capability>,
@@ -659,6 +662,16 @@ impl Addons {
         }
     }
 
+    /// Whether add-on `id` is running the executable that Banana installed from a signed official release. This is the
+    /// proof that a feature reserved for an official add-on, such as handing it a sign-in session, may use. The add-on's
+    /// id is not: any folder copied in by hand can claim an official id.
+    pub fn is_verified(&self, id: &str) -> bool {
+        self.slots
+            .get(id)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(|running| running.verified)
+    }
+
     /// The sign-in link to open in the user's browser, once, after they asked for it.
     pub fn take_sign_in_link(&mut self) -> Option<String> {
         self.open_link.take()
@@ -1058,6 +1071,12 @@ impl Addons {
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
                 addon.update = self.updates.contains(&one.id) && state != AddonState::Installing;
+                // A running official add-on with no record of a signed install. The page offers Reinstall for it.
+                addon.unverified = addon.official
+                    && matches!(state, AddonState::On | AddonState::Starting)
+                    && slot
+                        .and_then(|slot| slot.running.as_ref())
+                        .is_some_and(|running| !running.verified);
                 // A running add-on shows what it said in its `hello`, not what its manifest allows. The manifest is only
                 // the most it may say, and an add-on can offer less (the official SoundCloud add-on leaves out
                 // `account` unless Banana offers its sign-in window). Showing the manifest's list made the page wait for an
@@ -1163,11 +1182,31 @@ impl Addons {
             Err(failure) => {
                 self.install_problems.insert(id.to_owned(), failure.code());
             }
-            Ok(Prepared::UpToDate) => {
+            Ok(Prepared::UpToDate { signed }) => {
                 self.updates.remove(id);
                 self.up_to_date.insert(id.to_owned());
+                // The folder was just found to be exactly the signed release, so it gets the record an install would
+                // have made. That is how an add-on installed before Banana kept it becomes verified.
+                if let Some(release) = signed {
+                    self.enabled.mark_verified(id, release);
+                    out.extend(self.save());
+                    // A process that started without the record starts again as the signed release.
+                    let stale = self.enabled.is_verified(id, &self.dir.join(id))
+                        && self
+                            .slots
+                            .get(id)
+                            .and_then(|slot| slot.running.as_ref())
+                            .is_some_and(|running| !running.verified);
+                    if stale {
+                        out.extend(self.stop_now(id));
+                        self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
+                    }
+                }
             }
-            Ok(Prepared::Staged(staged)) => {
+            Ok(Prepared::Staged {
+                folder: staged,
+                release,
+            }) => {
                 out.extend(self.stop_now(id));
                 // An update is new code even when the executable is the same, so an add-on that is on waits for the
                 // user again. That is saved before the files move, so a crash in between cannot start them unasked.
@@ -1193,8 +1232,13 @@ impl Addons {
                 out.extend(self.refresh());
                 if swapped {
                     self.updates.remove(id);
+                    // Recorded only here, after the release passed every check and its files are in place, and for
+                    // what the signed list vouched for. It is what makes the add-on count as official.
+                    self.enabled.mark_verified(id, release);
                     if turn_on {
                         out.extend(self.pin_installed(id));
+                    } else {
+                        out.extend(self.save());
                     }
                 }
             }
@@ -1234,7 +1278,9 @@ impl Addons {
             self.install_problems.remove(id);
             self.updates.remove(id);
             out.extend(self.stop_now(id));
-            if self.enabled.turn_off(id) {
+            // The release record goes with the folder, so a copy put there later starts with no claim to be official.
+            let forgot = self.enabled.forget_verified(id);
+            if self.enabled.turn_off(id) || forgot {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
@@ -1340,6 +1386,8 @@ impl Addons {
         source: String,
         now: Instant,
     ) -> Option<Running> {
+        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
+        let verified = self.enabled.is_verified(&found.id, &found.folder);
         let allowed = found
             .manifest
             .as_ref()
@@ -1381,6 +1429,7 @@ impl Addons {
         Some(Running {
             run,
             source,
+            verified,
             allowed,
             capabilities: Vec::new(),
             writer,

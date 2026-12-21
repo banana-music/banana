@@ -224,6 +224,126 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
     );
 }
 
+/// What an install records for the add-on in `folder`.
+fn release_of(folder: &Path) -> Release {
+    Release {
+        executable: hash_file(&folder.join("bin").join("addon.exe")).unwrap(),
+        package: folder_digest(folder).unwrap(),
+    }
+}
+
+#[test]
+fn only_the_release_record_makes_a_pinned_add_on_verified() {
+    const ID: &str = "soundcloud-web";
+    let scratch = Scratch::new("verified");
+    let folder = scratch.addon(ID, &manifest_json(), Some(b"the program"));
+    let release = release_of(&folder);
+    let signed = release.executable.clone();
+    let mut enabled = Enabled::default();
+    // On, but never installed from a release: a hand-copied folder with an official id.
+    enabled.turn_on(ID, signed.clone());
+    assert!(!enabled.is_verified(ID, &folder));
+    // Recorded by an install, and pinned to that same program.
+    enabled.mark_verified(ID, release.clone());
+    assert!(enabled.is_verified(ID, &folder));
+    // The record survives a round trip, and an old file without one reads as nothing verified.
+    assert_eq!(Enabled::parse(&enabled.to_bytes()), enabled);
+    assert!(Enabled::parse(&enabled.to_bytes()).is_verified(ID, &folder));
+    let old = Enabled::parse(format!(r#"{{"enabled":{{"{ID}":"{signed}"}}}}"#).as_bytes());
+    assert_eq!(old.pinned(ID), Some(signed.as_str()));
+    assert!(!old.is_verified(ID, &folder));
+    // Turned on over a different program, or waiting for the user after an update, or off: not verified.
+    enabled.turn_on(ID, "b".repeat(64));
+    assert!(!enabled.is_verified(ID, &folder));
+    enabled.turn_on(ID, signed.clone());
+    assert!(enabled.is_verified(ID, &folder));
+    assert!(enabled.require_agreement(ID));
+    assert!(!enabled.is_verified(ID, &folder));
+    enabled.turn_on(ID, signed.clone());
+    assert!(enabled.turn_off(ID));
+    assert!(!enabled.is_verified(ID, &folder));
+    // A record is not a pin: it does not turn anything on.
+    assert_eq!(enabled.pinned(ID), None);
+    // A damaged record turns everything off, like a damaged pin.
+    for bad in [
+        format!(r#"{{"enabled":{{}},"verified":{{"{ID}":"{signed}"}}}}"#),
+        format!(
+            r#"{{"enabled":{{}},"verified":{{"{ID}":{{"executable":"{signed}","package":"no"}}}}}}"#
+        ),
+        format!(
+            r#"{{"enabled":{{}},"verified":{{"Not An Id":{{"executable":"{signed}","package":"{signed}"}}}}}}"#
+        ),
+    ] {
+        assert_eq!(Enabled::parse(bad.as_bytes()), Enabled::default(), "{bad}");
+    }
+    // Uninstalling forgets it, and a deleted folder's record goes with its pin.
+    assert!(enabled.forget_verified(ID));
+    assert!(!enabled.forget_verified(ID));
+    enabled.mark_verified("gone", release);
+    let removed = enabled.remove_deleted(|id| id == "gone");
+    assert!(removed.changed);
+    assert!(
+        !String::from_utf8(enabled.to_bytes())
+            .unwrap()
+            .contains("verified")
+    );
+}
+
+#[test]
+fn a_deeply_nested_release_the_list_allows_still_has_a_digest() {
+    let scratch = Scratch::new("digest-deep");
+    let folder = scratch.0.join("soundcloud-web");
+    // As many files as a list may name, each in folders of its own: several hundred folders in all.
+    let paths: Vec<PathBuf> = (0..MAX_PACKAGE_FILES)
+        .map(|number| PathBuf::from(format!("{number}/{}file", "a/".repeat(20))))
+        .collect();
+    for path in &paths {
+        std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+        std::fs::write(folder.join(path), b"x").unwrap();
+    }
+    let hash = hash_file(&folder.join(&paths[0])).unwrap();
+    assert_eq!(
+        folder_digest(&folder),
+        package_digest(paths.iter().map(|path| (path.as_path(), hash.as_str())))
+    );
+}
+
+#[test]
+fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
+    let scratch = Scratch::new("digest");
+    let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));
+    let digest = folder_digest(&folder).unwrap();
+    // The same digest as the list of those files, whatever its order or the case of its paths.
+    let exe = hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+    let manifest = hash_file(&folder.join(MANIFEST_FILE)).unwrap();
+    let listed = [
+        (Path::new("Bin/Addon.exe"), exe.as_str()),
+        (Path::new(MANIFEST_FILE), manifest.as_str()),
+    ];
+    assert_eq!(package_digest(listed), Some(digest.clone()));
+    assert_ne!(package_digest([listed[0]]), Some(digest.clone()));
+    // An empty folder holds no code, so it changes nothing.
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    assert_eq!(folder_digest(&folder), Some(digest.clone()));
+    // A library added beside the program, a changed file and a missing one all change it.
+    let library = folder.join("bin").join("version.dll");
+    std::fs::write(&library, b"planted").unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest.clone()));
+    std::fs::remove_file(&library).unwrap();
+    assert_eq!(folder_digest(&folder), Some(digest.clone()));
+    let mut edited = std::fs::read(folder.join(MANIFEST_FILE)).unwrap();
+    edited.push(b' ');
+    std::fs::write(folder.join(MANIFEST_FILE), edited).unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest.clone()));
+    std::fs::remove_file(folder.join(MANIFEST_FILE)).unwrap();
+    assert_ne!(folder_digest(&folder), Some(digest));
+    // More files than any release has is not a release.
+    for number in 0..MAX_PACKAGE_FILES {
+        std::fs::write(folder.join(format!("extra-{number}")), b"x").unwrap();
+    }
+    assert_eq!(folder_digest(&folder), None);
+}
+
 #[test]
 fn the_page_view_names_a_problem_by_a_fixed_code_only() {
     let scratch = Scratch::new("view");
