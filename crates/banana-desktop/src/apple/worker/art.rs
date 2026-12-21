@@ -186,6 +186,36 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// Downloads an artist picture for the Discord preview, on its own thread, into the art store like any picture of the
+    /// account. An address that is no Apple picture, or a failed download, answers with none.
+    pub(super) fn preview_picture(&mut self, address: String, out: &mut Vec<WorkerOut>) {
+        let none = |address| {
+            WorkerOut::Event(AppleEvent::PreviewPicture {
+                address,
+                path: None,
+            })
+        };
+        let Some(url) = ArtworkUrl::parse(&address) else {
+            out.push(none(address));
+            return;
+        };
+        let (art, tx) = (Arc::clone(&self.art), self.tx.clone());
+        let epoch = art.store.epoch();
+        let asked = address.clone();
+        let spawned = std::thread::Builder::new()
+            .name("apple-preview-art".into())
+            .spawn(move || {
+                let path = art.fetch(&url, epoch);
+                let _ = tx.send(WorkerMsg::PreviewPicture {
+                    address: asked,
+                    path,
+                });
+            });
+        if spawned.is_err() {
+            out.push(none(address));
+        }
+    }
+
     /// Which queued source leaves a full queue: the oldest one nothing on screen needs, else the newest of the least urgent
     /// ones.
     pub(super) fn art_queue_victim(&self) -> Option<usize> {
