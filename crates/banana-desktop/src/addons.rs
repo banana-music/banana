@@ -30,7 +30,7 @@ use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
 use covers::{Covers, Wanted};
 use install::{Failure, Installer, Prepared};
-use listed::Listed;
+use listed::{ForPage, Listed};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
