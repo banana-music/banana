@@ -403,7 +403,10 @@ mod tests {
     fn listed(router: &mut Router, total: u32, members: Vec<Member>) -> Listed {
         assert!(
             router
-                .relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()))
+                .relay(Inbound::AddSoundCloudLink(
+                    Permalink::parse(LIST).unwrap(),
+                    Default::default()
+                ))
                 .is_empty()
         );
         assert!(
@@ -603,7 +606,10 @@ mod tests {
     #[test]
     fn only_the_answer_waited_for_counts_and_a_failed_listing_frees_the_slot() {
         let mut router = router();
-        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()));
+        router.relay(Inbound::AddSoundCloudLink(
+            Permalink::parse(LIST).unwrap(),
+            Default::default(),
+        ));
         let request = router.take_soundcloud_list().unwrap();
         // Busy while the shell lists it.
         assert!(matches!(
@@ -642,7 +648,10 @@ mod tests {
     #[test]
     fn a_playlist_answer_cannot_cross_a_sign_out() {
         let mut router = router();
-        router.relay(Inbound::AddSoundCloudLink(Permalink::parse(LIST).unwrap(), Default::default()));
+        router.relay(Inbound::AddSoundCloudLink(
+            Permalink::parse(LIST).unwrap(),
+            Default::default(),
+        ));
         let request = router.take_soundcloud_list().unwrap();
         router.relay(Inbound::SignOut);
         assert!(matches!(
