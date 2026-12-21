@@ -51,7 +51,8 @@
 .plcard .s{font-size:13px;color:var(--text2);margin-top:2px}
 /* Home playlist cards: the card keeps its whole width, and More sits over its top right corner, beside the card button. */
 .plcardwrap{position:relative;min-width:0}
-.plcardwrap>.plcard{width:100%}
+/* The card leaves room for the More button over its top right corner, so a long title ends before it. */
+.plcardwrap>.plcard{width:100%;padding-right:48px}
 .plcardwrap>.cardmore{top:8px;right:8px}
 .plcardwrap:hover .cardmore,.plcardwrap:focus-within .cardmore,.plcardwrap.hv .cardmore,.plcard.hv+.cardmore,.plcardwrap .cardmore[aria-expanded="true"]{opacity:1}
 
