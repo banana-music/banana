@@ -169,11 +169,12 @@ export function artistMenuItems(target) {
  if (!target || target.kind !== 'artist' || target.source !== 'soundcloud' || !target.name) return [];
  const items = [];
  const samePage = route.name === 'scArtist' && target.ref && route.id === target.ref;
- if (target.ref && canProviderBrowse('soundcloud') && !samePage) {
+ const browseOn = !!(target.ref && canProviderBrowse('soundcloud'));
+ if (browseOn && !samePage) {
   items.push({id: 'open', label: 'Go to artist', icon: icon('artist')});
  }
  items.push({id: 'copyName', label: 'Copy artist name', icon: icon('copy')}, {id: 'search', label: 'Search for artist', icon: icon('search')});
- if (target.ref) {
+ if (browseOn) {
   items.push({id: 'copyLink', label: 'Copy SoundCloud link', icon: icon('copy')}, '-', {id: 'openExternal', label: 'Open on SoundCloud', icon: icon('external')});
  }
  return items;
