@@ -456,13 +456,20 @@ test('artists that land late push nothing down, and only what is missing is aske
    found({artists: [scArtist(3)]});
    assert.match(viewSearch('late driv'), /data-sc-ref="https:\/\/soundcloud\.com\/late-3"/);
 
-   // Artists that failed leave the songs alone, with no error.
+   // Artists that failed leave the songs where they are. Trying again asks for the artists alone.
    await typed('late d');
    songs(track);
    const before = viewSearch('late d');
    found({failed: true});
+   const failed = viewSearch('late d'), line = failed.match(/<p class="scmsg".*?<\/p>/)[0];
+   assert.match(line, /Could not load artists and albums from SoundCloud\. <button data-act="providerSearchRetry" data-source="soundcloud">/);
+   assert.equal(failed.replace(line, ''), before, 'the line below the results is all that changed');
+   asked.length = 0;
+   searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+   assert.deepEqual(asked, ['found late d']);
    assert.equal(viewSearch('late d'), before);
-   assert.doesNotMatch(before, /Could not reach/);
+   found({artists: [scArtist(5)]});
+   assert.match(viewSearch('late d'), /data-sc-ref="https:\/\/soundcloud\.com\/late-5"/);
 
    // With no songs, "No results" waits until the artists have answered too. Artists can also land first.
    selectSource('soundcloud');
@@ -472,6 +479,11 @@ test('artists that land late push nothing down, and only what is missing is aske
    assert.doesNotMatch(viewSearch('zzqq'), /No results/);
    found({});
    assert.match(viewSearch('zzqq'), /No results/);
+   await typed('zzqqx');
+   songs([]);
+   found({failed: true});
+   assert.match(viewSearch('zzqqx'), /Could not reach SoundCloud\. <button data-act="providerSearchRetry"/);
+   assert.doesNotMatch(viewSearch('zzqqx'), /No results/);
    await typed('late');
    found({artists: [scArtist(4)]});
    assert.match(viewSearch('late'), /data-sc-ref="https:\/\/soundcloud\.com\/late-4"[^]*Searching SoundCloud/);
@@ -481,6 +493,52 @@ test('artists that land late push nothing down, and only what is missing is aske
   selectSource('all');
   resetAddons();
   if (prevLib) loadLibrary(prevLib);
+ }
+});
+
+test('a request for artists that gets lost ends after a time limit and can be tried again', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ resetAddons();
+ const asked = [];
+ let nextId = 800, songsId = 0, foundId = 0;
+ const songs = tracks => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks}});
+ const track = {identity: {soundCloud: 'https://soundcloud.com/uploader/lost'}, title: 'Lost', artist: 'uploader', durationMs: 1000};
+ try {
+  await withBridge({
+   providerSearch: () => { asked.push('songs'); return songsId = ++nextId; },
+   providerSearchCatalog: () => { asked.push('found'); return foundId = ++nextId; }
+  }, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('soundcloud');
+   for (const [q, tracks, message] of [['lost nothing', [], /Could not reach SoundCloud\./], ['lost', [track], /Could not load artists and albums from SoundCloud\./]]) {
+    asked.length = 0;
+    setRoute({name: 'search', q});
+    resetProviderSearch();
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs(tracks);
+    t.mock.timers.tick(14999);
+    assert.doesNotMatch(viewSearch(q), /Could not/);
+    t.mock.timers.tick(1);
+    const ended = viewSearch(q), lost = foundId;
+    assert.match(ended, message);
+    assert.doesNotMatch(ended, /Searching SoundCloud|No results/);
+    assert.equal(/data-song=/.test(ended), tracks.length > 0, 'the songs stay');
+    searchAction('providerSearchRetry', {dataset: {source: 'soundcloud'}});
+    assert.deepEqual(asked, ['songs', 'found', 'found']);
+    // The lost answer turns up after all: it belongs to no request any more.
+    onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: lost, artists: [], collections: [], failed: true}});
+    assert.doesNotMatch(viewSearch(q), /Could not/);
+    onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, artists: [{id: 'soundcloud:users:1', name: 'lost', permalink: 'https://soundcloud.com/lost'}], collections: [], failed: false}});
+    t.mock.timers.tick(15000);
+    assert.match(viewSearch(q), /data-sc-ref="https:\/\/soundcloud\.com\/lost"/);
+    assert.doesNotMatch(viewSearch(q), /Could not/, 'an answered request has no time limit left');
+   }
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
  }
 });
 

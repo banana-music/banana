@@ -655,6 +655,8 @@ export function evictProviderSearchSongs(source = null, keepIds = null) {
 
 function clearProviderEntry(entry) {
  if (entry && entry.timer) clearTimeout(entry.timer);
+ // Only a search has `found`, with a time limit of its own.
+ if (entry?.found?.timer) clearTimeout(entry.found.timer);
 }
 
 export function resetProviderSearch() {
@@ -682,13 +684,21 @@ function cacheSearch(entry) {
 
 /* The artists, albums and playlists of a search. They have a request and an answer of their own, so the songs never wait
    for them. A kept answer shares this object with its search, so what lands after the songs is kept too. */
-const newFound = () => ({state: 'idle', request: null, answered: null, artists: [], collections: []});
+const newFound = () => ({state: 'idle', request: null, answered: null, artists: [], collections: [], timer: 0});
 function askCatalog(entry) {
  if (!canCatalogSearch(entry.source)) return;
- const found = entry.found;
+ const found = entry.found, failed = () => {
+  found.timer = 0;
+  found.request = null;
+  found.state = 'failed';
+  if (route.name === 'search') renderView({keepFocus: true});
+ };
+ clearTimeout(found.timer);
  found.request = send('providerSearchCatalog', {source: entry.source, query: entry.term});
- // The host answers every request, at the latest when its own time limit passes.
- found.state = found.request === null ? 'failed' : 'loading';
+ if (found.request === null) return failed();
+ found.state = 'loading';
+ // The bridge drops a request without a word when there are too many at once, so the page has a time limit too.
+ found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, SEARCH_TIMEOUT_MS);
 }
 
 function startProviderSearch(source, term, fresh = false) {
@@ -739,8 +749,11 @@ export function retryProviderSearch(source) {
  for (const src of targets) {
   const entry = providerSearches.get(src);
   if (!entry || !entry.term || !canProviderSearch(src)) continue;
-  if (!source && entry.state !== 'failed') continue;
-  startProviderSearch(src, entry.term, true);
+  // The songs are there and only the artists and albums failed: the songs stay, and only the rest is asked for again.
+  const foundFailed = entry.state === 'done' && entry.found.state === 'failed' && canCatalogSearch(src);
+  if (!source && entry.state !== 'failed' && !foundFailed) continue;
+  if (foundFailed) askCatalog(entry);
+  else startProviderSearch(src, entry.term, true);
   retried = true;
  }
  if (retried && route.name === 'search') renderView({keepFocus: true});
@@ -768,6 +781,8 @@ export function onProviderSearchCatalog(payload) {
  if (!payload || typeof payload !== 'object') return;
  const entry = providerSearches.get(payload.source), found = entry?.found;
  if (!found || found.request === null || payload.query_id !== found.request) return;
+ clearTimeout(found.timer);
+ found.timer = 0;
  found.request = null;
  found.answered = payload.query_id;
  found.state = payload.failed === true ? 'failed' : 'done';
@@ -775,7 +790,7 @@ export function onProviderSearchCatalog(payload) {
  found.artists = cleanSearchArtists(payload.source, payload.artists);
  found.collections = cleanSearchCollections(payload.source, payload.collections);
  // Nothing found changes nothing on screen, unless "Searching SoundCloud..." is waiting for this answer.
- const changed = found.artists.length || found.collections.length || !entry.tracks.length;
+ const changed = found.state === 'failed' || found.artists.length || found.collections.length || !entry.tracks.length;
  if (changed && route.name === 'search') renderView({keepFocus: true});
 }
 
@@ -906,8 +921,11 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
  // With no songs, artists or albums may still come: it is too early to say that nothing was found.
  const more = entry.state === 'done' && !entry.tracks.length && entry.found.state === 'loading';
  if (entry.state === 'loading' || more) return '<p class="scmsg" role="status">Searching ' + esc(label) + '...</p>';
- if (entry.state === 'failed') {
-  return '<p class="scmsg" role="status">Could not reach ' + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
+ const partly = entry.state === 'done' && entry.found.state === 'failed';
+ if (entry.state === 'failed' || partly) {
+  // This line is below the results, so it moves none of them.
+  const what = partly && entry.tracks.length ? 'Could not load artists and albums from ' : 'Could not reach ';
+  return '<p class="scmsg" role="status">' + what + esc(label) + '. <button data-act="providerSearchRetry" data-source="' + esc(source) + '">Try again</button></p>';
  }
  return '';
 }
