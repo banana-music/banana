@@ -123,7 +123,7 @@ fn apple_playlist_genre_key_is_sent_separately_before_the_matching_page() {
         items: Vec::new(),
         next_cursor: None,
         total: None,
-        playlist_genre_key: Some(key.clone()),
+        playlist_genre_key: Some(key.clone().into_boxed_str()),
     };
     let out = router.apple_event(page(request.clone()));
     assert!(matches!(out.as_slice(), [

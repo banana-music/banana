@@ -730,10 +730,10 @@ pub(super) fn outcome_total(outcome: &BrowseOutcome) -> Option<u32> {
     }
 }
 
-pub(super) fn playlist_genre_key(key: &BrowseCollectionKey) -> Option<String> {
+pub(super) fn playlist_genre_key(key: &BrowseCollectionKey) -> Option<Box<str>> {
     #[cfg(all(windows, not(test)))]
     if let BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id)) = key {
-        return banana_win32::playlist_genre_key(id);
+        return banana_win32::playlist_genre_key(id).map(String::into_boxed_str);
     }
     let _ = key;
     None

@@ -227,7 +227,7 @@ pub enum AppleEvent {
     /// the worker evicts or replaces that record; `collection` is the provider-qualified collection key and revision.
     BrowsePage {
         id: u32,
-        playlist_genre_key: Option<String>,
+        playlist_genre_key: Option<Box<str>>,
         generation: u64,
         scope: u64,
         collection: CollectionScope,

@@ -453,7 +453,7 @@ impl Router {
                     out.push(Outbound::ApplePlaylistGenreKey {
                         id,
                         generation,
-                        key,
+                        key: key.into_string(),
                     });
                 }
                 out.push(Outbound::AppleBrowsePage {
