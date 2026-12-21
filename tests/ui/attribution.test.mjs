@@ -67,7 +67,8 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   renderNP();
   const np = env.el('#np').innerHTML;
   const npMain = np.slice(0, np.indexOf('class="uplist"'));
-  assert.match(npMain, new RegExp('<div class="sub ellipsis">' + ESCAPED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</div>'), 'uploader appears in the artist line, escaped');
+  const escaped = ESCAPED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(npMain, new RegExp('<div class="sub ellipsis"><span data-artist-name="' + escaped + '" data-artist-source="soundcloud">' + escaped + '</span></div>'), 'uploader appears in the artist line, escaped, as an artist menu target');
   assert.ok(!np.includes('From SoundCloud, uploaded by'), 'redundant credit sentence is removed');
   assert.ok(!np.includes('class="scby"'), 'removed sentence class is absent');
   assert.ok(!np.includes('<img src=x'), 'host text never becomes markup');
@@ -84,7 +85,7 @@ test('a SoundCloud item credits its uploader with a linked logo and the original
   assert.deepEqual(hrefs(bar), [], 'the bar logo is non-clickable');
   // The logo lives inside the text column, after the title and uploader, never as a sibling that
   // takes the column's width (live testing found the title and uploader rendered at 0px).
-  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis">[^<]*<\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
+  assert.match(bar, /^<div class="now" id="barNow"><div class="barcover"><button class="open" data-act="openFS"[^>]*><span class="art[^"]*">.*?<\/span><\/button><button class="coverarrow up" data-act="showCover" aria-label="Show bigger cover"[^>]*><svg[^>]*>.*?<\/svg><\/button><\/div><div class="ellipsis sctext"><div class="tl ellipsis">[^<]*<\/div><div class="ar ellipsis"><span data-artist-name="[^"]*" data-artist-source="soundcloud">[^<]*<\/span><\/div><span class="sclogo sclogo-static sclogo-bar"[^>]*>.*<\/span><\/div><button class="heart "[^>]*>.*<\/button><\/div>$/);
 });
 
 // Every class on SoundCloud credit markup is SoundCloud-specific or a shared text class. The first
@@ -109,19 +110,19 @@ test('an unavailable SoundCloud item keeps its uploader, logo and links beside t
   const reason = esc("SoundCloud couldn't play this");
   // Up next: the uploader stays above the reason, the logo links the work, Retry stays available.
   const row = /<div class="uprow sc"[^]*?<\/div>/.exec(np.slice(np.indexOf('class="uplist"')))[0];
-  assert.match(row, /<span class="ar ellipsis db">Uploader B<\/span><span class="ar warn ellipsis db">/);
+  assert.match(row, /<span class="ar ellipsis db"><span data-artist-name="Uploader B" data-artist-source="soundcloud">Uploader B<\/span><\/span><span class="ar warn ellipsis db">/);
   assert.ok(row.includes(reason));
   assert.match(row, /<span class="sclogo sclogo-static sclogo-row" role="img" aria-label="SoundCloud">/);
   assert.match(row, /data-act="retryU" data-key="15">Retry/);
   // Now playing: the uploader stays in the artist line once, and the logo stays non-clickable.
   const npTop = np.slice(0, np.indexOf('class="uplist"'));
-  assert.equal(npTop.split('Uploader A').length - 1, 1, 'Uploader A appears once in artist line');
+  assert.equal(npTop.split('>Uploader A<').length - 1, 1, 'Uploader A appears once in artist line');
   assert.ok(!np.includes('From SoundCloud, uploaded by'));
   assert.ok(!np.includes('Open on SoundCloud'));
   assert.ok(np.includes('class="npwarn"'));
   // The bar: uploader beside the reason, logo non-clickable.
   const bar = nowHtml(song(S.cur.song));
-  assert.match(bar, /<div class="ar ellipsis">Uploader A · <span class="warn">/);
+  assert.match(bar, /<div class="ar ellipsis"><span data-artist-name="Uploader A" data-artist-source="soundcloud">Uploader A<\/span> · <span class="warn">/);
   assert.ok(bar.includes(reason));
   assert.deepEqual(hrefs(bar), []);
   assert.match(bar, /data-act="retryU" data-key="14">Retry/);
