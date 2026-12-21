@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn browse_genre_overflow_preserves_every_song_and_the_cursor() {
+    let mut request = browse_request(AppleBrowseView::PlaylistTracks);
+    request.detail = Some(apple_ref(
+        ResourceNamespace::Library,
+        ResourceKind::Playlist,
+        "d1",
+    ));
+    let collection = browse_collection(1);
+    let text = PlainText::sanitize(&"\"".repeat(banana_ipc::MAX_APPLE_ROW_TEXT_BYTES));
+    let genres: Vec<_> = (0..8)
+        .map(|index| PlainText::sanitize(&format!("{index}{}", "\"".repeat(95))))
+        .collect();
+    let items: Vec<_> = (0..25)
+        .map(|index| {
+            let mut item = browse_song_row(
+                &format!("w1-79-{index}"),
+                TrackMeta {
+                    title: text.clone(),
+                    artist: text.clone(),
+                    album: Some(text.clone()),
+                    ..apple("701", "Song")
+                },
+                AppleRowAvailability::Playable,
+            );
+            let AppleBrowseItem::Song(row) = &mut item else {
+                unreachable!()
+            };
+            row.genre_names.clone_from(&genres);
+            item
+        })
+        .collect();
+    let cursor = Some("k-next".to_owned());
+    let candidate = Outbound::AppleBrowsePage {
+        id: 79,
+        provider: ResourceProvider::AppleMusic,
+        generation: 1,
+        view: request.view,
+        detail: request.detail.clone(),
+        collection: collection.clone(),
+        items: items.clone(),
+        next_cursor: cursor.clone(),
+        total: Some(59),
+    };
+    assert!(matches!(
+        banana_ipc::encode(&candidate),
+        Err(IpcError::TooLarge)
+    ));
+
+    let (fitted, next) = fit_browse_page(
+        79,
+        1,
+        &request,
+        &collection,
+        items,
+        cursor.clone(),
+        Some(59),
+    )
+    .unwrap();
+    assert_eq!(fitted.len(), 25);
+    assert_eq!(next, cursor);
+    assert!(
+        fitted
+            .iter()
+            .all(|item| matches!(item, AppleBrowseItem::Song(row) if row.genre_names.is_empty()))
+    );
+}
+
+#[test]
 fn browse_page_is_bounded_before_it_reaches_the_page() {
     let (mut router, _) = router();
     browse_state(&mut router, 1, AppleBrowseEnabled::CONNECTED);
