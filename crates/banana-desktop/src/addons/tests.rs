@@ -219,7 +219,7 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "account", "play"]}
+            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
@@ -1451,6 +1451,107 @@ fn with_covers(message: &Value) -> Vec<Value> {
     }
 }
 
+fn with_browse_art(message: &Value) -> Vec<Value> {
+    let art = |name: &str| format!("https://i1.sndcdn.com/{name}-large.jpg");
+    let track = |n: u32, cover: Option<String>| {
+        json!({"id": format!("sc-{n}"), "title": format!("Song {n}"), "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"), "artworkUrl": cover})
+    };
+    let release = |n: u32, cover: Option<String>| {
+        json!({"id": format!("set-{n}"), "title": format!("Set {n}"), "kind": "playlist", "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/sets/set-{n}"), "artworkUrl": cover})
+    };
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "browse"]})]
+        }
+        Some("artist") => vec![json!({"type": "artist", "id": message["id"],
+            "artist": {"id": "soundcloud:users:1", "name": "Uploader",
+                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
+            "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
+            "collections": [release(0, Some(art("set"))), release(1, None), release(2, None), release(3, None)]})],
+        Some("collection") => vec![json!({"type": "collection", "id": message["id"],
+            "collection": {"id": "set-0", "title": "Set 0", "kind": "playlist", "artist": "Uploader",
+                           "permalink": "https://soundcloud.com/uploader/sets/set-0"},
+            "tracks": [track(0, None), track(1, Some(art("second")))]})],
+        _ => Vec::new(),
+    }
+}
+
+/// The pictures told to an artist or release page for `query`, by their place on it.
+fn browse_covers_of(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
+    out.iter()
+        .filter_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                query_id, covers, ..
+            } if *query_id == query => Some(covers),
+            _ => None,
+        })
+        .flatten()
+        .map(|cover| (cover.index, cover.art_url.clone()))
+        .collect()
+}
+
+#[test]
+fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large() {
+    let mut harness = Harness::new("browse-art", &[("covers", "soundcloud", with_browse_art)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+
+    harness.request(AddonRequest::Artist {
+        query_id: 7,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
+    let held = browse_covers_of(&out, 7);
+    assert_eq!(
+        held.keys().copied().collect::<Vec<_>>(),
+        [0, 1, 3, 4, 5, 6, 7]
+    );
+    assert!([5, 6, 7].iter().all(|at| held[at] == held[&0]));
+    // Every request made, as made: the shared avatar is asked for once.
+    let mut urls = asked.lock().unwrap().clone();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "https://i1.sndcdn.com/avatar-t500x500.jpg",
+            "https://i1.sndcdn.com/first-t300x300.jpg",
+            "https://i1.sndcdn.com/set-t500x500.jpg",
+            "https://i1.sndcdn.com/third-t300x300.jpg",
+        ]
+    );
+
+    // A search typed meanwhile takes nothing from a page's pictures, and a release page falls back to a track's.
+    harness.search(8, "q");
+    harness.request(AddonRequest::Collection {
+        query_id: 9,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/set-0".into(),
+    });
+    let out = harness.until(|out| browse_covers_of(out, 9).len() == 2);
+    assert_eq!(
+        browse_covers_of(&out, 9)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+}
+
 /// The covers told to the page for `query`, as they came.
 fn all_covers(out: &[Outbound], query: u32) -> Vec<&banana_ipc::ProviderCover> {
     out.iter()
@@ -2265,6 +2366,255 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         }
         other => panic!("unexpected collection outbound: {other:?}"),
     }
+}
+
+/// An add-on that lists an artist's tracks two to a page: the first page has no cursor, the second is the one the first named
+/// and is the last. Each track's id says which cursor it was asked with, and the pictures say where they sit.
+fn hello_browse_tracks(message: &Value) -> Vec<Value> {
+    let track = |n: u32, asked: &str| {
+        json!({"id": format!("sc-{asked}-{n}"), "title": format!("Song {n} from {asked}"), "artist": "Uploader",
+               "permalink": format!("https://soundcloud.com/uploader/song-{n}"),
+               "artworkUrl": format!("https://i1.sndcdn.com/song-{n}-large.jpg")})
+    };
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["search", "browse", "browseTracks"]})],
+        Some("artistTracks") => match message["cursor"].as_str() {
+            Some("cut") => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(3, "cut")], "incomplete": true})],
+            None => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(0, "first"), track(1, "first")], "next": "after-1"})],
+            Some(cursor) => vec![json!({"type": "artistTracks", "id": message["id"],
+                "tracks": [track(2, cursor)]})],
+        },
+        _ => Vec::new(),
+    }
+}
+
+fn artist_tracks_of(out: &[Outbound], query: u32) -> Option<&Outbound> {
+    out.iter().find(
+        |m| matches!(m, Outbound::ProviderArtistTracks { query_id, .. } if *query_id == query),
+    )
+}
+
+#[test]
+fn an_artists_tracks_come_a_page_at_a_time_with_their_pictures() {
+    let mut harness = Harness::new(
+        "artist-tracks",
+        &[("sc-tracks", "soundcloud", hello_browse_tracks)],
+    );
+    let art = Arc::new(crate::art::MemoryArt::default());
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("sc-tracks", true);
+    harness.until(has_state("sc-tracks", AddonState::On));
+
+    let target = "https://soundcloud.com/uploader";
+    assert!(
+        harness
+            .request(AddonRequest::ArtistTracks {
+                query_id: 50,
+                source: "soundcloud".into(),
+                target: target.into(),
+                cursor: None,
+            })
+            .is_empty()
+    );
+    let out = harness
+        .until(|out| artist_tracks_of(out, 50).is_some() && browse_covers_of(out, 50).len() == 2);
+    match artist_tracks_of(&out, 50) {
+        Some(Outbound::ProviderArtistTracks {
+            source,
+            tracks,
+            next,
+            partial: false,
+            failed: false,
+            ..
+        }) => {
+            assert_eq!(source, "soundcloud");
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(next.as_deref(), Some("after-1"));
+        }
+        other => panic!("unexpected first page: {other:?}"),
+    }
+    // Index 0 is a page's own picture, which this page has none of, so the tracks sit at 1 and 2.
+    assert_eq!(
+        browse_covers_of(&out, 50)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+
+    // The page after it is asked for with the cursor the first one named, and is the last: it names no cursor.
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 51,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("after-1".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 51).is_some());
+    match artist_tracks_of(&out, 51) {
+        Some(Outbound::ProviderArtistTracks {
+            tracks,
+            next: None,
+            failed: false,
+            ..
+        }) => {
+            assert_eq!(tracks.len(), 1);
+            // The add-on was handed the cursor it named, and not another.
+            assert_eq!(tracks[0].title.as_str(), "Song 2 from after-1");
+        }
+        other => panic!("unexpected last page: {other:?}"),
+    }
+
+    // A list the add-on could not follow to its end is passed on as partial, not as finished.
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 52,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("cut".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 52).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 52),
+        Some(Outbound::ProviderArtistTracks {
+            next: None,
+            partial: true,
+            failed: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_add_on_that_did_not_say_browse_tracks_in_its_hello_is_never_asked() {
+    // The manifest allows it, as the harness's does for every add-on, but this hello leaves it out.
+    let mut harness = Harness::new(
+        "artist-tracks-gated",
+        &[("sc-browse", "soundcloud", hello_browse)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-browse", true);
+    harness.until(has_state("sc-browse", AddonState::On));
+    let out = harness.request(AddonRequest::ArtistTracks {
+        query_id: 60,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+        cursor: None,
+    });
+    assert!(matches!(
+        out.as_slice(),
+        [Outbound::ProviderArtistTracks {
+            query_id: 60,
+            failed: true,
+            next: None,
+            ..
+        }]
+    ));
+    // Nothing was sent to the add-on: it is still running and a request it can answer still works.
+    harness.request(AddonRequest::Artist {
+        query_id: 61,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+    });
+    harness.until(|out| {
+        out.iter().any(|m| {
+            matches!(
+                m,
+                Outbound::ProviderArtist {
+                    query_id: 61,
+                    failed: false,
+                    ..
+                }
+            )
+        })
+    });
+}
+
+fn tracks_oversized_or_error(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![
+            json!({"type": "hello", "protocol": 1, "capabilities": ["browse", "browseTracks"]}),
+        ],
+        Some("artistTracks") if message["cursor"].is_string() => {
+            vec![json!({"type": "error", "id": message["id"], "code": "notFound"})]
+        }
+        Some("artistTracks") => {
+            let tracks: Vec<Value> = (0..banana_addon::MAX_TRACKS)
+                .map(|n| {
+                    json!({
+                        "id": format!("sc-{n}"),
+                        "title": "t".repeat(512),
+                        "artist": "a".repeat(512),
+                        "album": "b".repeat(512),
+                        "durationMs": 200_000,
+                        "permalink": format!("https://soundcloud.com/uploader/song-{n:02}")
+                    })
+                })
+                .collect();
+            vec![
+                json!({"type": "artistTracks", "id": message["id"], "tracks": tracks, "next": "more"}),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_page_of_tracks_too_big_for_the_page_is_cut_and_loses_its_cursor_and_an_error_fails() {
+    let mut harness = Harness::new(
+        "artist-tracks-big",
+        &[("sc-big", "soundcloud", tracks_oversized_or_error)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sc-big", true);
+    harness.until(has_state("sc-big", AddonState::On));
+    let target = "https://soundcloud.com/uploader";
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 70,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: None,
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 70).is_some());
+    let message = artist_tracks_of(&out, 70).unwrap();
+    assert!(banana_ipc::encode(message).is_ok());
+    match message {
+        Outbound::ProviderArtistTracks {
+            tracks,
+            next,
+            partial,
+            failed: false,
+            ..
+        } => {
+            assert!(!tracks.is_empty() && tracks.len() < banana_addon::MAX_TRACKS);
+            // The page after would start past the tracks that were cut, so none is offered, and the page is told it has a gap.
+            assert_eq!(*next, None);
+            assert!(*partial);
+        }
+        other => panic!("unexpected oversized page: {other:?}"),
+    }
+
+    harness.request(AddonRequest::ArtistTracks {
+        query_id: 71,
+        source: "soundcloud".into(),
+        target: target.into(),
+        cursor: Some("more".into()),
+    });
+    let out = harness.until(|out| artist_tracks_of(out, 71).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 71),
+        Some(Outbound::ProviderArtistTracks {
+            tracks,
+            next: None,
+            failed: true,
+            ..
+        }) if tracks.is_empty()
+    ));
 }
 
 #[test]

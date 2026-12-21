@@ -33,6 +33,12 @@ pub enum Origin {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         queued: bool,
     },
+    /// Dropped into a collection's reorder group. It has no position in the original album or playlist.
+    Inserted {
+        source: SourceRef,
+        group: Group,
+        lane_seq: u64,
+    },
     /// Came from a collection. `position` is the index in that collection.
     /// `lane_seq` is a monotonic counter assigned when it entered the lane.
     Source {
@@ -110,20 +116,21 @@ impl Entry {
             Origin::SoundCloud { queued: true, .. } | Origin::Queued => Group::Tail,
             Origin::Pick | Origin::SoundCloud { .. } => Group::Picks,
             Origin::Source { .. } => Group::Lane,
+            Origin::Inserted { group, .. } => group,
         }
     }
 
     pub(crate) fn source(&self) -> Option<&SourceRef> {
         match &self.origin {
             Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => None,
-            Origin::Source { source, .. } => Some(source),
+            Origin::Source { source, .. } | Origin::Inserted { source, .. } => Some(source),
         }
     }
 
     pub(crate) fn lane_seq(&self) -> u64 {
         match self.origin {
             Origin::Pick | Origin::Queued | Origin::SoundCloud { .. } => 0,
-            Origin::Source { lane_seq, .. } => lane_seq,
+            Origin::Source { lane_seq, .. } | Origin::Inserted { lane_seq, .. } => lane_seq,
         }
     }
 }

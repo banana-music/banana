@@ -54,10 +54,27 @@ Two constants keep Apple Music off:
 
 They must flip together in one commit, and tests check that they agree. While they are off, the `dormant` test in `banana-apple` fails if any crate or interface file outside `crates/banana-desktop/src/apple/` names `banana-apple`. The desktop's `apple` module carries `#[allow(dead_code)]` for the same reason, so the compiler does not warn about unused Apple code. Check for callers by hand before you call Apple code dead.
 
-When the gates are on, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides at startup what this run can do. The helper starts only if both gates are on, the helper is found and a usable developer token is stored.
+When the gates are on, `plan` in `crates/banana-desktop/src/apple/wiring.rs` decides at startup what this run can do. The helper starts only if both gates are on and the helper is found.
 
 - **Finding the helper.** A release build looks for `apple-player\electron.exe` and `apple-player\app` next to `banana.exe`. A debug build with the `apple-dev` feature uses `apps/apple-player` and the Electron build that `npm run setup` downloaded.
-- **The developer token.** The owner mints it with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, which stores it in Windows Credential Manager. The private key that signs the token never reaches Banana, and the token is never written to a file.
+
+## The developer token
+
+Every Apple Music request needs a developer token. The helper uses the one that Apple's own web player at music.apple.com sends to every visitor. That token belongs to Apple. Apple has not given Banana permission to use it, and can replace or block it on any day. When that happens, Banana needs a new release.
+
+- **Finding it.** `apps/apple-player/lib/webtoken.js` reads the web player's page and its script when the helper starts, and takes the one token issued by `AMPWebPlay`. This runs in a separate in-memory session that can reach only that page, its scripts and Apple's token test. The token stays in the helper's memory. It is never logged, written to disk or sent to the Rust side, which only learns which token is in use and when it expires.
+- **The web player's origin.** Apple answers 401 to this token unless the request says it comes from `https://music.apple.com`. The helper sets `Origin` and `Referer` to that on the hidden player's own requests to `api.music.apple.com`, `amp-api.music.apple.com` and `*.itunes.apple.com`. The sign in window keeps its real origin.
+- **Checking it.** The helper asks `https://api.music.apple.com/v1/test` whether Apple accepts the token. A catalog read cannot tell, because Apple's caches answer popular reads with 200 even for a broken token.
+- **Renewing it.** After a 401 or 403 the helper runs that test again. If Apple refuses the token, the host restarts the helper once when the music is idle or between tracks, and after ten minutes at the latest. The new helper reads a fresh token. It does the same shortly before the token expires. A second refusal within an hour does not cause another restart.
+- **The fallback.** If the web token is missing or refused, or takes longer than 12 seconds to find, the helper uses the token stored in Windows Credential Manager. The owner mints one with `apps/apple-player/scripts/mint-token.mjs` and pipes it into the `banana-musickit-token` binary, and the private key that signs it never reaches Banana. With neither token, the Apple card says that the developer token isn't valid. The log line `apple token:` says which one is in use.
+
+### Signing in
+
+MusicKit files the listener's sign in under the issuer of the developer token. Renewing the web token keeps the issuer, so the listener stays signed in. A stored token from another issuer has its own sign in: the card shows Sign in, and the listener signs in once for it. The first sign in stays where it is and works again as soon as the web token does. Settings and local music are not affected. Sign out ends both.
+
+### Logos, banners and motion videos
+
+`api.music.apple.com` answers HTTP 400 to a read with `extend=editorialArtwork`, also with the web player's token. `amp-api.music.apple.com`, the host the web player itself uses, answers it. The player page sends catalog reads that ask for an `editorial` extension there and leaves every other read on MusicKit's host. When such a read fails, the worker asks again without the extension, so the page keeps its latest release and similar artists and shows the typed artist name.
 
 ## Covers
 

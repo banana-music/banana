@@ -44,7 +44,12 @@ export const Sim = {
  },
  // Moves queue entry `key` to index `to` of Up next (the drag reorder); insert() puts new songs at an index.
  moveTo(key, to) { const i = S.up.findIndex(e => e.key === key); if (i < 0 || to < 0 || to >= S.up.length) return false; const [e] = S.up.splice(i, 1); S.up.splice(to, 0, e); this.sync(); return true; },
- insert(ids, at) { S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...ids.map(id => this.entry(id))); this.sync(); },
+ insert(ids, at) {
+  const added = ids.map(id => this.entry(id));
+  S.up.splice(Math.max(0, Math.min(at, S.up.length)), 0, ...added);
+  this.sync();
+  return added;
+ },
  clear() { S.up = []; this.sync(); },
  setShuffle(on) { S.shuffle = on; if (on) S.up = shuffleArr(S.up); this.sync(); },
  setRepeat(m) { S.repeat = m; this.sync(); },

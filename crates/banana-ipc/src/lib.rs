@@ -39,6 +39,7 @@ pub enum OpName {
     PlayNext,
     PlayNextRun,
     AddToEnd,
+    InsertBefore,
     AppendArtistTrack,
     AddSoundCloudLink,
     PlayNow,
@@ -93,6 +94,7 @@ pub enum OpName {
     ProviderSearchCatalog,
     ProviderArtist,
     ProviderCollection,
+    ProviderArtistTracks,
     SetAddonEnabled,
     InstallAddon,
     UninstallAddon,
@@ -237,6 +239,13 @@ pub enum Inbound {
         source: String,
         target: String,
     },
+    /// One page of all an artist's tracks, for an add-on whose hello listed `browseTracks`. `cursor` is absent for the first
+    /// page and otherwise the `next` of the page before. Answered by `providerArtistTracks`.
+    ProviderArtistTracks {
+        source: String,
+        target: String,
+        cursor: Option<String>,
+    },
     /// The user turned an add-on on or off in Settings.
     SetAddonEnabled {
         id: String,
@@ -369,6 +378,16 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderCollection")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .finish(),
+            Self::ProviderArtistTracks {
+                source,
+                target,
+                cursor,
+            } => f
+                .debug_struct("ProviderArtistTracks")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .field("has_cursor", &cursor.is_some())
                 .finish(),
             Self::SetAddonEnabled { id, enabled } => f
                 .debug_struct("SetAddonEnabled")
@@ -572,6 +591,14 @@ pub enum Outbound {
         query_id: u32,
         covers: Vec<ProviderCover>,
     },
+    /// Pictures of a `providerArtist` or `providerCollection` sent before, as they arrive. A cover's `index` names what it
+    /// is for: 0 is the page's own picture (the avatar, or the release's cover), then come the `tracks` in order, then an
+    /// artist's `collections` in order.
+    ProviderBrowseArt {
+        source: String,
+        query_id: u32,
+        covers: Vec<ProviderCover>,
+    },
     /// The answer to `providerArtist`. `failed` is true when the artist could not be loaded.
     ProviderArtist {
         source: String,
@@ -589,6 +616,21 @@ pub enum Outbound {
         #[serde(skip_serializing_if = "Option::is_none")]
         collection: Option<banana_addon::ProviderCollectionView>,
         tracks: Vec<banana_core::track::TrackMeta>,
+        failed: bool,
+    },
+    /// The answer to `providerArtistTracks`: one page of the artist's tracks, newest first. `next` is the `cursor` that asks
+    /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
+    /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
+    /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
+    /// fill: such a page has no `next`. It is left out when false.
+    ProviderArtistTracks {
+        source: String,
+        query_id: u32,
+        tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
         failed: bool,
     },
     Player(banana_core::player::PlayerCommand),
@@ -1350,6 +1392,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | PlayNext
                 | PlayNextRun
                 | AddToEnd
+                | InsertBefore
                 | AppendArtistTrack
                 | AddSoundCloudLink
                 | PlayNow
@@ -1401,6 +1444,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | ProviderSearchCatalog
                 | ProviderArtist
                 | ProviderCollection
+                | ProviderArtistTracks
                 | SetAddonEnabled
                 | InstallAddon
                 | UninstallAddon
@@ -1575,6 +1619,16 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderArtistTracksPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonIdPayload {
     id: String,
 }
@@ -1710,6 +1764,24 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderArtist { source, target }
             } else {
                 Inbound::ProviderCollection { source, target }
+            }
+        }
+        ProviderArtistTracks => {
+            let ProviderArtistTracksPayload {
+                source,
+                target,
+                cursor,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source)
+                || !banana_addon::is_browse_ref(&target)
+                || !cursor.as_deref().is_none_or(banana_addon::is_cursor)
+            {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderArtistTracks {
+                source,
+                target: target.trim().to_owned(),
+                cursor,
             }
         }
         SetAddonEnabled => {
@@ -1974,7 +2046,18 @@ fn parse_command(op: OpName, payload: Value) -> Result<Command, IpcError> {
     {
         return Err(IpcError::Schema);
     }
-    if let Some(track) = payload.get("track").and_then(Value::as_object) {
+    for track in payload
+        .get("track")
+        .into_iter()
+        .chain(
+            payload
+                .get("tracks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(Value::as_object)
+    {
         if track.keys().any(|key| {
             !matches!(
                 key.as_str(),
