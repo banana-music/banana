@@ -8,7 +8,8 @@
 .srcpill:hover,.srcpill[aria-expanded="true"]{background:var(--src-pill-on)}
 .srcdots{display:flex;align-items:center}
 .srcdot{display:flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;border-radius:50%;background:var(--src-dot);box-shadow:0 0 0 2px var(--src-ring);color:var(--text-soft)}
-.srcdot+.srcdot{margin-left:-7px}
+/* The badges touch, but none covers the logo of the one before it. */
+.srcdot+.srcdot{margin-left:-2px}
 .srcdot svg{width:13px;height:13px}
 .srcname{white-space:nowrap}
 .srcpill .srcchev{flex:none;width:14px;height:14px;color:var(--faint)}
@@ -20,7 +21,7 @@
 /* A song's services in play order: the one it plays from is brighter when there is more than one. */
 .findLogos{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--faint)}
 .findLogos svg{display:block;flex:none}
-.findLogos.lead svg:first-child{color:var(--text-soft)}
+.findLogos.lead>:first-child{color:var(--text-soft)}
 #qClear{position:absolute;right:8px;width:28px;height:28px;border-radius:50%;background:var(--hover2);font-size:20px;text-align:center}
 .search .kbd[hidden],#qClear[hidden]{display:none}
 .find{container-type:inline-size;padding-top:2px}
@@ -116,24 +117,21 @@
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}
 .findEmpty h2{font-size:26px;color:var(--text);margin-bottom:12px}
-.scArtFallback{display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:var(--s3);color:var(--text-soft)}
-.findTop .scArtFallback svg{width:46px;height:46px}
+/* An add-on song without a cover shows its source's logo in the cover's place. */
+.findArt .scArtFallback,.findTrack .scArtFallback{display:flex;align-items:center;justify-content:center;background:var(--s3);color:var(--text-soft)}
+.findArt .scArtFallback{width:100%;height:100%}
+.findArt .scArtFallback svg{width:46px;height:46px}
 .findTrack .scArtFallback svg{width:22px;height:22px}
-.findTop.scTop{height:auto;min-height:256px}
-.findTop.scTop .findOpen{height:auto;padding:24px 92px 62px 24px}
-.findScBar{position:absolute;left:24px;right:92px;bottom:16px;display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--text2)}
-.findScBar .sclogo,.findMeta .sclogo{display:inline-flex;align-items:center;flex:none;color:var(--text2)}
-.findScBar .scmark,.findMeta .scmark{width:14px;height:14px}
-.findScLink{flex:none;font-size:12px}
-.findScAdd{height:28px;padding:0 10px;font-size:12px;white-space:nowrap}
-.findScMsg{font-size:12px;color:var(--text2)}
-.findRow.scRow{grid-template-columns:40px minmax(0,1fr) 44px auto}
-.full .findRow.scRow{grid-template-columns:48px minmax(0,1fr) minmax(0,.8fr) 54px auto}
+/* The song's link is being read: its play button pulses until it starts. */
+[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:findBusy 1s ease-in-out infinite alternate}
+.findRow[aria-busy="true"] .findNum svg:not(.bn-np){display:block;width:16px;color:var(--text)}
+.findRow[aria-busy="true"] .findNum span{display:none}
+@keyframes findBusy{to{opacity:.35}}
 @container (max-width:850px){.findPair{grid-template-columns:minmax(0,1fr)}.find h1{font-size:32px}}
 @container (max-width:600px){.findAlbum{display:none}.full .findRow,.findRow{grid-template-columns:20px minmax(0,1fr) 40px 68px;gap:6px;padding:0 4px}.findTrack{gap:8px}.findFilters button{padding:0 10px}.findTop strong{font-size:24px}}
 @container main (max-width:760px){.topbar .search{width:auto;flex:1;min-width:0}}
 @container main (max-width:560px){.srcpill .srcname{display:none}}
-@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}}
+@media(prefers-reduced-motion:reduce){.findPlay,.srcpill{transition:none}[aria-busy="true"]>.findPlay,.findRow[aria-busy="true"] .findNum svg:not(.bn-np){animation:none}}
 .findSuggestBar,.findActiveTags,.findFieldHelp{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .findSuggestBar{margin-top:14px}
 .findActiveTags,.findFieldHelp{margin-top:12px}

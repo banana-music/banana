@@ -1,9 +1,10 @@
 import {hasOp, live, send} from './host.js';
-import {artPath} from './logic/clean.js';
+import {SC_LINK, artPath, scLink} from './logic/clean.js';
 import {route} from './router.js';
-import {Lib, S, song} from './state.js';
+import {Lib, S, scTrackLink, song} from './state.js';
 import {esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
+import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 
 /* ---------- SoundCloud links and credit ----------
@@ -11,13 +12,10 @@ import {renderView} from './views/index.js';
    SoundCloud and queues it. Every SoundCloud item shows its uploader, the SoundCloud logo linked to the
    work and a link to the original page wherever it can be played: Up next, Now playing and the bar. */
 
-// The one public link form the host accepts and returns: https://soundcloud.com/<owner>/<track> or
-// https://soundcloud.com/<owner>/sets/<playlist>, no query, no fragment.
-export const SC_LINK = /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/(?:sets\/)?[A-Za-z0-9_-]+$/;
+export {SC_LINK, scLink};
 export const SC_HOME = 'https://soundcloud.com/';
 const RESERVED_OWNERS = new Set(['discover', 'search', 'you', 'pages', 'settings', 'upload', 'stream', 'charts', 'stations']);
 const RESERVED_TRACKS = new Set(['albums', 'tracks', 'sets', 'reposts', 'likes', 'followers', 'following', 'popular-tracks', 'comments']);
-export const scLink = v => typeof v === 'string' && SC_LINK.test(v) ? v : null;
 
 /* Text that is meant as a SoundCloud address, so the search box offers to add it instead of searching. */
 export const looksLikeSoundCloud = text => /^(?:https?:\/\/)?(?:www\.|m\.|on\.)?soundcloud\.com(?:[/?#]|$)/i.test(String(text || '').trim());
@@ -72,9 +70,18 @@ const DONE = new Set(Object.values(PLACEMENTS));
    the finished request did: added (next), queued (end) or playing (now), and MESSAGES has a line for each. */
 export const SC = {state: 'idle', link: null, error: null, timer: 0, placement: 'next', before: new Set(), beforeCurrent: null, later: null};
 const rerender = () => { if (route.name === 'search') renderView({keepFocus: true}); };
+/* What a song row says when its song could not be had. The other words fit a row as they are. */
+const ROW_MESSAGES = {...MESSAGES, lookup: 'Couldn\'t get that song from SoundCloud. It may be private or removed.'};
+/* Whether the search box holds the link, so the link panel under it shows how the request went. */
+const panelShows = link => {
+ const q = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('q') : null;
+ return !q || typeof q.value !== 'string' || parseLink(q.value).link === link;
+};
 function settle(state, error = null) {
  clearTimeout(SC.timer); SC.timer = 0; SC.state = state; SC.error = error;
  const later = SC.later; SC.later = null;
+ // A song row or menu asked: no panel shows the failure, so it is said once in a toast.
+ if (state === 'failed' && error && !later && !panelShows(SC.link)) toast(ROW_MESSAGES[error] || MESSAGES.lookup);
  rerender();
  if (later) addLink(later.text, later.placement);
 }
@@ -129,6 +136,8 @@ export function onLinkQueued(entries) {
  if (SC.placement === 'now' && holds(now) && now.id !== SC.beforeCurrent) { settle('playing'); return; }
  if (entries.some(e => holds(e) && !SC.before.has(e.id))) settle(SC.placement === 'now' ? 'added' : PLACEMENTS[SC.placement]);
 }
+/* A song row waits here while its link is read, so it can say so. */
+export const scBusy = s => SC.state === 'adding' && !!SC.link && SC.link === scTrackLink(s);
 
 /* Each queue entry is its own song, so a playlist's current sound never renames another entry. */
 export function scSong(e) {

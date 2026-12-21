@@ -4,7 +4,8 @@ import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
-import {Lib, S, album, artist, isLocal, metaOf, position, save, seekMarker, song, store} from '../state.js';
+import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
+import {playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
@@ -121,6 +122,14 @@ export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || s
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
+  // The host reads SoundCloud songs one link at a time, so a picked one plays on its own and a list plays its other songs.
+  if (live && ids.some(id => song(id)?.sc)) {
+   const lone = pick ? ids[at] : ids.every(id => song(id)?.sc) ? ids[0] : null;
+   if (song(lone)?.sc) return A.playSong(lone);
+   const start = ids[at];
+   ids = ids.filter(id => !song(id)?.sc);
+   at = Math.max(0, ids.indexOf(start));
+  }
   const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
   const playable = [];
   let pickedAt = -1;
@@ -194,6 +203,8 @@ export const A = {
   cancelRelated();
   if (!live) return Sim.now(id);
   cancelQueueJobs();
+  const link = scTrackLink(song(id));
+  if (link) return playLink(link);
   const m = metaOf(id);
   if (m) { send('playNow', {track: m, origin: 'pick'}); if (ctx && ctx.solo) wantRelated(id); }
  },
@@ -205,6 +216,8 @@ export const A = {
    toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next');
    return;
   }
+  const link = ids.length === 1 && scTrackLink(song(ids[0]));
+  if (link) return playNextLink(link);
   const tracks = ids.map(metaOf).filter(Boolean);
   if (!tracks.length) return;
   const group = tracks.length > 1 ? quiet(tracks.length, 'added', tracks.length + ' songs will play next') : null;
