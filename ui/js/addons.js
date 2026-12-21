@@ -29,6 +29,9 @@ const MAX_QUERY_BYTES = 120;
 const MAX_REF_BYTES = 500;
 const SEARCH_DEBOUNCE_MS = 250;
 const SEARCH_TIMEOUT_MS = 15000;
+/* The host sends one request for artists and albums at a time. This one may first wait out the 15 s of the one before it and
+   then has 15 s of its own, so the page gives up only after both, with some room for the host's own clock. */
+const CATALOG_TIMEOUT_MS = 2 * SEARCH_TIMEOUT_MS + 2000;
 /* Answers kept for going back to a query (deleting a letter, picking a recent search): how many, and for how long. */
 const SEARCH_CACHE_SIZE = 16;
 const SEARCH_CACHE_MS = 5 * 60 * 1000;
@@ -686,8 +689,9 @@ function cacheSearch(entry) {
    for them. A kept answer shares this object with its search, so what lands after the songs is kept too. */
 const newFound = () => ({state: 'idle', request: null, answered: null, artists: [], collections: [], timer: 0});
 function askCatalog(entry) {
- if (!canCatalogSearch(entry.source)) return;
- const found = entry.found, failed = () => {
+ const found = entry.found;
+ if (!canCatalogSearch(entry.source)) { found.state = 'idle'; return; }
+ const failed = () => {
   found.timer = 0;
   found.request = null;
   found.state = 'failed';
@@ -698,7 +702,7 @@ function askCatalog(entry) {
  if (found.request === null) return failed();
  found.state = 'loading';
  // The bridge drops a request without a word when there are too many at once, so the page has a time limit too.
- found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, SEARCH_TIMEOUT_MS);
+ found.timer = setTimeout(() => { if (providerSearches.get(entry.source) === entry) failed(); }, CATALOG_TIMEOUT_MS);
 }
 
 function startProviderSearch(source, term, fresh = false) {
@@ -708,7 +712,8 @@ function startProviderSearch(source, term, fresh = false) {
  if (hit) {
   // The user typed on before the artists landed, or they failed: the kept songs show at once and only those are asked for.
   const ask = hit.found.state !== 'done' && canCatalogSearch(source);
-  if (ask) hit.found = newFound();
+  // They count as on their way from the first drawing on, so a kept answer without songs does not say "No results" yet.
+  if (ask) hit.found = {...newFound(), state: 'loading'};
   const kept = {source, term, request: null, tracks: hit.tracks, art: hit.art, found: hit.found, answered: hit.answered, state: 'done', timer: 0};
   providerSearches.set(source, kept);
   if (ask) kept.timer = setTimeout(() => { if (providerSearches.get(source) === kept) askCatalog(kept); }, SEARCH_DEBOUNCE_MS);

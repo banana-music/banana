@@ -517,7 +517,8 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     viewSearch(q);
     t.mock.timers.tick(250);
     songs(tracks);
-    t.mock.timers.tick(14999);
+    // A healthy request can wait 15 s for the one before it and then take 15 s of its own.
+    t.mock.timers.tick(31999);
     assert.doesNotMatch(viewSearch(q), /Could not/);
     t.mock.timers.tick(1);
     const ended = viewSearch(q), lost = foundId;
@@ -530,9 +531,51 @@ test('a request for artists that gets lost ends after a time limit and can be tr
     onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: lost, artists: [], collections: [], failed: true}});
     assert.doesNotMatch(viewSearch(q), /Could not/);
     onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, artists: [{id: 'soundcloud:users:1', name: 'lost', permalink: 'https://soundcloud.com/lost'}], collections: [], failed: false}});
-    t.mock.timers.tick(15000);
+    t.mock.timers.tick(32000);
     assert.match(viewSearch(q), /data-sc-ref="https:\/\/soundcloud\.com\/lost"/);
     assert.doesNotMatch(viewSearch(q), /Could not/, 'an answered request has no time limit left');
+   }
+  });
+ } finally {
+  setRoute({name: 'home'});
+  selectSource('all');
+  resetAddons();
+ }
+});
+
+test('going back to a query without songs says it is searching until its artists are answered', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ resetAddons();
+ let nextId = 900, songsId = 0, foundId = 0, asked = 0;
+ const songs = () => onBridge({op: 'providerSearchResults', payload: {source: 'soundcloud', query_id: songsId, failed: false, tracks: []}});
+ const found = failed => onBridge({op: 'providerSearchCatalog', payload: {source: 'soundcloud', query_id: foundId, artists: [], collections: [], failed}});
+ try {
+  await withBridge({providerSearch: () => songsId = ++nextId, providerSearchCatalog: () => { asked++; return foundId = ++nextId; }}, async () => {
+   onAddons({addons: [{id: 'soundcloud-web', name: 'SoundCloud', version: '0.3.0', kind: 'provider', source: 'soundcloud', capabilities: ['search', 'browse', 'catalogSearch'], disclaimer: 'x', state: 'on'}]});
+   selectSource('soundcloud');
+   // Left before the artists were answered, and left after they failed.
+   for (const [q, before] of [['quiet', () => {}], ['quiet too', () => found(true)]]) {
+    asked = 0;
+    setRoute({name: 'search', q});
+    viewSearch(q);
+    t.mock.timers.tick(250);
+    songs();
+    before();
+    setRoute({name: 'search', q: 'other'});
+    viewSearch('other');
+    setRoute({name: 'search', q});
+    // The first drawing, before the request goes out, and the one after it.
+    for (const wait of [0, 250]) {
+     t.mock.timers.tick(wait);
+     const html = viewSearch(q);
+     assert.match(html, /Searching SoundCloud\.\.\./);
+     assert.doesNotMatch(html, /No results|Could not/);
+    }
+    assert.equal(asked, 2);
+    found(false);
+    const done = viewSearch(q);
+    assert.match(done, /No results/);
+    assert.doesNotMatch(done, /Searching SoundCloud/);
    }
   });
  } finally {
