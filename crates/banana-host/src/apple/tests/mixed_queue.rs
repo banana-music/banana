@@ -13,6 +13,7 @@ fn a_drop_before_a_widget_pick_resolves_every_track_and_undo_keeps_the_pick() {
             ..local(1)
         },
         thumbnail_url: None,
+        placement: Default::default(),
     }));
     let anchor = open(&router).2[0].entry.clone();
     let insert = |id| Command::InsertBefore {
