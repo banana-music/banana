@@ -1,6 +1,6 @@
 //! Finding add-ons: one folder per add-on under Banana's `addons` folder, each with an `addon.json`.
 
-use crate::catalog::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES};
+use crate::catalog::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, MAX_PATH_BYTES};
 use crate::manifest::{
     MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, ManifestError, is_addon_id, parse_manifest,
 };
@@ -15,8 +15,9 @@ use std::{
 /// The most add-on folders read. Any more are listed as invalid.
 pub const MAX_ADDONS: usize = 16;
 pub const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
-/// The most files and folders looked at in a package.
-const MAX_PACKAGE_ENTRIES: usize = 256;
+/// The most files and folders a release can hold: every file a signed list may name, each at the end of the deepest
+/// path it may have (one-letter folders), none shared.
+const MAX_PACKAGE_ENTRIES: usize = MAX_PACKAGE_FILES * MAX_PATH_BYTES.div_ceil(2);
 
 /// Why an add-on cannot be used. Fixed codes; the page turns each into a fixed sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

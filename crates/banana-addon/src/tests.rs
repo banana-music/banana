@@ -290,6 +290,25 @@ fn only_the_release_record_makes_a_pinned_add_on_verified() {
 }
 
 #[test]
+fn a_deeply_nested_release_the_list_allows_still_has_a_digest() {
+    let scratch = Scratch::new("digest-deep");
+    let folder = scratch.0.join("soundcloud-web");
+    // As many files as a list may name, each in folders of its own: several hundred folders in all.
+    let paths: Vec<PathBuf> = (0..MAX_PACKAGE_FILES)
+        .map(|number| PathBuf::from(format!("{number}/{}file", "a/".repeat(20))))
+        .collect();
+    for path in &paths {
+        std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+        std::fs::write(folder.join(path), b"x").unwrap();
+    }
+    let hash = hash_file(&folder.join(&paths[0])).unwrap();
+    assert_eq!(
+        folder_digest(&folder),
+        package_digest(paths.iter().map(|path| (path.as_path(), hash.as_str())))
+    );
+}
+
+#[test]
 fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
     let scratch = Scratch::new("digest");
     let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));
