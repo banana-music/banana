@@ -83,7 +83,7 @@ impl<P: HelperPort> Worker<P> {
                         })
                         .collect();
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.request_artist_refs(&list.songs);
                 }
@@ -194,7 +194,7 @@ impl<P: HelperPort> Worker<P> {
                     let pairs = artist_pairs(&list.songs);
                     self.remember_artists(&pairs);
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                 }
                 Some(Err(error)) => {
@@ -244,7 +244,7 @@ impl<P: HelperPort> Worker<P> {
                         list.songs.into_iter().map(|song| song.track).collect(),
                     )));
                     if !pairs.is_empty() {
-                        out.push(WorkerOut::Event(AppleEvent::TrackArtists(pairs)));
+                        self.tell_track_artists(pairs, out);
                     }
                     self.artist_links_for(unnamed, out);
                     for (entry, id) in items {

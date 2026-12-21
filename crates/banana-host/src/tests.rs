@@ -2091,6 +2091,9 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "preferEmbedded": true,
                 "watchFolders": false,
                 "discord": false,
+                "discordCard": {"smallImage": "logo", "time": "bar", "order": "songArtistAlbum",
+                                "memberName": "song", "whenPaused": "show", "cover": true,
+                                "bananaButton": true, "songButton": true, "openSongIn": "match"},
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -2521,6 +2524,37 @@ fn output_quality_choices_are_saved_shown_and_handed_to_the_native_engine_only()
     )));
     assert_eq!(error_code(&reply), Some(IpcError::NotAllowed));
     assert!(plain.take_prefs_to_save().is_none());
+}
+
+#[test]
+fn the_discord_card_is_saved_once_per_change_and_only_in_a_build_with_discord() {
+    let change = |value: &str| {
+        let payload = format!(r#"{{"key":"discordCard","value":{value}}}"#);
+        wire("ui", 60, "setSetting", &payload)
+    };
+    let mut router = Router::new(HostMode::Demo);
+    let hide = change(r#"{"whenPaused":"hide"}"#);
+    let locked = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(locked["discordCard"]["whenPaused"], "show");
+    assert!(router.take_prefs_to_save().is_none());
+
+    router.enable_discord();
+    let settings = settings_of(&router.handle(Sender::Ui, &hide));
+    assert_eq!(settings["discordCard"]["whenPaused"], "hide");
+    assert_eq!(settings["discordCard"]["cover"], true);
+    // The switch itself is a choice of its own.
+    assert_eq!(settings["discord"], false);
+    let saved = router.take_prefs_to_save().expect("saved");
+    router.handle(Sender::Ui, &hide);
+    assert!(router.take_prefs_to_save().is_none());
+
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.enable_discord();
+    restarted.set_preferences(saved.clone());
+    assert_eq!(
+        restarted.settings_snapshot().discord_card,
+        saved.discord_card
+    );
 }
 
 #[test]

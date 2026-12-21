@@ -56,6 +56,8 @@ pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 pub const ADDONS_DIR: &str = "addons";
 /// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
 pub const MAX_LATE: usize = 64;
+/// Artists whose picture address is remembered. Past this the memory starts over.
+const MAX_ARTIST_PICTURES: usize = 256;
 /// How often an add-on is asked whether a waiting sign-in went through.
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 /// The longest a sign-in waits for the user.
@@ -168,6 +170,8 @@ pub struct Addons {
     volume: u8,
     /// Playback reports for the router, for the core thread to take.
     reports: Vec<PlayerReport>,
+    /// The picture address of each artist an add-on described, by profile link, for the Discord card.
+    artist_pictures: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Addons {
@@ -503,6 +507,17 @@ impl Addons {
         self
     }
 
+    /// The picture address of the artist whose profile the SoundCloud song at `link` belongs to, when their page was opened.
+    pub fn artist_picture(&self, link: &str) -> Option<&str> {
+        let owner = link
+            .strip_prefix("https://soundcloud.com/")?
+            .split('/')
+            .next()?;
+        self.artist_pictures
+            .get(&format!("https://soundcloud.com/{owner}"))
+            .map(String::as_str)
+    }
+
     /// Where the covers of search results come from.
     pub fn with_covers(mut self, covers: Covers) -> Self {
         self.covers = Some(covers);
@@ -538,6 +553,7 @@ impl Addons {
             play: None,
             volume: 100,
             reports: Vec::new(),
+            artist_pictures: BTreeMap::new(),
         }
     }
 
@@ -1817,7 +1833,15 @@ impl Addons {
                     collections,
                 },
             ) => {
+                let picture = artist.avatar_url.clone();
                 if let Some(artist) = to_artist_view(&source, artist) {
+                    if let Some(picture) = picture {
+                        if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
+                            self.artist_pictures.clear();
+                        }
+                        self.artist_pictures
+                            .insert(artist.permalink.clone(), picture);
+                    }
                     let tracks = tracks
                         .iter()
                         .filter_map(|track| to_track_meta(&source, track, plays))

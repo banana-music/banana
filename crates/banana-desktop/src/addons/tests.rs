@@ -2209,6 +2209,19 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         }
         other => panic!("unexpected artist outbound: {other:?}"),
     }
+    // The artist's picture is kept for the Discord card of their songs, and only theirs.
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/uploader/night-drive"),
+        Some("https://i1.sndcdn.com/avatars-42.jpg")
+    );
+    assert_eq!(
+        harness
+            .addons
+            .artist_picture("https://soundcloud.com/someone-else/night-drive"),
+        None
+    );
 
     assert!(
         harness

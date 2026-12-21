@@ -1057,6 +1057,46 @@ fn output_quality_choices_decode_with_their_own_values_only() {
 }
 
 #[test]
+fn a_discord_card_change_names_only_known_choices() {
+    use banana_core::discord::{CardTime, DiscordCard, OpenSongIn, SmallImage};
+    let decoded = |value: serde_json::Value| {
+        let payload = json!({"key": "discordCard", "value": value});
+        decode(&input(&envelope("ui", "setSetting", payload)), Sender::Ui)
+            .map(|(_, inbound)| inbound)
+    };
+    let Ok(Inbound::SetDiscordCard(change)) =
+        decoded(json!({"smallImage": "artist", "time": "passed", "openSongIn": "soundcloud"}))
+    else {
+        panic!("a card change");
+    };
+    // What the change does not name stays as it was.
+    let before = DiscordCard {
+        cover: false,
+        ..DiscordCard::default()
+    };
+    assert_eq!(
+        change.applied_to(before),
+        DiscordCard {
+            small_image: SmallImage::Artist,
+            time: CardTime::Passed,
+            open_song_in: OpenSongIn::Soundcloud,
+            ..before
+        }
+    );
+    for refused in [
+        json!({"smallImage": "https://evil.test/a.png"}),
+        json!({"time": 1}),
+        json!({"time": "left"}),
+        json!({"cover": "yes"}),
+        json!({"order": "songSongSong"}),
+        json!({"unknown": true}),
+        json!(true),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
@@ -1339,6 +1379,7 @@ fn settings_serialize_to_the_agreed_json() {
         prefer_embedded: true,
         watch_folders: false,
         discord: false,
+        discord_card: banana_core::discord::DiscordCard::default(),
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1353,7 +1394,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match"},"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

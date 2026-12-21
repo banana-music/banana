@@ -1,6 +1,9 @@
 use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
 use banana_core::player::{PlayerCommand, PlayerReport};
-use banana_core::{ids::EntryId, session::ResumeState};
+use banana_core::{
+    ids::{EntryId, TrackIdentity},
+    session::ResumeState,
+};
 use banana_host::{
     AppleEvent, AppleRequest, HostMode, LinkRequest, ResolvedLink, Router, StartupRegistration,
     resolve_link,
@@ -921,9 +924,18 @@ fn run(
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
                     let track = if discord_on {
-                        presence_from_snapshot(&router.snapshot_with_art(), |path| {
-                            discord_art.as_ref()?.address_of(path)
-                        })
+                        let artist_picture = |song: &TrackIdentity| match song {
+                            TrackIdentity::SoundCloud(link) => {
+                                addons.as_ref()?.artist_picture(link.as_str())
+                            }
+                            _ => router.artist_picture(song),
+                        };
+                        presence_from_snapshot(
+                            &router.snapshot_with_art(),
+                            router.preferences().discord_card,
+                            |path| discord_art.as_ref()?.address_of(path),
+                            |song| artist_picture(song).map(str::to_owned),
+                        )
                     } else {
                         None
                     };

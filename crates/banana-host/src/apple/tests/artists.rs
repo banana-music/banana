@@ -350,6 +350,28 @@ fn similar_artists_are_forgotten_with_the_account() {
 }
 
 #[test]
+fn an_artist_picture_for_the_discord_card_is_kept_per_song_and_forgotten_with_the_account() {
+    use banana_core::ids::TrackIdentity;
+    const PICTURE: &str = "https://is1-ssl.mzstatic.com/image/thumb/a/artist.jpg/300x300bb.jpg";
+    let (mut router, _) = router();
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedIn(None)));
+    let song = TrackIdentity::Catalog(cid("100"));
+    assert_eq!(router.artist_picture(&song), None);
+    let out = router.apple_event(AppleEvent::ArtistPictures(vec![(
+        cid("100"),
+        PICTURE.to_owned(),
+    )]));
+    assert!(out.is_empty(), "nothing goes to the page");
+    assert_eq!(router.artist_picture(&song), Some(PICTURE));
+    assert_eq!(
+        router.artist_picture(&TrackIdentity::Catalog(cid("101"))),
+        None
+    );
+    router.apple_event(AppleEvent::Account(AppleAccount::SignedOut));
+    assert_eq!(router.artist_picture(&song), None);
+}
+
+#[test]
 fn a_picture_goes_to_the_page_only_for_a_listed_page_and_item() {
     let (mut router, _) = router();
     assert!(

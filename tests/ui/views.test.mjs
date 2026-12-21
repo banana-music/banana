@@ -21,8 +21,8 @@ const measureCols = () => shared.measureCols();
 const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
-const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl } = await import('../../ui/js/views/settings.js');
-const { ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
+const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { live } = await import('../../ui/js/host.js');
 const { applyMotion, initMotion, shouldReduce } = await import('../../ui/js/motion.js');
 const { MARK_SMALL, MARK_MEDIUM, MARK, icon } = await import('../../ui/js/ui/icons.js');
@@ -137,7 +137,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['discord', 'autoUpdate'] } });
   assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available in this build.' });
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['autoUpdate'] } });
-  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('system'))[0];
+  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('integrations'))[0];
   assert.match(discordSw(), /aria-checked="false"/);
   assert.doesNotMatch(discordSw(), /disabled|data-locked/);
   env.take();
@@ -145,6 +145,61 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.deepEqual(env.take(), [['setSetting', { key: 'discord', value: true }]]);
   onBridge({ op: 'settings', payload: { ...base, discord: true, locked: ['autoUpdate'] } });
   assert.match(discordSw(), /aria-checked="true"/);
+});
+
+test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
+ const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match' };
+ const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
+ const controls = key => [...sectionHtml('integrations').matchAll(new RegExp('<(?:button|select)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+ const keys = Object.keys(DISCORD_CHOICES);
+ const press = (key, val) => settingControl({ dataset: { set: key, val }, disabled: false, getAttribute: () => val === undefined ? 'switch' : 'radio', setAttribute() {} });
+ settings();
+ assert.doesNotMatch(sectionHtml('system'), /Discord/, 'the switch moved here from System');
+ for (const key of keys) for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
+ // Every value a control offers is one the host takes, and the default is the one shown.
+ for (const [key, [, values]] of Object.entries(DISCORD_CHOICES)) {
+  assert.equal(valueOf(key), values[0], key);
+  const offered = key === 'discordOrder' ? [...sectionHtml('integrations').matchAll(/<option value="([^"]+)"/g)].map(m => m[1]) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
+  // Apple Music is offered only where Banana has it, as everywhere else.
+  if (typeof values[0] === 'string') assert.deepEqual(offered, key === 'discordOpenIn' ? values.filter(v => v !== 'apple') : values, key);
+ }
+ // A saved Apple Music choice still shows as chosen.
+ settings({ discordCard: { ...card, openSongIn: 'apple' } });
+ assert.match(controls('discordOpenIn').find(c => c.includes('data-val="apple"')), /aria-checked="true"/);
+ settings();
+ // One choice goes out by its own name, and the page waits for the host's answer.
+ env.take();
+ press('discordCover');
+ press('discordSmallImage', 'artist');
+ setSetting('discordOrder', 'albumArtistSong');
+ setSetting('discordOrder', 'songSongSong');
+ assert.deepEqual(env.take(), [{ cover: false }, { smallImage: 'artist' }, { order: 'albumArtistSong' }].map(value => ['setSetting', { key: 'discordCard', value }]));
+ assert.equal(valueOf('discordCover'), true);
+ settings({ discordCard: { ...card, cover: false, songButton: false } });
+ assert.equal(valueOf('discordCover'), false);
+ for (const c of controls('discordOpenIn')) assert.match(c, / disabled/, 'nothing to open without the button');
+ assert.doesNotMatch(controls('discordCover')[0], / disabled/);
+ // The switch off: the choices stay readable but cannot be changed.
+ settings({ discord: false, discordCard: { ...card, time: 'passed' } });
+ assert.doesNotMatch(controls('discord')[0], / disabled/);
+ for (const key of keys) for (const c of controls(key)) assert.match(c, / disabled/, key);
+ assert.match(controls('discordTime').find(c => c.includes('data-val="passed"')), /aria-checked="true"/);
+ // Discord cannot show the time left on a Listening card, so it is not offered.
+ assert.doesNotMatch(sectionHtml('integrations'), /Time left/);
+ // No Discord in this build, or a host that does not know the choices: locked.
+ settings({ discord: false, locked: ['discord', 'autoUpdate'] });
+ for (const key of ['discord', ...keys]) for (const c of controls(key)) assert.match(c, / disabled data-locked="true"| disabled[^>]* data-locked="true"/, key);
+ assert.match(sectionHtml('integrations'), /Not available in this build\./);
+ for (const bad of [undefined, { ...card, time: 'clock' }]) {
+  settings({ discordCard: bad });
+  for (const key of keys) assert.ok(isLocked(key), key);
+ }
+ env.take();
+ press('discordCover');
+ press('lastfm');
+ assert.deepEqual(env.take(), [], 'a locked control sends nothing');
+ assert.match(controls('lastfm')[0], /aria-checked="false"[^>]* disabled data-locked="true"/);
+ assert.match(sectionHtml('integrations'), /Not available yet\./);
 });
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
@@ -289,7 +344,7 @@ test('settings that work stay adjustable', () => {
 });
 
 test('every settings section renders labelled, inline-style-free controls', () => {
-  assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'system']);
+  assert.deepEqual(SECTIONS.map(s => s[0]), ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'integrations', 'system']);
   for (const [id] of SECTIONS) {
     const html = sectionHtml(id);
     assert.ok(html.length > 100, id + ' has content');

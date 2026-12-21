@@ -7,9 +7,10 @@
 //! Pictures go to Discord as public web addresses, which Discord then downloads: the album cover's address at Apple or
 //! SoundCloud ([`public_cover`]) and Banana's logo at GitHub. Nothing is uploaded, and a cover from the user's own files
 //! has no public address, so the logo stands in for it. The card's buttons open Banana's page and the song's public page
-//! ([`song_link`]).
+//! ([`song_link`]). What the card shows is the user's choice in Settings ([`DiscordCard`]).
 
 use banana_core::{
+    discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
     ids::{EntryId, TrackIdentity},
     queue::Origin,
     session::QueueSnapshot,
@@ -57,6 +58,8 @@ const LOGO_TEXT: &str = "Banana";
 const BANANA_BUTTON: &str = "Listen on Banana";
 const BANANA_PAGE: &str = "https://github.com/banana-music/banana";
 const SONG_BUTTON: &str = "Open Song";
+/// Discord refuses an activity with a longer button address.
+const MAX_BUTTON_URL_BYTES: usize = 512;
 /// Slow lazy retry interval while Discord is not running and the switch is on.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
 /// Pipe indices Discord probes (`discord-ipc-0` through `discord-ipc-9`).
@@ -82,8 +85,12 @@ pub(crate) struct PresenceTrack {
     pub(crate) duration_ms: Option<u32>,
     /// The album cover's public address (see [`public_cover`]).
     pub(crate) cover: Option<String>,
-    /// The song's public page (see [`song_link`]).
+    /// The public address of a picture of the artist, under the same rules as the cover.
+    pub(crate) artist_picture: Option<String>,
+    /// Where the Open Song button leads (see [`open_song`]).
     pub(crate) link: Option<String>,
+    /// The user's choices, which are part of what is shown: a change is sent at once.
+    pub(crate) card: DiscordCard,
 }
 
 /// The form of a cover's address that may go to Discord, or `None`. Only a plain `https` address on the public picture
@@ -142,12 +149,65 @@ fn song_link(identity: &TrackIdentity, origin: &Origin) -> Option<String> {
     }
 }
 
+/// Where the Open Song button leads for the user's choice of service. A song that plays from another service, or from the
+/// user's own files, opens a search for its title and artist there. Nothing is looked up for it.
+fn open_song(
+    choice: OpenSongIn,
+    identity: &TrackIdentity,
+    origin: &Origin,
+    title: &str,
+    artist: &str,
+) -> Option<String> {
+    let exact = song_link(identity, origin);
+    let (site, search) = match choice {
+        OpenSongIn::Match => return exact,
+        OpenSongIn::Apple => (
+            "https://music.apple.com/",
+            "https://music.apple.com/search?term=",
+        ),
+        OpenSongIn::Soundcloud => (
+            "https://soundcloud.com/",
+            "https://soundcloud.com/search?q=",
+        ),
+        OpenSongIn::Spotify => (
+            "https://open.spotify.com/",
+            "https://open.spotify.com/search/",
+        ),
+    };
+    exact
+        .filter(|link| link.starts_with(site))
+        .or_else(|| Some(search_page(search, &format!("{title} {artist}"))))
+}
+
+/// A search address: `text` percent-encoded after `base`, cut between characters where Discord's limit ends.
+fn search_page(base: &str, text: &str) -> String {
+    let mut url = base.to_owned();
+    for c in text.trim().chars() {
+        let mut encoded = String::new();
+        for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                encoded.push(char::from(byte));
+            } else {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        if url.len() + encoded.len() > MAX_BUTTON_URL_BYTES {
+            break;
+        }
+        url.push_str(&encoded);
+    }
+    url
+}
+
 /// Extracts presence metadata from the live queue snapshot without making any provider calls.
 /// Works for local tracks, Apple Music, and SoundCloud using whatever metadata Banana already holds. `address_of` gives
-/// the web address of a cover Banana holds under an art path.
+/// the web address of a cover Banana holds under an art path, and `artist_picture_of` that of the song's artist.
+/// `None` while there is nothing to show, which is also a paused song the user hides.
 pub(crate) fn presence_from_snapshot(
     snapshot: &QueueSnapshot,
+    card: DiscordCard,
     address_of: impl Fn(&str) -> Option<String>,
+    artist_picture_of: impl Fn(&TrackIdentity) -> Option<String>,
 ) -> Option<PresenceTrack> {
     let QueueSnapshot::Open {
         current: Some(entry),
@@ -158,6 +218,9 @@ pub(crate) fn presence_from_snapshot(
     else {
         return None;
     };
+    if !playing && card.when_paused == WhenPaused::Hide {
+        return None;
+    }
     let track = &entry.entry.track;
     let title = track.title.as_str().trim().to_owned();
     let artist = track.artist.as_str().trim().to_owned();
@@ -173,8 +236,20 @@ pub(crate) fn presence_from_snapshot(
         Origin::SoundCloud { thumbnail_url, .. } => thumbnail_url.as_deref(),
         _ => None,
     });
+    let link = open_song(
+        card.open_song_in,
+        &track.identity,
+        &entry.entry.origin,
+        &title,
+        &artist,
+    );
     Some(PresenceTrack {
         entry: entry.entry.id,
+        card,
+        artist_picture: artist_picture_of(&track.identity)
+            .as_deref()
+            .and_then(public_cover),
+        link,
         title,
         artist,
         album,
@@ -185,7 +260,6 @@ pub(crate) fn presence_from_snapshot(
             .and_then(address_of)
             .as_deref()
             .and_then(public_cover),
-        link: song_link(&track.identity, &entry.entry.origin),
     })
 }
 
@@ -206,8 +280,25 @@ fn clamp_chars(text: &str, max_chars: usize) -> String {
     text.trim().chars().take(max_chars).collect()
 }
 
-/// Builds a Discord `SET_ACTIVITY` payload: "Listening to Banana" with the song, the artist and the album under each
-/// other, beside the album cover. Unknown fields are left out.
+/// Discord's `status_display_type`: which part of the activity the member list shows after "Listening to". It has no value
+/// for the third line, so the first stands in for it.
+fn member_name(name: MemberName, lines: &[(CardLine, &str)]) -> u8 {
+    const NAME: u8 = 0;
+    const STATE: u8 = 1;
+    const DETAILS: u8 = 2;
+    let wanted = match name {
+        MemberName::Banana => return NAME,
+        MemberName::Song => CardLine::Song,
+        MemberName::Artist => CardLine::Artist,
+    };
+    match lines.iter().position(|(line, _)| *line == wanted) {
+        Some(1) => STATE,
+        _ => DETAILS,
+    }
+}
+
+/// Builds a Discord `SET_ACTIVITY` payload: "Listening to Banana" with the song, the artist and the album under each other
+/// in the user's order, beside the album cover. A line Banana does not know is left out and the next one moves up.
 pub(crate) fn activity_payload(
     track: Option<&PresenceTrack>,
     pid: u32,
@@ -215,23 +306,37 @@ pub(crate) fn activity_payload(
     now_unix_ms: u64,
 ) -> Value {
     let activity = track.and_then(|t| {
-        // The header is the song's title. Without one the artist takes its place.
-        let (header, artist) = if t.title.is_empty() {
-            (t.artist.as_str(), "")
-        } else {
-            (t.title.as_str(), t.artist.as_str())
-        };
+        let card = t.card;
+        let lines: Vec<(CardLine, &str)> = card
+            .order
+            .lines()
+            .into_iter()
+            .map(|line| {
+                let text = match line {
+                    CardLine::Song => t.title.as_str(),
+                    CardLine::Artist => t.artist.as_str(),
+                    CardLine::Album => t.album.as_deref().unwrap_or_default(),
+                };
+                (line, text)
+            })
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        let line = |at: usize| lines.get(at).map_or("", |(_, text)| text);
         let mut obj = Map::new();
         obj.insert("type".into(), json!(LISTENING));
-        obj.insert("details".into(), field(header)?);
-        let state = match (artist, t.playing) {
-            (artist, true) => field(artist),
+        obj.insert(
+            "status_display_type".into(),
+            json!(member_name(card.member_name, &lines)),
+        );
+        obj.insert("details".into(), field(line(0))?);
+        let state = match (line(1), t.playing) {
+            (second, true) => field(second),
             ("", false) => field("Paused"),
-            // "Paused" stays readable after an artist line that is cut.
-            (artist, false) => {
+            // "Paused" stays readable after a line that is cut.
+            (second, false) => {
                 let suffix = " \u{00b7} Paused";
                 let room = MAX_FIELD_CHARS - suffix.chars().count();
-                field(&format!("{}{suffix}", clamp_chars(artist, room)))
+                field(&format!("{}{suffix}", clamp_chars(second, room)))
             }
         };
         if let Some(state) = state {
@@ -240,35 +345,48 @@ pub(crate) fn activity_payload(
 
         // Discord shows the large picture's text as the third line of a Listening card.
         let mut assets = Map::new();
-        if let Some(album) = t.album.as_deref().and_then(field) {
-            assets.insert("large_text".into(), album);
+        if let Some(third) = field(line(2)) {
+            assets.insert("large_text".into(), third);
         }
-        if let Some(cover) = &t.cover {
-            assets.insert("large_image".into(), json!(cover));
-            assets.insert("small_image".into(), json!(SMALL_LOGO_URL));
-            assets.insert("small_text".into(), json!(LOGO_TEXT));
-        } else {
-            assets.insert("large_image".into(), json!(LOGO_URL));
+        let cover = t.cover.as_deref().filter(|_| card.cover);
+        assets.insert("large_image".into(), json!(cover.unwrap_or(LOGO_URL)));
+        let small = match (card.small_image, t.artist_picture.as_deref()) {
+            (SmallImage::None, _) => None,
+            (SmallImage::Artist, Some(picture)) => Some((picture, field(&t.artist))),
+            // The logo is never there twice.
+            _ => cover.map(|_| (SMALL_LOGO_URL, Some(json!(LOGO_TEXT)))),
+        };
+        if let Some((picture, text)) = small {
+            assets.insert("small_image".into(), json!(picture));
+            if let Some(text) = text {
+                assets.insert("small_text".into(), text);
+            }
         }
         obj.insert("assets".into(), Value::Object(assets));
 
-        let mut buttons = vec![json!({"label": BANANA_BUTTON, "url": BANANA_PAGE})];
-        if let Some(link) = &t.link {
+        let mut buttons = Vec::new();
+        if card.banana_button {
+            buttons.push(json!({"label": BANANA_BUTTON, "url": BANANA_PAGE}));
+        }
+        if let Some(link) = t.link.as_ref().filter(|_| card.song_button) {
             buttons.push(json!({"label": SONG_BUTTON, "url": link}));
         }
-        obj.insert("buttons".into(), Value::Array(buttons));
+        if !buttons.is_empty() {
+            obj.insert("buttons".into(), Value::Array(buttons));
+        }
 
-        // With a start and an end Discord draws the elapsed / total bar. A paused song has neither, so no clock runs.
+        // With a start and an end Discord draws the bar, with the start alone the time passed. A paused song has neither, so
+        // no clock runs. Discord has no time left on a Listening card: given the end alone, it counts up from the moment the
+        // card changed, so that is never sent.
         if let Some(start) = start_ms(t, now_unix_ms) {
+            let end = t
+                .duration_ms
+                .filter(|duration| t.elapsed_ms.is_some_and(|elapsed| elapsed < *duration))
+                .map(|duration| start.saturating_add(u64::from(duration)));
             let mut ts = Map::new();
             ts.insert("start".into(), json!(start));
-            if let Some(duration) = t.duration_ms
-                && t.elapsed_ms.is_some_and(|elapsed| elapsed < duration)
-            {
-                ts.insert(
-                    "end".into(),
-                    json!(start.saturating_add(u64::from(duration))),
-                );
+            if let Some(end) = end.filter(|_| card.time == CardTime::Bar) {
+                ts.insert("end".into(), json!(end));
             }
             obj.insert("timestamps".into(), Value::Object(ts));
         }
@@ -488,12 +606,16 @@ impl DiscordPresence {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // Banana holds a limited number of covers in memory. When the playing song's is dropped, its address still counts.
+        // Banana holds a limited number of pictures in memory. When the playing song's is dropped, its address still counts.
         if let (Some(next), Some(shown)) = (&mut track, &state.track)
             && next.entry == shown.entry
-            && next.cover.is_none()
         {
-            next.cover.clone_from(&shown.cover);
+            if next.cover.is_none() {
+                next.cover.clone_from(&shown.cover);
+            }
+            if next.artist_picture.is_none() {
+                next.artist_picture.clone_from(&shown.artist_picture);
+            }
         }
         if state.enabled == enabled && state.track == track {
             return;
@@ -532,9 +654,11 @@ impl Drop for DiscordPresence {
     }
 }
 
-/// When a playing track started, in Unix milliseconds, if its elapsed time is known.
+/// When a playing track started, in Unix milliseconds, if its elapsed time is known and the card shows a time.
 fn start_ms(track: &PresenceTrack, now_unix_ms: u64) -> Option<u64> {
-    let elapsed_ms = track.elapsed_ms.filter(|_| track.playing)?;
+    let elapsed_ms = track
+        .elapsed_ms
+        .filter(|_| track.playing && track.card.time != CardTime::Off)?;
     Some(now_unix_ms.saturating_sub(u64::from(elapsed_ms)))
 }
 
@@ -687,6 +811,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 mod tests {
     use super::*;
     use banana_core::{
+        discord::LineOrder,
         ids::{EntryId, LocalId, TrackIdentity},
         player::Availability,
         queue::{Entry, Origin, RepeatMode},
@@ -774,7 +899,13 @@ mod tests {
             duration_ms: Some(243_000),
             cover: Some(COVER.into()),
             link: Some("https://music.apple.com/song/1487438787".into()),
+            artist_picture: None,
+            card: DiscordCard::default(),
         }
+    }
+
+    fn with(card: DiscordCard) -> PresenceTrack {
+        PresenceTrack { card, ..song() }
     }
 
     fn activity(track: &PresenceTrack) -> Value {
@@ -790,6 +921,7 @@ mod tests {
             payload["args"]["activity"],
             json!({
                 "type": 2,
+                "status_display_type": 2,
                 "details": "Midnight City",
                 "state": "M83",
                 "assets": {
@@ -829,7 +961,13 @@ mod tests {
             artist: String::new(),
             ..paused.clone()
         });
-        assert_eq!(nobody["state"], "Paused");
+        assert_eq!(nobody["state"], "Hurry Up, We're Dreaming \u{00b7} Paused");
+        let bare = activity(&PresenceTrack {
+            artist: String::new(),
+            album: None,
+            ..paused.clone()
+        });
+        assert_eq!(bare["state"], "Paused");
         let long = activity(&PresenceTrack {
             artist: "a".repeat(200),
             ..paused
@@ -839,6 +977,245 @@ mod tests {
         assert_eq!(state.chars().count(), 128);
 
         assert!(activity_payload(None, 42, 9, 1_000)["args"]["activity"].is_null());
+    }
+
+    #[test]
+    fn the_time_choice_sends_both_ends_the_start_or_none() {
+        let times = |time, track: PresenceTrack| {
+            let card = DiscordCard { time, ..track.card };
+            let shown = activity(&PresenceTrack { card, ..track });
+            shown.get("timestamps").cloned().unwrap_or_default()
+        };
+        let (start, end) = (954_750, 1_197_750);
+        assert_eq!(
+            times(CardTime::Bar, song()),
+            json!({"start": start, "end": end})
+        );
+        assert_eq!(times(CardTime::Passed, song()), json!({"start": start}));
+        assert_eq!(times(CardTime::Off, song()), Value::Null);
+        // A song of unknown length has no bar, so it counts up.
+        let endless = PresenceTrack {
+            duration_ms: None,
+            ..song()
+        };
+        assert_eq!(times(CardTime::Bar, endless), json!({"start": start}));
+        let paused = PresenceTrack {
+            playing: false,
+            elapsed_ms: None,
+            ..song()
+        };
+        assert_eq!(times(CardTime::Passed, paused), Value::Null);
+    }
+
+    #[test]
+    fn the_lines_follow_the_order_and_the_member_list_name_follows_its_line() {
+        use LineOrder::{AlbumArtistSong, ArtistSongAlbum, SongArtistAlbum};
+        let shown = |order, member_name| {
+            let shown = activity(&with(DiscordCard {
+                order,
+                member_name,
+                ..DiscordCard::default()
+            }));
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            (
+                [
+                    text(&shown["details"]),
+                    text(&shown["state"]),
+                    text(&shown["assets"]["large_text"]),
+                ],
+                shown["status_display_type"].clone(),
+            )
+        };
+        let (song_line, artist, album) = ("Midnight City", "M83", "Hurry Up, We're Dreaming");
+        for (order, name, lines, kind) in [
+            (
+                SongArtistAlbum,
+                MemberName::Song,
+                [song_line, artist, album],
+                2,
+            ),
+            (
+                SongArtistAlbum,
+                MemberName::Artist,
+                [song_line, artist, album],
+                1,
+            ),
+            (
+                SongArtistAlbum,
+                MemberName::Banana,
+                [song_line, artist, album],
+                0,
+            ),
+            (
+                ArtistSongAlbum,
+                MemberName::Song,
+                [artist, song_line, album],
+                1,
+            ),
+            (
+                ArtistSongAlbum,
+                MemberName::Artist,
+                [artist, song_line, album],
+                2,
+            ),
+            // Discord cannot name the third line, so the first stands in.
+            (
+                AlbumArtistSong,
+                MemberName::Song,
+                [album, artist, song_line],
+                2,
+            ),
+        ] {
+            let (seen, seen_kind) = shown(order, name);
+            assert_eq!(seen, lines, "{order:?}");
+            assert_eq!(seen_kind, kind, "{order:?} {name:?}");
+        }
+        // Without an album the other lines move up, and the name stays on its line.
+        let single = activity(&PresenceTrack {
+            album: None,
+            ..with(DiscordCard {
+                order: AlbumArtistSong,
+                ..DiscordCard::default()
+            })
+        });
+        assert_eq!(single["details"], "M83");
+        assert_eq!(single["state"], "Midnight City");
+        assert_eq!(single["status_display_type"], 1);
+        assert!(single["assets"].get("large_text").is_none());
+    }
+
+    #[test]
+    fn the_pictures_and_buttons_follow_the_choices() {
+        const ARTIST: &str = "https://is1-ssl.mzstatic.com/image/thumb/a/artist.jpg/300x300bb.jpg";
+        let pictures = |small_image, cover, artist_picture: Option<&str>| {
+            let shown = activity(&PresenceTrack {
+                artist_picture: artist_picture.map(str::to_owned),
+                ..with(DiscordCard {
+                    small_image,
+                    cover,
+                    ..DiscordCard::default()
+                })
+            });
+            let picture = |key: &str| shown["assets"].get(key).cloned().unwrap_or_default();
+            [
+                picture("large_image"),
+                picture("small_image"),
+                picture("small_text"),
+            ]
+        };
+        let (cover, logo, small) = (json!(COVER), json!(LOGO_URL), json!(SMALL_LOGO_URL));
+        let banana = json!("Banana");
+        assert_eq!(
+            pictures(SmallImage::Artist, true, Some(ARTIST)),
+            [cover.clone(), json!(ARTIST), json!("M83")]
+        );
+        // The logo until there is an artist picture, and if there never is one.
+        assert_eq!(
+            pictures(SmallImage::Artist, true, None),
+            [cover.clone(), small, banana]
+        );
+        assert_eq!(
+            pictures(SmallImage::None, true, Some(ARTIST)),
+            [cover, Value::Null, Value::Null]
+        );
+        // Without the cover the logo is the large picture, and never the small one as well.
+        assert_eq!(
+            pictures(SmallImage::Logo, false, None),
+            [logo.clone(), Value::Null, Value::Null]
+        );
+        assert_eq!(
+            pictures(SmallImage::Artist, false, Some(ARTIST)),
+            [logo, json!(ARTIST), json!("M83")]
+        );
+
+        let labels = |banana_button, song_button| {
+            let shown = activity(&with(DiscordCard {
+                banana_button,
+                song_button,
+                ..DiscordCard::default()
+            }));
+            shown.get("buttons").map(|buttons| {
+                let buttons = buttons.as_array().expect("buttons").iter();
+                buttons
+                    .map(|button| button["label"].clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(labels(true, false), Some(vec![json!("Listen on Banana")]));
+        assert_eq!(labels(false, true), Some(vec![json!("Open Song")]));
+        assert_eq!(labels(false, false), None);
+    }
+
+    #[test]
+    fn open_song_in_a_chosen_service_is_the_song_there_or_a_search() {
+        use banana_core::ids::CatalogId;
+        let apple = TrackIdentity::Catalog(CatalogId::new("1487438787").expect("id"));
+        let local = TrackIdentity::Local(
+            LocalId::try_from("l.0123456789abcdef0123456789abcdef".to_owned()).expect("id"),
+        );
+        let open = |choice, song: &TrackIdentity, title: &str, artist: &str| {
+            open_song(choice, song, &Origin::Pick, title, artist)
+        };
+        let song = "https://music.apple.com/song/1487438787";
+        assert_eq!(
+            open(OpenSongIn::Match, &apple, "Song", "M83").as_deref(),
+            Some(song)
+        );
+        assert_eq!(open(OpenSongIn::Match, &local, "Song", "M83"), None);
+        assert_eq!(
+            open(OpenSongIn::Apple, &apple, "Song", "M83").as_deref(),
+            Some(song)
+        );
+        for (choice, page) in [
+            (
+                OpenSongIn::Apple,
+                "https://music.apple.com/search?term=Me%20%26%20You%3F%20M83",
+            ),
+            (
+                OpenSongIn::Soundcloud,
+                "https://soundcloud.com/search?q=Me%20%26%20You%3F%20M83",
+            ),
+            (
+                OpenSongIn::Spotify,
+                "https://open.spotify.com/search/Me%20%26%20You%3F%20M83",
+            ),
+        ] {
+            assert_eq!(
+                open(choice, &local, "Me & You?", "M83").as_deref(),
+                Some(page)
+            );
+        }
+        assert_eq!(
+            open(OpenSongIn::Spotify, &apple, "A/B #1", "\u{017b}").as_deref(),
+            Some("https://open.spotify.com/search/A%2FB%20%231%20%C5%BB")
+        );
+        // Cut to Discord's limit, never inside a character.
+        let long = open(OpenSongIn::Spotify, &local, &"\u{1f34c}".repeat(200), "").expect("page");
+        assert!(long.len() <= MAX_BUTTON_URL_BYTES && long.len() > MAX_BUTTON_URL_BYTES - 12);
+        assert!(long.ends_with("%F0%9F%8D%8C"));
+    }
+
+    #[test]
+    fn a_paused_song_can_be_hidden_and_a_new_choice_is_sent_at_once() {
+        let snapshot = |playing| sample_snapshot("Song", "Artist", None, playing, 1_000, None);
+        let hide = DiscordCard {
+            when_paused: WhenPaused::Hide,
+            ..DiscordCard::default()
+        };
+        let shown =
+            |playing, card| presence_from_snapshot(&snapshot(playing), card, no_art, |_| None);
+        assert!(shown(false, DiscordCard::default()).is_some());
+        assert!(shown(false, hide).is_none());
+        assert!(shown(true, hide).is_some());
+
+        let sent = Some(song());
+        let start = start_ms(&song(), 1_000_000);
+        let changed = Some(with(DiscordCard {
+            banana_button: false,
+            ..DiscordCard::default()
+        }));
+        assert!(!needs_update(true, &sent, start, &sent, 1_000_000));
+        assert!(needs_update(true, &sent, start, &changed, 1_000_000));
     }
 
     #[test]
@@ -944,13 +1321,14 @@ mod tests {
             ..song()
         });
         assert_eq!(long["details"], "\u{1f525}".repeat(128));
-        // No title: the artist is the header, and is not repeated below it.
+        // No title: the artist is the header and the album moves up, so no line is repeated or empty.
         let untitled = activity(&PresenceTrack {
             title: String::new(),
             ..song()
         });
         assert_eq!(untitled["details"], "M83");
-        assert!(untitled.get("state").is_none());
+        assert_eq!(untitled["state"], "Hurry Up, We're Dreaming");
+        assert!(untitled["assets"].get("large_text").is_none());
         assert!(LOGO_URL.len().max(SMALL_LOGO_URL.len()) <= MAX_IMAGE_URL_BYTES);
         for label in [BANANA_BUTTON, SONG_BUTTON] {
             assert!((1..=32).contains(&label.len()));
@@ -1008,7 +1386,7 @@ mod tests {
         };
         let address_of = |path: &str| (path == "/art/a.jpg").then(|| COVER.to_owned());
         let cover = |snapshot: &QueueSnapshot| {
-            presence_from_snapshot(snapshot, address_of)
+            presence_from_snapshot(snapshot, DiscordCard::default(), address_of, |_| None)
                 .expect("track")
                 .cover
         };
@@ -1029,9 +1407,13 @@ mod tests {
         assert_eq!(cover(&snapshot(Origin::Pick, None)), None);
 
         let locked = QueueSnapshot::Locked { rev: 2 };
-        assert!(presence_from_snapshot(&locked, no_art).is_none());
+        assert!(
+            presence_from_snapshot(&locked, DiscordCard::default(), no_art, |_| None).is_none()
+        );
         let unnamed = sample_snapshot("", "", None, true, 0, None);
-        assert!(presence_from_snapshot(&unnamed, no_art).is_none());
+        assert!(
+            presence_from_snapshot(&unnamed, DiscordCard::default(), no_art, |_| None).is_none()
+        );
     }
 
     #[test]
@@ -1184,6 +1566,8 @@ mod tests {
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
+                artist_picture: None,
+                card: DiscordCard::default(),
                 title: "Track One".into(),
                 artist: "Artist One".into(),
                 album: Some("Album One".into()),
@@ -1206,6 +1590,8 @@ mod tests {
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
+                artist_picture: None,
+                card: DiscordCard::default(),
                 title: "Track One".into(),
                 artist: "Artist One".into(),
                 album: Some("Album One".into()),
@@ -1249,6 +1635,8 @@ mod tests {
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
+                artist_picture: None,
+                card: DiscordCard::default(),
                 title: "Idle Track".into(),
                 artist: "Artist".into(),
                 album: None,
@@ -1290,6 +1678,8 @@ mod tests {
                 entry: EntryId::from_raw(1),
                 cover: None,
                 link: None,
+                artist_picture: None,
+                card: DiscordCard::default(),
                 title: "Hung Track".into(),
                 artist: "Artist".into(),
                 album: None,
@@ -1315,6 +1705,8 @@ mod tests {
             entry: EntryId::from_raw(1),
             cover: None,
             link: None,
+            artist_picture: None,
+            card: DiscordCard::default(),
             title: "Song".into(),
             artist: "Artist".into(),
             album: None,

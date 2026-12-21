@@ -143,6 +143,8 @@ pub enum Inbound {
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
     SetOutputQuality(OutputQualityChange),
+    /// What the Discord card shows.
+    SetDiscordCard(DiscordCardChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -279,6 +281,7 @@ impl fmt::Debug for Inbound {
             Self::SetOutputQuality(change) => {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
+            Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -1816,6 +1819,19 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 ),
             };
             Inbound::SetOutputQuality(change)
+        }
+        SetSetting
+            if payload.get("key").and_then(Value::as_str) == Some(settings::DISCORD_CARD_KEY) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct CardPayload {
+                #[serde(rename = "key")]
+                _key: String,
+                value: DiscordCardChange,
+            }
+            let CardPayload { value, .. } = parse(payload)?;
+            Inbound::SetDiscordCard(value)
         }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]
