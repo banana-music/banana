@@ -24,18 +24,20 @@ use std::sync::{Mutex, MutexGuard};
 use windows::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Security::{SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::KillOnCloseJob;
+use crate::sandbox::Sandbox;
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
@@ -339,7 +341,19 @@ pub fn spawn_in_job(
     request: &SpawnRequest<'_>,
 ) -> io::Result<SpawnedProcess> {
     let guard = spawn_guard();
-    spawn_locked(&guard, job, request)
+    spawn_locked(&guard, job, request, None)
+}
+
+/// [`spawn_in_job`] inside the AppContainer `sandbox`: the child also gets the container's token, which holds only the
+/// container SID and its `internetClient` capability. The executable must be readable by the container
+/// ([`Sandbox::grant_read`]).
+pub fn spawn_sandboxed_in_job(
+    job: &KillOnCloseJob,
+    request: &SpawnRequest<'_>,
+    sandbox: &Sandbox,
+) -> io::Result<SpawnedProcess> {
+    let guard = spawn_guard();
+    spawn_locked(&guard, job, request, Some(sandbox))
 }
 
 /// `spawn_in_job` for a caller that already holds the spawn guard (the guard is the proof).
@@ -348,6 +362,7 @@ pub(crate) fn spawn_locked(
     _guard: &SpawnGuard,
     job: &KillOnCloseJob,
     request: &SpawnRequest<'_>,
+    sandbox: Option<&Sandbox>,
 ) -> io::Result<SpawnedProcess> {
     if has_nul(request.exe.as_os_str()) || request.args.iter().any(|a| has_nul(a)) {
         return Err(io::Error::new(
@@ -370,7 +385,9 @@ pub(crate) fn spawn_locked(
         HANDLE(stdout.child.as_raw_handle()),
         HANDLE(stderr.child.as_raw_handle()),
     ];
-    let mut attributes = AttributeList::new(2)?;
+    let mut capability = SID_AND_ATTRIBUTES::default();
+    let capabilities = sandbox.map(|sandbox| sandbox.capabilities(&mut capability));
+    let mut attributes = AttributeList::new(if capabilities.is_some() { 3 } else { 2 })?;
     // SAFETY: `job_handles` and `inherited` are locals that outlive the CreateProcessW call below, and the sizes are those of
     // the arrays.
     unsafe {
@@ -384,6 +401,17 @@ pub(crate) fn spawn_locked(
             inherited.as_ptr().cast(),
             size_of_val(&inherited),
         )?;
+    }
+    if let Some(capabilities) = &capabilities {
+        // SAFETY: `capabilities` is a local that outlives the CreateProcessW call below; the SIDs it points at belong to
+        // `sandbox` and `capability`, which outlive it too.
+        unsafe {
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                std::ptr::from_ref(capabilities).cast(),
+                size_of::<SECURITY_CAPABILITIES>(),
+            )?;
+        }
     }
 
     let mut startup = STARTUPINFOEXW::default();

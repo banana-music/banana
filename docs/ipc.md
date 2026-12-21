@@ -49,6 +49,8 @@ sequenceDiagram
 
 Lists sent to the page are capped as well. Library data arrives in pages, and the Apple messages have their own `MAX_APPLE_*` caps in the same file.
 
+The add-on operations (`providerSearch`, `setAddonEnabled`) and messages (`addons`, `providerSearchResults`) take their limits from `crates/banana-addon`: a 120-byte query, a checked source name and add-on id, and at most 50 tracks per answer. The router only queues them for the add-on supervisor. See [addons.md](addons.md).
+
 ## Adding a command
 
 A command from the page touches these places, in this order:
