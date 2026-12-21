@@ -46,7 +46,7 @@ fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
 }
 
 #[test]
-fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
+fn t_external_links_are_only_the_service_pages_banana_links_to() {
     for uri in [
         "https://soundcloud.com/",
         "https://soundcloud.com/artist",
@@ -55,6 +55,8 @@ fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
         "https://music.apple.com/us/song/1440857781",
         "https://music.apple.com/gb/song/i.AbC_1-2",
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+        "https://open.spotify.com/artist/4cOdK2wGLETKBW3PvgPWqT",
+        "https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT",
     ] {
         assert_eq!(external_link(uri), Some(uri));
     }
@@ -75,7 +77,8 @@ fn t_external_links_are_only_soundcloud_pages_and_song_pages() {
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqTX",
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPW\" & calc",
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=1",
-        "https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT",
+        "https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT/x",
+        "https://open.spotify.com/playlist/4cOdK2wGLETKBW3PvgPWqT",
         "https://open.spotify.com.evil.test/track/4cOdK2wGLETKBW3PvgPWqT",
         "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
         HTTPS_ROOT,

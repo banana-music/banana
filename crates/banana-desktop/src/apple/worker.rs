@@ -140,6 +140,11 @@ pub(crate) enum WorkerMsg {
         still: Option<String>,
         video: Option<String>,
     },
+    /// An artist picture for the Discord preview was downloaded, or could not be.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
+    },
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
     Stop,
@@ -496,6 +501,12 @@ impl<P: HelperPort> Worker<P> {
                     }));
                 }
             }
+            WorkerMsg::PreviewPicture { address, path } => {
+                out.push(WorkerOut::Event(AppleEvent::PreviewPicture {
+                    address,
+                    path,
+                }));
+            }
             WorkerMsg::Stop => {}
         }
     }
@@ -625,6 +636,7 @@ impl<P: HelperPort> Worker<P> {
             }
             AppleRequest::ArtDemand(demand) => self.art_demand(demand, out),
             AppleRequest::ArtMiss(miss) => self.art_miss(miss, out),
+            AppleRequest::PreviewPicture { address } => self.preview_picture(address, out),
         }
     }
 

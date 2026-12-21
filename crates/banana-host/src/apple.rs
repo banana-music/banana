@@ -130,6 +130,11 @@ pub enum AppleRequest {
     ArtDemand(banana_ipc::AppleArtDemand),
     /// A cover the page could not show.
     ArtMiss(banana_ipc::AppleArtMiss),
+    /// An artist picture for the Discord preview, at a public address Banana already held for Discord. Sent by the
+    /// desktop shell, never by the page.
+    PreviewPicture {
+        address: String,
+    },
 }
 
 /// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is
@@ -178,6 +183,11 @@ pub enum AppleEvent {
     ArtistFailed {
         request: u32,
         failure: AppleArtistFailure,
+    },
+    /// The answer to a `PreviewPicture`: the art path of the picture, or none. The desktop shell takes it.
+    PreviewPicture {
+        address: String,
+        path: Option<String>,
     },
     /// Another batch of an artist catalog, or the end of the read.
     ArtistPlay {

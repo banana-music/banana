@@ -31,18 +31,18 @@ function head(title) { setTint(null); return '<div class="pagehead"><div><h1>' +
 const note = (text, cls = '') => '<div class="empty"><p' + (cls ? ' class="' + cls + '"' : '') + ' role="status">' + esc(text) + '</p></div>';
 
 /* The picture drawn for an artist until Apple's arrives, and for one that has none: a person, in colours taken from the id. */
-const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
+export const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
 
 /* The local key of a followed Apple artist. */
 export const followKey = id => 'apple.artist.' + id;
 
-function followButton(id) {
- const on = store.follows.has(followKey(id));
- return '<button class="btn ghost" data-act="follow" data-id="' + esc(followKey(id)) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
+export function followButton(key) {
+ const on = store.follows.has(key);
+ return '<button class="btn ghost" data-act="follow" data-id="' + esc(key) + '" aria-pressed="' + on + '">' + esc(on ? ARTIST_LINES.following : ARTIST_LINES.follow) + '</button>';
 }
 
-/* One big row of Top songs: the whole row plays the song. */
-function topRow(sid, ctx, years) {
+/* One big row of Top songs: the whole row plays the song. The Spotify artist page draws its songs with it too. */
+export function topRow(sid, ctx, years) {
  const s = Lib.songs.get(sid);
  if (!s) return '';
  const year = years.get(s.identity && s.identity.catalog);
@@ -128,7 +128,7 @@ export function viewAppleArtist(id) {
  const title = logoOk
   ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
   : esc(e.name);
- const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(id) + '</div>';
+ const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(followKey(id)) + '</div>';
  // In the wide header the buttons sit beside the name; in the centred one they sit under it.
  const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
   : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'

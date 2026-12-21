@@ -429,6 +429,7 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
         query_id,
         tracks,
         failed,
+        ..
     }) = out.first()
     else {
         panic!("expected results, got {out:?}");
@@ -690,6 +691,7 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             source: "soundcloud".into(),
             query_id: 3,
             tracks: more,
+            credits: Vec::new(),
             failed: false,
         })
         .unwrap_err(),
@@ -1065,7 +1067,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     launched
         .stdin
         .write_all(
-            b"echo [%BANANA_ADDON_PROTOCOL%] [%USERNAME%] [%BANANA_ADDON_DATA%] [%TEMP%] [%LOCALAPPDATA%]\r\n\
+            b"echo [%BANANA_ADDON_PROTOCOL%] [%BANANA_ADDON_FEATURES%] [%USERNAME%] [%BANANA_ADDON_DATA%] [%TEMP%] [%LOCALAPPDATA%]\r\n\
               echo written> \"%BANANA_ADDON_DATA%\\probe.txt\"\r\n\
               type \"%BANANA_ADDON_DATA%\\probe.txt\"\r\nexit\r\n",
         )
@@ -1081,7 +1083,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     drop(launched.process);
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
-    assert!(out.contains("[1]"), "{out}");
+    assert!(out.contains("[1] [artists releaseDate]"), "{out}");
     // Nothing of Banana's own environment is passed on.
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
@@ -1106,6 +1108,9 @@ fn shutdown_ends_every_add_on_within_the_wait() {
 
 #[path = "install_tests.rs"]
 mod install_tests;
+
+#[path = "browse_tests.rs"]
+mod browse_tests;
 
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
@@ -1666,8 +1671,10 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
             format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
         )]
     };
-    covers.expect(1);
-    covers.expect(2);
+    covers.expect("soundcloud", 1);
+    covers.expect("soundcloud", 2);
+    // Another source searched for the same words has covers of its own.
+    covers.expect("spotify", 3);
     // The newer search is answered first, and the older one while its cover downloads.
     assert!(
         covers
@@ -1710,8 +1717,8 @@ fn a_catalog_request_does_not_drop_the_covers_of_the_songs_nor_a_search_those_of
             format!("https://i1.sndcdn.com/artworks-{name}-large.jpg"),
         )]
     };
-    covers.expect(1);
-    covers.expect_catalog(2);
+    covers.expect("soundcloud", 1);
+    covers.expect_catalog("soundcloud", 2);
     covers.start("soundcloud", 1, &wanted(None, "song"), &sink);
     covers.start(
         "soundcloud",
@@ -1769,7 +1776,7 @@ fn with_play(message: &Value, play: impl FnOnce(&Value) -> Vec<Value>) -> Vec<Va
             vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
         }
         Some("search") => vec![json!({"type": "results", "id": message["id"], "tracks": [
-            {"id": "spotify:track:abc", "title": "Night Drive", "artist": "Band"}
+            {"id": "spotify:track:2TpxZ7JUBn3uw46aR7qd6V", "title": "Night Drive", "artist": "Band"}
         ]})],
         _ => play(message),
     }
