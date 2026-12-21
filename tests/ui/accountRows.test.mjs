@@ -250,7 +250,7 @@ test('a failed or stopped add-on gets one fixing button and a short reason, befo
  let row = rowOf(show([spotify({state: 'failed', problem: 'stopped', update: true})]), SP);
  assert.equal(statusOf(row), 'Stopped unexpectedly.');
  assert.deepEqual(buttons(row), [['turnOnAddon', 'Restart'], ['addonMore', '']]);
- assert.deepEqual(menuItems(SP), ['update', 'turnOff', 'uninstall']);
+ assert.deepEqual(menuItems(SP), ['update', 'reinstall', 'turnOff', 'uninstall']);
  row = rowOf(show([spotify({state: 'failed', problem: 'didNotStart'})]), SP);
  assert.equal(statusOf(row), 'Didn&#39;t start.');
  assert.equal(toggleAddon(SP, true), true);
@@ -261,7 +261,7 @@ test('an add-on that is off or changed gets Turn on', () => {
  let row = rowOf(show([soundcloud({state: 'off'})]), SC);
  assert.equal(statusOf(row), 'Off');
  assert.deepEqual(buttons(row), [['turnOnAddon', 'Turn on'], ['addonMore', '']]);
- assert.deepEqual(menuItems(SC), ['uninstall']);
+ assert.deepEqual(menuItems(SC), ['reinstall', 'uninstall']);
  row = rowOf(show([soundcloud({state: 'changed'})]), SC);
  assert.equal(statusOf(row), 'Changed since you turned it on.');
  assert.equal(buttons(row)[0][1], 'Turn on');
@@ -317,6 +317,25 @@ test('a hand-copied add-on gets a plain row marked Not from Banana, with a way t
  assert.deepEqual(sentOps(), []);
 });
 
+test('an official add-on whose files changed, or that is off or stopped, can be repaired with Reinstall in More', () => {
+ for (const state of ['changed', 'off', 'failed']) {
+  show([soundcloud({state, problem: state === 'failed' ? 'stopped' : undefined})]);
+  assert.deepEqual(menuItems(SC).filter(id => id === 'reinstall'), ['reinstall'], state);
+  // The menu choice sends the same install the Update button does.
+  assert.equal(pickAddonMore(SC, 'reinstall', true), true, state);
+  assert.deepEqual(sentOps(), [['installAddon', {id: SC}]], state);
+ }
+ // A working add-on has nothing to repair, an invalid one already has Reinstall as its main button, and a hand-copied
+ // add-on is not Banana's to reinstall.
+ show([soundcloud(), spotify({state: 'invalid', problem: 'executable'})]);
+ assert.ok(!menuItems(SC).includes('reinstall'));
+ assert.ok(!menuItems(SP).includes('reinstall'));
+ assert.deepEqual(buttons(rowOf(sectionHtml('accounts'), SP)).map(b => b[1]), ['Reinstall', '']);
+ show([manual({state: 'changed'})]);
+ assert.ok(!menuItems('my-addon').includes('reinstall'));
+ assert.equal(pickAddonMore('my-addon', 'reinstall', true), false);
+});
+
 test('Uninstall keeps its confirmation: Keep or Remove, and nothing is sent before Remove', () => {
  show([soundcloud(), spotify({state: 'available'})]);
  assert.equal(pickAddonMore(SC, 'uninstall', true), true);
@@ -340,7 +359,7 @@ test('Uninstall keeps its confirmation: Keep or Remove, and nothing is sent befo
 test('the More menu offers only what applies', () => {
  show([spotify({account: {state: 'signedOut'}}), soundcloud({state: 'off'})]);
  assert.deepEqual(menuItems(SP), ['turnOff', 'uninstall']);
- assert.deepEqual(menuItems(SC), ['uninstall']);
+ assert.deepEqual(menuItems(SC), ['reinstall', 'uninstall']);
  // Menu choices send the same ops as the buttons.
  assert.equal(pickAddonMore(SP, 'turnOff', true), true);
  assert.deepEqual(sentOps(), [['setAddonEnabled', {id: SP, enabled: false}]]);

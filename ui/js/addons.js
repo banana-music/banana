@@ -433,6 +433,10 @@ export function servicePlayable(source) {
 // What the More menu holds for an add-on, as the page sees it now.
 function moreItems(addon, extra = []) {
  const items = [...extra];
+ // Reinstall puts back the signed release's files. It is the repair for an official add-on whose files changed or that
+ // is off or stopped; an invalid one has it as its main button already.
+ const repairable = addon.state === 'changed' || addon.state === 'off' || addon.state === 'failed';
+ if (repairable && addon.official === true && hasOp('installAddon')) items.push({id: 'reinstall', label: 'Reinstall'});
  const switchOn = addon.state === 'on' || addon.state === 'starting' || addon.state === 'failed' || (addon.state === 'invalid' && addon.enabled === true);
  if (switchOn && hasOp('setAddonEnabled')) items.push({id: 'turnOff', label: 'Turn off'});
  if (addon.state !== 'available' && addon.state !== 'installing' && hasOp('uninstallAddon')) items.push({id: 'uninstall', label: 'Uninstall'});
@@ -609,6 +613,7 @@ export function pickAddonMore(id, item, trusted) {
  switch (item) {
   case 'turnOff': return toggleAddon(id, false);
   case 'update': return installAddon(id);
+  case 'reinstall': return installAddon(id);
   case 'connect': return addonSignIn(id, trusted === true);
   case 'disconnect': return addonSignOut(id);
   case 'uninstall': return requestUninstallAddon(id);
