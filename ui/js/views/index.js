@@ -16,6 +16,8 @@ import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
+import {viewScArtist} from './scArtist.js';
+import {viewScCollection} from './scCollection.js';
 import {allowsApple, applySearchTopGlow, searchCols, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
@@ -67,6 +69,8 @@ export function renderView(opts = {}) {
   case 'playlist': html = viewPlaylist(route.id); break;
   case 'artist': html = viewArtist(route.id); break;
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
+  case 'scArtist': html = viewScArtist(route.id); break;
+  case 'scCollection': html = viewScCollection(route.id); break;
   case 'search': if (allowsApple() && !opts.typing && !viewOn('search')) ensureAppleSearch(route.q, !opts.keepFocus);
    if (!opts.keepFocus) {
     $('#q').value = route.q || '';

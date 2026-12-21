@@ -12,8 +12,8 @@ import {artistLinkHtml} from '../ui/links.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
-import {looksLikeSoundCloud, linkPanel, resetLink, scBusy} from '../soundcloud.js';
+import {activeSearchProviderSources, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
+import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
@@ -363,11 +363,15 @@ function card(x, top = false) {
  ${canMore ? overflowBtn(rawName, 'cardmore') : ''}
  ${top || x.kind !== 'artist' ? `<button class="findPlay" aria-label="Play ${name}" ${action(x,true)}>${icon('play')}</button>` : ''}</div>`;
 }
-/* A SoundCloud uploader has no page in Banana yet: a click searches for the name, and a right-click or More on it opens the
-   artist menu (rowMenus.js reads data-artist-name). */
+/* A SoundCloud uploader opens the artist page when browse is available; otherwise a click searches for the name, and
+   a right-click or More on it opens the artist menu (rowMenus.js reads data-artist-name / data-artist-ref). */
 function scArtistHtml(s) {
  const name = artistName(s);
  if (!name) return '';
+ const ref = canProviderBrowse('soundcloud') ? scArtistFromTrack(s.sc?.link) : null;
+ if (ref) {
+  return '<button class="textlink" data-act="go" data-route="scArtist" data-id="' + esc(ref) + '" data-artist-name="' + esc(name) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud">' + esc(name) + '</button>';
+ }
  return '<button class="textlink" data-act="findArtist" data-id="' + esc(name) + '" data-artist-name="' + esc(name) + '" aria-label="Search for ' + esc(name) + '">' + esc(name) + '</button>';
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).

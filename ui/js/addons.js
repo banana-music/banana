@@ -816,6 +816,7 @@ export function requestProviderArtist(source, rawRef, force = false) {
    if (providerArtists.get(key) !== entry || entry.request !== request) return;
    entry.request = null;
    entry.state = 'failed';
+   if (route.name === 'scArtist' && route.id === ref) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -844,6 +845,7 @@ export function requestProviderCollection(source, rawRef, force = false) {
    if (providerCollections.get(key) !== entry || entry.request !== request) return;
    entry.request = null;
    entry.state = 'failed';
+   if (route.name === 'scCollection' && route.id === ref) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -869,6 +871,7 @@ export function onProviderArtist(payload) {
   entry.collections = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_RESULTS) : [];
   entry.state = 'done';
  }
+ if (route.name === 'scArtist' && route.id === entry.ref) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
@@ -889,4 +892,5 @@ export function onProviderCollection(payload) {
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
   entry.state = 'done';
  }
+ if (route.name === 'scCollection' && route.id === entry.ref) renderView({keepFocus: true});
 }

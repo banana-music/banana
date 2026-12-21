@@ -1213,7 +1213,7 @@ test('an open Settings window follows the song: it locks when an Apple item star
 
 test('Apple song rows use shared context menus and the Banana local like path in the page wiring', () => {
   const main = read('ui/js/main.js');
-  assert.match(main, /import \{isNativeContextTarget, openContextMenuFor\} from '\.\/rowMenus\.js';/);
+  assert.match(main, /import \{[^}]*\bisNativeContextTarget\b[^}]*\bopenContextMenuFor\b[^}]*\} from '\.\/rowMenus\.js';/);
   assert.match(read('ui/js/rowMenus.js'), /appleContextTarget/);
   assert.match(read('ui/js/actions.js'), /store\.appleLikes/);
   assert.match(main, /import \{likeCurrentShortcut, newPlaylist, toggleLike\} from '\.\/actions\.js';/, 'the page uses the shared like path for the L shortcut');
